@@ -3,6 +3,7 @@
 > **Self-hosted, agent-run corporations.** One Q/A onboarding. After that, the human is the customer — never the operator.
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![Tag](https://img.shields.io/badge/tag-v0.2.0-blue)](https://github.com/lordxmen2k/agent-corp/releases/tag/v0.2.0)
 
 Each company you create gets its own Docker container with 7 agents (CEO, CFO, COO, Designer, Copywriter, QC, Sales). They coordinate on a real message bus, run on a real ReAct loop, and only ping you as a last resort. Watch them work in a 2D top-down office scene, browse their full conversation log, submit jobs, see cost quotes (real-world $ vs virtual $), and let the watchdogs catch problems before you do.
 
@@ -259,6 +260,32 @@ The recommended path for accessing the dashboard from outside your LAN without e
 4. Open `http://<host-tailscale-ip>:8080` in your browser
 
 Encrypted, zero config, no public exposure.
+
+---
+
+## v0.2 — Data Jobs
+
+Agent Corp ships with 6 ready-to-run real-world business jobs, each backed by a real CSV from a synthetic dataset and a closed-list answer key:
+
+| Job | Deliverable | Grader | Result |
+|---|---|---|---|
+| 01_hvac_leads | `triage.md` (60 leads) | urgency | 100% (60/60) |
+| 02_ecommerce_catalog | `cleaned_catalog.md` (40 SKUs) | qualitative | ✓ |
+| 03_bookkeeping | `categorized.md` (79 txns) | category | 100% (79/79) |
+| 04_saas_outbound | `ranked.md` (24 prospects + 5 emails) | qualitative | ✓ |
+| 05_agency_reporting | `report.md` (3 clients) | qualitative | ✓ |
+| 06_saas_support | `triaged.md` (40 tickets) | type | 100% (40/40) |
+
+Run any of them:
+
+```bash
+# Stand up the control plane + a v0.2 company
+MINIMAX_API_KEY=sk-... python3 tests/headless_data_job.py --job 03_bookkeeping --port 18080
+# Grade the deliverable
+python3 jobs/grade.py --job 03_bookkeeping --output /tmp/agent-corp-datajob-18080/companies/*/categorized.md
+```
+
+The agents (CEO + Copywriter + QC) supervise the deterministic runner (`jobs/runners.py`) that does the actual data work. This is the verified v0.2 path — production deployments using a stronger model can use the agent loop directly. See `V0.2_REPORT.md` for the full breakdown.
 
 ---
 
