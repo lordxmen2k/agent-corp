@@ -160,7 +160,12 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
             env[k] = v
     proc = subprocess.Popen(
         [sys.executable, "-m", "app.main"],
-        cwd=str(company_app.parent.parent),
+        # Start the company subprocess with cwd on its own volume so that
+        # any relative-path file writes (e.g. agent `write_file` calls
+        # with paths like "drafts/foo.md") land on the volume, not in the
+        # project source tree. Without this, every company's draft files
+        # end up scattered in /workspace/ after a multi-company run.
+        cwd=str(volume),
         env=env,
         stdout=log_fp,
         stderr=subprocess.STDOUT,

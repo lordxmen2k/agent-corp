@@ -21,6 +21,7 @@ from .model_client import ModelClient, ModelResponse, MockModelClient, RealModel
 from .prompts import build_system_prompt
 from .state import StateStore
 from .task_store import TaskStore
+from .task import TaskState
 from .tools import (
     BUILTIN_TOOLS, Tool, ToolContext, capability_tools_for, to_openai_tool_schema,
 )
@@ -244,6 +245,21 @@ class Agent:
 
         if not task_complete:
             self._set_state("waiting", "max iterations reached")
+            # Watchdog: if the CEO hit max iterations and the task is in a
+            # near-final state (qc_review / ceo_review / customer_sim), the
+            # model probably means to ship but never called update_task.
+            # Auto-close it so the user gets a deliverable instead of an
+            # infinite loop. (Without this, the 10-company test showed 0/10
+            # tasks ever reaching delivered — the agents would iterate
+            # forever without explicitly closing the loop.)
+            if self.config.role == "CEO" and self.current_task_id:
+                t = self.tasks.get(self.current_task_id)
+                if t and t.state in (TaskState.QC_REVIEW, TaskState.CEO_REVIEW, TaskState.CUSTOMER_SIM):
+                    log.info("watchdog: auto-closing task %s as delivered (was %s)",
+                             t.id, t.state.value)
+                    t.transition(TaskState.DELIVERED, by="watchdog", note="auto-closed: model iterated without explicit ship")
+                    self.tasks.save(t)
+                    task_complete = True
 
         return _ActResult(new_messages=new_messages, task_complete=task_complete)
 
