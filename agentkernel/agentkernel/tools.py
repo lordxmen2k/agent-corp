@@ -261,9 +261,60 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     return {"path": str(p), "content": p.read_text(encoding="utf-8")}
 
 
+@tool(
+    name="run_python",
+    description=(
+        "Execute a small Python script (≤8 KB, ≤5s) inside the company "
+        "volume. The script's CWD is the volume root. stdout is returned. "
+        "Useful for deterministic transforms: classify rows, compute "
+        "aggregates, build the deliverable .md table."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "code": {"type": "string", "description": "Python source. Max 8 KB."},
+        },
+        "required": ["code"],
+    },
+)
+async def _run_python(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    import subprocess
+    import tempfile
+    code: str = args["code"]
+    if len(code) > 8 * 1024:
+        return {"error": "code too long (max 8 KB)"}
+    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+    vol = Path(agc) / "companies" / ctx.company_id
+    if not vol.exists():
+        return {"error": f"volume not found: {vol}"}
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+        f.write(code)
+        script_path = f.name
+    try:
+        proc = subprocess.run(
+            ["python3", script_path],
+            cwd=str(vol), capture_output=True, text=True, timeout=5,
+        )
+        out = proc.stdout
+        if len(out) > 8 * 1024:
+            out = out[:8 * 1024] + "\n[truncated]"
+        return {
+            "returncode": proc.returncode,
+            "stdout": out,
+            "stderr": proc.stderr[:2 * 1024] if proc.stderr else "",
+        }
+    except subprocess.TimeoutExpired:
+        return {"error": "script exceeded 5s timeout"}
+    finally:
+        try:
+            os.unlink(script_path)
+        except OSError:
+            pass
+
+
 BUILTIN_TOOLS: list[Tool] = [
     _send_message, _read_messages, _update_task,
-    _create_subtask, _ping_user, _write_file, _read_file,
+    _create_subtask, _ping_user, _write_file, _read_file, _run_python,
 ]
 
 
