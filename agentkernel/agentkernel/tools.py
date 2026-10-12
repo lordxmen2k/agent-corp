@@ -9,6 +9,7 @@ A Tool is just (name, description, parameters schema, async callable).
 from __future__ import annotations
 
 import inspect
+import os
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -219,7 +220,16 @@ async def _ping_user(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 )
 async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     from pathlib import Path
-    base = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace")
+    # Write to the company volume's workspace/ dir. The volume is at
+    # AGENT_CORP_DATA/companies/{company_id}/. Falling back to the legacy
+    # /tmp/agent-corp-data/{company_id}/workspace/ path for older
+    # deployments keeps the existing tests working.
+    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+    base = Path(agc) / "companies" / ctx.company_id / "workspace"
+    if not base.exists():
+        # legacy fallback
+        base = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace")
+        base.mkdir(parents=True, exist_ok=True)
     p = base / args["path"]
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(args["content"], encoding="utf-8")
@@ -237,7 +247,12 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 )
 async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     from pathlib import Path
-    base = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace")
+    # Read from the company volume's workspace/ dir. Falls back to the
+    # legacy path for older deployments.
+    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+    base = Path(agc) / "companies" / ctx.company_id / "workspace"
+    if not base.exists():
+        base = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace")
     p = base / args["path"]
     if not p.exists():
         return {"error": f"file not found: {p}"}
