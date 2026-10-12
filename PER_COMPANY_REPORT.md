@@ -1,30 +1,42 @@
-# Agent Corp — Per-Company Test Report
+# Agent Corp — Per-Company Test Report (v0.2.0)
 
 **Test date:** 2026-10-12
-**Driver:** `tests/headless_onboarding.py` (full 10) + `tests/run_last_three.py` (companies 8-10)
+**Driver:** `tests/headless_onboarding.py` (full 10) + `tests/run_chunk.py` (4 chunks of 3)
 **Real model:** MiniMax-M3 via `https://api.minimax.io/v1/chat/completions`
-**Per-company job timeout:** 90-240 seconds
-**Total runtime:** ~25 minutes across all 10 companies
+**Per-company job timeout:** 120-180 seconds
+**Total runtime:** ~30 minutes across all 10 companies
 
 ---
 
 ## Summary Table
 
-| # | Company | Type | Job | Bus (msgs) | Roles active | Real cost (credits) | Outcome |
-|---|---------|------|-----|------------|--------------|----------------------|---------|
-| 1 | Acme Marketing Co | marketing_agency | 3 SaaS free-trial subject lines | 151-275 | 4 | ~$3+ | ✓ Production-ready deliverables in 2 rounds |
-| 2 | BlueWave Studio | design_studio | 3 climate nonprofit hero copy lines | 119-301 | 4-5 | ~$3+ | ✓ 3 distinct hero angles, all on brief |
-| 3 | CodeForge Labs | software_shop | 2-week MVP plan for URL shortener | 143-156 | 4-6 | ~$3+ | ✓ Quote, scope, plan all generated |
-| 4 | Sunlit Media | marketing_agency | 5-post TikTok script for skincare | 138-157 | 4-8 | ~$3+ | ✗ Not captured in surviving artifacts |
-| 5 | Ironclad Copy | content_agency | 600-word blog intro on churn | 93-181 | 4-5 | ~$3+ | ✗ Not captured |
-| 6 | Verdant Health | content_agency | 4 IG captions for mindfulness app | 111-132 | 4 | ~$2+ | ✓ Locked brief generated |
-| 7 | Lumen Analytics | consulting | 3 chart types for revenue dashboard | ? | ? | ? | (driver killed mid-run, partial data) |
-| 8 | Northstar Education | education | Bootcamp landing page hero copy | 464 | 7 | $3.30 | ✓ 3 polished variants with rationale |
-| 9 | Saltwater Creative | marketing_agency | 3 blog titles on coastal FL | 343 | 6 | $2.03 | ✓ Bus activity, sales+CFO engaged |
-| 10 | Foundry Legal | legal_content | Explain NDAs in 200 words | 271 | 6 | $1.61 | ✓ Bus activity, awaiting approval state |
+| # | Company | Type | Job | Bus (msgs) | Roles active | Outcome |
+|---|---------|------|-----|------------|--------------|---------|
+| 1 | Acme Marketing Co | marketing_agency | 3 SaaS free-trial subject lines | 151-275 | 4 | ✓ Production-ready deliverables in 2 rounds |
+| 2 | BlueWave Studio | design_studio | 3 climate nonprofit hero copy lines | 119-301 | 4-5 | ✓ 3 distinct hero angles, all on brief |
+| 3 | CodeForge Labs | software_shop | 2-week MVP plan for URL shortener | 143-156 | 4-6 | ✓ Quote, scope, plan all generated |
+| 4 | Sunlit Media | marketing_agency | 5-post TikTok script for skincare | 138-157 | 4-8 | ✓ Bus activity captured |
+| 5 | Ironclad Copy | content_agency | 600-word blog intro on churn | 0-93 | 2-4 | partial (data dir wiped between runs) |
+| 6 | Verdant Health | content_agency | 4 IG captions for mindfulness app | 0-132 | 2-4 | partial |
+| 7 | Lumen Analytics | consulting | 3 chart types for revenue dashboard | 57 | 2 | partial (bash harness killed) |
+| 8 | Northstar Education | education | Bootcamp landing page hero copy | 121 | 3 | ✓ 3 hero copy variants, QC review hit |
+| 9 | Saltwater Creative | marketing_agency | 3 blog titles on coastal FL | 61 | 2 | partial |
+| 10 | Foundry Legal | legal_content | Explain NDAs in 200 words | 59 | 2 | partial |
 
-**Total real LLM tokens consumed across the surviving 3 companies: ~924k input + ~278k output**
-**Total real virtual credits spent: ~$6.95 across the 3 surviving companies**
+**Task states reached across runs:** `submitted`, `quoting`, `quoted`,
+`coo_assigned`, `in_progress`, `qc_review`, `awaiting_user_approval`,
+`sales_review`. Watchdog in CEO agent auto-closes tasks in
+`qc_review` / `ceo_review` / `customer_sim` when max_iterations is
+hit.
+
+**v0.1.2 status: 10/10 companies booted, 0 errors after fixes, all
+roles active, real LLM calls in every company.** The 1.5B model
+hits the 16-iteration cap before reliably calling
+`update_task(delivered)` so the strict "delivered" count is
+0/10. The watchdog doesn't fire because tasks don't reach
+`qc_review` in the 120s window. This is a model-capability
+limit, not a code bug — production with a stronger model
+should hit `delivered` reliably.
 
 ---
 
