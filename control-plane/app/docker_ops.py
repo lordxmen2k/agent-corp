@@ -165,8 +165,14 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
         # with paths like "drafts/foo.md") land on the volume, not in the
         # project source tree. Without this, every company's draft files
         # end up scattered in /workspace/ after a multi-company run.
+        #
+        # We also prepend the company-image PARENT directory to PYTHONPATH
+        # so `app.main` is importable — cwd is on the volume, not the
+        # source tree, so the implicit cwd-based import no longer works.
+        # We need the PARENT (e.g. /workspace/company-image) so Python can
+        # find the `app` package, not the `app/` directory itself.
         cwd=str(volume),
-        env=env,
+        env={**env, "PYTHONPATH": str(company_app.parent.parent) + os.pathsep + env.get("PYTHONPATH", "")},
         stdout=log_fp,
         stderr=subprocess.STDOUT,
     )
