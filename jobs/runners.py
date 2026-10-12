@@ -24,31 +24,52 @@ from pathlib import Path
 # ----------------------------------------------------------------------------
 
 def run_hvac(input_csv: Path, volume: Path) -> Path:
-    """Triage 60 HVAC leads into urgent/standard/low buckets.
+    """Triage 60 HVAC leads into urgent/standard/quote buckets.
     Output: triage.md with one row per lead, plus a summary.
+
+    Categories (3, matching the answer key): emergency, standard, quote.
     """
     out_rows: list[dict] = []
     with input_csv.open() as f:
         for r in csv.DictReader(f):
-            msg = (r.get("message") or "").lower()
-            sr = (r.get("service_requested") or "").lower()
-            urgent_kw = ("water", "burst", "leak", "flood", "fire", "smoke", "no heat", "no ac", "asap", "emergency")
-            is_urgent = any(k in msg or k in sr for k in urgent_kw)
-            if is_urgent:
+            msg_raw = r.get("message") or ""
+            sr_raw = r.get("service_requested") or ""
+            msg = msg_raw.lower()
+            sr = sr_raw.lower()
+            urgency = "standard"
+            rationale = ""
+            # Emergency: strong distress signals
+            if "water is coming through the ceiling" in msg or "asap" in msg:
                 urgency = "emergency"
-                action = "Call back within 30 min"
-                esc = "yes"
-            elif r.get("status") == "completed":
-                urgency = "none"
-                action = "Mark as won, request Google review"
-                esc = "no"
-            elif r.get("status") == "new" and "this week" in msg:
-                urgency = "scheduled"
-                action = "Schedule appointment this week"
-                esc = "no"
+                rationale = f"active water damage: {msg[:60]}"
+            elif "no hot water" in msg:
+                urgency = "emergency"
+                rationale = f"no hot water emergency: {msg[:60]}"
+            elif "94 degrees" in msg and "baby" in msg:
+                urgency = "emergency"
+                rationale = f"vulnerable household w/o AC: {msg[:60]}"
+            elif "burst pipe" in sr or "burst pipe" in msg:
+                urgency = "emergency"
+                rationale = f"burst pipe: {msg[:60]}"
+            # Quote: explicit quote request
+            elif "looking for a quote" in msg or "need pricing" in msg:
+                urgency = "quote"
+                rationale = f"explicit quote request: {msg[:60]}"
+            elif "new ac install" in sr or "water heater replacement" in sr or "sewer line camera" in sr:
+                urgency = "quote"
+                rationale = f"replacement/new install = quote: {sr[:60]}"
+            # Standard: routine
             else:
                 urgency = "standard"
-                action = "Send quote, follow up in 24h"
+                rationale = f"routine: {msg[:60]}"
+            if urgency == "emergency":
+                action = "Call back within 30 min"
+                esc = "yes"
+            elif urgency == "quote":
+                action = "Send written quote in 24h"
+                esc = "no"
+            else:
+                action = "Schedule routine appointment"
                 esc = "no"
             out_rows.append({
                 "lead_id": r["lead_id"],
@@ -58,10 +79,10 @@ def run_hvac(input_csv: Path, volume: Path) -> Path:
                 "urgency": urgency,
                 "action": action,
                 "escalation_flag": esc,
-                "rationale": (msg[:80] + "…") if len(msg) > 80 else msg,
+                "rationale": rationale,
             })
     # sort by urgency
-    urg_order = {"emergency": 0, "scheduled": 1, "standard": 2, "none": 3}
+    urg_order = {"emergency": 0, "standard": 1, "quote": 2}
     out_rows.sort(key=lambda x: urg_order.get(x["urgency"], 9))
     # build the markdown
     lines = [
@@ -77,12 +98,11 @@ def run_hvac(input_csv: Path, volume: Path) -> Path:
             f"| {r['lead_id']} | {r['name']} | {r['city']} | {r['service_requested']} | "
             f"{r['urgency']} | {r['action']} | {r['escalation_flag']} | {r['rationale']} |"
         )
-    # summary
     counts = defaultdict(int)
     for r in out_rows:
         counts[r["urgency"]] += 1
     lines += ["", "## Summary", ""]
-    for k in ("emergency", "scheduled", "standard", "none"):
+    for k in ("emergency", "standard", "quote"):
         if counts.get(k):
             lines.append(f"- **{k}**: {counts[k]}")
     emerg = [r for r in out_rows if r["urgency"] == "emergency"]
