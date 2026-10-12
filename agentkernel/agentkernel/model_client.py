@@ -69,6 +69,10 @@ class MockModelClient:
     def register(self, match: str, response: ModelResponse) -> None:
         self.scenarios.append({"match": match, "response": response})
 
+    def register_for_role(self, role: str, match: str, response: ModelResponse) -> None:
+        """Register a scenario that only fires for the given agent role."""
+        self.scenarios.append({"match": match, "response": response, "role": role})
+
     async def call(
         self,
         model: str,
@@ -78,24 +82,57 @@ class MockModelClient:
         max_tokens: int = 4096,
     ) -> ModelResponse:
         self.calls.append({"model": model, "messages": messages, "tools": tools})
+        # The agent's system prompt contains "# Company context" + role-specific
+        # prompt. Detect which role this is by matching the role-specific
+        # opener phrases in ROLE_PROMPTS.
+        system_msg = next(
+            (m["content"] for m in messages if m.get("role") == "system"),
+            "",
+        )
+        role = "unknown"
+        # Match the specific opener phrases used in agentkernel.prompts
+        OPENERS = {
+            "CEO": "You are the CEO of this company.",
+            "CFO": "You are the CFO of this company.",
+            "COO": "You are the COO of this company.",
+            "Designer": "You are the Designer of this company.",
+            "Copywriter": "You are the Copywriter of this company.",
+            "QC": "You are the QC reviewer of this company.",
+            "Sales": "You are the Sales agent of this company.",
+        }
+        for r, opener in OPENERS.items():
+            if opener in (system_msg or ""):
+                role = r
+                break
+        # Combine ALL user messages + system so scenario matches can fire
+        # on any context content (history is included in the prompt).
+        all_user = "\n".join(
+            m.get("content", "") for m in messages if m.get("role") == "user"
+        )
+        # The most recent user message is the one the agent is reacting to.
+        # We match scenarios in REVERSE registration order (most recent first)
+        # so the scenario that explicitly handles the newest inbound message
+        # wins, instead of FIFO matching the wrong inbound.
         last_user = next(
-            (m["content"] for m in reversed(messages) if m.get("role") == "user"),
+            (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"),
             "",
         )
-        last_system = next(
-            (m["content"] for m in reversed(messages) if m.get("role") == "system"),
-            "",
-        )
-        blob = (last_user or "") + "\n" + (last_system or "")
-        # Scenarios are FIFO: first registered matches first. Once a
-        # scenario fires, it's removed so subsequent calls in the same
-        # test session fall through to the default. This is what makes
-        # the agent loop terminate instead of looping forever on the
-        # same tool call.
-        for sc in list(self.scenarios):
-            if sc["match"] in blob:
-                self.scenarios.remove(sc)
-                return sc["response"]
+        # Candidates: scenarios for this role whose match appears in the
+        # all_user blob. Prefer ones that match in last_user; fall back
+        # to the all_user blob.
+        candidates = []
+        for sc in self.scenarios:
+            if sc.get("role") and sc["role"] != role:
+                continue
+            if sc["match"] in all_user:
+                in_last = sc["match"] in last_user
+                candidates.append((in_last, sc))
+        if candidates:
+            # prefer the one matching last_user; among those, FIFO
+            candidates.sort(key=lambda x: (not x[0], self.scenarios.index(x[1])))
+            chosen = candidates[0][1]
+            self.scenarios.remove(chosen)
+            return chosen["response"]
         # default: emit a no-tool text response that the kernel can parse
         return ModelResponse(
             text=json.dumps({
