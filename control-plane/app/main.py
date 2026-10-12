@@ -1,0 +1,454 @@
+"""Control plane HTTP API.
+
+Endpoints:
+- GET  /api/health                       — liveness
+- GET  /api/catalog                      — full model catalog
+- GET  /api/catalog/{capability}         — catalog filtered
+- GET  /api/companies                    — list all companies
+- POST /api/companies                    — create a company (full onboarding)
+- GET  /api/companies/{id}               — company detail
+- DELETE /api/companies/{id}             — delete a company
+- POST /api/companies/{id}/jobs          — submit a job
+- POST /api/companies/{id}/jobs/{job_id}/retire — retire a job
+- GET  /api/companies/{id}/log           — replay message log
+- GET  /api/companies/{id}/meter         — credit burn snapshot
+- WS   /api/companies/{id}/stream        — live avatar + log stream
+- GET  /api/companies/{id}/quickstart    — get the Quick Start config
+- POST /api/companies/{id}/recharge      — add credits
+- GET  /                              — serve dashboard SPA
+- GET  /assets/*                        — dashboard static assets
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+# Make sure agentkernel is importable
+_AGENTKERNEL_PATH = Path(__file__).resolve().parents[2] / "agentkernel"
+if str(_AGENTKERNEL_PATH) not in sys.path:
+    sys.path.insert(0, str(_AGENTKERNEL_PATH))
+
+from app import catalog as catalog_mod
+from app import docker_ops
+from app import keys
+from app.db import (
+    Company, CompanyModel, CreditAccount, RetiredJob, User, ViabilityReport,
+    get_engine, get_session,
+)
+
+log = logging.getLogger("agent-corp.control")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+
+
+# ---- schemas ----
+
+class CompanyModelIn(BaseModel):
+    provider: str
+    model_id: str
+    capability: str
+    api_key: str | None = None   # plaintext; encrypted before storage
+
+
+class CompanyCreate(BaseModel):
+    name: str
+    tagline: str = ""
+    type: str = "marketing_agency"
+    personas: list[dict[str, Any]] = Field(default_factory=lambda: [
+        {"name": "Skeptical SMB owner", "description": "Watches every dollar."}
+    ])
+    guardrails: list[str] = Field(default_factory=lambda: [
+        "no competitor logos", "no AI provider watermarks", "factual claims must be sourced"
+    ])
+    models: list[CompanyModelIn] = Field(default_factory=list)
+    quickstart: bool = False
+
+
+class JobSubmit(BaseModel):
+    title: str
+    spec: dict[str, Any]
+
+
+class RechargeIn(BaseModel):
+    amount: float
+
+
+# ---- app lifecycle ----
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    get_engine()
+    log.info("control plane started")
+    yield
+
+
+app = FastAPI(title="Agent Corp Control Plane", version="0.1.0", lifespan=lifespan)
+
+
+# ---- catalog ----
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "ts": time.time()}
+
+
+@app.get("/api/catalog")
+def catalog(capability: str | None = None):
+    items = catalog_mod.by_capability(capability) if capability else catalog_mod.CATALOG
+    return {"models": items}
+
+
+@app.get("/api/catalog/quickstart")
+def quickstart():
+    return {"models": catalog_mod.quick_start_preset()}
+
+
+# ---- companies ----
+
+def _serialize_company(c: Company, detailed: bool = False) -> dict[str, Any]:
+    out = {
+        "id": c.id,
+        "name": c.name,
+        "tagline": c.tagline,
+        "type": c.type,
+        "status": c.status,
+        "personas": c.personas or [],
+        "guardrails": c.guardrails or [],
+        "created_at": c.created_at,
+        "updated_at": c.updated_at,
+        "container_id": c.container_id,
+        "container_port": c.container_port,
+        "network_alias": c.network_alias,
+    }
+    if c.credit:
+        out["credits"] = {
+            "starting": c.credit.starting_balance,
+            "current": c.credit.current_balance,
+            "spent": c.credit.total_spent,
+        }
+    if detailed:
+        out["models"] = [
+            {
+                "provider": m.provider,
+                "model_id": m.model_id,
+                "capability": m.capability,
+                "enabled": m.enabled,
+                "has_key": m.api_key_enc is not None,
+            }
+            for m in (c.models or [])
+        ]
+        if c.viability:
+            out["viability"] = c.viability.report
+    return out
+
+
+@app.get("/api/companies")
+def list_companies():
+    s = get_session()
+    companies = s.query(Company).order_by(Company.created_at.desc()).all()
+    return {"companies": [_serialize_company(c) for c in companies]}
+
+
+@app.post("/api/companies")
+async def create_company(body: CompanyCreate):
+    s = get_session()
+    # 1. Validate / expand the model list
+    models: list[CompanyModelIn]
+    if body.quickstart:
+        models = [CompanyModelIn(**m) for m in catalog_mod.quick_start_preset()]
+    else:
+        models = body.models
+    if not models:
+        raise HTTPException(400, "no models provided")
+    # Each model must exist in the catalog
+    for m in models:
+        if catalog_mod.by_id(m.model_id) is None:
+            raise HTTPException(400, f"unknown model: {m.model_id}")
+    # 2. Allocate volume + id
+    company_id = uuid.uuid4().hex[:12]
+    data_root = Path(os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane"))
+    volume = docker_ops.create_volume(company_id, data_root)
+    network_alias = f"company-{company_id}"
+    # 3. Pick a free port for the company container
+    port = docker_ops.find_free_port()
+    # 4. Write the company config + providers.json (plaintext, on volume;
+    #    the subprocess will load keys into env vars and not write them
+    #    back to disk in plaintext)
+    docker_ops.write_company_config(volume, {
+        "id": company_id,
+        "name": body.name,
+        "tagline": body.tagline,
+        "type": body.type,
+        "personas": body.personas,
+        "guardrails": body.guardrails,
+        "capabilities": {  # populated for the agent kernel
+            cap: [m.model_id for m in models if m.capability == cap]
+            for cap in {m.capability for m in models}
+        },
+    })
+    providers = {m.provider: m.api_key for m in models if m.api_key}
+    docker_ops.write_providers(volume, providers)
+    # 5. Spawn the container
+    info = docker_ops.spawn_company_container(
+        company_id=company_id, volume=volume,
+        network_alias=network_alias, port=port,
+    )
+    # 6. Persist to DB
+    c = Company(
+        id=company_id,
+        name=body.name,
+        tagline=body.tagline,
+        type=body.type,
+        status="running" if info.backend == "subprocess" else "starting",
+        volume_path=str(volume),
+        network_alias=network_alias,
+        container_id=info.container_id,
+        container_port=port,
+        personas=body.personas,
+        guardrails=body.guardrails,
+    )
+    s.add(c)
+    s.flush()
+    for m in models:
+        cm = CompanyModel(
+            company_id=company_id,
+            capability=m.capability,
+            provider=m.provider,
+            model_id=m.model_id,
+            enabled=True,
+            api_key_enc=keys.encrypt(m.api_key) if m.api_key else None,
+        )
+        s.add(cm)
+    s.add(CreditAccount(company_id=company_id))
+    s.commit()
+    log.info("created company %s (%s) on port %s via %s",
+             company_id, body.name, port, info.backend)
+    return _serialize_company(c, detailed=True)
+
+
+@app.get("/api/companies/{company_id}")
+def get_company(company_id: str):
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        raise HTTPException(404, "company not found")
+    return _serialize_company(c, detailed=True)
+
+
+@app.delete("/api/companies/{company_id}")
+def delete_company(company_id: str):
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        raise HTTPException(404, "company not found")
+    volume = Path(c.volume_path)
+    docker_ops.delete_company_volume(volume)
+    s.delete(c)
+    s.commit()
+    return {"deleted": company_id}
+
+
+@app.post("/api/companies/{company_id}/recharge")
+def recharge(company_id: str, body: RechargeIn):
+    s = get_session()
+    ca = s.query(CreditAccount).filter_by(company_id=company_id).first()
+    if not ca:
+        raise HTTPException(404, "company not found")
+    ca.current_balance += body.amount
+    ca.starting_balance += body.amount
+    ca.updated_at = time.time()
+    ca.low_balance_pinged = False
+    s.commit()
+    return {"current_balance": ca.current_balance}
+
+
+# ---- jobs ----
+
+@app.post("/api/companies/{company_id}/jobs")
+async def submit_job(company_id: str, body: JobSubmit):
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        raise HTTPException(404, "company not found")
+    # Forward to the company container's HTTP API
+    import httpx
+    payload = {"title": body.title, "spec": body.spec, "submitted_by": "OWNER"}
+    url = f"http://localhost:{c.container_port}/api/jobs"
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.post(url, json=payload)
+    except Exception as e:
+        raise HTTPException(502, f"company container unreachable: {e}")
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, r.text)
+    return r.json()
+
+
+@app.post("/api/companies/{company_id}/jobs/{job_id}/retire")
+async def retire_job(company_id: str, job_id: str):
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        raise HTTPException(404, "company not found")
+    import httpx
+    url = f"http://localhost:{c.container_port}/api/jobs/{job_id}/retire"
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.post(url)
+    except Exception as e:
+        raise HTTPException(502, f"company container unreachable: {e}")
+    if r.status_code == 200:
+        s.add(RetiredJob(company_id=company_id, title="(retired)", artifacts=[]))
+        s.commit()
+    return r.json() if r.status_code < 400 else {"error": r.text}
+
+
+@app.get("/api/companies/{company_id}/log")
+def get_log(company_id: str, limit: int = 200):
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        raise HTTPException(404, "company not found")
+    log_path = Path(c.volume_path) / "messages.jsonl"
+    if not log_path.exists():
+        return {"messages": []}
+    with open(log_path, "r", encoding="utf-8") as f:
+        lines = f.readlines()
+    msgs = []
+    for line in lines[-limit:]:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            from agentkernel.message import Message, MessageKind
+            m = Message.from_jsonl(line)
+            msgs.append({
+                "id": m.id,
+                "timestamp": m.timestamp,
+                "from_role": m.from_role,
+                "to_role": m.to_role,
+                "kind": m.kind.value,
+                "body": m.body,
+                "task_id": m.task_id,
+            })
+        except Exception:
+            continue
+    return {"messages": msgs}
+
+
+@app.get("/api/companies/{company_id}/meter")
+def get_meter(company_id: str):
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        raise HTTPException(404, "company not found")
+    ca = s.query(CreditAccount).filter_by(company_id=company_id).first()
+    meter_path = Path(c.volume_path) / "meter.json"
+    snapshot = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "credits": 0.0, "recent": []}
+    if meter_path.exists():
+        try:
+            snapshot = json.loads(meter_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {
+        "credit_account": {
+            "starting": ca.starting_balance if ca else 0,
+            "current": ca.current_balance if ca else 0,
+            "spent": ca.total_spent if ca else 0,
+        },
+        "meter": snapshot,
+    }
+
+
+# ---- live WebSocket stream ----
+
+@app.websocket("/api/companies/{company_id}/stream")
+async def company_stream(websocket: WebSocket, company_id: str):
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        await websocket.close(code=4404)
+        return
+    await websocket.accept()
+    # Proxy: connect to the company container's WebSocket
+    import websockets
+    target = f"ws://localhost:{c.container_port}/api/stream"
+    try:
+        async with websockets.connect(target, open_timeout=5.0) as upstream:
+            # forward both directions
+            async def forward_from_upstream():
+                try:
+                    async for msg in upstream:
+                        await websocket.send_text(msg)
+                except Exception:
+                    pass
+            async def forward_from_client():
+                try:
+                    while True:
+                        data = await websocket.receive_text()
+                        await upstream.send(data)
+                except Exception:
+                    pass
+            await asyncio.gather(
+                forward_from_upstream(),
+                forward_from_client(),
+            )
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:
+        log.warning("ws proxy error: %s", e)
+        await websocket.close()
+
+
+# ---- dashboard SPA ----
+
+_DASHBOARD_DIST = Path(__file__).resolve().parents[2] / "dashboard" / "dist"
+_DASHBOARD_SRC = Path(__file__).resolve().parents[2] / "dashboard" / "src"
+
+
+@app.get("/")
+def index():
+    # In dev (no build), serve a stub HTML so the user can curl /.
+    # In prod, serve the built SPA index.html.
+    if _DASHBOARD_DIST.exists():
+        return FileResponse(_DASHBOARD_DIST / "index.html")
+    return JSONResponse({
+        "name": "Agent Corp Control Plane",
+        "version": app.version,
+        "ui": "dashboard not built yet — `cd dashboard && npm install && npm run build`",
+        "endpoints": [
+            "/api/health",
+            "/api/catalog",
+            "/api/catalog/quickstart",
+            "/api/companies",
+            "/api/companies/{id}",
+            "/api/companies/{id}/jobs",
+            "/api/companies/{id}/log",
+            "/api/companies/{id}/meter",
+            "/api/companies/{id}/stream (ws)",
+        ],
+    })
+
+
+# ---- main ----
+
+def run() -> None:
+    import uvicorn
+    port = int(os.environ.get("AGENT_CORP_PORT", "8080"))
+    uvicorn.run("app.main:app", host="0.0.0.0", port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    run()

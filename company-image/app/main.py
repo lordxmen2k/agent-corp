@@ -1,0 +1,394 @@
+"""Company container: hosts 7 agents + an HTTP API + WebSocket.
+
+On boot:
+1. Read company.json from the volume
+2. Load providers.json (or env vars) into the ModelClient
+3. Start 7 agent loops (CEO, CFO, COO, Designer, Copywriter, QC, Sales)
+4. Start a FastAPI app that serves /api/jobs, /api/log, /api/meter,
+   /api/stream (websocket), and forwards user inputs to the CEO agent.
+
+This is a self-contained Python process — runs in Docker OR as a
+subprocess fallback (no Docker required for dev / sandbox).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+# Make sure agentkernel is importable from the repo root
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT / "agentkernel") not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT / "agentkernel"))
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from agentkernel.agent import Agent, AgentConfig
+from agentkernel.bus import MessageBus
+from agentkernel.message import Message, MessageKind, OWNER
+from agentkernel.meter import Meter
+from agentkernel.model_client import RealModelClient
+from agentkernel.task_store import TaskStore
+
+
+log = logging.getLogger("agent-corp.company")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+
+
+COMPANY_ID = os.environ.get("COMPANY_ID") or uuid.uuid4().hex[:12]
+COMPANY_PORT = int(os.environ.get("COMPANY_PORT", "7000"))
+NETWORK_ALIAS = os.environ.get("COMPANY_NETWORK_ALIAS", f"company-{COMPANY_ID}")
+DATA_ROOT = Path(os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane"))
+VOLUME = DATA_ROOT / "companies" / COMPANY_ID
+
+
+# ---- boot ----
+
+def _load_company_config() -> dict[str, Any]:
+    p = VOLUME / "company.json"
+    if not p.exists():
+        # dev / test fallback: use a canned mock
+        return {
+            "id": COMPANY_ID,
+            "name": "Mock Co",
+            "tagline": "A test company",
+            "type": "marketing_agency",
+            "personas": [{"name": "Skeptical SMB owner", "description": "Watches every dollar."}],
+            "guardrails": ["no competitor logos", "no AI provider watermarks"],
+            "capabilities": {"reasoning": ["minimax-MiniMax-M3"]},
+        }
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _load_providers_into_env() -> None:
+    """Read providers.json (if present) and set env vars so RealModelClient
+    picks them up. Only sets vars that aren't already set (env wins)."""
+    p = VOLUME / "providers.json"
+    if not p.exists():
+        return
+    try:
+        providers = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    env_map = {
+        "openai": "OPENAI_API_KEY",
+        "anthropic": "ANTHROPIC_API_KEY",
+        "google": "GOOGLE_API_KEY",
+        "minimax": "MINIMAX_API_KEY",
+        "xai": "XAI_API_KEY",
+        "deepseek": "DEEPSEEK_API_KEY",
+        "mistral": "MISTRAL_API_KEY",
+        "cohere": "COHERE_API_KEY",
+        "groq": "GROQ_API_KEY",
+        "elevenlabs": "ELEVENLABS_API_KEY",
+        "cartesia": "CARTESIA_API_KEY",
+        "bfl": "BFL_API_KEY",
+        "stability": "STABILITY_API_KEY",
+        "ideogram": "IDEOGRAM_API_KEY",
+        "recraft": "RECRAFT_API_KEY",
+        "adobe": "ADOBE_API_KEY",
+        "midjourney": "MIDJOURNEY_API_KEY",
+        "klingai": "KLINGAI_API_KEY",
+        "bytedance": "BYTEDANCE_API_KEY",
+        "alibaba": "ALIBABA_API_KEY",
+        "moonshot": "MOONSHOT_API_KEY",
+        "minimax": "MINIMAX_API_KEY",
+        "minimax": "MINIMAX_API_KEY",
+        "runway": "RUNWAY_API_KEY",
+        "pika": "PIKA_API_KEY",
+        "luma": "LUMA_API_KEY",
+        "inworld": "INWORLD_API_KEY",
+        "microsoft": "AZURE_API_KEY",
+        "zhipu": "ZHIPU_API_KEY",
+        "meta": "META_API_KEY",
+        "perplexity": "PERPLEXITY_API_KEY",
+    }
+    for prov, key in providers.items():
+        if not key:
+            continue
+        env_var = env_map.get(prov.lower())
+        if not env_var:
+            continue
+        if not os.environ.get(env_var):
+            os.environ[env_var] = key
+
+
+# ---- state ----
+
+class CompanyState:
+    config: dict[str, Any]
+    bus: MessageBus
+    tasks: TaskStore
+    meter: Meter
+    model_client: RealModelClient
+    agents: dict[str, Agent] = {}
+    agent_tasks: dict[str, asyncio.Task] = {}
+    dashboard_clients: set[WebSocket] = set()
+    role_hourly: dict[str, float] = {
+        "CEO": 150.0, "CFO": 120.0, "COO": 100.0, "Designer": 85.0,
+        "Copywriter": 75.0, "QC": 70.0, "Sales": 90.0,
+    }
+    pings: list[dict[str, Any]] = []  # recent user-facing pings
+
+
+state: CompanyState | None = None
+
+
+def _state() -> CompanyState:
+    global state
+    if state is None:
+        raise RuntimeError("company not initialized")
+    return state
+
+
+# ---- agent spawn ----
+
+def _default_model_for_role(role: str, capabilities: dict[str, list[str]]) -> str:
+    """Pick the first reasoning-capable model the company has, or
+    fall back to a sensible default per provider."""
+    reasoning = capabilities.get("reasoning", [])
+    if reasoning:
+        return reasoning[0]
+    # fallback: prefer MiniMax if available, else any minimax, else gpt-4o
+    return "minimax-MiniMax-M3"
+
+
+async def _start_agents() -> None:
+    s = _state()
+    s.bus = MessageBus(VOLUME / "messages.jsonl")
+    s.tasks = TaskStore(VOLUME / "tasks.json")
+    s.meter = Meter(VOLUME / "meter.json")
+    s.model_client = RealModelClient()
+    s.agents = {}
+    s.agent_tasks = {}
+    roles = ["CEO", "CFO", "COO", "Designer", "Copywriter", "QC", "Sales"]
+    caps = s.config.get("capabilities", {}) or {}
+    for role in roles:
+        inbox = s.bus.subscribe(role)
+        cfg = AgentConfig(
+            role=role,
+            company_id=COMPANY_ID,
+            system_prompt="",   # kernel builds it from company context
+            inbox=inbox,
+            preferred_model=_default_model_for_role(role, caps),
+            capabilities=({
+                "reasoning": caps.get("reasoning", []),
+                "image": caps.get("image", []),
+                "tts": caps.get("tts", []),
+            }),
+        )
+        agent = Agent(config=cfg, bus=s.bus, tasks=s.tasks, meter=s.meter, model_client=s.model_client)
+        s.agents[role] = agent
+        s.agent_tasks[role] = asyncio.create_task(agent.run(), name=f"agent-{role}")
+
+
+async def _stop_agents() -> None:
+    s = _state()
+    for agent in s.agents.values():
+        agent.stop()
+    for t in s.agent_tasks.values():
+        t.cancel()
+    for t in s.agent_tasks.values():
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+
+
+# ---- app ----
+
+class JobIn(BaseModel):
+    title: str
+    spec: dict[str, Any]
+    submitted_by: str = "OWNER"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    _load_providers_into_env()
+    config = _load_company_config()
+    global state
+    state = CompanyState()
+    state.config = config
+    await _start_agents()
+    log.info("company %s booted: %s with %d agents", COMPANY_ID, config["name"], len(state.agents))
+    # also subscribe to the DASHBOARD inbox so we can stream events to the SPA
+    state.dashboard_inbox = state.bus.subscribe("DASHBOARD")
+    state.dashboard_pump_task = asyncio.create_task(_dashboard_pump())
+    yield
+    await _stop_agents()
+    if state.dashboard_pump_task:
+        state.dashboard_pump_task.cancel()
+
+
+async def _dashboard_pump() -> None:
+    """Pump events from the DASHBOARD inbox out to all connected
+    WebSocket clients (the React UI)."""
+    s = _state()
+    while True:
+        try:
+            msg = await s.dashboard_inbox.get()
+        except asyncio.CancelledError:
+            return
+        payload = json.dumps({
+            "id": msg.id,
+            "timestamp": msg.timestamp,
+            "from_role": msg.from_role,
+            "to_role": msg.to_role,
+            "kind": msg.kind.value,
+            "body": msg.body,
+            "task_id": msg.task_id,
+        })
+        # capture pings for /api/pings
+        if msg.kind == MessageKind.PING_USER:
+            s.pings.append({
+                "timestamp": msg.timestamp,
+                "from_role": msg.from_role,
+                "reason": msg.body.get("reason", ""),
+                "suggested_action": msg.body.get("suggested_action", ""),
+            })
+            s.pings[:] = s.pings[-200:]
+        dead: list[WebSocket] = []
+        for ws in s.dashboard_clients:
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            s.dashboard_clients.discard(ws)
+
+
+app = FastAPI(title=f"Agent Corp Company {COMPANY_ID}", lifespan=lifespan)
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "company_id": COMPANY_ID, "name": _state().config.get("name")}
+
+
+@app.get("/api/config")
+def config():
+    s = _state()
+    return s.config
+
+
+@app.get("/api/meter")
+def meter():
+    s = _state()
+    return s.meter.snapshot()
+
+
+@app.get("/api/agents")
+def agents_state():
+    s = _state()
+    return {
+        role: {
+            "role": agent.config.role,
+            "last_action": agent.last_action,
+            "last_active_at": agent.last_active_at,
+            "current_task_id": agent.current_task_id,
+        }
+        for role, agent in s.agents.items()
+    }
+
+
+@app.get("/api/pings")
+def pings():
+    return {"pings": _state().pings}
+
+
+@app.post("/api/jobs")
+async def submit_job(body: JobIn):
+    s = _state()
+    from agentkernel.task import Task
+    task = Task.new(title=body.title, spec=body.spec, created_by=body.submitted_by)
+    s.tasks.save(task)
+    # message the CEO
+    msg = Message.new(
+        from_role="OWNER",
+        to_role="CEO",
+        kind=MessageKind.REQUEST,
+        body={"title": task.title, "spec": task.spec, "task_id": task.id, "title_short": task.title},
+        task_id=task.id,
+        company_id=COMPANY_ID,
+    )
+    await s.bus.publish(msg)
+    return {"task_id": task.id, "state": task.state.value}
+
+
+@app.post("/api/jobs/{task_id}/retire")
+async def retire_job(task_id: str):
+    s = _state()
+    ok = s.tasks.retire(task_id)
+    if not ok:
+        raise HTTPException(404, "task not found")
+    return {"retired": task_id}
+
+
+@app.get("/api/tasks")
+def list_tasks():
+    s = _state()
+    return {
+        "tasks": [
+            {
+                "id": t.id,
+                "title": t.title,
+                "state": t.state.value,
+                "assigned_to": t.assigned_to,
+                "cost_virtual": t.cost_virtual,
+                "cost_real": t.cost_real,
+                "revisions": t.revisions,
+                "created_at": t.created_at,
+                "updated_at": t.updated_at,
+            }
+            for t in s.tasks.all()
+        ]
+    }
+
+
+@app.websocket("/api/stream")
+async def stream(ws: WebSocket):
+    s = _state()
+    await ws.accept()
+    s.dashboard_clients.add(ws)
+    try:
+        # also forward user-to-CEO messages from the client
+        while True:
+            data = await ws.receive_text()
+            try:
+                obj = json.loads(data)
+            except Exception:
+                continue
+            if obj.get("kind") == "user_message":
+                # route to the CEO
+                await s.bus.publish(Message.new(
+                    from_role="OWNER",
+                    to_role=obj.get("to", "CEO"),
+                    kind=MessageKind.REQUEST,
+                    body={"text": obj.get("text", ""), "title": obj.get("title", "(no title)")},
+                    company_id=COMPANY_ID,
+                ))
+    except WebSocketDisconnect:
+        pass
+    finally:
+        s.dashboard_clients.discard(ws)
+
+
+def run() -> None:
+    import uvicorn
+    uvicorn.run("app.main:app", host="0.0.0.0", port=COMPANY_PORT, log_level="info")
+
+
+if __name__ == "__main__":
+    run()
