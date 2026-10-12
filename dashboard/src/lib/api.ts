@@ -1,0 +1,88 @@
+// API client for Agent Corp control plane + company containers.
+// All requests are typed; errors surface to the caller.
+
+export interface Company {
+  id: string
+  name: string
+  tagline: string
+  type: string
+  status: string
+  personas: any[]
+  guardrails: string[]
+  created_at: number
+  updated_at: number
+  container_id: string | null
+  container_port: number
+  network_alias: string
+  credits?: { starting: number; current: number; spent: number }
+  models?: { provider: string; model_id: string; capability: string; enabled: boolean; has_key: boolean }[]
+  viability?: any
+}
+
+export interface CatalogModel {
+  provider: string
+  model_id: string
+  capability: string
+  display: string
+  input_per_1m?: number
+  output_per_1m?: number
+  per_image?: number
+  per_second?: number
+  per_1m_chars?: number
+  default?: boolean
+}
+
+export interface LogMessage {
+  id: string
+  timestamp: number
+  from_role: string
+  to_role: string
+  kind: string
+  body: any
+  task_id?: string | null
+}
+
+export interface CompanyAgent {
+  role: string
+  last_action: string
+  last_active_at: number
+  current_task_id: string | null
+}
+
+async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  const r = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  })
+  if (!r.ok) {
+    const text = await r.text()
+    throw new Error(`${r.status} ${r.statusText}: ${text}`)
+  }
+  return r.json() as Promise<T>
+}
+
+export const api = {
+  // catalog
+  catalog: () => http<{ models: CatalogModel[] }>('/api/catalog'),
+  catalogByCapability: (cap: string) => http<{ models: CatalogModel[] }>(`/api/catalog?capability=${cap}`),
+  quickstart: () => http<{ models: any[] }>('/api/catalog/quickstart'),
+  // companies
+  listCompanies: () => http<{ companies: Company[] }>('/api/companies'),
+  createCompany: (body: any) => http<Company>('/api/companies', { method: 'POST', body: JSON.stringify(body) }),
+  getCompany: (id: string) => http<Company>(`/api/companies/${id}`),
+  deleteCompany: (id: string) => http<{ deleted: string }>(`/api/companies/${id}`, { method: 'DELETE' }),
+  recharge: (id: string, amount: number) => http<{ current_balance: number }>(`/api/companies/${id}/recharge`, { method: 'POST', body: JSON.stringify({ amount }) }),
+  submitJob: (id: string, body: { title: string; spec: any }) => http<{ task_id: string; state: string }>(`/api/companies/${id}/jobs`, { method: 'POST', body: JSON.stringify(body) }),
+  retireJob: (id: string, jobId: string) => http<any>(`/api/companies/${id}/jobs/${jobId}/retire`, { method: 'POST' }),
+  // logs + meter
+  getLog: (id: string, limit = 200) => http<{ messages: LogMessage[] }>(`/api/companies/${id}/log?limit=${limit}`),
+  getMeter: (id: string) => http<any>(`/api/companies/${id}/meter`),
+}
+
+export function wsUrl(companyId: string): string {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+  return `${proto}://${location.host}/api/companies/${companyId}/stream`
+}

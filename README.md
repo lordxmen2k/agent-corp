@@ -1,0 +1,279 @@
+# Agent Corp
+
+> **Self-hosted, agent-run corporations.** One Q/A onboarding. After that, the human is the customer — never the operator.
+
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+
+Each company you create gets its own Docker container with 7 agents (CEO, CFO, COO, Designer, Copywriter, QC, Sales). They coordinate on a real message bus, run on a real ReAct loop, and only ping you as a last resort. Watch them work in a 2D top-down office scene, browse their full conversation log, submit jobs, see cost quotes (real-world $ vs virtual $), and let the watchdogs catch problems before you do.
+
+Companies are completely isolated — own container, own volume, own keys, own state. No cross-company communication, ever.
+
+---
+
+## What you get
+
+- **7-agent corporate structure** in every company
+- **150-model catalog** across reasoning, image, video, and TTS (Anthropic, OpenAI, Google, xAI, DeepSeek, Meta, Alibaba, MiniMax, Mistral, Cohere, Perplexity, Stability, BFL, Runway, ByteDance, ElevenLabs, Cartesia, MiniMax, and more)
+- **In-house agent kernel** — custom ReAct loop, asyncio message bus, append-only audit log, JSON-on-disk state persistence, per-company cost metering
+- **One container per company** — true isolation, independent lifecycles
+- **2D office scene** (Phaser 3) — 7 agent sprites, status-driven animations, optional roster mode for low-end devices
+- **Real coordination channel + separate log** — exactly what you asked for
+- **Watchdog gating** — Sales (market-fit), QC (spec compliance), Customer Sim (per-persona end-user feedback) — with revision loops
+- **Credit system** — 1 credit = $0.001 of virtual compute, 1,000,000 starting credits, one-click recharge
+- **Cost quotes** — CFO produces real-world $ (role × hours) and virtual $ (token-derived) per job
+- **Q/A onboarding** — 6 steps, all optional, 30-second Quick Start preset
+- **Multi-company** — N companies per user, all isolated
+- **God Mode** — no auth, no permissions, full visibility, every message every state change every credit burn on the dashboard
+
+---
+
+## Quick start
+
+### Docker (production)
+
+```bash
+# 1. Make sure Docker is installed and the docker daemon is running
+docker --version
+
+# 2. Build the images
+git clone <this repo> agent-corp
+cd agent-corp
+docker compose build
+
+# 3. Start the control plane + dashboard
+docker compose up -d
+
+# 4. Open the dashboard
+open http://localhost:8080
+# (or http://<host-ip>:8080 if on a remote box)
+```
+
+The first time, you'll land on an empty Companies list. Hit **+ New Company**, click **Quick Start** (no API key required to try), and in 30 seconds you'll have a Marketing Agency up and running with 7 agents alive.
+
+### Local dev (no Docker)
+
+```bash
+# 1. Install the agent kernel
+cd agentkernel && pip install -e . && cd ..
+
+# 2. Install the company image
+cd company-image && pip install -e . && cd ..
+
+# 3. Install the control plane
+cd control-plane && pip install -e .[dev] && cd ..
+
+# 4. Start the control plane (auto-spawns company containers as subprocesses)
+AGENT_CORP_DATA=./data python -m app.main
+
+# 5. In another terminal, start the dashboard dev server
+cd dashboard
+npm install
+npm run dev
+# open http://localhost:5173
+```
+
+In subprocess mode, company containers run as child processes on the host (no Docker required). Same code path, same kernel, same behavior. Perfect for development.
+
+---
+
+## Architecture
+
+```
+┌────────────────────────────────────────────────────────────┐
+│  Browser (React SPA, Vite, Tailwind, Phaser 3)             │
+│    Dashboard + 2D office + 7 agent sprites + log + jobs    │
+└────────────────────────┬───────────────────────────────────┘
+                         │ HTTP + WebSocket (proxied)
+                         ▼
+┌────────────────────────────────────────────────────────────┐
+│  Control Plane (Python 3.12, FastAPI, SQLite)              │
+│  • User account + credit account per company               │
+│  • Model catalog (150 models)                              │
+│  • Fernet-encrypted API key vault                          │
+│  • Docker orchestrator (spawn/stop company containers)     │
+└────────────────────────┬───────────────────────────────────┘
+                         │ Docker API on private network
+                         ▼
+┌────────────────────────────────────────────────────────────┐
+│  Company Container (one per company, fully isolated)       │
+│  • 7 agents (CEO/CFO/COO/Designer/Copywriter/QC/Sales)     │
+│  • asyncio message bus + append-only messages.jsonl log    │
+│  • Per-agent state files (agents/<role>/state.json)        │
+│  • Encrypted provider keys (decrypted in-memory only)      │
+│  • HTTP API on :7000 (health/jobs/agents/meter/stream)     │
+│  • Persistent volume: ./data/companies/<id>/              │
+└────────────────────────────────────────────────────────────┘
+                         │
+                         ▼
+        External model providers (OpenAI, Anthropic, MiniMax, ...)
+```
+
+### Repo layout
+
+```
+agent-corp/
+├── docker-compose.yml
+├── README.md
+├── LICENSE
+├── control-plane/         # FastAPI app, port 8080
+│   ├── app/
+│   │   ├── main.py        # routes + WebSocket proxy
+│   │   ├── db.py          # SQLAlchemy models
+│   │   ├── catalog.py     # 150-model catalog
+│   │   ├── keys.py        # Fernet vault
+│   │   └── docker_ops.py  # container spawn/stop
+│   └── tests/
+├── company-image/         # the per-company container
+│   ├── app/
+│   │   └── main.py        # boots 7 agents, HTTP API
+│   └── tests/
+├── agentkernel/           # the in-house agent runtime
+│   ├── agentkernel/
+│   │   ├── agent.py       # the ReAct loop
+│   │   ├── bus.py         # in-process pub/sub
+│   │   ├── message.py
+│   │   ├── task.py
+│   │   ├── task_store.py
+│   │   ├── meter.py
+│   │   ├── model_client.py  # routes to 5 providers
+│   │   ├── tools.py       # 7 built-in tools + capability tools
+│   │   └── prompts.py     # 7 role system prompts
+│   └── tests/
+├── dashboard/             # React SPA, Vite, Tailwind, Phaser 3
+│   ├── src/
+│   │   ├── App.tsx
+│   │   ├── views/
+│   │   │   ├── CompaniesList.tsx
+│   │   │   ├── Onboarding.tsx
+│   │   │   └── CompanyDetail.tsx
+│   │   ├── components/
+│   │   │   ├── OfficeScene.tsx     # 2D office (Phaser)
+│   │   │   └── AgentRoster.tsx     # compact mode
+│   │   └── lib/api.ts
+│   └── tests/
+├── docs/
+│   ├── superpowers/specs/2026-10-12-agent-corp-design.md
+│   └── deployment/
+└── scripts/
+    └── dev.sh
+```
+
+---
+
+## Configuration
+
+### Environment variables
+
+| Var | Default | Description |
+|---|---|---|
+| `AGENT_CORP_DATA` | `/tmp/agent-corp-data/control-plane` | Where the control plane stores its DB + company volumes |
+| `AGENT_CORP_PORT` | `8080` | Control plane HTTP port |
+| `COMPANY_PORT` | `7000` | Per-company HTTP port (auto-picked if busy) |
+| `MINIMAX_API_KEY` | — | Set on the host so the kernel can call MiniMax-M3 |
+| `OPENAI_API_KEY` | — | Same for OpenAI |
+| `ANTHROPIC_API_KEY` | — | Same for Anthropic |
+| `GOOGLE_API_KEY` | — | Same for Google |
+| `MINIMAX_BASE_URL` | `https://api.minimax.io/v1` | Override the MiniMax endpoint |
+
+The env-var-per-provider convention is auto-detected by the kernel: each agent's ModelClient checks `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `MINIMAX_API_KEY`, etc., based on the model name prefix. The model catalog in the dashboard tells you which env var each model needs.
+
+### Per-company key storage
+
+When a user adds an API key during onboarding, the control plane:
+1. Encrypts the key with Fernet (AES-128-CBC + HMAC, master key auto-generated, `0o600` on disk)
+2. Stores the encrypted blob in `company_model.api_key_enc` in SQLite
+3. Decrypts and passes the key to the company container as an env var at spawn time
+4. The company container never writes the plaintext key to disk
+
+To rotate a key, the user just edits the company settings and the control plane re-encrypts + sends a reload message to the company container.
+
+---
+
+## Tests
+
+### Offline tests (no network, no model keys)
+
+```bash
+cd agentkernel
+python -m unittest discover -s tests
+# → 19 tests, all passing in <0.02s
+```
+
+These cover the bus pub/sub + replay, task state machine, meter accumulation, the agent loop with mock model client (responds / calls tools / pings user), the real client provider classification, missing-key ping fallback, the tool registry, and an end-to-end CEO→CFO happy path with the mock client.
+
+```bash
+cd ../control-plane
+python -m unittest discover -s tests
+# → 5 catalog + keys + DB schema tests pass offline
+# → 2 subprocess boot tests skip without fastapi/uvicorn
+```
+
+### Online tests (require real model keys + network)
+
+See `LIVE_TEST.md` for the 5-minute end-to-end smoke test you run after first deploy.
+
+---
+
+## Production deployment
+
+### Recommended host specs
+
+- 2 vCPU, 4 GB RAM minimum (each company container uses ~200 MB idle)
+- 20 GB disk for the control plane DB + 10 GB per company volume
+- Linux (Ubuntu 22.04 LTS recommended)
+- Docker 24+ with Compose v2
+
+### Recommended providers
+
+| Provider | Best for |
+|---|---|
+| **Minimax** (`minimax-MiniMax-M3`) | Default reasoning. Cheap, fast, fine for most jobs. |
+| **Anthropic** (`claude-opus-4-8`) | Best for nuanced writing + quality control. |
+| **OpenAI** (`gpt-5.5` / `gpt-image-2-5-flare`) | Best general-purpose + image gen. |
+| **ElevenLabs** (`eleven-v3`) | Best TTS. |
+
+### Backup
+
+The whole state of every company lives in `$AGENT_CORP_DATA/companies/<id>/`. To back up:
+
+```bash
+tar -czf agent-corp-backup-$(date +%Y%m%d).tar.gz $AGENT_CORP_DATA/companies/
+```
+
+To restore:
+
+```bash
+tar -xzf agent-corp-backup-20261012.tar.gz -C /
+docker compose restart control-plane
+```
+
+The control plane will pick up the existing volumes and re-spawn the company containers on next start.
+
+### Remote access (Tailscale)
+
+The recommended path for accessing the dashboard from outside your LAN without exposing public ports:
+
+1. Install Tailscale on the host (`curl -fsSL https://tailscale.com/install.sh | sh`)
+2. `tailscale up`
+3. Install Tailscale on your laptop
+4. Open `http://<host-tailscale-ip>:8080` in your browser
+
+Encrypted, zero config, no public exposure.
+
+---
+
+## What's intentionally out of scope for v0
+
+- User authentication (God Mode is the only mode — by design)
+- Payment integration (recharge is a counter bump)
+- TLS / reverse proxy (use Tailscale or your existing reverse proxy)
+- Per-company pause/resume (companies are always-running; volume-based backup is the durability story)
+- Vector DB / RAG / long-term agent memory (v0.1)
+- More than 7 roles per company (v0.1)
+- Direct agent-to-user messaging beyond the bus (use the dashboard)
+
+---
+
+## License
+
+Apache License 2.0. See `LICENSE`.

@@ -1,0 +1,396 @@
+import { useEffect, useState, useRef, useCallback } from 'react'
+import { useParams } from 'react-router-dom'
+import { api, Company, CompanyAgent, LogMessage, wsUrl } from '../lib/api'
+import { OfficeScene } from '../components/OfficeScene'
+import { AgentRoster } from '../components/AgentRoster'
+
+type Tab = 'jobs' | 'log' | 'team' | 'catalog' | 'pings'
+
+export function CompanyDetail() {
+  const { id = '' } = useParams<{ id: string }>()
+  const [company, setCompany] = useState<Company | null>(null)
+  const [agents, setAgents] = useState<Record<string, CompanyAgent>>({})
+  const [log, setLog] = useState<LogMessage[]>([])
+  const [tab, setTab] = useState<Tab>('jobs')
+  const [officeView, setOfficeView] = useState(true)
+  const [showJobInput, setShowJobInput] = useState(false)
+  const [jobTitle, setJobTitle] = useState('')
+  const [jobSpec, setJobSpec] = useState('')
+  const [submittingJob, setSubmittingJob] = useState(false)
+  const [meter, setMeter] = useState<any>(null)
+  const [tasks, setTasks] = useState<any[]>([])
+  const [pings, setPings] = useState<any[]>([])
+  const wsRef = useRef<WebSocket | null>(null)
+
+  const refresh = useCallback(async () => {
+    try {
+      const c = await api.getCompany(id)
+      setCompany(c)
+      const m = await api.getMeter(id)
+      setMeter(m)
+      const l = await api.getLog(id, 200)
+      setLog(l.messages)
+      // agents + tasks
+      const companyUrl = `http://localhost:${c.container_port}`
+      try {
+        const ar = await fetch(`${companyUrl}/api/agents`)
+        if (ar.ok) setAgents(await ar.json())
+      } catch {}
+      try {
+        const tr = await fetch(`${companyUrl}/api/tasks`)
+        if (tr.ok) {
+          const tj = await tr.json()
+          setTasks(tj.tasks || [])
+        }
+      } catch {}
+      try {
+        const pr = await fetch(`${companyUrl}/api/pings`)
+        if (pr.ok) {
+          const pj = await pr.json()
+          setPings(pj.pings || [])
+        }
+      } catch {}
+    } catch (e) {
+      // company not reachable; will retry on next refresh
+    }
+  }, [id])
+
+  useEffect(() => {
+    refresh()
+    const t = setInterval(refresh, 5000)
+    return () => clearInterval(t)
+  }, [refresh])
+
+  // WebSocket: live agent state + new messages
+  useEffect(() => {
+    if (!id) return
+    const ws = new WebSocket(wsUrl(id))
+    wsRef.current = ws
+    ws.onopen = () => console.log('ws open')
+    ws.onmessage = (ev) => {
+      try {
+        const msg: LogMessage = JSON.parse(ev.data)
+        setLog(l => [...l.slice(-199), msg])
+        if (msg.kind === 'ping_user') {
+          setPings(p => [...p, { timestamp: msg.timestamp, from_role: msg.from_role, reason: msg.body.reason, suggested_action: msg.body.suggested_action }])
+        }
+      } catch (e) {}
+    }
+    ws.onclose = () => { wsRef.current = null }
+    return () => { ws.close() }
+  }, [id])
+
+  async function submitJob() {
+    if (!jobTitle.trim()) return
+    setSubmittingJob(true)
+    try {
+      let spec: any = {}
+      if (jobSpec.trim()) {
+        try { spec = JSON.parse(jobSpec) } catch { spec = { text: jobSpec } }
+      }
+      await api.submitJob(id, { title: jobTitle, spec })
+      setShowJobInput(false)
+      setJobTitle('')
+      setJobSpec('')
+      setTimeout(refresh, 500)
+    } catch (e: any) {
+      alert(`Submit failed: ${e.message}`)
+    } finally {
+      setSubmittingJob(false)
+    }
+  }
+
+  async function retireJob(taskId: string) {
+    if (!confirm('Retire this job? It moves to the archive.')) return
+    try {
+      await api.retireJob(id, taskId)
+      refresh()
+    } catch (e: any) {
+      alert(`Retire failed: ${e.message}`)
+    }
+  }
+
+  async function recharge() {
+    const amtStr = prompt('How many credits to add?', '100000')
+    if (!amtStr) return
+    const amt = parseFloat(amtStr)
+    if (!isFinite(amt) || amt <= 0) return
+    try {
+      await api.recharge(id, amt)
+      refresh()
+    } catch (e: any) {
+      alert(`Recharge failed: ${e.message}`)
+    }
+  }
+
+  if (!company) {
+    return <div className="p-6 text-slate-400">Loading company…</div>
+  }
+
+  return (
+    <div className="h-full flex flex-col">
+      {/* header */}
+      <div className="border-b border-border bg-surface px-6 py-3 flex items-center justify-between">
+        <div>
+          <h1 className="text-lg font-semibold">{company.name}</h1>
+          <p className="text-xs text-slate-400">{company.tagline || '—'}</p>
+        </div>
+        <div className="flex items-center gap-4 text-sm">
+          {meter && (
+            <div className="text-right">
+              <div className="text-slate-500 text-xs">Credits</div>
+              <div className="text-slate-200 font-mono">
+                {Math.floor(meter.credit_account.current).toLocaleString()}
+                <span className="text-slate-500"> / {Math.floor(meter.credit_account.starting).toLocaleString()}</span>
+              </div>
+            </div>
+          )}
+          <button
+            onClick={recharge}
+            className="text-xs px-2 py-1 border border-border rounded text-slate-300 hover:border-accent"
+          >+ Credits</button>
+          <label className="flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={officeView}
+              onChange={e => setOfficeView(e.target.checked)}
+              className="accent-accent"
+            />
+            Office view
+          </label>
+        </div>
+      </div>
+
+      {/* main split: office on left, panel on right */}
+      <div className="flex-1 grid grid-cols-1 md:grid-cols-[1fr_400px] overflow-hidden">
+        {/* left: 2D office OR agent roster */}
+        <div className="border-r border-border bg-bg overflow-hidden relative">
+          {officeView ? (
+            <OfficeScene
+              agents={Object.values(agents)}
+              log={log}
+            />
+          ) : (
+            <AgentRoster agents={Object.values(agents)} />
+          )}
+        </div>
+
+        {/* right: tabbed panel */}
+        <div className="flex flex-col overflow-hidden">
+          <div className="flex border-b border-border bg-surface text-sm">
+            {(['jobs', 'log', 'team', 'catalog', 'pings'] as const).map(t => (
+              <button
+                key={t}
+                onClick={() => setTab(t)}
+                className={`px-4 py-2 capitalize ${
+                  tab === t ? 'border-b-2 border-accent text-slate-200' : 'text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                {t}
+                {t === 'pings' && pings.length > 0 && (
+                  <span className="ml-1 text-xs text-amber-400">({pings.length})</span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-4">
+            {tab === 'jobs' && (
+              <JobsView
+                tasks={tasks}
+                onRetire={retireJob}
+                onSubmit={() => setShowJobInput(true)}
+              />
+            )}
+            {tab === 'log' && <LogView log={log} />}
+            {tab === 'team' && <TeamView agents={agents} personas={company.personas} guardrails={company.guardrails} />}
+            {tab === 'catalog' && <CatalogView company={company} meter={meter} />}
+            {tab === 'pings' && <PingsView pings={pings} />}
+          </div>
+        </div>
+      </div>
+
+      {/* new job modal */}
+      {showJobInput && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-6 z-50">
+          <div className="bg-surface border border-border rounded-lg p-6 max-w-lg w-full">
+            <h2 className="text-lg font-semibold mb-4">Submit a job</h2>
+            <label className="block mb-3">
+              <div className="text-sm text-slate-400 mb-1">Title</div>
+              <input
+                value={jobTitle}
+                onChange={e => setJobTitle(e.target.value)}
+                placeholder="e.g. Write a 100-word product description"
+                className="w-full bg-bg border border-border rounded px-3 py-2 focus:border-accent outline-none"
+                autoFocus
+              />
+            </label>
+            <label className="block mb-4">
+              <div className="text-sm text-slate-400 mb-1">Spec (JSON or plain text)</div>
+              <textarea
+                value={jobSpec}
+                onChange={e => setJobSpec(e.target.value)}
+                rows={8}
+                placeholder={'{"product": "...", "audience": "...", "tone": "..."}'}
+                className="w-full bg-bg border border-border rounded px-3 py-2 focus:border-accent outline-none font-mono text-sm"
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setShowJobInput(false)} className="px-3 py-2 text-slate-400 hover:text-slate-200">Cancel</button>
+              <button
+                onClick={submitJob}
+                disabled={submittingJob}
+                className="bg-accent hover:bg-emerald-600 disabled:opacity-50 text-slate-900 font-medium px-4 py-2 rounded"
+              >
+                {submittingJob ? 'Submitting…' : 'Submit'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function JobsView({ tasks, onRetire, onSubmit }: { tasks: any[]; onRetire: (id: string) => void; onSubmit: () => void }) {
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-3">
+        <h3 className="text-sm font-semibold text-slate-300">Jobs ({tasks.length})</h3>
+        <button onClick={onSubmit} className="text-xs px-2 py-1 bg-accent text-slate-900 font-medium rounded">+ New</button>
+      </div>
+      {tasks.length === 0 && <div className="text-xs text-slate-500 italic">No jobs yet.</div>}
+      <div className="space-y-2">
+        {tasks.map(t => (
+          <div key={t.id} className="border border-border bg-bg rounded p-3">
+            <div className="flex items-start justify-between mb-1">
+              <div className="text-sm font-medium">{t.title}</div>
+              <div className={`text-xs px-2 py-0.5 rounded ${
+                t.state === 'delivered' ? 'bg-emerald-900/40 text-emerald-300' :
+                t.state === 'failed' ? 'bg-red-900/40 text-red-300' :
+                t.state === 'retired' ? 'bg-slate-800 text-slate-400' :
+                'bg-amber-900/40 text-amber-300'
+              }`}>{t.state}</div>
+            </div>
+            <div className="text-xs text-slate-500 font-mono">{t.id}</div>
+            <div className="text-xs text-slate-400 mt-1">
+              {t.cost_virtual > 0 && <>Cost: <span className="font-mono">{t.cost_virtual.toFixed(4)} cr</span> · </>}
+              {t.revisions > 0 && <>Revisions: {t.revisions} · </>}
+              Updated: {new Date(t.updated_at * 1000).toLocaleTimeString()}
+            </div>
+            {t.state === 'delivered' && (
+              <button onClick={() => onRetire(t.id)} className="mt-2 text-xs text-slate-400 hover:text-slate-200">Retire</button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function LogView({ log }: { log: LogMessage[] }) {
+  return (
+    <div className="space-y-1 font-mono text-xs">
+      {log.length === 0 && <div className="text-slate-500 italic">No messages yet.</div>}
+      {[...log].reverse().map(m => (
+        <div key={m.id} className="flex gap-2 hover:bg-slate-800/40 px-2 py-1 rounded">
+          <div className="text-slate-600 w-20 flex-shrink-0">{new Date(m.timestamp * 1000).toLocaleTimeString()}</div>
+          <div className="text-slate-400 w-20 flex-shrink-0">{m.from_role}</div>
+          <div className="text-slate-500 w-12 flex-shrink-0">→ {m.to_role}</div>
+          <div className="text-slate-500 w-24 flex-shrink-0">{m.kind}</div>
+          <div className="text-slate-300 truncate flex-1">{JSON.stringify(m.body).slice(0, 200)}</div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function TeamView({ agents, personas, guardrails }: { agents: Record<string, CompanyAgent>; personas: any[]; guardrails: string[] }) {
+  return (
+    <div>
+      <h3 className="text-sm font-semibold text-slate-300 mb-3">Agent Roster</h3>
+      <div className="space-y-2 mb-6">
+        {Object.values(agents).map(a => (
+          <div key={a.role} className="border border-border bg-bg rounded p-2 flex items-center gap-2">
+            <div className="w-8 h-8 rounded bg-slate-700 flex items-center justify-center text-xs font-mono">
+              {a.role.slice(0, 2)}
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="text-sm">{a.role}</div>
+              <div className="text-xs text-slate-500">{a.last_action}{a.current_task_id ? ` · task ${a.current_task_id.slice(0, 6)}` : ''}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+      <h3 className="text-sm font-semibold text-slate-300 mb-2">Personas</h3>
+      <div className="space-y-1 mb-6">
+        {personas.map((p, i) => (
+          <div key={i} className="text-xs text-slate-300 border border-border bg-bg rounded p-2">
+            <div className="font-medium">{p.name}</div>
+            <div className="text-slate-500">{p.description}</div>
+          </div>
+        ))}
+      </div>
+      <h3 className="text-sm font-semibold text-slate-300 mb-2">Guardrails</h3>
+      <div className="space-y-1">
+        {guardrails.map((g, i) => (
+          <div key={i} className="text-xs text-slate-300 font-mono border border-border bg-bg rounded p-2">{g}</div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function CatalogView({ company, meter }: { company: Company; meter: any }) {
+  return (
+    <div>
+      <h3 className="text-sm font-semibold text-slate-300 mb-3">Models in use</h3>
+      <div className="space-y-2">
+        {company.models?.map(m => (
+          <div key={m.model_id} className="border border-border bg-bg rounded p-2 text-xs">
+            <div className="flex items-center justify-between">
+              <div className="font-mono">{m.model_id}</div>
+              <div className={m.enabled ? 'text-emerald-400' : 'text-slate-500'}>{m.enabled ? 'on' : 'off'}</div>
+            </div>
+            <div className="text-slate-500 mt-1">{m.provider} · {m.capability} {m.has_key ? '· key ✓' : '· no key'}</div>
+          </div>
+        ))}
+      </div>
+      {meter && (
+        <div className="mt-4">
+          <h3 className="text-sm font-semibold text-slate-300 mb-2">Recent usage</h3>
+          <div className="text-xs text-slate-400 mb-1">
+            {meter.meter.total_tokens.toLocaleString()} tokens · {meter.meter.credits.toFixed(4)} cr
+          </div>
+          <div className="space-y-1">
+            {meter.meter.recent.slice(-10).reverse().map((l: any, i: number) => (
+              <div key={i} className="text-xs font-mono text-slate-500">
+                {l.role} · {l.model} · in {l.input_tokens} / out {l.output_tokens} · {l.cost_credits.toFixed(4)} cr
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function PingsView({ pings }: { pings: any[] }) {
+  return (
+    <div>
+      <h3 className="text-sm font-semibold text-slate-300 mb-3">User pings ({pings.length})</h3>
+      {pings.length === 0 && <div className="text-xs text-slate-500 italic">No pings. Agents will surface here only when they need human help.</div>}
+      <div className="space-y-2">
+        {pings.slice().reverse().map((p, i) => (
+          <div key={i} className="border border-amber-700 bg-amber-900/20 rounded p-3 text-sm">
+            <div className="text-xs text-amber-400 mb-1">
+              {new Date(p.timestamp * 1000).toLocaleString()} · from {p.from_role}
+            </div>
+            <div className="text-slate-200 mb-1">{p.reason}</div>
+            {p.suggested_action && <div className="text-xs text-slate-400 italic">→ {p.suggested_action}</div>}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}

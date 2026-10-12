@@ -1,0 +1,42 @@
+version: "3.9"
+
+# Agent Corp — self-hosted agent-run corporations.
+#
+# One control plane + N company containers, one per corporation.
+# The user creates companies via the dashboard at http://localhost:8080.
+
+services:
+  control-plane:
+    build: ./control-plane
+    container_name: agent-corp-control-plane
+    ports:
+      - "8080:8080"
+    volumes:
+      - control-plane-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock   # for spawning company containers
+    environment:
+      AGENT_CORP_DATA: /data
+      AGENT_CORP_PORT: "8080"
+    networks:
+      - agent-corp-net
+    restart: unless-stopped
+
+  dashboard:
+    build: ./dashboard
+    container_name: agent-corp-dashboard
+    ports:
+      - "5173:80"
+    depends_on:
+      - control-plane
+    networks:
+      - agent-corp-net
+    restart: unless-stopped
+
+volumes:
+  control-plane-data:
+  # Each company container gets its own volume, created on demand
+  # by the control plane at $AGENT_CORP_DATA/companies/<id>/
+
+networks:
+  agent-corp-net:
+    driver: bridge
