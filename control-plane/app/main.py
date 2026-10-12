@@ -223,13 +223,22 @@ async def create_company(body: CompanyCreate):
     data_root = Path(os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane"))
     shared_data = data_root / "data" / "input.csv"
     if shared_data.exists():
+        # Stage in BOTH the volume root (so the CEO can read it via
+        # `read_file("data/input.csv")` with cwd=volume) and the
+        # workspace/ dir (so the Copywriter's read_file("data/input.csv")
+        # also finds it under the AGENT_CORP_DATA/companies/.../workspace/
+        # path that the read_file tool uses).
         (volume / "data").mkdir(parents=True, exist_ok=True)
         shutil.copy(shared_data, volume / "data" / "input.csv")
+        (volume / "workspace" / "data").mkdir(parents=True, exist_ok=True)
+        shutil.copy(shared_data, volume / "workspace" / "data" / "input.csv")
     shared_briefs = data_root / "briefs"
     if shared_briefs.exists():
         (volume / "briefs").mkdir(parents=True, exist_ok=True)
+        (volume / "workspace" / "briefs").mkdir(parents=True, exist_ok=True)
         for f in shared_briefs.iterdir():
             shutil.copy(f, volume / "briefs" / f.name)
+            shutil.copy(f, volume / "workspace" / "briefs" / f.name)
     providers = {m.provider: m.api_key for m in models if m.api_key}
     docker_ops.write_providers(volume, providers)
     # 5. Spawn the container

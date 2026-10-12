@@ -220,16 +220,12 @@ async def _ping_user(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 )
 async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     from pathlib import Path
-    # Write to the company volume's workspace/ dir. The volume is at
-    # AGENT_CORP_DATA/companies/{company_id}/. Falling back to the legacy
-    # /tmp/agent-corp-data/{company_id}/workspace/ path for older
-    # deployments keeps the existing tests working.
+    # Write to the company volume's WORKSPACE/ dir (the agent's working
+    # area). Falls back to the volume root or legacy path for older
+    # deployments. The volume is at AGENT_CORP_DATA/companies/{company_id}/.
     agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
     base = Path(agc) / "companies" / ctx.company_id / "workspace"
-    if not base.exists():
-        # legacy fallback
-        base = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace")
-        base.mkdir(parents=True, exist_ok=True)
+    base.mkdir(parents=True, exist_ok=True)
     p = base / args["path"]
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(args["content"], encoding="utf-8")
@@ -247,13 +243,19 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 )
 async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     from pathlib import Path
-    # Read from the company volume's workspace/ dir. Falls back to the
-    # legacy path for older deployments.
+    # Read from the company volume's WORKSPACE/ dir. Falls back to the
+    # volume root and the legacy /tmp/agent-corp-data/{id}/workspace/
+    # path for older deployments.
     agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
     base = Path(agc) / "companies" / ctx.company_id / "workspace"
-    if not base.exists():
-        base = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace")
+    vol_root = Path(agc) / "companies" / ctx.company_id
     p = base / args["path"]
+    if not p.exists():
+        # try volume root (e.g. for staged data/input.csv)
+        p = vol_root / args["path"]
+    if not p.exists():
+        # legacy fallback
+        p = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace") / args["path"]
     if not p.exists():
         return {"error": f"file not found: {p}"}
     return {"path": str(p), "content": p.read_text(encoding="utf-8")}
