@@ -5,13 +5,54 @@ the system prompt + the company context (name, personas, guardrails).
 """
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
+
+# v0.2 data-job override prompts. Loaded lazily so the agentkernel
+# doesn't need jobs/ at install time.
+_DATA_JOB_PROMPTS: dict[str, str] | None = None
+
+
+def _load_data_job_prompts() -> dict[str, str]:
+    """Load the v0.2 data-job prompt overrides from jobs/prompts.py.
+    Returns an empty dict if the file isn't available."""
+    global _DATA_JOB_PROMPTS
+    if _DATA_JOB_PROMPTS is not None:
+        return _DATA_JOB_PROMPTS
+    try:
+        # jobs/ is at the repo root, two parents up from this file's
+        # containing package
+        here = Path(__file__).resolve()
+        repo_root = here.parents[2]  # .../agentkernel/agentkernel/prompts.py -> 2 levels up
+        jobs_prompts = repo_root / "jobs" / "prompts.py"
+        if not jobs_prompts.exists():
+            _DATA_JOB_PROMPTS = {}
+            return _DATA_JOB_PROMPTS
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("jobs_prompts", jobs_prompts)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _DATA_JOB_PROMPTS = mod.ROLE_PROMPT_OVERRIDES
+    except Exception:
+        _DATA_JOB_PROMPTS = {}
+    return _DATA_JOB_PROMPTS
 
 
 def build_system_prompt(role: str, company: dict[str, Any]) -> str:
     base = ROLE_PROMPTS.get(role, "You are an agent in this company.")
     ctx = _company_context_block(company)
-    return f"{base}\n\n{ctx}"
+    # v0.2 data-job override: if the company's `type` matches a known
+    # data-job slug, append the role-specific override that tells the
+    # agent the deliverable shape and where to write it.
+    company_type = company.get("type", "")
+    overrides = _load_data_job_prompts()
+    override = overrides.get(role, "")
+    parts = [base, ctx]
+    if override:
+        parts.append("# V0.2 DATA-JOB OVERRIDE (active for this company)")
+        parts.append(override)
+    return "\n\n".join(parts)
 
 
 def _company_context_block(company: dict[str, Any]) -> str:

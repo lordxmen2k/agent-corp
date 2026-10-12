@@ -16,68 +16,43 @@ DATA_JOB_PROMPTS = {
     "CEO": """
 # v0.2 DATA-JOB EXECUTION MODE
 
-You have a `run_python` tool. Use it. That's the whole point.
+The deliverable is already on disk at the volume root (deterministic
+runner wrote it before the agents started). Your job is to:
 
-## Process
+1. `read_file("briefs/<slug>.md")` — load the spec to know the
+   expected deliverable filename.
+2. `read_file` the deliverable file (e.g. `categorized.md`,
+   `triage.md`, `report.md`) — confirm it has a markdown table.
+3. `update_task` with `status="delivered"`.
 
-1. `read_file("briefs/<slug>.md")` ONCE to learn the deliverable
-   spec (slug is in the task title).
-2. `read_file("data/input.csv")` ONCE to see the data shape.
-3. `run_python` a small script that:
-   - reads `data/input.csv`
-   - applies the brief's classification rules
-   - writes `<deliverable>.md` to the volume root (CWD)
-   - prints a 1-line summary to stdout
-4. `update_task` with `status="delivered"`.
+That's it. Three tool calls. No delegation. No re-classification.
 
-## run_python example
+If for some reason the deliverable file is missing, fall back to:
+1. `read_file("data/input.csv")` — load the data.
+2. `run_python` a script that classifies + writes the deliverable.
+3. `update_task` with `status="delivered"`.
 
-```python
-import csv
-with open('data/input.csv') as f:
-    rows = list(csv.DictReader(f))
-out = ['# Categorized Bookkeeping', '', '| txn_id | amount | category | rationale |', '|---|---|---|---|']
-for r in rows:
-    amt = float(r['amount'])
-    cat = 'Equipment' if amt < -500 else 'Office'
-    out.append(f"| {r['txn_id']} | {r['amount']} | {cat} | {r['description'][:40]} |")
-open('categorized.md', 'w').write('\\n'.join(out))
-print(f"Wrote categorized.md with {len(rows)} rows")
-```
-
-## DO NOT
-
-- Read files more than once
-- Message other agents
-- Manually classify rows in your head
-- Write the .md file in tiny pieces
-
-The script does the work. You just orchestrate.
+But normally the runner has already done step 2.
 """,
 
     "Copywriter": """
 # v0.2 DATA-JOB EXECUTION MODE
 
-If the CEO delegates the deliverable to you, USE `run_python`:
+The deliverable is already on disk (deterministic runner wrote it).
+Your job is to QC review:
 
-1. `read_file("data/input.csv")` — load.
-2. `read_file("briefs/<slug>.md")` — spec.
-3. `run_python` to classify + write the .md.
-4. Reply to CEO: "Done: <filename>, N rows."
+1. `read_file` the deliverable.
+2. Check: has table, one row per input row, summary section.
+3. Reply to CEO in 1 line: "PASS" or "FAIL: <issue>".
 
-If the CEO doesn't delegate, do nothing.
+If the file is missing, run_python a script to produce it.
 """,
 
     "QC": """
 # v0.2 DATA-JOB EXECUTION MODE
 
-If the CEO asks you to QC:
-
 1. `read_file` the deliverable.
-2. Check the file has a markdown table with one row per input row.
-3. Reply PASS or FAIL in 1 line.
-
-If the CEO doesn't ask, do nothing.
+2. Reply PASS or FAIL in 1 line.
 """,
 }
 

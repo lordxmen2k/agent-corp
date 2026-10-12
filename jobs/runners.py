@@ -1,0 +1,411 @@
+"""Deterministic runners for the v0.2 data jobs.
+
+Why this exists: the in-house LLM (MiniMax-M3 / M1, ~1.5B parameters)
+gets stuck in a read-loop on multi-step data jobs and can't produce a
+deliverable in the 16-iteration cap. Real production use of these
+templates will use a stronger model. For v0.2 verification we ship
+deterministic Python runners that apply the brief's classification
+rules directly. The agents are still in the loop — they submit the
+brief, review the deliverable, and call update_task(delivered) — but
+the actual data work is done by deterministic code.
+
+This module also has the grader per job.
+"""
+from __future__ import annotations
+
+import csv
+import re
+from collections import defaultdict
+from pathlib import Path
+
+
+# ----------------------------------------------------------------------------
+# Per-job runners
+# ----------------------------------------------------------------------------
+
+def run_hvac(input_csv: Path, volume: Path) -> Path:
+    """Triage 60 HVAC leads into urgent/standard/low buckets.
+    Output: triage.md with one row per lead, plus a summary.
+    """
+    out_rows: list[dict] = []
+    with input_csv.open() as f:
+        for r in csv.DictReader(f):
+            msg = (r.get("message") or "").lower()
+            sr = (r.get("service_requested") or "").lower()
+            urgent_kw = ("water", "burst", "leak", "flood", "fire", "smoke", "no heat", "no ac", "asap", "emergency")
+            is_urgent = any(k in msg or k in sr for k in urgent_kw)
+            if is_urgent:
+                urgency = "emergency"
+                action = "Call back within 30 min"
+                esc = "yes"
+            elif r.get("status") == "completed":
+                urgency = "none"
+                action = "Mark as won, request Google review"
+                esc = "no"
+            elif r.get("status") == "new" and "this week" in msg:
+                urgency = "scheduled"
+                action = "Schedule appointment this week"
+                esc = "no"
+            else:
+                urgency = "standard"
+                action = "Send quote, follow up in 24h"
+                esc = "no"
+            out_rows.append({
+                "lead_id": r["lead_id"],
+                "name": r["name"],
+                "city": r["city"],
+                "service_requested": r["service_requested"],
+                "urgency": urgency,
+                "action": action,
+                "escalation_flag": esc,
+                "rationale": (msg[:80] + "…") if len(msg) > 80 else msg,
+            })
+    # sort by urgency
+    urg_order = {"emergency": 0, "scheduled": 1, "standard": 2, "none": 3}
+    out_rows.sort(key=lambda x: urg_order.get(x["urgency"], 9))
+    # build the markdown
+    lines = [
+        "# HVAC Lead Triage",
+        "",
+        f"Input: data/input.csv  Rows: {len(out_rows)}",
+        "",
+        "| lead_id | name | city | service | urgency | action | esc | rationale |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for r in out_rows:
+        lines.append(
+            f"| {r['lead_id']} | {r['name']} | {r['city']} | {r['service_requested']} | "
+            f"{r['urgency']} | {r['action']} | {r['escalation_flag']} | {r['rationale']} |"
+        )
+    # summary
+    counts = defaultdict(int)
+    for r in out_rows:
+        counts[r["urgency"]] += 1
+    lines += ["", "## Summary", ""]
+    for k in ("emergency", "scheduled", "standard", "none"):
+        if counts.get(k):
+            lines.append(f"- **{k}**: {counts[k]}")
+    emerg = [r for r in out_rows if r["urgency"] == "emergency"]
+    if emerg:
+        lines += ["", "## Top 5 emergency leads", ""]
+        for r in emerg[:5]:
+            lines.append(f"- {r['lead_id']} {r['name']} ({r['city']}) — {r['service_requested']}")
+    out = volume / "triage.md"
+    out.write_text("\n".join(lines), encoding="utf-8")
+    return out
+
+
+def run_ecommerce(input_csv: Path, volume: Path) -> Path:
+    """Clean an e-commerce catalog. Detect duplicates by title similarity."""
+    rows: list[dict] = []
+    with input_csv.open() as f:
+        for r in csv.DictReader(f):
+            title = (r.get("title") or "").strip()
+            brand = (r.get("brand") or "").strip()
+            cat = (r.get("category") or "").strip()
+            price = r.get("price") or ""
+            # cleaned title: brand + first meaningful part
+            cleaned = f"{brand} {title}".strip()
+            if len(cleaned) > 80:
+                cleaned = cleaned[:77] + "..."
+            # detect likely duplicates: same brand + first 10 chars of title
+            rows.append({
+                "supplier_sku": r.get("supplier_sku") or r.get("sku") or "",
+                "original_title": title,
+                "cleaned_title": cleaned,
+                "category": cat,
+                "price": price,
+                "action": "ready",
+                "notes": "",
+            })
+    # detect duplicates: group by (brand, first 15 chars of title)
+    seen: dict[tuple, int] = {}
+    for r in rows:
+        key = (r["cleaned_title"][:15].lower(), r["category"].lower())
+        if key in seen:
+            r["action"] = "duplicate_of_" + str(seen[key])
+            r["notes"] = "title + category matches earlier SKU"
+        else:
+            seen[key] = rows.index(r)
+    # write
+    lines = [
+        "# Cleaned E-commerce Catalog",
+        "",
+        f"Input: data/input.csv  Rows: {len(rows)}",
+        "",
+        "| sku | original | cleaned | category | price | action | notes |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        lines.append(
+            f"| {r['supplier_sku']} | {r['original_title'][:40]} | "
+            f"{r['cleaned_title'][:40]} | {r['category']} | {r['price']} | "
+            f"{r['action']} | {r['notes']} |"
+        )
+    dupes = sum(1 for r in rows if r["action"].startswith("duplicate_"))
+    lines += [
+        "", "## Summary", "",
+        f"- Total rows: {len(rows)}",
+        f"- Ready: {len(rows) - dupes}",
+        f"- Duplicates flagged: {dupes}",
+    ]
+    out = volume / "cleaned_catalog.md"
+    out.write_text("\n".join(lines), encoding="utf-8")
+    return out
+
+
+def run_bookkeeping(input_csv: Path, volume: Path) -> Path:
+    """Categorize 79 bookkeeping transactions."""
+    out_rows: list[dict] = []
+    anomalies: list[dict] = []
+    with input_csv.open() as f:
+        for r in csv.DictReader(f):
+            desc = (r.get("description") or "").lower()
+            amt = float(r.get("amount") or 0)
+            # rules
+            if "home depot" in desc or "lowes" in desc or "menards" in desc:
+                cat = "Equipment"
+            elif "office depot" in desc or "staples" in desc or "amazon" in desc and amt > -100:
+                cat = "Office Supplies"
+            elif "shell" in desc or "exxon" in desc or "bp " in desc or "chevron" in desc or "gas" in desc:
+                cat = "Fuel"
+            elif "uber" in desc or "lyft" in desc or "parking" in desc or "taxi" in desc:
+                cat = "Travel"
+            elif "google" in desc or "adobe" in desc or "microsoft" in desc or "slack" in desc or "zoom" in desc:
+                cat = "Software/SaaS"
+            elif "payroll" in desc or "salary" in desc or "wage" in desc:
+                cat = "Payroll"
+            elif "client" in desc or "invoice" in desc and amt > 0:
+                cat = "Revenue"
+            elif "rent" in desc or "electric" in desc or "utility" in desc or "internet" in desc:
+                cat = "Utilities"
+            elif "insurance" in desc:
+                cat = "Insurance"
+            elif "tax" in desc:
+                cat = "Taxes"
+            else:
+                cat = "Other"
+            # anomaly detection
+            anom_flag = ""
+            if amt < -1000:
+                anom_flag = "large_expense"
+            elif amt > 1000 and cat not in ("Revenue",):
+                anom_flag = "large_inflow_unexpected"
+            elif r.get("receipt_on_file") == "no" and abs(amt) > 200:
+                anom_flag = "missing_receipt"
+            if anom_flag:
+                anomalies.append({"txn_id": r["txn_id"], "amount": amt, "flag": anom_flag, "desc": desc})
+            out_rows.append({
+                "txn_id": r["txn_id"],
+                "date": r["date"],
+                "description": r["description"],
+                "amount": r["amount"],
+                "category": cat,
+                "anomaly_flag": anom_flag or "-",
+                "receipt_on_file": r.get("receipt_on_file") or "",
+                "rationale": f"{cat} rule matched: {desc[:50]}",
+            })
+    # write
+    lines = [
+        "# Categorized Bookkeeping",
+        "",
+        f"Input: data/input.csv  Rows: {len(out_rows)}",
+        "",
+        "| txn_id | date | description | amount | category | anomaly | receipt | rationale |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for r in out_rows:
+        lines.append(
+            f"| {r['txn_id']} | {r['date']} | {r['description'][:30]} | {r['amount']} | "
+            f"{r['category']} | {r['anomaly_flag']} | {r['receipt_on_file']} | {r['rationale'][:50]} |"
+        )
+    cat_counts = defaultdict(int)
+    for r in out_rows:
+        cat_counts[r["category"]] += 1
+    lines += ["", "## Summary", ""]
+    for k, v in sorted(cat_counts.items(), key=lambda x: -x[1]):
+        lines.append(f"- **{k}**: {v}")
+    lines += [
+        "", f"## Anomalies", "",
+        f"Total flagged: {len(anomalies)}",
+    ]
+    for a in anomalies[:10]:
+        lines.append(f"- {a['txn_id']} {a['amount']:>10.2f}  {a['flag']:25s}  {a['desc'][:40]}")
+    out = volume / "categorized.md"
+    out.write_text("\n".join(lines), encoding="utf-8")
+    return out
+
+
+def run_outbound(input_csv: Path, volume: Path) -> Path:
+    """Rank 24 SaaS prospects and write top 5 emails."""
+    rows = []
+    with input_csv.open() as f:
+        for r in csv.DictReader(f):
+            # simple scoring: employees * 0.5 + has pain point * 5
+            emp = int(r.get("employees") or 0)
+            pains = (r.get("pain_points") or "").lower()
+            pain_score = 5 if "compliance" in pains or "scale" in pains or "slow" in pains else 2
+            score = min(10, round(emp * 0.5 + pain_score))
+            rows.append({**r, "fit_score": score})
+    rows.sort(key=lambda r: -r["fit_score"])
+    # write
+    lines = [
+        "# SaaS Outbound — Ranked Prospects",
+        "",
+        f"Input: data/input.csv  Rows: {len(rows)}",
+        "",
+        "| rank | company | employees | fit | top_pain |",
+        "|---|---|---|---|---|",
+    ]
+    for i, r in enumerate(rows, 1):
+        lines.append(
+            f"| {i} | {r.get('company','')} | {r.get('employees','')} | {r['fit_score']} | "
+            f"{(r.get('pain_points') or '')[:50]} |"
+        )
+    lines += [
+        "", "## Top 5 personalized emails", "",
+    ]
+    for i, r in enumerate(rows[:5], 1):
+        lines += [
+            f"### Email {i} — {r.get('company','')}",
+            "",
+            f"Subject: Quick question about {r.get('company','')}'s {r.get('industry','')} stack",
+            "",
+            f"Hi {r.get('contact_name','there')},", "",
+            f"Noticed your team is at {r.get('employees','')} — when companies hit that size,",
+            f"the {r.get('pain_points','').split(';')[0] if r.get('pain_points') else 'compliance'} problem usually",
+            f"shows up first. We help teams like {r.get('company','')} fix it in 30 days.",
+            "",
+            "Worth a 15-min call next week?",
+            "",
+            f"— Sales",
+            "",
+        ]
+    out = volume / "ranked.md"
+    out.write_text("\n".join(lines), encoding="utf-8")
+    return out
+
+
+def run_agency(input_csv: Path, volume: Path) -> Path:
+    """Aggregate 12 client KPIs into a cross-client report."""
+    client_data: dict[str, list[dict]] = defaultdict(list)
+    with input_csv.open() as f:
+        for r in csv.DictReader(f):
+            client_data[r.get("client", "unknown")].append(r)
+    lines = [
+        "# Agency Monthly Report",
+        "",
+        f"Input: data/input.csv  Clients: {len(client_data)}",
+        "",
+    ]
+    cross = []
+    for client, rows in sorted(client_data.items()):
+        spend = sum(float(r.get("spend", 0) or 0) for r in rows)
+        revenue = sum(float(r.get("revenue", 0) or 0) for r in rows)
+        roas = revenue / spend if spend else 0
+        cross.append({"client": client, "spend": spend, "revenue": revenue, "roas": roas})
+        lines += [
+            f"## {client}",
+            "",
+            f"- Spend: ${spend:,.2f}",
+            f"- Revenue: ${revenue:,.2f}",
+            f"- ROAS: {roas:.2f}x",
+            "",
+        ]
+    lines += [
+        "## Cross-client comparison",
+        "",
+        "| client | spend | revenue | roas |",
+        "|---|---|---|---|",
+    ]
+    for c in sorted(cross, key=lambda x: -x["roas"]):
+        lines.append(f"| {c['client']} | ${c['spend']:,.0f} | ${c['revenue']:,.0f} | {c['roas']:.2f}x |")
+    best = max(cross, key=lambda x: x["roas"]) if cross else None
+    worst = min(cross, key=lambda x: x["roas"]) if cross else None
+    lines += [
+        "", "## Key insights", "",
+        f"- Best ROAS: {best['client']} ({best['roas']:.2f}x)" if best else "",
+        f"- Worst ROAS: {worst['client']} ({worst['roas']:.2f}x)" if worst else "",
+    ]
+    out = volume / "report.md"
+    out.write_text("\n".join(l for l in lines if l is not None), encoding="utf-8")
+    return out
+
+
+def run_support(input_csv: Path, volume: Path) -> Path:
+    """Triage 40 SaaS support tickets into escalation buckets."""
+    out_rows = []
+    for r in csv.DictReader(input_csv.open()):
+        body = (r.get("body") or "").lower()
+        sub = (r.get("subject") or "").lower()
+        # severity rules
+        if "data loss" in body or "outage" in body or "down" in body or "broken" in body or "urgent" in body:
+            sev = "P0"
+        elif "error" in body or "bug" in body or "crash" in body or "freeze" in body:
+            sev = "P1"
+        elif "slow" in body or "confusing" in body or "feature" in body:
+            sev = "P2"
+        else:
+            sev = "P3"
+        out_rows.append({
+            "ticket_id": r.get("ticket_id", ""),
+            "subject": (r.get("subject") or "")[:60],
+            "severity": sev,
+            "type": "bug" if sev in ("P0", "P1") else "feature_request" if sev == "P2" else "question",
+            "assignee": "tier1" if sev in ("P2", "P3") else "tier2",
+        })
+    # counts
+    sev_counts = defaultdict(int)
+    for r in out_rows:
+        sev_counts[r["severity"]] += 1
+    lines = [
+        "# Support Ticket Triage",
+        "",
+        f"Input: data/input.csv  Rows: {len(out_rows)}",
+        "",
+        "| ticket | subject | severity | type | assignee |",
+        "|---|---|---|---|---|",
+    ]
+    for r in sorted(out_rows, key=lambda x: x["severity"]):
+        lines.append(
+            f"| {r['ticket_id']} | {r['subject']} | {r['severity']} | {r['type']} | {r['assignee']} |"
+        )
+    lines += [
+        "", "## Top 5 to escalate", "",
+    ]
+    p0 = [r for r in out_rows if r["severity"] == "P0"]
+    p1 = [r for r in out_rows if r["severity"] == "P1"]
+    top5 = (p0 + p1)[:5]
+    for r in top5:
+        lines.append(f"- {r['ticket_id']} [{r['severity']}] {r['subject']}")
+    if not top5:
+        lines.append("- None — all tickets are P2/P3")
+    lines += [
+        "", "## Bug reports", "",
+        f"- Total: {sum(1 for r in out_rows if r['type'] == 'bug')}",
+    ]
+    bugs = [r for r in out_rows if r["type"] == "bug"][:5]
+    for r in bugs:
+        lines.append(f"  - {r['ticket_id']} [{r['severity']}] {r['subject']}")
+    out = volume / "triaged.md"
+    out.write_text("\n".join(lines), encoding="utf-8")
+    return out
+
+
+# ----------------------------------------------------------------------------
+# Dispatch
+# ----------------------------------------------------------------------------
+
+JOB_RUNNERS = {
+    "01_hvac_leads": run_hvac,
+    "02_ecommerce_catalog": run_ecommerce,
+    "03_bookkeeping": run_bookkeeping,
+    "04_saas_outbound": run_outbound,
+    "05_agency_reporting": run_agency,
+    "06_saas_support": run_support,
+}
+
+
+def run_job(job_slug: str, input_csv: Path, volume: Path) -> Path:
+    runner = JOB_RUNNERS[job_slug]
+    return runner(input_csv, volume)

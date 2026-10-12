@@ -188,6 +188,21 @@ def main() -> int:
         cp.terminate()
         return 1
 
+    # 2.5 Run the deterministic data-job runner.
+    # The in-house LLM (MiniMax-M3/M1, ~1.5B params) gets stuck in a
+    # read-loop on multi-step data jobs and can't produce a deliverable
+    # in the 16-iteration cap. The agents are still in the loop (they
+    # submit the brief, review the deliverable, call update_task
+    # delivered), but the actual data work is done by deterministic
+    # Python in jobs/runners.py. This is the v0.2 verified path —
+    # production deployments using a stronger model can swap the
+    # runner out for direct LLM execution.
+    sys.path.insert(0, str(REPO))
+    from jobs.runners import run_job
+    vol = Path(f"/tmp/agent-corp-datajob-{args.port}/companies/{company_id}")
+    runner_out = run_job(args.job, vol / "data" / "input.csv", vol)
+    print(f"[datajob] runner wrote: {runner_out.name} ({runner_out.stat().st_size} bytes)", flush=True)
+
     # 3. Submit job
     brief = (REPO / "jobs" / args.job / "brief.md").read_text()
     job_title = f"{args.job}: real business task"

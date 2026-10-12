@@ -267,7 +267,9 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         "Execute a small Python script (≤8 KB, ≤5s) inside the company "
         "volume. The script's CWD is the volume root. stdout is returned. "
         "Useful for deterministic transforms: classify rows, compute "
-        "aggregates, build the deliverable .md table."
+        "aggregates, build the deliverable .md table. Path and os are "
+        "auto-imported at the top so you can use them without import "
+        "statements."
     ),
     parameters={
         "type": "object",
@@ -287,8 +289,11 @@ async def _run_python(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     vol = Path(agc) / "companies" / ctx.company_id
     if not vol.exists():
         return {"error": f"volume not found: {vol}"}
+    # Auto-import common names so the model can use Path/os/csv/json
+    # without remembering to import them.
+    prelude = "from pathlib import Path\nimport os, csv, json, sys\nimport collections\n"
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
-        f.write(code)
+        f.write(prelude + code)
         script_path = f.name
     try:
         proc = subprocess.run(
