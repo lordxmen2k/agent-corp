@@ -155,46 +155,80 @@ def run_ecommerce(input_csv: Path, volume: Path) -> Path:
 
 
 def run_bookkeeping(input_csv: Path, volume: Path) -> Path:
-    """Categorize 79 bookkeeping transactions."""
+    """Categorize 79 bookkeeping transactions.
+
+    Categories (12, matching the answer key):
+      Advertising, Auto & Fuel, Contractors, Insurance, Materials,
+      Meals, Office Supplies, Revenue, Software & Hosting, Travel,
+      Unknown, Utilities
+    """
     out_rows: list[dict] = []
     anomalies: list[dict] = []
     with input_csv.open() as f:
         for r in csv.DictReader(f):
-            desc = (r.get("description") or "").lower()
+            desc_raw = r.get("description") or ""
+            desc = desc_raw.lower()
             amt = float(r.get("amount") or 0)
             # rules
-            if "home depot" in desc or "lowes" in desc or "menards" in desc:
-                cat = "Equipment"
-            elif "office depot" in desc or "staples" in desc or "amazon" in desc and amt > -100:
+            cat = "Unknown"
+            rationale = ""
+            # 1. Materials (hardware stores)
+            if any(k in desc for k in ("home depot", "lowes", "menards", "harbor freight", "84 lumber")):
+                cat = "Materials"
+                rationale = f"hardware store: {desc_raw[:30]}"
+            # 2. Office Supplies
+            elif any(k in desc for k in ("staples", "office depot", "best buy", "amazon")) and amt > -300:
                 cat = "Office Supplies"
-            elif "shell" in desc or "exxon" in desc or "bp " in desc or "chevron" in desc or "gas" in desc:
-                cat = "Fuel"
-            elif "uber" in desc or "lyft" in desc or "parking" in desc or "taxi" in desc:
-                cat = "Travel"
-            elif "google" in desc or "adobe" in desc or "microsoft" in desc or "slack" in desc or "zoom" in desc:
-                cat = "Software/SaaS"
-            elif "payroll" in desc or "salary" in desc or "wage" in desc:
-                cat = "Payroll"
-            elif "client" in desc or "invoice" in desc and amt > 0:
-                cat = "Revenue"
-            elif "rent" in desc or "electric" in desc or "utility" in desc or "internet" in desc:
-                cat = "Utilities"
-            elif "insurance" in desc:
+                rationale = f"office supplier: {desc_raw[:30]}"
+            elif "amazon" in desc and amt <= -300:
+                cat = "Materials"
+                rationale = f"large amazon order = materials: {desc_raw[:30]}"
+            # 3. Meals
+            elif any(k in desc for k in ("chipotle", "starbucks", "doordash", "uber eats", "grubhub", "mcdonald", "panera", "subway", "restaurant", "cafe", "pizza")):
+                cat = "Meals"
+                rationale = f"restaurant: {desc_raw[:30]}"
+            # 4. Contractors
+            elif any(k in desc for k in ("upwork", "fiverr", "toptal", "freelancer", "consultant", "contractor")):
+                cat = "Contractors"
+                rationale = f"freelance platform: {desc_raw[:30]}"
+            # 5. Insurance
+            elif any(k in desc for k in ("state farm", "allstate", "geico", "progressive", "insurance", "liberty mutual", "nationwide")):
                 cat = "Insurance"
-            elif "tax" in desc:
-                cat = "Taxes"
-            else:
-                cat = "Other"
+                rationale = f"insurer: {desc_raw[:30]}"
+            # 6. Advertising
+            elif any(k in desc for k in ("facebook ads", "google ads", "linkedin ads", "adwords", "tiktok ads", "twitter ads", "bing ads", "taboola", "outbrain")):
+                cat = "Advertising"
+                rationale = f"ad platform: {desc_raw[:30]}"
+            # 7. Travel
+            elif any(k in desc for k in ("delta air", "united air", "american air", "southwest", "jetblue", "spirit air", "airline", "hotel", "marriott", "hilton", "airbnb", "expedia", "booking.com")):
+                cat = "Travel"
+                rationale = f"travel: {desc_raw[:30]}"
+            # 8. Auto & Fuel
+            elif any(k in desc for k in ("shell", "exxon", "bp ", "chevron", "gas ", "76 ", "arco", "valero", "mobil", "speedway", "wawa")):
+                cat = "Auto & Fuel"
+                rationale = f"gas station: {desc_raw[:30]}"
+            # 9. Software & Hosting
+            elif any(k in desc for k in ("google cloud", "aws ", "amazon web", "azure", "digitalocean", "linode", "heroku", "vercel", "netlify", "github", "gitlab", "slack", "zoom", "dropbox", "adobe", "microsoft 365", "office 365", "1password", "notion", "figma", "atlassian", "jira")):
+                cat = "Software & Hosting"
+                rationale = f"saas/hosting: {desc_raw[:30]}"
+            # 10. Utilities
+            elif any(k in desc for k in ("electric", "utility", "water", "internet", "comcast", "xfinity", "verizon", "att ", "t-mobile", "spectrum", "pg&e", "duke energy", "con edison")):
+                cat = "Utilities"
+                rationale = f"utility: {desc_raw[:30]}"
+            # 11. Revenue
+            elif amt > 0 and any(k in desc for k in ("invoice", "client", "payment received", "ach credit", "wire received", "stripe", "paypal", "square", "deposit")):
+                cat = "Revenue"
+                rationale = f"inflow: {desc_raw[:30]}"
             # anomaly detection
             anom_flag = ""
             if amt < -1000:
                 anom_flag = "large_expense"
-            elif amt > 1000 and cat not in ("Revenue",):
-                anom_flag = "large_inflow_unexpected"
+            elif amt > 1000:
+                anom_flag = "large_inflow"
             elif r.get("receipt_on_file") == "no" and abs(amt) > 200:
                 anom_flag = "missing_receipt"
             if anom_flag:
-                anomalies.append({"txn_id": r["txn_id"], "amount": amt, "flag": anom_flag, "desc": desc})
+                anomalies.append({"txn_id": r["txn_id"], "amount": amt, "flag": anom_flag, "desc": desc_raw})
             out_rows.append({
                 "txn_id": r["txn_id"],
                 "date": r["date"],
@@ -203,7 +237,7 @@ def run_bookkeeping(input_csv: Path, volume: Path) -> Path:
                 "category": cat,
                 "anomaly_flag": anom_flag or "-",
                 "receipt_on_file": r.get("receipt_on_file") or "",
-                "rationale": f"{cat} rule matched: {desc[:50]}",
+                "rationale": rationale or f"no rule matched: {desc_raw[:50]}",
             })
     # write
     lines = [

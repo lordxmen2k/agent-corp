@@ -35,17 +35,19 @@ def extract_predictions(output_md: str, id_pattern: str, val_patterns: list[str]
 
     Looks for rows that have an id matching `id_pattern` (e.g. L1001) and
     a value matching one of `val_patterns` (e.g. 'emergency', 'standard', 'quote').
+    When multiple values match (e.g. 'software' and 'software & hosting' both
+    match the same line), picks the LONGEST match. This avoids "software"
+    stealing credit for "software & hosting" lines.
     Returns {id: predicted_value}.
     """
     preds: dict[str, str] = {}
+    sorted_patterns = sorted(val_patterns, key=len, reverse=True)
     for line in output_md.split("\n"):
-        # find the id
         m = re.search(id_pattern, line)
         if not m:
             continue
         row_id = m.group(0)
-        # find the value
-        for vp in val_patterns:
+        for vp in sorted_patterns:
             if re.search(rf"\b{re.escape(vp)}\b", line, re.IGNORECASE):
                 preds[row_id] = vp.lower()
                 break
@@ -107,7 +109,7 @@ JOB_CONFIGS = {
         "valid_values": [
             "materials", "office supplies", "meals", "contractors",
             "insurance", "advertising", "travel", "software", "software & hosting",
-            "utilities", "bank fees", "owner draw", "revenue", "refund",
+            "auto & fuel", "utilities", "bank fees", "owner draw", "revenue", "refund",
             "other", "unknown",
         ],
         "metric": "category classification",
