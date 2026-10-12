@@ -20,7 +20,7 @@ from sqlalchemy import (
     JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey,
     Integer, LargeBinary, String, Text, create_engine,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, scoped_session, sessionmaker
 
 
 def default_data_dir() -> Path:
@@ -111,10 +111,11 @@ class RetiredJob(Base):
 
 _engine = None
 _SessionLocal: sessionmaker | None = None
+_ScopedSession: scoped_session | None = None
 
 
 def get_engine(data_dir: Path | None = None):
-    global _engine, _SessionLocal
+    global _engine, _SessionLocal, _ScopedSession
     if _engine is None:
         d = data_dir or default_data_dir()
         d.mkdir(parents=True, exist_ok=True)
@@ -123,6 +124,8 @@ def get_engine(data_dir: Path | None = None):
             f"sqlite:///{db_path}",
             echo=False,
             connect_args={"check_same_thread": False},
+            pool_size=20,
+            max_overflow=40,
         )
         from sqlalchemy import event
         @event.listens_for(_engine, "connect")
@@ -133,6 +136,13 @@ def get_engine(data_dir: Path | None = None):
             cur.close()
         Base.metadata.create_all(_engine)
         _SessionLocal = sessionmaker(bind=_engine, expire_on_commit=False)
+        # scoped_session: one session per thread. FastAPI runs sync endpoints
+        # in a thread pool, so this naturally limits the number of sessions
+        # to the size of the thread pool (default 40). Endpoints that don't
+        # explicitly close the session will at least have it scoped per-thread,
+        # and the connection is released back to the pool when the thread is
+        # reused.
+        _ScopedSession = scoped_session(_SessionLocal)
         # seed singleton user
         with _SessionLocal() as s:
             if not s.query(User).first():
@@ -142,7 +152,40 @@ def get_engine(data_dir: Path | None = None):
 
 
 def get_session() -> Session:
-    if _SessionLocal is None:
+    """Return a thread-scoped session. Each thread (FastAPI sync worker)
+    gets its own session, which is released when the thread is reused
+    for another request. This is the right pattern for the FastAPI
+    sync-endpoint model and prevents the connection-pool leak that
+    blew up the v0.1.0 control plane after ~5 companies.
+    """
+    if _ScopedSession is None:
         get_engine()
-    assert _SessionLocal is not None
-    return _SessionLocal()
+    assert _ScopedSession is not None
+    return _ScopedSession()
+
+
+from contextlib import contextmanager
+
+@contextmanager
+def session_scope():
+    """Context manager that yields a session and guarantees it is closed.
+    Use this in every endpoint to avoid the connection-pool leak that
+    blew up the v0.1.0 control plane after ~5 companies.
+    """
+    s = get_session()
+    try:
+        yield s
+    finally:
+        s.close()
+
+
+# FastAPI dependency: yields a session that is closed at the end of the
+# request, regardless of whether the endpoint succeeded or raised. This is
+# the canonical way to get a request-scoped session in FastAPI and is the
+# fix for the connection-pool leak.
+def db_session():
+    s = get_session()
+    try:
+        yield s
+    finally:
+        s.close()

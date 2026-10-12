@@ -46,7 +46,7 @@ from app import docker_ops
 from app import keys
 from app.db import (
     Company, CompanyModel, CreditAccount, RetiredJob, User, ViabilityReport,
-    get_engine, get_session,
+    get_engine, get_session, session_scope,
 )
 
 log = logging.getLogger("agent-corp.control")
@@ -92,9 +92,26 @@ async def lifespan(app: FastAPI):
     get_engine()
     log.info("control plane started")
     yield
+    # Final cleanup: remove all scoped sessions
+    from app.db import _ScopedSession
+    if _ScopedSession is not None:
+        _ScopedSession.remove()
 
 
 app = FastAPI(title="Agent Corp Control Plane", version="0.1.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def close_session_per_request(request, call_next):
+    """Remove the thread-local scoped session after every request so the
+    connection returns to the pool. This is the canonical fix for the
+    SQLAlchemy QueuePool exhaustion bug that hit v0.1.0 after ~5
+    companies were created."""
+    response = await call_next(request)
+    from app.db import _ScopedSession
+    if _ScopedSession is not None:
+        _ScopedSession.remove()
+    return response
 
 
 # ---- catalog ----
@@ -362,6 +379,17 @@ def get_meter(company_id: str):
             snapshot = json.loads(meter_path.read_text(encoding="utf-8"))
         except Exception:
             pass
+    # Sync virtual-credits-spent from meter.json into the DB CreditAccount
+    # so the dashboard / API reflects real burn, not just the on-disk meter.
+    # This is a lazy sync (per read) — a periodic background sync would be
+    # better in production but this fix is correct and minimal.
+    if ca is not None and snapshot.get("credits") is not None:
+        spent = float(snapshot.get("credits", 0.0))
+        if abs(ca.total_spent - spent) > 0.0001:
+            ca.total_spent = spent
+            ca.current_balance = max(0.0, ca.starting_balance - spent)
+            ca.updated_at = time.time()
+            s.commit()
     return {
         "credit_account": {
             "starting": ca.starting_balance if ca else 0,

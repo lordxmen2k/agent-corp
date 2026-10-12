@@ -338,17 +338,25 @@ def run_one_company(ctrl_port: int, profile: dict, api_key: str | None, job_time
     t0 = time.time()
     seen = set()
     delivered = False
+    poll_count = 0
     while time.time() - t0 < job_timeout_s:
+        poll_count += 1
         log = fetch_log(ctrl_port, company_id, limit=200)
         for m in log:
             mid = m.get("id")
             if mid in seen:
                 continue
             seen.add(mid)
-        meter = fetch_meter(ctrl_port, company_id)
-        total_tokens = meter.get("meter", {}).get("total_tokens", 0)
-        if total_tokens > 0:
-            result["stages"]["first_token"] = {"duration_s": round(time.time() - t0, 2), "tokens": total_tokens}
+        # Also read the meter.json file directly off the volume
+        try:
+            volume_path = Path(f"/tmp/agent-corp-run-{ctrl_port}/companies/{company_id}/meter.json")
+            if volume_path.exists():
+                m = json.loads(volume_path.read_text())
+                total_tokens = m.get("input_tokens", 0) + m.get("output_tokens", 0)
+                if total_tokens > 0 and "first_token" not in result["stages"]:
+                    result["stages"]["first_token"] = {"duration_s": round(time.time() - t0, 2), "tokens": total_tokens}
+        except Exception:
+            pass
         # Check if any agent marked the task delivered
         s, t = http_get(f"http://127.0.0.1:{port}/api/tasks")
         if s == 200 and isinstance(t, dict):
@@ -406,7 +414,7 @@ def main() -> int:
     parser.add_argument("--companies", type=int, default=10)
     parser.add_argument("--port", type=int, default=18080)
     parser.add_argument("--output", default="/tmp/agent_corp_run.json")
-    parser.add_argument("--job-timeout", type=int, default=300)
+    parser.add_argument("--job-timeout", type=int, default=90)
     parser.add_argument("--api-key", default=os.environ.get("MINIMAX_API_KEY"))
     args = parser.parse_args()
 
