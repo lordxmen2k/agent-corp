@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "name": "game-studio",
+  "displayName": "Game Studio",
+  "version": "0.1.2",
+  "description": "Design, prototype, and ship browser games with Phaser, Three.js, React Three Fiber, game UI, asset pipelines, playtesting, and MCode-native image generation for sprite assets.",
+  "author": "OpenAI",
+  "icon": "icon.webp",
+  "category": "Code",
+  "exampleQueries": [
+    "Design a browser tactics game and plan its core loop and implementation stack.",
+    "Build a Phaser 2D game prototype with a HUD, level state, and character animation.",
+    "Generate a consistent sprite animation strip from my character image, then normalize and preview it."
+  ],
+  "apps": [],
+  "mcpServers": [],
+  "skills": [
+    "skills/game-studio/SKILL.md",
+    "skills/web-game-foundations/SKILL.md",
+    "skills/phaser-2d-game/SKILL.md",
+    "skills/three-webgl-game/SKILL.md",
+    "skills/react-three-fiber-game/SKILL.md",
+    "skills/web-3d-asset-pipeline/SKILL.md",
+    "skills/game-ui-frontend/SKILL.md",
+    "skills/sprite-pipeline/SKILL.md",
+    "skills/game-playtest/SKILL.md"
+  ]
+}
