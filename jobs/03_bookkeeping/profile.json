@@ -1,0 +1,16 @@
+{
+  "name": "Bookkeeping firm",
+  "tagline": "transaction categorization and anomaly detection",
+  "type": "03_bookkeeping",
+  "personas": [
+    {
+      "name": "Senior bookkeeper",
+      "description": "Reviews 200+ txns/week. Wants categories + anomaly flags in one pass."
+    }
+  ],
+  "guardrails": [
+    "category must come from the closed list (no inventing new ones)",
+    "anomalies must be specific (vendor + amount + reason)",
+    "do not modify transaction amounts"
+  ]
+}

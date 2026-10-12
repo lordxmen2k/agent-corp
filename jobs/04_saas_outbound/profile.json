@@ -1,0 +1,16 @@
+{
+  "name": "SaaS startup",
+  "tagline": "outbound lead generation and email drafting",
+  "type": "04_saas_outbound",
+  "personas": [
+    {
+      "name": "Outbound sales rep",
+      "description": "Sends 50+ cold emails/week. Wants the heavy lifting done, just needs to review and click send."
+    }
+  ],
+  "guardrails": [
+    "no 'just checking in' or 'circling back' openers",
+    "no more than one question per email",
+    "subject line must be under 50 chars and reference the trigger"
+  ]
+}

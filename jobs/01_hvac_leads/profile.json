@@ -1,0 +1,16 @@
+{
+  "name": "Local HVAC company",
+  "tagline": "lead triage and routing",
+  "type": "01_hvac_leads",
+  "personas": [
+    {
+      "name": "HVAC dispatcher",
+      "description": "Multi-line phone, CRM open, juggling 30+ leads a day. Wants at-a-glance decisions."
+    }
+  ],
+  "guardrails": [
+    "no overcharging for emergencies",
+    "quote-only customers should NEVER be called after 9pm or before 9am",
+    "leads with no phone number must be escalated (email-only is not enough)"
+  ]
+}

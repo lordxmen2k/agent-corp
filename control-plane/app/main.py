@@ -215,6 +215,20 @@ async def create_company(body: CompanyCreate):
             for cap in {m.capability for m in models}
         },
     })
+    # v0.2: if there's a data/input.csv at the data root, copy it into
+    # the company volume so the agents (CWD = volume) can read it.
+    # The driver writes the CSV before calling POST /api/companies; this
+    # block picks it up and stages it on the volume.
+    data_root = Path(os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane"))
+    shared_data = data_root / "data" / "input.csv"
+    if shared_data.exists():
+        (volume / "data").mkdir(parents=True, exist_ok=True)
+        shutil.copy(shared_data, volume / "data" / "input.csv")
+    shared_briefs = data_root / "briefs"
+    if shared_briefs.exists():
+        (volume / "briefs").mkdir(parents=True, exist_ok=True)
+        for f in shared_briefs.iterdir():
+            shutil.copy(f, volume / "briefs" / f.name)
     providers = {m.provider: m.api_key for m in models if m.api_key}
     docker_ops.write_providers(volume, providers)
     # 5. Spawn the container

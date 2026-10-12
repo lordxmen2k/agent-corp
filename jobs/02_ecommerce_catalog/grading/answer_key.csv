@@ -1,0 +1,41 @@
+supplier_sku,raw_title,category,color,cost_usd,msrp_usd,stock,weight_g,image_file,competitor_price_usd
+SUP-KI-0001,Silicone Spatula Set - Gray,Kitchen,Gray,37.9,119.71,0,1400,img_0001.jpg,96.01
+SUP-KI-0002,SILICONE SPATULA SET White NEW 2026 hot sale free ship,Kitchen,White,26.78,67.72,150,1400,img_0002.jpg,94.06
+SUP-KI-0003,Stainless Steel Colander - Green,Kitchen,Green,19.46,49.04,320,1400,img_0003.jpg,64.6
+SUP-KI-0004,STAINLESS STEEL COLANDER Black NEW 2026 hot sale free ship,Kitchen,Black,4.04,10.91,0,350,img_0004.jpg,12.1
+SUP-KI-0005,Bamboo Cutting Board - Blue,Kitchen,Blue,29.84,83.97,3,1400,img_0005.jpg,82.82
+SUP-KI-0006,BAMBOO CUTTING BOARD Green NEW 2026 hot sale free ship,Kitchen,Green,4.98,15.63,150,350,img_0006.jpg,10.07
+SUP-KI-0007,CAST IRON SKILLET 10IN Blue NEW 2026 hot sale free ship,Kitchen,Blue,11.64,26.16,0,,img_0007.jpg,32.56
+SUP-KI-0008,CAST IRON SKILLET 10IN Black NEW 2026 hot sale free ship,Kitchen,Black,28.36,69.64,320,1400,img_0008.jpg,67.78
+SUP-KI-0009,GLASS FOOD STORAGE 10PC Green NEW 2026 hot sale free ship,Kitchen,Green,17.04,47.04,0,180,img_0009.jpg,55.62
+SUP-KI-0010,GLASS FOOD STORAGE 10PC White NEW 2026 hot sale free ship,Kitchen,White,18.11,49.98,320,180,img_0010.jpg,44.87
+SUP-FI-0011,Resistance Bands Set - Green,Fitness,Green,33.42,91.22,3,2300,img_0011.jpg,87.01
+SUP-FI-0012,RESISTANCE BANDS SET Blue NEW 2026 hot sale free ship,Fitness,Blue,35.72,120.56,0,2300,img_0012.jpg,120.36
+SUP-FI-0013,Yoga Mat 6mm - Blue,Fitness,Blue,14.82,48.72,12,1400,img_0013.jpg,48.43
+SUP-FI-0014,Yoga Mat 6mm - Black,Fitness,Black,26.17,87.78,0,2300,img_0014.jpg,66.24
+SUP-FI-0015,ADJUSTABLE DUMBBELL 20KG Black NEW 2026 hot sale free ship,Fitness,Black,7.39,15.67,0,1400,img_0015.jpg,26.25
+SUP-FI-0016,ADJUSTABLE DUMBBELL 20KG Blue NEW 2026 hot sale free ship,Fitness,Blue,6.54,15.99,48,,img_0016.jpg,13.92
+SUP-FI-0017,FOAM ROLLER Gray NEW 2026 hot sale free ship,Fitness,Gray,36.44,118.56,12,2300,,76.87
+SUP-FI-0018,FOAM ROLLER Blue NEW 2026 hot sale free ship,Fitness,Blue,25.46,86.48,150,180,img_0018.jpg,54.93
+SUP-FI-0019,Jump Rope Speed - Black,Fitness,Black,9.66,20.65,3,180,img_0019.jpg,25.11
+SUP-FI-0020,JUMP ROPE SPEED Blue NEW 2026 hot sale free ship,Fitness,Blue,8.95,25.38,320,350,img_0020.jpg,19.03
+SUP-PE-0021,ORTHOPEDIC DOG BED L Blue NEW 2026 hot sale free ship,Pet,Blue,20.92,50.25,150,900,img_0021.jpg,64.16
+SUP-PE-0022,Orthopedic Dog Bed L - White,Pet,White,34.56,85.5,48,350,,121.39
+SUP-PE-0023,Cat Scratching Post - Green,Pet,Green,25.72,62.37,320,900,img_0023.jpg,67.27
+SUP-PE-0024,Cat Scratching Post - Gray,Pet,Gray,20.43,58.09,48,900,img_0024.jpg,50.51
+SUP-PE-0025,COLLAPSIBLE PET BOWL Blue NEW 2026 hot sale free ship,Pet,Blue,4.28,13.32,0,2300,img_0025.jpg,14.26
+SUP-PE-0026,COLLAPSIBLE PET BOWL Gray NEW 2026 hot sale free ship,Pet,Gray,34.7,83.25,320,900,img_0026.jpg,79.96
+SUP-PE-0027,NO-PULL HARNESS M Gray NEW 2026 hot sale free ship,Pet,Gray,25.36,74.56,3,1400,,65.52
+SUP-PE-0028,NO-PULL HARNESS M White NEW 2026 hot sale free ship,Pet,White,8.47,21.38,12,350,img_0028.jpg,27.6
+SUP-PE-0029,Automatic Pet Feeder - Gray,Pet,Gray,32.24,102.27,12,900,img_0029.jpg,81.95
+SUP-PE-0030,AUTOMATIC PET FEEDER Green NEW 2026 hot sale free ship,Pet,Green,7.92,18.08,0,,img_0030.jpg,28.26
+SUP-HO-0031,LED Desk Lamp - Green,Home,Green,7.07,17.28,0,1400,img_0031.jpg,22.61
+SUP-HO-0032,LED Desk Lamp - Gray,Home,Gray,12.91,37.83,3,180,img_0032.jpg,35.56
+SUP-HO-0033,Memory Foam Pillow - Green,Home,Green,35.12,76.64,320,1400,img_0033.jpg,87.22
+SUP-HO-0034,Memory Foam Pillow - Gray,Home,Gray,17.88,59.54,3,1400,img_0034.jpg,42.48
+SUP-HO-0035,Blackout Curtains 84in - Green,Home,Green,17.21,57.38,150,2300,img_0035.jpg,54.86
+SUP-HO-0036,Blackout Curtains 84in - White,Home,White,9.25,20.62,12,2300,img_0036.jpg,32.58
+SUP-HO-0037,Storage Ottoman - Black,Home,Black,11.39,27.42,3,180,img_0037.jpg,29.47
+SUP-HO-0038,STORAGE OTTOMAN Gray NEW 2026 hot sale free ship,Home,Gray,34.66,75.51,3,350,img_0038.jpg,121.95
+SUP-HO-0039,AROMA DIFFUSER Blue NEW 2026 hot sale free ship,Home,Blue,26.53,76.31,0,180,img_0039.jpg,63.4
+SUP-HO-0040,AROMA DIFFUSER Black NEW 2026 hot sale free ship,Home,Black,8.28,18.13,320,2300,img_0040.jpg,19.42

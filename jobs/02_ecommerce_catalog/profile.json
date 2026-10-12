@@ -1,0 +1,16 @@
+{
+  "name": "E-commerce store",
+  "tagline": "supplier catalog cleanup and pricing",
+  "type": "02_ecommerce_catalog",
+  "personas": [
+    {
+      "name": "Shopify store owner",
+      "description": "Wears every hat. Wants the catalog fixed and pricing tightened without losing margin."
+    }
+  ],
+  "guardrails": [
+    "never recommend a price below cost_usd",
+    "do not invent specs (don't fill missing weight_g)",
+    "preserve the supplier_sku exactly"
+  ]
+}

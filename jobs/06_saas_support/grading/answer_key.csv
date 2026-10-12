@@ -1,0 +1,41 @@
+ticket_id,created,customer,plan,subject,area,true_type,priority,browser,status
+Z5001,2026-10-09 16:00,Kevin Wilson,Pro,Charged twice this month,billing,billing,low,Edge,solved
+Z5002,2026-10-06 07:00,Aisha Clark,Free,Feature request: dark mode,feature,feature-request,low,Edge,solved
+Z5003,2026-10-03 13:00,Jennifer Lopez,Free,Feature request: dark mode,feature,feature-request,low,Firefox,pending
+Z5004,2026-10-10 09:00,Hannah Martinez,Free,Invoice needs company VAT number,billing,how-to,low,Edge,open
+Z5005,2026-10-08 18:00,Sandra Taylor,Team,Need to add a teammate,accounts,how-to,low,Edge,open
+Z5006,2026-10-06 23:00,Jennifer Lopez,Team,Invoice needs company VAT number,billing,how-to,low,Edge,solved
+Z5007,2026-10-09 03:00,Monica Davis,Free,Feature request: dark mode,feature,feature-request,low,Chrome,pending
+Z5008,2026-10-09 11:00,Kevin Lopez,Pro,API returns 500 on /v1/reports,api,bug,low,Edge,solved
+Z5009,2026-10-01 11:00,James Smith,Team,Can't log in after password reset,auth,bug,normal,Edge,open
+Z5010,2026-10-10 12:00,Derek Smith,Team,Invoice needs company VAT number,billing,how-to,high,Firefox,open
+Z5011,2026-10-07 13:00,Aisha Wilson,Enterprise,Cancel my subscription,billing,churn-risk,high,Firefox,pending
+Z5012,2026-10-04 22:00,Kevin Patel,Enterprise,Can't log in after password reset,auth,bug,high,Firefox,solved
+Z5013,2026-10-07 08:00,Hannah Davis,Pro,Can't log in after password reset,auth,bug,high,Chrome,solved
+Z5014,2026-10-02 19:00,Derek Taylor,Pro,Feature request: dark mode,feature,feature-request,high,Safari,open
+Z5015,2026-10-08 11:00,Robert Brown,Free,Invoice needs company VAT number,billing,how-to,normal,Firefox,pending
+Z5016,2026-10-05 09:00,Jennifer Singh,Enterprise,Charged twice this month,billing,billing,high,Chrome,solved
+Z5017,2026-10-06 12:00,Jennifer Wilson,Enterprise,Charged twice this month,billing,billing,high,Edge,pending
+Z5018,2026-10-05 21:00,Monica Wilson,Team,Charged twice this month,billing,billing,high,Firefox,solved
+Z5019,2026-10-03 01:00,David Davis,Team,Feature request: dark mode,feature,feature-request,low,Firefox,pending
+Z5020,2026-10-08 08:00,Hannah Wilson,Enterprise,Dashboard stuck loading on Safari,dashboard,bug,normal,Firefox,pending
+Z5021,2026-10-07 02:00,Monica Taylor,Enterprise,How do I export my data to CSV?,export,how-to,normal,Safari,pending
+Z5022,2026-10-04 01:00,Linda Lopez,Enterprise,Can't log in after password reset,auth,bug,high,Firefox,solved
+Z5023,2026-10-03 06:00,Jennifer Davis,Team,Feature request: dark mode,feature,feature-request,low,Chrome,solved
+Z5024,2026-10-03 13:00,David Johnson,Pro,Invoice needs company VAT number,billing,how-to,high,Safari,open
+Z5025,2026-10-05 09:00,Kevin Clark,Free,How do I export my data to CSV?,export,how-to,high,Safari,open
+Z5026,2026-10-10 21:00,Michael Singh,Enterprise,Webhook not firing,api,bug,normal,Safari,pending
+Z5027,2026-10-04 01:00,James Nguyen,Pro,API returns 500 on /v1/reports,api,bug,high,Chrome,open
+Z5028,2026-10-10 09:00,Michael Johnson,Enterprise,Cancel my subscription,billing,churn-risk,normal,Safari,solved
+Z5029,2026-10-10 08:00,James Alvarez,Team,Need to add a teammate,accounts,how-to,high,Chrome,pending
+Z5030,2026-10-05 20:00,Monica Clark,Pro,Need to add a teammate,accounts,how-to,high,Edge,pending
+Z5031,2026-10-09 15:00,Robert Wilson,Pro,Dashboard stuck loading on Safari,dashboard,bug,high,Edge,solved
+Z5032,2026-10-08 15:00,Michael Alvarez,Team,Need to add a teammate,accounts,how-to,normal,Safari,open
+Z5033,2026-10-10 03:00,Tom Singh,Team,Invoice needs company VAT number,billing,how-to,low,Edge,solved
+Z5034,2026-10-02 23:00,Patricia Clark,Team,How do I export my data to CSV?,export,how-to,low,Chrome,pending
+Z5035,2026-10-03 12:00,Luis Davis,Team,Cancel my subscription,billing,churn-risk,normal,Chrome,pending
+Z5036,2026-10-08 09:00,David Johnson,Free,API returns 500 on /v1/reports,api,bug,normal,Firefox,open
+Z5037,2026-10-08 07:00,Derek Martinez,Free,Cancel my subscription,billing,churn-risk,high,Firefox,pending
+Z5038,2026-10-03 08:00,David Smith,Enterprise,Invoice needs company VAT number,billing,how-to,low,Edge,solved
+Z5039,2026-10-04 23:00,Priya Clark,Pro,Invoice needs company VAT number,billing,how-to,low,Chrome,solved
+Z5040,2026-10-06 15:00,Sandra Nguyen,Free,Feature request: dark mode,feature,feature-request,low,Safari,solved

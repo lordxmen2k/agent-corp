@@ -1,0 +1,61 @@
+lead_id,received_at,source,name,phone,email,city,service_requested,message,true_urgency,status,job_value_usd
+L1001,2026-09-02 09:19,Missed call,David Kim,954-304-9935,linda76@icloud.com,Pompano Beach,AC not cooling,Water is coming through the ceiling!! need someone ASAP,emergency,new,450
+L1002,2026-09-24 05:58,Referral,Maria Brown,954-918-9928,priya29@icloud.com,Lighthouse Point,Clogged drain,"Small issue, would like it fixed this week",standard,new,240
+L1003,2026-09-16 17:38,Missed call,Patricia Brown,954-544-2674,linda49@gmail.com,Coral Springs,New AC install,Can someone come take a look this week?,quote,completed,890
+L1004,2026-09-22 03:48,Referral,Robert Taylor,,aisha81@outlook.com,Lighthouse Point,Burst pipe,Water is coming through the ceiling!! need someone ASAP,emergency,new,0
+L1005,2026-09-14 10:05,Website form,David Patel,954-664-6977,michael48@outlook.com,Deerfield Beach,Clogged drain,Routine service please,standard,booked,185
+L1006,2026-09-30 03:33,Google Business,Monica Kim,954-588-5422,monica29@outlook.com,Coconut Creek,Garbage disposal repair,Whenever you have an opening is fine,standard,contacted,0
+L1007,2026-09-19 12:10,Missed call,Linda Brown,954-780-6155,jennifer84@icloud.com,Fort Lauderdale,Leaking faucet,Routine service please,standard,lost,240
+L1008,2026-09-07 14:30,Google Business,Monica Davis,954-638-7543,sandra29@yahoo.com,Lighthouse Point,Annual HVAC tune-up,"Small issue, would like it fixed this week",standard,new,0
+L1009,2026-09-08 04:56,Google Business,Priya Nguyen,954-810-8668,derek33@gmail.com,Margate,AC not cooling,"No hot water since last night, please call",emergency,new,890
+L1010,2026-09-06 07:50,Missed call,Priya Garcia,954-939-5315,derek98@yahoo.com,Lighthouse Point,Leaking faucet,Whenever you have an opening is fine,standard,booked,450
+L1011,2026-09-18 06:24,Google Business,Monica Alvarez,954-700-1319,robert47@outlook.com,Deerfield Beach,Water heater replacement,"Looking for a quote, no rush",quote,contacted,185
+L1012,2026-09-23 08:49,Website form,Monica Smith,954-686-3705,carlos68@icloud.com,Deerfield Beach,AC not cooling,"No hot water since last night, please call",emergency,contacted,890
+L1013,2026-09-30 19:50,Missed call,Luis Moore,954-430-2049,kevin3@yahoo.com,Lighthouse Point,New AC install,"Looking for a quote, no rush",quote,new,185
+L1014,2026-09-11 16:03,Website form,James Wilson,,david36@icloud.com,Deerfield Beach,Burst pipe,"No hot water since last night, please call",emergency,contacted,9500
+L1015,2026-09-22 18:36,Facebook,Jennifer Patel,954-641-6804,priya53@icloud.com,Coconut Creek,Clogged drain,Routine service please,standard,new,185
+L1016,2026-09-19 13:46,Missed call,Robert Kim,954-749-8350,patricia55@yahoo.com,Coral Springs,Burst pipe,"AC died and it's 94 degrees, have a baby at home",emergency,contacted,185
+L1017,2026-09-26 07:06,Website form,James Alvarez,954-971-4872,michael53@icloud.com,Fort Lauderdale,Sewer line camera inspection,"Looking for a quote, no rush",quote,lost,0
+L1018,2026-09-18 11:56,Website form,Tom Davis,954-665-5673,priya90@icloud.com,Deerfield Beach,Water heater replacement,"Looking for a quote, no rush",quote,booked,450
+L1019,2026-09-27 14:37,Referral,James Wilson,,raj62@yahoo.com,Pompano Beach,Burst pipe,"No hot water since last night, please call",emergency,new,240
+L1020,2026-09-28 07:56,Website form,David Taylor,954-783-5033,raj77@gmail.com,Lighthouse Point,AC not cooling,Water is coming through the ceiling!! need someone ASAP,emergency,lost,1200
+L1021,2026-09-10 13:06,Missed call,David Davis,954-887-5915,luis41@gmail.com,Pompano Beach,Annual HVAC tune-up,"Small issue, would like it fixed this week",standard,completed,185
+L1022,2026-09-25 17:14,Google Business,Derek Davis,954-557-2127,david48@outlook.com,Deerfield Beach,AC not cooling,"AC died and it's 94 degrees, have a baby at home",emergency,completed,890
+L1023,2026-10-01 00:18,Referral,Maria Martinez,954-306-3200,carlos15@gmail.com,Margate,Garbage disposal repair,Routine service please,standard,contacted,890
+L1024,2026-09-28 18:38,Google Business,Kevin Brown,954-470-9280,hannah33@gmail.com,Pompano Beach,Annual HVAC tune-up,Routine service please,standard,lost,890
+L1025,2026-09-01 09:52,Missed call,Patricia Davis,954-652-8007,monica2@gmail.com,Pompano Beach,Burst pipe,"No hot water since last night, please call",emergency,contacted,0
+L1026,2026-09-27 18:15,Referral,Patricia Singh,954-515-6974,james46@yahoo.com,Margate,Leaking faucet,Whenever you have an opening is fine,standard,new,1200
+L1027,2026-09-19 17:52,Referral,Patricia Kim,954-381-7755,maria23@outlook.com,Coconut Creek,No hot water,"AC died and it's 94 degrees, have a baby at home",emergency,contacted,890
+L1028,2026-09-06 04:04,Facebook,James Clark,954-671-6728,aisha30@yahoo.com,Pompano Beach,Water heater replacement,"Need pricing for replacement, house built 2004",quote,contacted,6800
+L1029,2026-09-13 22:18,Website form,Carlos Lopez,954-609-9785,kevin4@gmail.com,Coral Springs,Leaking faucet,Whenever you have an opening is fine,standard,completed,890
+L1030,2026-09-06 04:24,Referral,Priya Lopez,954-521-8149,olivia66@gmail.com,Fort Lauderdale,Burst pipe,"No hot water since last night, please call",emergency,contacted,890
+L1031,2026-09-21 02:17,Website form,Derek Brown,954-271-6409,olivia41@gmail.com,Margate,Burst pipe,"AC died and it's 94 degrees, have a baby at home",emergency,completed,890
+L1032,2026-09-16 02:16,Facebook,Aisha Smith,954-880-7211,michael79@outlook.com,Fort Lauderdale,New AC install,"Need pricing for replacement, house built 2004",quote,new,890
+L1033,2026-09-10 19:34,Facebook,Raj Wilson,954-652-4501,derek61@yahoo.com,Margate,Annual HVAC tune-up,Whenever you have an opening is fine,standard,booked,1200
+L1034,2026-09-11 22:32,Missed call,David Brown,954-247-5011,hannah79@gmail.com,Fort Lauderdale,AC not cooling,"AC died and it's 94 degrees, have a baby at home",emergency,completed,450
+L1035,2026-09-23 17:59,Facebook,David Smith,954-205-2746,priya29@yahoo.com,Coconut Creek,New AC install,"Need pricing for replacement, house built 2004",quote,completed,9500
+L1036,2026-09-26 14:50,Google Business,Robert Moore,954-675-9702,monica77@outlook.com,Coconut Creek,Burst pipe,"AC died and it's 94 degrees, have a baby at home",emergency,completed,6800
+L1037,2026-09-21 13:03,Google Business,Hannah Moore,954-453-5543,derek63@yahoo.com,Coral Springs,No hot water,"AC died and it's 94 degrees, have a baby at home",emergency,new,890
+L1038,2026-09-13 14:47,Missed call,Kevin Nguyen,954-436-7275,patricia91@yahoo.com,Pompano Beach,Clogged drain,"Small issue, would like it fixed this week",standard,lost,1200
+L1039,2026-09-22 10:54,Facebook,James Brown,954-598-1320,raj49@icloud.com,Pompano Beach,No hot water,"AC died and it's 94 degrees, have a baby at home",emergency,booked,6800
+L1040,2026-09-25 17:52,Referral,Olivia Kim,954-479-8140,hannah4@icloud.com,Coral Springs,New AC install,"Need pricing for replacement, house built 2004",quote,lost,240
+L1041,2026-09-07 01:24,Referral,Monica Alvarez,954-806-1444,linda83@icloud.com,Deerfield Beach,Sewer line camera inspection,Can someone come take a look this week?,quote,contacted,0
+L1042,2026-09-18 12:04,Missed call,Jennifer Moore,954-979-7211,carlos97@icloud.com,Coral Springs,Annual HVAC tune-up,Whenever you have an opening is fine,standard,lost,0
+L1043,2026-09-03 14:53,Missed call,David Nguyen,954-867-1659,maria32@yahoo.com,Coconut Creek,No hot water,Water is coming through the ceiling!! need someone ASAP,emergency,completed,240
+L1044,2026-09-06 23:52,Facebook,Robert Brown,954-462-7043,michael78@gmail.com,Coconut Creek,Clogged drain,Whenever you have an opening is fine,standard,booked,185
+L1045,2026-09-02 10:02,Missed call,Raj Taylor,954-932-4249,linda76@yahoo.com,Pompano Beach,Garbage disposal repair,Routine service please,standard,booked,185
+L1046,2026-09-03 02:51,Missed call,Monica Singh,954-270-9289,kevin2@icloud.com,Coconut Creek,Garbage disposal repair,"Small issue, would like it fixed this week",standard,new,6800
+L1047,2026-09-30 04:13,Facebook,Patricia Singh,954-734-5425,olivia69@icloud.com,Fort Lauderdale,Leaking faucet,"Small issue, would like it fixed this week",standard,completed,890
+L1048,2026-09-12 10:08,Website form,Carlos Moore,954-675-7209,kevin4@icloud.com,Coconut Creek,Leaking faucet,"Small issue, would like it fixed this week",standard,contacted,9500
+L1049,2026-09-17 09:33,Missed call,Kevin Davis,954-918-5526,monica2@yahoo.com,Pompano Beach,Clogged drain,Whenever you have an opening is fine,standard,lost,9500
+L1050,2026-09-12 04:29,Facebook,Hannah Moore,954-295-5820,david52@yahoo.com,Coral Springs,No hot water,"No hot water since last night, please call",emergency,completed,1200
+L1051,2026-09-26 10:32,Referral,Sandra Singh,954-763-6419,sandra90@icloud.com,Coral Springs,Sewer line camera inspection,Can someone come take a look this week?,quote,booked,450
+L1052,2026-09-10 00:21,Missed call,Robert Garcia,954-956-8933,carlos93@outlook.com,Pompano Beach,AC not cooling,Water is coming through the ceiling!! need someone ASAP,emergency,booked,450
+L1053,2026-09-09 09:59,Missed call,Maria Smith,954-255-5786,patricia82@icloud.com,Pompano Beach,Leaking faucet,Whenever you have an opening is fine,standard,completed,890
+L1054,2026-09-23 00:53,Facebook,Kevin Garcia,954-458-8827,robert9@icloud.com,Fort Lauderdale,Sewer line camera inspection,"Looking for a quote, no rush",quote,completed,0
+L1055,2026-09-08 00:57,Referral,Aisha Nguyen,954-321-7818,olivia77@yahoo.com,Coconut Creek,Water heater replacement,"Need pricing for replacement, house built 2004",quote,lost,9500
+L1056,2026-09-14 18:47,Referral,Priya Martinez,954-261-2625,jennifer81@yahoo.com,Coral Springs,Sewer line camera inspection,"Need pricing for replacement, house built 2004",quote,new,240
+L1057,2026-09-09 03:51,Referral,Linda Garcia,,luis89@icloud.com,Coral Springs,Clogged drain,Whenever you have an opening is fine,standard,contacted,890
+L1058,2026-09-21 21:55,Website form,David Davis,954-840-4241,priya15@yahoo.com,Margate,Annual HVAC tune-up,Whenever you have an opening is fine,standard,booked,240
+L1059,2026-09-03 23:08,Google Business,Aisha Martinez,954-679-5982,tom35@icloud.com,Fort Lauderdale,AC not cooling,Water is coming through the ceiling!! need someone ASAP,emergency,completed,0
+L1060,2026-09-15 22:03,Referral,Carlos Alvarez,954-890-1339,carlos74@gmail.com,Coconut Creek,New AC install,"Looking for a quote, no rush",quote,lost,9500

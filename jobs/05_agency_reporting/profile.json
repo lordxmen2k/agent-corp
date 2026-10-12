@@ -1,0 +1,16 @@
+{
+  "name": "Marketing agency",
+  "tagline": "monthly client performance reporting",
+  "type": "05_agency_reporting",
+  "personas": [
+    {
+      "name": "Agency account manager",
+      "description": "Owns 4-6 client relationships. Needs the report client-ready with no hand-holding."
+    }
+  ],
+  "guardrails": [
+    "every number must be traceable to a row in the input",
+    "recommendations must reference specific data points (no generic advice)",
+    "no fabricated quotes or testimonials"
+  ]
+}

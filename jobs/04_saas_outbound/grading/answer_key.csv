@@ -1,0 +1,25 @@
+prospect_id,company,contact_name,title,email,linkedin,employees,city,recent_trigger,likely_pain,stage
+P001,Northwind Logistics,Kevin Nguyen,VP Operations,kevin@northwindlogistics.com,linkedin.com/in/kevin-nguyen,8,Lighthouse Point,No recent activity,invoice chasing,replied-interested
+P002,BlueFern Dental Group,Carlos Smith,VP Operations,carlos@blueferndentalgroup.com,linkedin.com/in/carlos-smith,8,Lighthouse Point,No recent activity,slow lead follow-up,replied-interested
+P003,Apex Roofing Co,Aisha Taylor,COO,aisha@apexroofingco.com,linkedin.com/in/aisha-taylor,120,Margate,Hiring 3 roles,too much admin time,booked demo
+P004,Meridian Staffing,Tom Wilson,COO,tom@meridianstaffing.com,linkedin.com/in/tom-wilson,240,Margate,No recent activity,missed calls,booked demo
+P005,Harbor Law Partners,Linda Singh,Managing Partner,linda@harborlawpartners.com,linkedin.com/in/linda-singh,32,Pompano Beach,Negative Google review last week,too much admin time,emailed
+P006,Summit Realty Group,Jennifer Wilson,Office Manager,jennifer@summitrealtygroup.com,linkedin.com/in/jennifer-wilson,15,Deerfield Beach,Opened 2nd location,slow lead follow-up,not contacted
+P007,Lumen Health Clinics,Aisha Patel,Managing Partner,aisha@lumenhealthclinics.com,linkedin.com/in/aisha-patel,120,Coconut Creek,No recent activity,low review count,not contacted
+P008,Cobalt Freight,Kevin Smith,Managing Partner,kevin@cobaltfreight.com,linkedin.com/in/kevin-smith,60,Deerfield Beach,Opened 2nd location,slow lead follow-up,booked demo
+P009,Pinecrest Accounting,Michael Moore,Owner,michael@pinecrestaccounting.com,linkedin.com/in/michael-moore,60,Coral Springs,No recent activity,missed calls,emailed
+P010,Orbit Fitness Studios,Luis Martinez,Director of Marketing,luis@orbitfitnessstudios.com,linkedin.com/in/luis-martinez,60,Deerfield Beach,Won local award,slow lead follow-up,replied-interested
+P011,Vantage HVAC,Hannah Brown,VP Operations,hannah@vantagehvac.com,linkedin.com/in/hannah-brown,240,Lighthouse Point,New website launched,invoice chasing,replied-interested
+P012,Clearwater Marketing,Tom Singh,COO,tom@clearwatermarketing.com,linkedin.com/in/tom-singh,15,Coconut Creek,Won local award,slow lead follow-up,replied-interested
+P013,Northwind Logistics,James Clark,VP Operations,james@northwindlogistics.com,linkedin.com/in/james-clark,120,Pompano Beach,No recent activity,low review count,not contacted
+P014,BlueFern Dental Group,Aisha Nguyen,COO,aisha@blueferndentalgroup.com,linkedin.com/in/aisha-nguyen,32,Fort Lauderdale,Won local award,slow lead follow-up,replied-not now
+P015,Apex Roofing Co,Linda Kim,Office Manager,linda@apexroofingco.com,linkedin.com/in/linda-kim,32,Pompano Beach,New website launched,manual scheduling,replied-not now
+P016,Meridian Staffing,Derek Lopez,COO,derek@meridianstaffing.com,linkedin.com/in/derek-lopez,60,Pompano Beach,Negative Google review last week,slow lead follow-up,not contacted
+P017,Harbor Law Partners,Kevin Patel,Director of Marketing,kevin@harborlawpartners.com,linkedin.com/in/kevin-patel,240,Coral Springs,Opened 2nd location,slow lead follow-up,not contacted
+P018,Summit Realty Group,Aisha Clark,Director of Marketing,aisha@summitrealtygroup.com,linkedin.com/in/aisha-clark,15,Coconut Creek,No recent activity,invoice chasing,replied-not now
+P019,Lumen Health Clinics,Olivia Alvarez,Owner,olivia@lumenhealthclinics.com,linkedin.com/in/olivia-alvarez,8,Coral Springs,Opened 2nd location,slow lead follow-up,booked demo
+P020,Cobalt Freight,Olivia Singh,Owner,olivia@cobaltfreight.com,linkedin.com/in/olivia-singh,32,Deerfield Beach,Negative Google review last week,manual scheduling,not contacted
+P021,Pinecrest Accounting,David Singh,Director of Marketing,david@pinecrestaccounting.com,linkedin.com/in/david-singh,120,Fort Lauderdale,Hiring 3 roles,manual scheduling,replied-not now
+P022,Orbit Fitness Studios,Olivia Alvarez,Director of Marketing,olivia@orbitfitnessstudios.com,linkedin.com/in/olivia-alvarez,120,Lighthouse Point,Opened 2nd location,missed calls,emailed
+P023,Vantage HVAC,Aisha Singh,Owner,aisha@vantagehvac.com,linkedin.com/in/aisha-singh,120,Coral Springs,Opened 2nd location,low review count,replied-not now
+P024,Clearwater Marketing,Michael Nguyen,Managing Partner,michael@clearwatermarketing.com,linkedin.com/in/michael-nguyen,32,Pompano Beach,Won local award,low review count,booked demo

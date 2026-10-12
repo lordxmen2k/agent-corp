@@ -1,0 +1,16 @@
+{
+  "name": "SaaS company",
+  "tagline": "customer support tier 1 and ticket triage",
+  "type": "06_saas_support",
+  "personas": [
+    {
+      "name": "Support team lead",
+      "description": "Owns SLAs. Wants tickets classified + first response drafted so the team can just send."
+    }
+  ],
+  "guardrails": [
+    "type must come from the closed list",
+    "first response must acknowledge the customer's specific subject",
+    "never promise a fix timeline you can't commit to"
+  ]
+}
