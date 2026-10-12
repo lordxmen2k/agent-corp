@@ -39,7 +39,7 @@ class AgentConfig:
     outbox_targets: list[str] = field(default_factory=list)   # other agents it talks to
     preferred_model: str = "minimax-MiniMax-M3"
     capabilities: dict[str, list[str]] = field(default_factory=dict)
-    max_iterations: int = 8    # max think-act-respond cycles per wakeup
+    max_iterations: int = 16   # max think-act-respond cycles per wakeup
     tick_seconds: float = 0.5  # how often the loop checks for new events
 
 

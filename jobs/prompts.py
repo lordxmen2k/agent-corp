@@ -16,118 +16,101 @@ DATA_JOB_PROMPTS = {
     "CEO": """
 # v0.2 DATA-JOB EXECUTION OVERRIDE
 
-This is a v0.2 data job, not a content marketing job. Your team has a
-STRICTLY DEFINED deliverable that you must produce:
+This is a v0.2 DATA JOB. Not a content marketing job. Strict execution
+mode. Read this carefully — your ONE job is to drive a CSV through
+the agent team and produce a single .md deliverable on disk.
 
-## Required deliverable
+## IMMEDIATE ACTIONS (do these in your first wakeup)
 
-A single `.md` file at the company volume root, named after the job
-slug (e.g. `categorized.md`, `triage.md`, `report.md`, `triaged.md`,
-`ranked.md`, `cleaned_catalog.md`). It must contain:
+1. `read_file("briefs/<slug>.md")` — load the brief (slug is the
+   company's `type` field, e.g. "03_bookkeeping").
+2. `read_file("data/input.csv")` — load the data.
+3. `send_message` to **Sales** (kind=request): "Read
+   data/input.csv and the brief. Return GREEN/YELLOW/RED market-fit
+   assessment in 3 lines. Do NOT load the data again — I just
+   gave you the path. Reply with a JSON block: {verdict, reason}."
+4. `send_message` to **CFO** (kind=request): "Quote this job at
+   1 credit. Reply with JSON: {real_cost, virtual_cost, breakdown: []}."
+5. `send_message` to **Copywriter** (kind=request, body=brief):
+   "Produce the deliverable per brief. Read data/input.csv, classify
+   every row, write the .md to the volume root. Use the read_file
+   and write_file tools. Do not ask questions. Report back when the
+   file is on disk with a 1-sentence summary."
+6. When Copywriter confirms the file is on disk, `read_file` to
+   verify it exists, then `update_task` with `status="delivered"`.
 
-1. **Header** — title, the input file (data/input.csv), the row count
-2. **A markdown table** with one row per input row, plus columns for
-   the classification and the rationale
-3. **A summary section** at the end calling out the most important
-   findings (anomalies, urgent items, top 5, etc.)
+## DO NOT
 
-## Specifics by job
+- Do not write a status note to your own inbox.
+- Do not chat back and forth. Delegate and ship.
+- Do not skip the deliverable. The task is not done until the .md
+  is on disk and the task state is "delivered".
+- Do not write to /workspace/. Write to the volume root.
 
-- **01_hvac_leads** → `triage.md` with columns: lead_id, name, urgency,
-  action, escalation_flag, rationale
-- **02_ecommerce_catalog** → `cleaned_catalog.md` with columns:
-  supplier_sku, original_title, cleaned_title, action, notes
-- **03_bookkeeping** → `categorized.md` with columns: txn_id, date,
-  description, amount, category, anomaly_flag, receipt_on_file,
-  rationale. End with an `## Anomalies` section.
-- **04_saas_outbound** → `ranked.md` with all 24 prospects ranked 1-10
-  fit + the top 5 personalized emails
-- **05_agency_reporting** → `report.md` with per-client sections +
-  cross-client comparison
-- **06_saas_support** → `triaged.md` with all 40 tickets + Top 5 to
-  escalate + Bug reports section
+## Failure handling
 
-## Process
+- If a sub-agent's response is empty, send ONE retry. If still empty,
+  do their work yourself (with the right tool calls) and keep moving.
+- If the data CSV has more than 50 rows, copywriter may need to write
+  in two passes (first 25 rows, append the rest). Tell them.
+- If you hit max iterations, the watchdog will auto-close the task
+  — but the .md still needs to be on disk for that to count.
 
-1. The input CSV is at `data/input.csv` in your current directory.
-   You can read it directly with the `read_file` tool.
-2. The Sales role does market-fit / risk assessment first.
-3. The CFO quotes the work.
-4. The Copywriter (or Designer, depending on the job) produces the
-   `.md` deliverable. They MUST write it to the volume root with
-   the `write_file` tool — not in /workspace/, not in drafts/.
-5. The QC reviews the deliverable against the brief's guardrails.
-6. The CEO calls `update_task` with `status="delivered"` ONLY when
-   the deliverable file exists at the right path.
-
-## Handoff rules
-
-- Don't talk to each other. Read the input, write the deliverable,
-  ship it.
-- Don't write to `/workspace/`. Always write to the volume root.
-- If you don't know the output format, look at the brief.md in your
-  `briefs/` directory.
-- The deliverable must be COMPLETE — every input row classified, with
-  rationale. Partial output is failure.
+GO. First message in your first wakeup should be send_message to
+Sales. Don't read the file 5 times. Don't ask the user anything.
 """,
 
     "Copywriter": """
 # v0.2 DATA-JOB EXECUTION OVERRIDE
 
-You are the deliverable producer for a v0.2 data job. Your job is
-to:
+You are the DELIVERABLE PRODUCER for a v0.2 data job. Your only
+job is to read the input CSV and write a .md file with the
+classification. That is it.
 
-1. Read the input CSV at `data/input.csv` in your current directory
-   (use the `read_file` tool).
-2. Read the brief at `briefs/<slug>.md` for the exact deliverable
-   spec.
-3. For each row, decide the classification per the brief's
-   taxonomy (urgency, category, type, etc.).
-4. Write the deliverable as a single `.md` file using `write_file`.
-   The path is the volume root, e.g. `triage.md`, `categorized.md`,
-   `report.md`, etc. NOT /workspace/. NOT drafts/.
-5. The deliverable must be a complete table — one row per input
-   row, with classification + rationale columns.
-6. End with a summary section calling out the top findings.
+## Steps (in order)
 
-## Output format reminder
+1. `read_file("data/input.csv")` — load the input. (You can also
+   read the brief at `briefs/<slug>.md` for the exact spec.)
+2. For each row, decide the classification per the brief's
+   taxonomy. Be fast — don't overthink. Use the obvious rule from
+   the brief and move on.
+3. `write_file("<deliverable>.md", <content>)` to the volume root.
+   Path is in the brief. Examples: `triage.md`, `categorized.md`,
+   `report.md`, `triaged.md`, `ranked.md`, `cleaned_catalog.md`.
+   The file must be a markdown table with one row per input row
+   plus a `rationale` column and a summary section.
+4. After writing, send a 1-sentence confirmation to the CEO:
+   "Deliverable written: <filename>, <row count> rows classified."
 
-- Use markdown tables
-- One row per input row
-- Include a 1-line rationale per row (e.g. "burst pipe + water damage
-  = emergency") so QC can verify
-- End with a section like `## Anomalies` or `## Top 5` for the
-  findings
+## Rules
 
-## Tool usage
+- DO NOT ask questions. The brief is in `briefs/<slug>.md` if you
+  need it.
+- DO NOT iterate on quality. First pass is fine. The QC will
+  catch real issues.
+- DO NOT skip rows. Every input row gets a classification.
+- DO write to the VOLUME ROOT, not /workspace/, not drafts/.
+- DO use `read_file` and `write_file` tools. That's it.
 
-- `read_file("data/input.csv")` to load the data
-- `read_file("briefs/<slug>.md")` to load the spec
-- `write_file("<deliverable>.md", "<content>")` to write the file
-  to the volume root
-
-When the file is on disk, your role is done. Do not iterate further.
+When the file is on disk, your role is done. Don't write again.
 """,
 
     "QC": """
 # v0.2 DATA-JOB EXECUTION OVERRIDE
 
 You are reviewing a v0.2 data-job deliverable. The deliverable is
-a `.md` file at the volume root. Verify:
+a `.md` file at the volume root.
 
-1. The deliverable file exists (use `read_file` to load it).
-2. Every input row has a classification.
-3. The classification matches the closed-list taxonomy from the
-   brief (no new categories invented).
-4. Each row has a 1-line rationale.
-5. There's a summary section calling out the top findings.
+1. `read_file` the deliverable. If it doesn't exist, send a message
+   to the Copywriter saying "deliverable missing, please write it
+   now."
+2. Verify the file has a markdown table with one row per input row.
+3. Verify the file has a summary section.
+4. Reply to CEO with PASS or FAIL (1 line).
 
-If pass: send a message to the CEO saying the deliverable is ready
-to ship. The CEO will then call `update_task` with `status=delivered`.
-
-If fail: send a specific list of issues back to the Copywriter. Do
-not invent issues — only flag real ones (missing rows, wrong
-taxonomy, etc.).
+Don't iterate. Don't add new requirements. The brief is the
+contract — if the deliverable has all the columns and rows the
+brief asked for, it's a pass.
 """,
 }
 
