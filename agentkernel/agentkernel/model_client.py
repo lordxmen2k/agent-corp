@@ -417,11 +417,16 @@ class RealModelClient:
         # We don't raise here because the kernel handles "no key" as a
         # recoverable condition: it pings the user to add a key rather
         # than crashing the company.
+        # `provider` may be a short tag like "openai", "minimax", or a longer
+        # tag like "minimax (SDK not installed)". Strip the parenthetical so
+        # the env-var hint is clean.
+        clean = provider.split(" ", 1)[0]
+        env_var = f"{clean.upper()}_API_KEY"
         return ModelResponse(
             text=json.dumps({
                 "action": "ping_user",
                 "reason": f"{provider} API key missing or invalid for {model}",
-                "suggested_action": f"Set the {provider.upper()}_API_KEY env var or add the key in the company settings.",
+                "suggested_action": f"Set the {env_var} env var or add the key in the company settings.",
             }),
             usage=Usage(),
             model=model,
