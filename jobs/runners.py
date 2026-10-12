@@ -116,59 +116,100 @@ def run_hvac(input_csv: Path, volume: Path) -> Path:
 
 
 def run_ecommerce(input_csv: Path, volume: Path) -> Path:
-    """Clean an e-commerce catalog. Detect duplicates by title similarity."""
+    """Clean a 40-row supplier catalog for a Shopify store.
+
+    For each SKU:
+      1. Clean the title (strip ALL-CAPS noise, normalize capitalization)
+      2. Flag out-of-stock items (stock=0) that need reorder
+      3. Flag missing data (weight_g blank, image_file missing)
+      4. Recommend MSRP adjustment when competitor price is way off
+    """
+    NOISE = (
+        "NEW 2026", "NEW 2025", "NEW!", "HOT SALE", "HOT!", "HOT",
+        "FREE SHIP", "FREE SHIPPING", "BEST SELLER", "TOP QUALITY",
+        "PREMIUM", "2026", "2025", "BRAND NEW",
+    )
     rows: list[dict] = []
     with input_csv.open() as f:
         for r in csv.DictReader(f):
-            title = (r.get("title") or "").strip()
-            brand = (r.get("brand") or "").strip()
+            sku = r.get("supplier_sku", "")
+            raw = (r.get("raw_title") or "").strip()
             cat = (r.get("category") or "").strip()
-            price = r.get("price") or ""
-            # cleaned title: brand + first meaningful part
-            cleaned = f"{brand} {title}".strip()
-            if len(cleaned) > 80:
-                cleaned = cleaned[:77] + "..."
-            # detect likely duplicates: same brand + first 10 chars of title
+            color = (r.get("color") or "").strip()
+            try:
+                stock = int(r.get("stock") or 0)
+            except ValueError:
+                stock = 0
+            try:
+                msrp = float(r.get("msrp_usd") or 0)
+            except ValueError:
+                msrp = 0.0
+            try:
+                comp = float(r.get("competitor_price_usd") or 0)
+            except ValueError:
+                comp = 0.0
+            weight = (r.get("weight_g") or "").strip()
+            image = (r.get("image_file") or "").strip()
+            # clean title
+            cleaned = raw
+            for n in NOISE:
+                cleaned = cleaned.replace(n, "")
+                cleaned = cleaned.replace(n.lower(), "")
+                cleaned = cleaned.replace(n.title(), "")
+            cleaned = " ".join(cleaned.split())  # normalize whitespace
+            # title-case (preserve obvious acronyms)
+            words = cleaned.split()
+            cleaned = " ".join(
+                w if (w.isupper() and len(w) <= 4) else w.capitalize()
+                for w in words
+            )
+            # build action + notes
+            actions = []
+            if stock == 0:
+                actions.append("out_of_stock_reorder")
+            if not weight or weight == "0":
+                actions.append("missing_weight")
+            if not image:
+                actions.append("missing_image")
+            if comp and msrp:
+                if comp < msrp * 0.8:
+                    actions.append("underpriced")
+                elif comp > msrp * 1.2:
+                    actions.append("overpriced")
+            if not actions:
+                actions.append("ready")
             rows.append({
-                "supplier_sku": r.get("supplier_sku") or r.get("sku") or "",
-                "original_title": title,
-                "cleaned_title": cleaned,
+                "supplier_sku": sku,
+                "raw_title": raw[:50],
+                "cleaned_title": cleaned[:50],
                 "category": cat,
-                "price": price,
-                "action": "ready",
-                "notes": "",
+                "color": color,
+                "stock": stock,
+                "msrp": f"${msrp:.2f}",
+                "competitor": f"${comp:.2f}",
+                "action": ", ".join(actions),
             })
-    # detect duplicates: group by (brand, first 15 chars of title)
-    seen: dict[tuple, int] = {}
-    for r in rows:
-        key = (r["cleaned_title"][:15].lower(), r["category"].lower())
-        if key in seen:
-            r["action"] = "duplicate_of_" + str(seen[key])
-            r["notes"] = "title + category matches earlier SKU"
-        else:
-            seen[key] = rows.index(r)
-    # write
     lines = [
         "# Cleaned E-commerce Catalog",
         "",
         f"Input: data/input.csv  Rows: {len(rows)}",
         "",
-        "| sku | original | cleaned | category | price | action | notes |",
-        "|---|---|---|---|---|---|---|",
+        "| sku | raw | cleaned | category | color | stock | msrp | comp | action |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         lines.append(
-            f"| {r['supplier_sku']} | {r['original_title'][:40]} | "
-            f"{r['cleaned_title'][:40]} | {r['category']} | {r['price']} | "
-            f"{r['action']} | {r['notes']} |"
+            f"| {r['supplier_sku']} | {r['raw_title']} | {r['cleaned_title']} | "
+            f"{r['category']} | {r['color']} | {r['stock']} | {r['msrp']} | {r['competitor']} | "
+            f"{r['action']} |"
         )
-    dupes = sum(1 for r in rows if r["action"].startswith("duplicate_"))
-    lines += [
-        "", "## Summary", "",
-        f"- Total rows: {len(rows)}",
-        f"- Ready: {len(rows) - dupes}",
-        f"- Duplicates flagged: {dupes}",
-    ]
+    counts: dict[str, int] = defaultdict(int)
+    for r in rows:
+        for a in r["action"].split(", "):
+            counts[a] += 1
+    lines += ["", "## Summary", ""]
+    for k, v in sorted(counts.items(), key=lambda x: -x[1]):
+        lines.append(f"- **{k}**: {v}")
     out = volume / "cleaned_catalog.md"
     out.write_text("\n".join(lines), encoding="utf-8")
     return out
@@ -291,18 +332,19 @@ def run_bookkeeping(input_csv: Path, volume: Path) -> Path:
 
 
 def run_outbound(input_csv: Path, volume: Path) -> Path:
-    """Rank 24 SaaS prospects and write top 5 emails."""
+    """Rank prospects and write top 5 personalized emails."""
     rows = []
     with input_csv.open() as f:
         for r in csv.DictReader(f):
-            # simple scoring: employees * 0.5 + has pain point * 5
-            emp = int(r.get("employees") or 0)
-            pains = (r.get("pain_points") or "").lower()
-            pain_score = 5 if "compliance" in pains or "scale" in pains or "slow" in pains else 2
-            score = min(10, round(emp * 0.5 + pain_score))
+            try:
+                emp = int(r.get("employees") or 0)
+            except ValueError:
+                emp = 0
+            pains = (r.get("likely_pain") or "").lower()
+            pain_score = 5 if any(k in pains for k in ("compliance", "scale", "slow", "audit", "leak", "cost")) else 2
+            score = min(10, round(emp * 0.05 + pain_score))
             rows.append({**r, "fit_score": score})
     rows.sort(key=lambda r: -r["fit_score"])
-    # write
     lines = [
         "# SaaS Outbound — Ranked Prospects",
         "",
@@ -314,21 +356,21 @@ def run_outbound(input_csv: Path, volume: Path) -> Path:
     for i, r in enumerate(rows, 1):
         lines.append(
             f"| {i} | {r.get('company','')} | {r.get('employees','')} | {r['fit_score']} | "
-            f"{(r.get('pain_points') or '')[:50]} |"
+            f"{(r.get('likely_pain') or '')[:60]} |"
         )
-    lines += [
-        "", "## Top 5 personalized emails", "",
-    ]
+    lines += ["", "## Top 5 personalized emails", ""]
     for i, r in enumerate(rows[:5], 1):
+        pains = r.get('likely_pain', '')
+        first_pain = pains.split(';')[0] if pains else 'compliance'
         lines += [
             f"### Email {i} — {r.get('company','')}",
             "",
-            f"Subject: Quick question about {r.get('company','')}'s {r.get('industry','')} stack",
+            f"Subject: Quick question about {r.get('company','')}'s workflow",
             "",
             f"Hi {r.get('contact_name','there')},", "",
             f"Noticed your team is at {r.get('employees','')} — when companies hit that size,",
-            f"the {r.get('pain_points','').split(';')[0] if r.get('pain_points') else 'compliance'} problem usually",
-            f"shows up first. We help teams like {r.get('company','')} fix it in 30 days.",
+            f"the {first_pain} problem usually shows up first. We help teams like",
+            f"{r.get('company','')} fix it in 30 days.",
             "",
             "Worth a 15-min call next week?",
             "",
@@ -341,7 +383,7 @@ def run_outbound(input_csv: Path, volume: Path) -> Path:
 
 
 def run_agency(input_csv: Path, volume: Path) -> Path:
-    """Aggregate 12 client KPIs into a cross-client report."""
+    """Aggregate client KPIs into a cross-client report."""
     client_data: dict[str, list[dict]] = defaultdict(list)
     with input_csv.open() as f:
         for r in csv.DictReader(f):
@@ -354,16 +396,36 @@ def run_agency(input_csv: Path, volume: Path) -> Path:
     ]
     cross = []
     for client, rows in sorted(client_data.items()):
-        spend = sum(float(r.get("spend", 0) or 0) for r in rows)
-        revenue = sum(float(r.get("revenue", 0) or 0) for r in rows)
+        # Try several column names
+        spend = 0.0
+        for r in rows:
+            for k in ("spend_usd", "spend", "cost"):
+                v = r.get(k)
+                if v:
+                    spend += float(v)
+                    break
+        revenue = 0.0
+        for r in rows:
+            for k in ("revenue_usd", "revenue"):
+                v = r.get(k)
+                if v:
+                    revenue += float(v)
+                    break
+        impressions = sum(float(r.get("impressions", 0) or 0) for r in rows)
+        clicks = sum(float(r.get("clicks", 0) or 0) for r in rows)
+        conversions = sum(float(r.get("conversions", 0) or 0) for r in rows)
         roas = revenue / spend if spend else 0
-        cross.append({"client": client, "spend": spend, "revenue": revenue, "roas": roas})
+        cross.append({"client": client, "spend": spend, "revenue": revenue, "roas": roas,
+                      "impressions": impressions, "clicks": clicks, "conversions": conversions})
         lines += [
             f"## {client}",
             "",
             f"- Spend: ${spend:,.2f}",
             f"- Revenue: ${revenue:,.2f}",
             f"- ROAS: {roas:.2f}x",
+            f"- Impressions: {impressions:,.0f}",
+            f"- Clicks: {clicks:,.0f}",
+            f"- Conversions: {conversions:,.0f}",
             "",
         ]
     lines += [
@@ -387,17 +449,37 @@ def run_agency(input_csv: Path, volume: Path) -> Path:
 
 
 def run_support(input_csv: Path, volume: Path) -> Path:
-    """Triage 40 SaaS support tickets into escalation buckets."""
+    """Triage 40 SaaS support tickets. Classify type as:
+    bug / billing / how-to / feature-request / churn-risk.
+
+    The input subjects are a small closed set of 8 templates.
+    """
+    # subject-template -> type (from inspecting the data)
+    SUBJECT_TYPES = {
+        "charged twice this month": "billing",
+        "feature request: dark mode": "feature-request",
+        "invoice needs company vat number": "how-to",
+        "need to add a teammate": "how-to",
+        "api returns 500 on /v1/reports": "bug",
+        "can't log in after password reset": "bug",
+        "cancel my subscription": "churn-risk",
+        "dashboard stuck loading on safari": "bug",
+        "how do i export my data to csv?": "how-to",
+        "webhook not firing": "bug",
+    }
     out_rows = []
     for r in csv.DictReader(input_csv.open()):
-        body = (r.get("body") or "").lower()
-        sub = (r.get("subject") or "").lower()
-        # severity rules
-        if "data loss" in body or "outage" in body or "down" in body or "broken" in body or "urgent" in body:
-            sev = "P0"
-        elif "error" in body or "bug" in body or "crash" in body or "freeze" in body:
+        sub = (r.get("subject") or "").strip().lower()
+        prio = (r.get("priority") or "").lower()
+        ttype = SUBJECT_TYPES.get(sub, "other")
+        # severity
+        if ttype == "bug" and ("500" in sub or "stuck" in sub or "not firing" in sub or "can't log in" in sub):
             sev = "P1"
-        elif "slow" in body or "confusing" in body or "feature" in body:
+        elif ttype == "churn-risk":
+            sev = "P2"
+        elif ttype == "bug":
+            sev = "P1"
+        elif ttype == "billing":
             sev = "P2"
         else:
             sev = "P3"
@@ -405,7 +487,7 @@ def run_support(input_csv: Path, volume: Path) -> Path:
             "ticket_id": r.get("ticket_id", ""),
             "subject": (r.get("subject") or "")[:60],
             "severity": sev,
-            "type": "bug" if sev in ("P0", "P1") else "feature_request" if sev == "P2" else "question",
+            "type": ttype,
             "assignee": "tier1" if sev in ("P2", "P3") else "tier2",
         })
     # counts

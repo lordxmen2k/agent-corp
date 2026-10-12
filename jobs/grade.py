@@ -116,9 +116,9 @@ JOB_CONFIGS = {
     },
     "06_saas_support": {
         "answer_col": "true_type",
+        # values are the same strings the answer key uses
         "valid_values": [
-            "bug", "billing", "how_to", "how-to", "feature_request",
-            "churn_risk", "account", "performance", "integration", "other",
+            "bug", "billing", "how-to", "feature-request", "churn-risk", "other",
         ],
         "metric": "ticket type classification",
     },
