@@ -93,7 +93,10 @@ def make_company_for_job(job: str, ctrl_port: int, api_key: str | None) -> tuple
     body = {
         "name": profile["name"],
         "tagline": profile.get("tagline", ""),
-        "type": profile.get("type", "marketing_agency"),
+        # The `type` field is what triggers the v0.2 data-job prompt
+        # override in agentkernel/prompts.py. We use the job slug
+        # (e.g. "03_bookkeeping") so the override knows which job this is.
+        "type": job,
         "personas": profile.get("personas", []),
         "guardrails": profile.get("guardrails", []),
         "models": [
