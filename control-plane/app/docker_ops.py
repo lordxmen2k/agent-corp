@@ -14,6 +14,7 @@ import logging
 import os
 import socket
 import subprocess
+import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -150,8 +151,15 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
                     env[env_var] = key
         except Exception as e:
             log.warning("could not load providers.json: %s", e)
+    # Always pass through any pre-existing API key env vars (e.g. the one the
+    # control plane was launched with). This is essential for the dev / sandbox
+    # case where the subprocess needs to inherit keys that weren't written to
+    # providers.json because the user supplied them via env, not the dashboard.
+    for k, v in os.environ.items():
+        if k.endswith("_API_KEY") and v and not env.get(k):
+            env[k] = v
     proc = subprocess.Popen(
-        [sys.executable(), "-m", "app.main"],
+        [sys.executable, "-m", "app.main"],
         cwd=str(company_app.parent.parent),
         env=env,
         stdout=log_fp,

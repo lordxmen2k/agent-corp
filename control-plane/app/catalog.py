@@ -91,9 +91,9 @@ CATALOG: list[dict[str, Any]] = [
     {"provider": "perplexity", "model_id": "sonar-reasoning", "capability": "reasoning", "display": "Sonar Reasoning", "input_per_1m": 1.0, "output_per_1m": 5.0},
     {"provider": "perplexity", "model_id": "sonar-deep-research", "capability": "reasoning", "display": "Sonar Deep Research", "input_per_1m": 2.0, "output_per_1m": 8.0},
     # MiniMax (the default for Quick Start)
-    {"provider": "minimax", "model_id": "minimax-MiniMax-M3", "capability": "reasoning", "display": "MiniMax-M3", "input_per_1m": 0.30, "output_per_1m": 1.20, "default": True},
-    {"provider": "minimax", "model_id": "minimax-M1", "capability": "reasoning", "display": "MiniMax M1", "input_per_1m": 0.20, "output_per_1m": 0.80},
-    {"provider": "minimax", "model_id": "minimax-speech-01", "capability": "reasoning", "display": "Minimax Speech 01 (text)", "input_per_1m": 0.10, "output_per_1m": 0.40},
+    {"provider": "minimax", "model_id": "MiniMax-M3", "capability": "reasoning", "display": "MiniMax-M3", "input_per_1m": 0.30, "output_per_1m": 1.20, "default": True},
+    {"provider": "minimax", "model_id": "MiniMax-M1", "capability": "reasoning", "display": "MiniMax M1", "input_per_1m": 0.20, "output_per_1m": 0.80},
+    {"provider": "minimax", "model_id": "MiniMax-speech-01", "capability": "reasoning", "display": "MiniMax Speech 01 (text)", "input_per_1m": 0.10, "output_per_1m": 0.40},
 
     # ---- IMAGE ----
     # OpenAI
@@ -253,7 +253,7 @@ def by_id(model_id: str) -> dict[str, Any] | None:
 def quick_start_preset() -> list[dict[str, Any]]:
     """One-click preset: MiniMax-M3 reasoning + GPT Image 2.5 Flare + Eleven v3."""
     return [
-        {"provider": "minimax", "model_id": "minimax-MiniMax-M3", "capability": "reasoning", "enabled": True},
+        {"provider": "minimax", "model_id": "MiniMax-M3", "capability": "reasoning", "enabled": True},
         {"provider": "openai", "model_id": "gpt-image-2-5-flare", "capability": "image", "enabled": True},
         {"provider": "elevenlabs", "model_id": "eleven-v3", "capability": "tts", "enabled": True},
     ]

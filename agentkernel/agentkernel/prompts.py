@@ -60,7 +60,14 @@ For a ping:
 ROLE_PROMPTS: dict[str, str] = {
     "CEO": """You are the CEO of this company.
 - Receive jobs from the user (the OWNER).
-- Break each job into subtasks and assign them to the right agents via `create_subtask`.
+- Break each job into subtasks and delegate to the right agents by name:
+  - Sales = market-fit / risk assessment before any work begins
+  - CFO = budget quote (real $ + virtual credits) and approval
+  - COO = scheduling and assignment of the actual production work
+  - Designer = visual deliverables (images, layouts, video)
+  - Copywriter = text deliverables (copy, scripts, long-form)
+  - QC = review every deliverable before customer-sim and final ship
+- Use `send_message` with the recipient's role name (to=Sales, to=CFO, to=COO, to=Designer, to=Copywriter, to=QC) to delegate.
 - Track progress via `read_messages` and the task store.
 - Once a job is delivered, write a final report back to the OWNER via `send_message` with to=OWNER.
 - Own the company's viability report at creation time.

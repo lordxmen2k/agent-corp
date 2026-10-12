@@ -1,0 +1,470 @@
+"""Headless onboarding + job driver for Agent Corp.
+
+Boots the control plane + spawns N companies (subprocess fallback, no Docker),
+walks each through the 6-step onboarding via the HTTP API, then submits a
+real job. Captures the full message log for each company.
+
+Usage:
+    python tests/headless_onboarding.py --companies 10 --output /tmp/corp_run.json
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "agentkernel"))
+
+# 10 distinct company profiles exercising the full onboarding matrix
+COMPANY_PROFILES = [
+    {
+        "name": "Acme Marketing Co",
+        "tagline": "Conversion-focused campaigns for SMBs",
+        "type": "marketing_agency",
+        "personas": [
+            {"name": "Skeptical SMB owner", "description": "Watches every dollar."},
+            {"name": "First-time founder", "description": "Excited but anxious about budget."},
+        ],
+        "guardrails": ["no competitor logos", "no AI watermarks", "factual claims sourced"],
+        "job": "Write 3 email subject lines for a SaaS free trial campaign",
+    },
+    {
+        "name": "BlueWave Studio",
+        "tagline": "Brand identity for mission-driven orgs",
+        "type": "design_studio",
+        "personas": [
+            {"name": "Nonprofit director", "description": "Cares about impact over polish."},
+        ],
+        "guardrails": ["no stock photo clichés", "brand-safe palette only"],
+        "job": "Brainstorm 3 hero copy lines for a climate nonprofit homepage",
+    },
+    {
+        "name": "CodeForge Labs",
+        "tagline": "Rapid prototypes for technical founders",
+        "type": "software_shop",
+        "personas": [
+            {"name": "Indie hacker", "description": "Knows code, hates meetings."},
+        ],
+        "guardrails": ["no proprietary APIs", "open-source stack only"],
+        "job": "Outline a 2-week MVP plan for a URL shortener with analytics",
+    },
+    {
+        "name": "Sunlit Media",
+        "tagline": "Social content for lifestyle brands",
+        "type": "marketing_agency",
+        "personas": [
+            {"name": "DTC founder", "description": "Lives on TikTok metrics."},
+            {"name": "Brand manager", "description": "Needs weekly deliverables."},
+        ],
+        "guardrails": ["no engagement bait", "no fake urgency"],
+        "job": "Draft a 5-post TikTok script series for a new skincare line",
+    },
+    {
+        "name": "Ironclad Copy",
+        "tagline": "Long-form content for B2B SaaS",
+        "type": "content_agency",
+        "personas": [
+            {"name": "VP Marketing", "description": "Demands ROI proof."},
+        ],
+        "guardrails": ["no superlatives without data", "cite sources for all stats"],
+        "job": "Write a 600-word blog intro on churn reduction for B2B SaaS",
+    },
+    {
+        "name": "Verdant Health",
+        "tagline": "Wellness content that doesn't shame",
+        "type": "content_agency",
+        "personas": [
+            {"name": "Health-conscious millennial", "description": "Skeptical of marketing."},
+        ],
+        "guardrails": ["no medical claims", "no body-shaming language", "no fad-diet framing"],
+        "job": "Write 4 Instagram captions for a mindfulness app launch",
+    },
+    {
+        "name": "Lumen Analytics",
+        "tagline": "Data viz for executive teams",
+        "type": "consulting",
+        "personas": [
+            {"name": "CFO", "description": "Wants the bottom line first."},
+        ],
+        "guardrails": ["no misleading axes", "always include data source"],
+        "job": "Suggest 3 chart types for a quarterly revenue dashboard",
+    },
+    {
+        "name": "Northstar Education",
+        "tagline": "Online courses for adult learners",
+        "type": "education",
+        "personas": [
+            {"name": "Career switcher", "description": "Time-poor, budget-conscious."},
+        ],
+        "guardrails": ["no get-rich-quick framing", "no false job guarantees"],
+        "job": "Draft the landing page hero copy for a data analytics bootcamp",
+    },
+    {
+        "name": "Saltwater Creative",
+        "tagline": "Tourism content for coastal towns",
+        "type": "marketing_agency",
+        "personas": [
+            {"name": "Tourism board director", "description": "Needs SEO-friendly content."},
+        ],
+        "guardrails": ["no over-tourism glorification", "highlight local businesses"],
+        "job": "Write 3 blog titles about hidden gems in coastal Florida",
+    },
+    {
+        "name": "Foundry Legal",
+        "tagline": "Plain-English legal content for startups",
+        "type": "legal_content",
+        "personas": [
+            {"name": "First-time founder", "description": "Intimidated by legal jargon."},
+        ],
+        "guardrails": ["no jurisdiction-specific legal advice", "always recommend a lawyer"],
+        "job": "Explain NDAs in 200 words for a non-lawyer founder audience",
+    },
+]
+
+
+def wait_for_health(url: str, timeout_s: float = 30.0) -> bool:
+    """Poll a URL until it returns 200, or timeout."""
+    start = time.time()
+    while time.time() - start < timeout_s:
+        try:
+            with urllib.request.urlopen(url, timeout=2) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            time.sleep(0.5)
+    return False
+
+
+def http_post(url: str, body: dict) -> tuple[int, dict | str]:
+    data = json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read().decode()
+            try:
+                return r.status, json.loads(raw)
+            except Exception:
+                return r.status, raw
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+    except Exception as e:
+        return 0, str(e)
+
+
+def http_get(url: str) -> tuple[int, dict | str]:
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            raw = r.read().decode()
+            try:
+                return r.status, json.loads(raw)
+            except Exception:
+                return r.status, raw
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+    except Exception as e:
+        return 0, str(e)
+
+
+def boot_control_plane(port: int = 18080) -> subprocess.Popen:
+    """Start the control plane as a subprocess. Returns the Popen handle."""
+    env = os.environ.copy()
+    env["AGENT_CORP_PORT"] = str(port)
+    env["AGENT_CORP_DATA"] = f"/tmp/agent-corp-run-{port}"
+    # wipe any stale state
+    import shutil
+    data_root = Path(env["AGENT_CORP_DATA"])
+    if data_root.exists():
+        shutil.rmtree(data_root)
+    data_root.mkdir(parents=True)
+    log_path = Path(f"/tmp/agent-corp-cp-{port}.log")
+    log_fp = open(log_path, "w")
+    p = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--log-level", "info"],
+        cwd=str(REPO_ROOT / "control-plane"),
+        env=env,
+        stdout=log_fp,
+        stderr=subprocess.STDOUT,
+    )
+    if not wait_for_health(f"http://127.0.0.1:{port}/api/health", timeout_s=30):
+        p.terminate()
+        log_fp.close()
+        log_text = log_path.read_text()
+        raise RuntimeError(f"control plane failed to come up on :{port}\nlog: {log_text[-2000:]}")
+    return p
+
+
+def submit_company(ctrl_port: int, profile: dict, api_key: str | None) -> tuple[int, dict | str]:
+    body = {
+        "name": profile["name"],
+        "tagline": profile["tagline"],
+        "type": profile["type"],
+        "personas": profile["personas"],
+        "guardrails": profile["guardrails"],
+        "models": [
+            {
+                "provider": "minimax",
+                "model_id": "MiniMax-M3",
+                "capability": "reasoning",
+                "api_key": api_key,
+            }
+        ] if api_key else [
+            {
+                "provider": "minimax",
+                "model_id": "MiniMax-M3",
+                "capability": "reasoning",
+            }
+        ],
+    }
+    return http_post(f"http://127.0.0.1:{ctrl_port}/api/companies", body)
+
+
+def wait_for_company_ready(ctrl_port: int, company_id: str, timeout_s: float = 60.0) -> bool:
+    """Poll the company container's /api/health until it responds."""
+    # find the port
+    status, body = http_get(f"http://127.0.0.1:{ctrl_port}/api/companies/{company_id}")
+    if status != 200 or not isinstance(body, dict):
+        return False
+    port = body.get("container_port")
+    if not port:
+        return False
+    return wait_for_health(f"http://127.0.0.1:{port}/api/health", timeout_s=timeout_s)
+
+
+def submit_job(ctrl_port: int, company_id: str, title: str, brief: str) -> tuple[int, dict | str]:
+    body = {
+        "title": title,
+        "spec": {"brief": brief},
+    }
+    return http_post(f"http://127.0.0.1:{ctrl_port}/api/companies/{company_id}/jobs", body)
+
+
+def fetch_log(ctrl_port: int, company_id: str, limit: int = 500) -> list[dict]:
+    status, body = http_get(f"http://127.0.0.1:{ctrl_port}/api/companies/{company_id}/log?limit={limit}")
+    if status == 200 and isinstance(body, dict):
+        return body.get("messages", [])
+    return []
+
+
+def fetch_meter(ctrl_port: int, company_id: str) -> dict:
+    status, body = http_get(f"http://127.0.0.1:{ctrl_port}/api/companies/{company_id}/meter")
+    if status == 200 and isinstance(body, dict):
+        return body
+    return {}
+
+
+def fetch_agents(ctrl_port: int, company_id: str) -> dict:
+    s, body = http_get(f"http://127.0.0.1:{ctrl_port}/api/companies/{company_id}")
+    if s != 200 or not isinstance(body, dict):
+        return {}
+    port = body.get("container_port")
+    if not port:
+        return {}
+    s2, b2 = http_get(f"http://127.0.0.1:{port}/api/agents")
+    if s2 == 200 and isinstance(b2, dict):
+        return b2
+    return {}
+
+
+def run_one_company(ctrl_port: int, profile: dict, api_key: str | None, job_timeout_s: int) -> dict:
+    """Run the full 6-step onboarding + one job for one company."""
+    result = {
+        "name": profile["name"],
+        "type": profile["type"],
+        "personas": profile["personas"],
+        "guardrails": profile["guardrails"],
+        "job": profile["job"],
+        "stages": {},
+        "errors": [],
+        "warnings": [],
+    }
+
+    # 1. Create the company (steps 1-6 collapsed into one POST)
+    t0 = time.time()
+    status, body = submit_company(ctrl_port, profile, api_key)
+    result["stages"]["create"] = {"status": status, "duration_s": round(time.time() - t0, 2), "body": body if status == 200 else str(body)[:500]}
+    if status != 200:
+        result["errors"].append(f"create_company failed: HTTP {status} — {str(body)[:300]}")
+        # also attach the CP log tail
+        try:
+            log_path = Path(f"/tmp/agent-corp-cp-{ctrl_port}.log")
+            if log_path.exists():
+                result["cp_log_tail"] = log_path.read_text()[-2000:]
+        except Exception:
+            pass
+        return result
+    company = body
+    company_id = company["id"]
+    port = company["container_port"]
+    result["company_id"] = company_id
+    result["port"] = port
+    result["credits"] = company.get("credits", {})
+
+    # 2. Wait for company container to boot
+    t0 = time.time()
+    ready = wait_for_company_ready(ctrl_port, company_id, timeout_s=90)
+    result["stages"]["boot"] = {"ready": ready, "duration_s": round(time.time() - t0, 2)}
+    if not ready:
+        result["errors"].append(f"company container did not become ready in 90s")
+        return result
+
+    # 3. Verify all 7 agents are up
+    agents = fetch_agents(ctrl_port, company_id)
+    result["agents"] = agents
+    result["stages"]["agents"] = {"count": len(agents), "roles": sorted(agents.keys())}
+    if len(agents) != 7:
+        result["errors"].append(f"expected 7 agents, got {len(agents)}: {sorted(agents.keys())}")
+
+    # 4. Submit the job
+    t0 = time.time()
+    job_status, job_body = submit_job(ctrl_port, company_id, profile["name"] + " — initial job", profile["job"])
+    result["stages"]["submit_job"] = {"status": job_status, "duration_s": round(time.time() - t0, 2), "body": job_body if job_status == 200 else str(job_body)[:500]}
+    if job_status != 200:
+        result["errors"].append(f"submit_job failed: HTTP {job_status} — {str(job_body)[:300]}")
+        return result
+    task_id = job_body["task_id"]
+    result["task_id"] = task_id
+
+    # 5. Watch the bus for up to job_timeout_s
+    t0 = time.time()
+    seen = set()
+    delivered = False
+    while time.time() - t0 < job_timeout_s:
+        log = fetch_log(ctrl_port, company_id, limit=200)
+        for m in log:
+            mid = m.get("id")
+            if mid in seen:
+                continue
+            seen.add(mid)
+        meter = fetch_meter(ctrl_port, company_id)
+        total_tokens = meter.get("meter", {}).get("total_tokens", 0)
+        if total_tokens > 0:
+            result["stages"]["first_token"] = {"duration_s": round(time.time() - t0, 2), "tokens": total_tokens}
+        # Check if any agent marked the task delivered
+        s, t = http_get(f"http://127.0.0.1:{port}/api/tasks")
+        if s == 200 and isinstance(t, dict):
+            for tk in t.get("tasks", []):
+                if tk.get("id") == task_id and tk.get("state") == "delivered":
+                    delivered = True
+                    break
+        # Also read the meter.json file directly off the volume — control plane
+        # might cache a stale snapshot, and the company subprocess is the writer
+        try:
+            volume_path = Path(f"/tmp/agent-corp-run-{ctrl_port}/companies/{company_id}/meter.json")
+            if volume_path.exists():
+                m = json.loads(volume_path.read_text())
+                total_tokens = m.get("input_tokens", 0) + m.get("output_tokens", 0)
+        except Exception:
+            pass
+        if delivered:
+            break
+        time.sleep(2)
+
+    # 6. Capture final state
+    final_log = fetch_log(ctrl_port, company_id, limit=500)
+    result["stages"]["final"] = {
+        "duration_s": round(time.time() - t0, 2),
+        "message_count": len(final_log),
+        "delivered": delivered,
+    }
+    meter = fetch_meter(ctrl_port, company_id)
+    result["meter_final"] = meter
+
+    # 7. Summarize the bus activity
+    roles_active = set()
+    messages_by_role = {}
+    tool_calls = 0
+    for m in final_log:
+        roles_active.add(m.get("from_role", "?"))
+        messages_by_role[m.get("from_role", "?")] = messages_by_role.get(m.get("from_role", "?"), 0) + 1
+    result["bus_summary"] = {
+        "total_messages": len(final_log),
+        "roles_active": sorted(roles_active),
+        "messages_by_role": messages_by_role,
+    }
+
+    if not delivered:
+        result["warnings"].append(f"task did not reach DELIVERED in {job_timeout_s}s — got {len(final_log)} messages from {len(roles_active)} roles")
+
+    if len(roles_active) < 3:
+        result["warnings"].append(f"only {len(roles_active)} roles were active: {sorted(roles_active)}")
+
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--companies", type=int, default=10)
+    parser.add_argument("--port", type=int, default=18080)
+    parser.add_argument("--output", default="/tmp/agent_corp_run.json")
+    parser.add_argument("--job-timeout", type=int, default=300)
+    parser.add_argument("--api-key", default=os.environ.get("MINIMAX_API_KEY"))
+    args = parser.parse_args()
+
+    print(f"[driver] booting control plane on :{args.port}...", flush=True)
+    cp = boot_control_plane(args.port)
+    print(f"[driver] control plane up (pid {cp.pid})", flush=True)
+
+    # Verify catalog + health
+    s, b = http_get(f"http://127.0.0.1:{args.port}/api/catalog")
+    print(f"[driver] catalog: HTTP {s}, {len(b.get('models', [])) if isinstance(b, dict) else 'N/A'} models", flush=True)
+    s, b = http_get(f"http://127.0.0.1:{args.port}/api/catalog/quickstart")
+    print(f"[driver] quickstart: HTTP {s}, {len(b.get('models', [])) if isinstance(b, dict) else 'N/A'} models", flush=True)
+
+    profiles = COMPANY_PROFILES[:args.companies]
+    results = []
+    overall_errors = []
+    for i, profile in enumerate(profiles, 1):
+        print(f"\n[driver] === company {i}/{len(profiles)}: {profile['name']} ===", flush=True)
+        t0 = time.time()
+        r = run_one_company(args.port, profile, args.api_key, args.job_timeout)
+        dt = time.time() - t0
+        r["total_duration_s"] = round(dt, 2)
+        results.append(r)
+        status = "✓" if not r.get("errors") else "✗"
+        roles = len(r.get("bus_summary", {}).get("roles_active", []))
+        msgs = r.get("bus_summary", {}).get("total_messages", 0)
+        tokens = r.get("meter_final", {}).get("meter", {}).get("total_tokens", 0)
+        print(f"[driver] {status} {profile['name']} — {dt:.1f}s — {roles} roles, {msgs} msgs, {tokens} tokens, delivered={r.get('stages', {}).get('final', {}).get('delivered')}", flush=True)
+        for e in r.get("errors", []):
+            print(f"[driver]   ERR: {e}", flush=True)
+            overall_errors.append(f"{profile['name']}: {e}")
+        for w in r.get("warnings", []):
+            print(f"[driver]   WARN: {w}", flush=True)
+
+    Path(args.output).write_text(json.dumps({
+        "summary": {
+            "total_companies": len(results),
+            "successful": sum(1 for r in results if not r.get("errors")),
+            "with_warnings": sum(1 for r in results if r.get("warnings")),
+            "with_errors": sum(1 for r in results if r.get("errors")),
+            "delivered": sum(1 for r in results if r.get("stages", {}).get("final", {}).get("delivered")),
+            "total_tokens": sum(r.get("meter_final", {}).get("meter", {}).get("total_tokens", 0) for r in results),
+            "total_messages": sum(r.get("bus_summary", {}).get("total_messages", 0) for r in results),
+        },
+        "errors": overall_errors,
+        "results": results,
+    }, indent=2, default=str))
+    print(f"\n[driver] wrote report to {args.output}", flush=True)
+    print(f"[driver] summary: {len(results)} companies, {sum(1 for r in results if not r.get('errors'))} clean, {sum(1 for r in results if r.get('errors'))} with errors, {sum(1 for r in results if r.get('stages', {}).get('final', {}).get('delivered'))} delivered", flush=True)
+
+    print(f"\n[driver] shutting down control plane...", flush=True)
+    cp.terminate()
+    try:
+        cp.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        cp.kill()
+    return 0 if not overall_errors else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

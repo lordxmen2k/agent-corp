@@ -85,7 +85,6 @@ def _load_providers_into_env() -> None:
         "openai": "OPENAI_API_KEY",
         "anthropic": "ANTHROPIC_API_KEY",
         "google": "GOOGLE_API_KEY",
-        "minimax": "MINIMAX_API_KEY",
         "xai": "XAI_API_KEY",
         "deepseek": "DEEPSEEK_API_KEY",
         "mistral": "MISTRAL_API_KEY",
@@ -103,7 +102,6 @@ def _load_providers_into_env() -> None:
         "bytedance": "BYTEDANCE_API_KEY",
         "alibaba": "ALIBABA_API_KEY",
         "moonshot": "MOONSHOT_API_KEY",
-        "minimax": "MINIMAX_API_KEY",
         "minimax": "MINIMAX_API_KEY",
         "runway": "RUNWAY_API_KEY",
         "pika": "PIKA_API_KEY",
@@ -161,7 +159,7 @@ def _default_model_for_role(role: str, capabilities: dict[str, list[str]]) -> st
     if reasoning:
         return reasoning[0]
     # fallback: prefer MiniMax if available, else any minimax, else gpt-4o
-    return "minimax-MiniMax-M3"
+    return "MiniMax-M3"
 
 
 async def _start_agents() -> None:
