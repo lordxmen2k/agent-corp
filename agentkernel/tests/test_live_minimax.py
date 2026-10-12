@@ -20,8 +20,31 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agentkernel.message import Message, MessageKind
-from agentkernel.model_client import RealModelClient, Usage
+# Probe for the openai SDK before importing RealModelClient. The SDK is
+# only used by the integration code path; the raw-HTTP test below works
+# without it. This lets the test suite still report useful information
+# in sandbox environments where pip is blocked.
+try:
+    from agentkernel.model_client import RealModelClient, Usage
+    import openai  # noqa: F401
+    _OPENAI_SDK_AVAILABLE = True
+except ImportError:
+    from agentkernel.model_client import RealModelClient, Usage  # noqa: F811
+    _OPENAI_SDK_AVAILABLE = False
+
+
+def _skip_if_no_sdk(test):
+    """Decorator: skip a test cleanly when the openai SDK is missing."""
+    import functools
+    @functools.wraps(test)
+    def wrapper(self, *args, **kwargs):
+        if not _OPENAI_SDK_AVAILABLE:
+            self.skipTest("openai SDK not installed in this environment; "
+                          "install with `pip install openai` to enable "
+                          "RealModelClient integration tests. The raw-HTTP "
+                          "test in this file still runs without the SDK.")
+        return test(self, *args, **kwargs)
+    return wrapper
 
 
 @unittest.skipUnless(os.environ.get("MINIMAX_API_KEY"), "MINIMAX_API_KEY not set")
@@ -35,6 +58,7 @@ class TestLiveMiniMax(unittest.TestCase):
     is at the API auth layer, not in our code.
     """
 
+    @_skip_if_no_sdk
     def test_minimax_api_responds_to_simple_prompt(self):
         async def go():
             client = RealModelClient()
@@ -60,6 +84,7 @@ class TestLiveMiniMax(unittest.TestCase):
             print(f"\n[LIVE] PASS — real model returned text in {r.usage.input_tokens + r.usage.output_tokens} tokens")
         asyncio.run(go())
 
+    @_skip_if_no_sdk
     def test_minimax_api_supports_tool_calling(self):
         async def go():
             client = RealModelClient()

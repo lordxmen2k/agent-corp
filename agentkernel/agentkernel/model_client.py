@@ -418,15 +418,24 @@ class RealModelClient:
         # recoverable condition: it pings the user to add a key rather
         # than crashing the company.
         # `provider` may be a short tag like "openai", "minimax", or a longer
-        # tag like "minimax (SDK not installed)". Strip the parenthetical so
-        # the env-var hint is clean.
-        clean = provider.split(" ", 1)[0]
-        env_var = f"{clean.upper()}_API_KEY"
+        # tag like "minimax (SDK not installed)". Distinguish the two cases
+        # so the user can tell whether the SDK is missing or the key is bad.
+        if "SDK not installed" in provider:
+            reason = f"{provider} for {model} — install the provider SDK to enable this integration"
+            suggested = (
+                f"pip install openai    # for openai / minimax / custom providers\n"
+                f"pip install anthropic  # for anthropic"
+            )
+        else:
+            clean = provider.split(" ", 1)[0]
+            env_var = f"{clean.upper()}_API_KEY"
+            reason = f"{provider} API key missing or invalid for {model}"
+            suggested = f"Set the {env_var} env var or add the key in the company settings."
         return ModelResponse(
             text=json.dumps({
                 "action": "ping_user",
-                "reason": f"{provider} API key missing or invalid for {model}",
-                "suggested_action": f"Set the {env_var} env var or add the key in the company settings.",
+                "reason": reason,
+                "suggested_action": suggested,
             }),
             usage=Usage(),
             model=model,
