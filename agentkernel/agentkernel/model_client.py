@@ -327,6 +327,12 @@ class RealModelClient:
 
         We use the OpenAI SDK with the MiniMax base URL so we get retries,
         streaming, and tool-call parsing for free.
+
+        MiniMax-M3 / M3.1 reasoning defaults to "max" effort, which burns
+        most of max_tokens on <think>...</think> blocks. We set
+        reasoning_effort="low" to keep the model focused on the actual
+        answer / tool call instead of a long internal monologue. Setting
+        "none" or disabling thinking returns 400, so "low" is the floor.
         """
         key = self._key("minimax")
         if not key:
@@ -342,6 +348,8 @@ class RealModelClient:
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
+            # Lower reasoning budget so max_tokens is not eaten by <think> blocks
+            "reasoning_effort": os.environ.get("MINIMAX_REASONING_EFFORT", "low"),
         }
         if tools:
             kwargs["tools"] = tools
