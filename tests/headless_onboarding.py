@@ -441,7 +441,9 @@ def main() -> int:
         status = "✓" if not r.get("errors") else "✗"
         roles = len(r.get("bus_summary", {}).get("roles_active", []))
         msgs = r.get("bus_summary", {}).get("total_messages", 0)
-        tokens = r.get("meter_final", {}).get("meter", {}).get("total_tokens", 0)
+        # meter has input_tokens + output_tokens, no total_tokens field
+        meter = r.get("meter_final", {}).get("meter", {})
+        tokens = meter.get("input_tokens", 0) + meter.get("output_tokens", 0)
         print(f"[driver] {status} {profile['name']} — {dt:.1f}s — {roles} roles, {msgs} msgs, {tokens} tokens, delivered={r.get('stages', {}).get('final', {}).get('delivered')}", flush=True)
         for e in r.get("errors", []):
             print(f"[driver]   ERR: {e}", flush=True)
@@ -456,7 +458,11 @@ def main() -> int:
             "with_warnings": sum(1 for r in results if r.get("warnings")),
             "with_errors": sum(1 for r in results if r.get("errors")),
             "delivered": sum(1 for r in results if r.get("stages", {}).get("final", {}).get("delivered")),
-            "total_tokens": sum(r.get("meter_final", {}).get("meter", {}).get("total_tokens", 0) for r in results),
+            "total_tokens": sum(
+                (r.get("meter_final", {}).get("meter", {}).get("input_tokens", 0)
+                 + r.get("meter_final", {}).get("meter", {}).get("output_tokens", 0))
+                for r in results
+            ),
             "total_messages": sum(r.get("bus_summary", {}).get("total_messages", 0) for r in results),
         },
         "errors": overall_errors,

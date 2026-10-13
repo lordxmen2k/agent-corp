@@ -104,7 +104,7 @@ class Agent:
                 encoding="utf-8",
             )
         except Exception as e:
-            log.warning("checkpoint write failed: %s", e)
+            log.warning("checkpoint write failed: %s\n%s", e, traceback.format_exc())
 
     # ---- internals ----
 
@@ -236,7 +236,7 @@ class Agent:
                             company_id=self.config.company_id,
                         ))
                 except Exception as e:
-                    log.warning("manual tool call failed: %s", e)
+                    log.warning("manual tool call failed: %s\n%s", e, traceback.format_exc())
                 continue
 
             # default: a "respond" action ends the loop
@@ -299,7 +299,7 @@ class Agent:
                 try:
                     return await t.fn(tc.arguments, ctx)
                 except Exception as e:
-                    log.warning("tool %s failed: %s", t.name, e)
+                    log.warning("tool %s failed: %s\n%s", t.name, e, traceback.format_exc())
                     return {"error": str(e)}
         return {"error": f"tool {tc.name!r} not registered"}
 

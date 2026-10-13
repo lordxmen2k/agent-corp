@@ -50,7 +50,10 @@ class TestCatalog(unittest.TestCase):
     def test_minimax_in_catalog(self):
         from app import catalog
         ids = {m["model_id"] for m in catalog.CATALOG}
-        self.assertIn("minimax-MiniMax-M3", ids)
+        # The MiniMax API accepts these model names (no minimax- prefix,
+        # no slash). The wrong form "minimax-MiniMax-M3" returns HTTP 400.
+        self.assertIn("MiniMax-M3", ids)
+        self.assertIn("MiniMax-M1", ids)
 
 
 class TestKeys(unittest.TestCase):

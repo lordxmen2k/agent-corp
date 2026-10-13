@@ -282,6 +282,7 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 async def _run_python(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     import subprocess
     import tempfile
+    from pathlib import Path
     code: str = args["code"]
     if len(code) > 8 * 1024:
         return {"error": "code too long (max 8 KB)"}
