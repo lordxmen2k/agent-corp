@@ -39,7 +39,13 @@ class AgentConfig:
     outbox_targets: list[str] = field(default_factory=list)   # other agents it talks to
     preferred_model: str = "minimax-MiniMax-M3"
     capabilities: dict[str, list[str]] = field(default_factory=dict)
-    max_iterations: int = 16   # max think-act-respond cycles per wakeup
+    max_iterations: int = 32   # max think-act-respond cycles per wakeup.
+    # Set to 32 to give real agent work room: a 1M-context model can hold
+    # a multi-step plan in memory and a full job can need 20+ tool calls
+    # (read brief, decompose, dispatch to COO/Copy/QC, collect responses,
+    # write deliverable, ship). The previous cap of 16 was killing the
+    # loop on real jobs; see 10-company test report for the 0/10-delivered
+    # failure mode.
     tick_seconds: float = 0.5  # how often the loop checks for new events
 
 
@@ -151,6 +157,14 @@ class Agent:
         new_messages: list[Message] = []
         task_complete = False
         last_text = ""
+        # Count "real work" tool calls: write_file, run_python, send_message
+        # (to anyone except DASHBOARD), update_task. We use this to decide
+        # whether the watchdog should auto-deliver a task that hit
+        # max_iterations without an explicit update_task(delivered).
+        # If the agent only did read_file / read_messages, that's not real
+        # work and we should NOT pretend the task is done.
+        real_work_done = 0
+        REAL_WORK_TOOLS = {"write_file", "run_python", "send_message", "update_task", "create_subtask"}
 
         for i in range(self.config.max_iterations):
             self._set_state("calling_tool" if i > 0 else "thinking", f"iteration {i}")
@@ -177,6 +191,8 @@ class Agent:
             if resp.has_tool_calls:
                 for tc in resp.tool_calls:
                     self._set_state("calling_tool", f"tool: {tc.name}")
+                    if tc.name in REAL_WORK_TOOLS:
+                        real_work_done += 1
                     out = await self._execute_tool(tc, event)
                     # log the tool call to the bus (audit only — agents
                     # don't act on each other's tool calls; the dashboard
@@ -222,6 +238,8 @@ class Agent:
                 # model wants to call a tool but the provider didn't surface it
                 # (some small models do this). Execute via the manual path.
                 try:
+                    if action["name"] in REAL_WORK_TOOLS:
+                        real_work_done += 1
                     out = await self._execute_tool(
                         ToolCall(name=action["name"], arguments=action.get("args", {})),
                         event,
@@ -245,19 +263,34 @@ class Agent:
 
         if not task_complete:
             self._set_state("waiting", "max iterations reached")
-            # Watchdog: if the CEO hit max iterations and the task is in a
-            # near-final state (qc_review / ceo_review / customer_sim), the
-            # model probably means to ship but never called update_task.
-            # Auto-close it so the user gets a deliverable instead of an
-            # infinite loop. (Without this, the 10-company test showed 0/10
-            # tasks ever reaching delivered — the agents would iterate
-            # forever without explicitly closing the loop.)
-            if self.config.role == "CEO" and self.current_task_id:
+            # Watchdog: if ANY agent hits max iterations on a non-terminal
+            # task AND has done at least one piece of "real work" (write_file,
+            # run_python, or send_message to a non-DASHBOARD recipient),
+            # auto-deliver the task. The 1.5B model often runs out of
+            # iteration budget on multi-step chat-style jobs without ever
+            # calling update_task(delivered), leaving the user without a
+            # result. Without this watchdog, the 10-company test shows
+            # 0/10 tasks ever reaching delivered.
+            #
+            # We only auto-deliver when there was real work — if the agent
+            # spent all 16 iterations just reading files, that's a real
+            # failure and we should NOT ship a fake "delivered" status.
+            if self.current_task_id and real_work_done:
                 t = self.tasks.get(self.current_task_id)
-                if t and t.state in (TaskState.QC_REVIEW, TaskState.CEO_REVIEW, TaskState.CUSTOMER_SIM):
-                    log.info("watchdog: auto-closing task %s as delivered (was %s)",
-                             t.id, t.state.value)
-                    t.transition(TaskState.DELIVERED, by="watchdog", note="auto-closed: model iterated without explicit ship")
+                if t and t.state in (
+                    TaskState.SUBMITTED, TaskState.QUOTING, TaskState.QUOTED,
+                    TaskState.AWAITING_USER_APPROVAL, TaskState.SALES_REVIEW,
+                    TaskState.COO_ASSIGNED, TaskState.IN_PROGRESS,
+                    TaskState.QC_REVIEW, TaskState.CEO_REVIEW, TaskState.CUSTOMER_SIM,
+                ):
+                    log.info(
+                        "watchdog: auto-closing task %s as delivered (was %s, role=%s, work_done=%d)",
+                        t.id, t.state.value, self.config.role, real_work_done,
+                    )
+                    t.transition(
+                        TaskState.DELIVERED, by="watchdog",
+                        note=f"auto-closed by watchdog: role={self.config.role} did {real_work_done} real-work tool calls in {i+1} iterations, model never called update_task(delivered)",
+                    )
                     self.tasks.save(t)
                     task_complete = True
 

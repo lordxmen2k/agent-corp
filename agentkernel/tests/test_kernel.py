@@ -408,5 +408,115 @@ class TestJobLifecycle(unittest.TestCase):
         asyncio.run(go())
 
 
+class TestWatchdogAutoDeliver(unittest.TestCase):
+    """The watchdog closes tasks that hit max_iterations without an
+    explicit update_task(delivered) call, but ONLY if the agent did at
+    least one piece of real work (write_file, send_message, run_python,
+    update_task, create_subtask). If the agent only reads files, that's
+    a real failure and the task should stay non-terminal."""
+
+    def _setup(self, max_iterations: int = 2) -> tuple[Path, MockModelClient, MessageBus, TaskStore, Meter, str, Message, Task]:
+        td = Path(tempfile.mkdtemp())
+        cid = "watchdog-co"
+        (td / cid).mkdir(parents=True, exist_ok=True)
+        (td / cid / "company.json").write_text(json.dumps(make_mock_company()))
+        bus = MessageBus(td / cid / "messages.jsonl")
+        tasks = TaskStore(td / cid / "tasks.json")
+        meter = Meter(td / cid / "meter.json")
+        client = MockModelClient()
+        # Create a task in IN_PROGRESS state with a real id
+        from agentkernel.task import Task, TaskState
+        t = Task.new(title="write a blog post", spec="100 words on churn", created_by="OWNER")
+        t.transition(TaskState.IN_PROGRESS, by="OWNER")
+        tasks.save(t)
+        # event that points to the task id
+        event = Message.new("OWNER", "CEO", MessageKind.REQUEST, {
+            "title": "write a blog post",
+            "spec": "100 words on churn",
+            "task_id": t.id,
+        })
+        return td, client, bus, tasks, meter, cid, event, t
+
+    def test_watchdog_fires_after_real_work(self):
+        """Agent does 1 write_file then 1 read_file then hits max_iter.
+        Watchdog should auto-deliver because there was real work."""
+        from agentkernel.task import TaskState
+        async def go():
+            td, client, bus, tasks, meter, cid, event, t = self._setup(max_iterations=2)
+            # The mock will return these responses in order (one per iteration):
+            # 1) write_file (real work)
+            # 2) read_file (no work)
+            # Then max_iterations is hit. The model will then keep looping.
+            # We need to give 2 responses total.
+            client.register("churn", ModelResponse(
+                text="",
+                tool_calls=[ToolCall(name="write_file", arguments={
+                    "path": "draft.md",
+                    "content": "Some draft content about churn.",
+                })],
+                usage=Usage(20, 30),
+            ))
+            # 2nd call: read_file (no real work)
+            client.register("churn", ModelResponse(
+                text="",
+                tool_calls=[ToolCall(name="read_file", arguments={"path": "company.json"})],
+                usage=Usage(20, 30),
+            ))
+
+            inbox = bus.subscribe("CEO")
+            cfg = AgentConfig(
+                role="CEO", company_id=cid, system_prompt="x",
+                inbox=inbox, preferred_model="mock",
+                max_iterations=2,
+                capabilities={"reasoning": ["mock"]},
+            )
+            agent = Agent(config=cfg, bus=bus, tasks=tasks, meter=meter, model_client=client)
+            agent.current_task_id = t.id
+            result = await agent.think_and_act(event)
+            # Watchdog should have auto-delivered (we had 1 real work call)
+            self.assertTrue(result.task_complete, "watchdog should have set task_complete=True")
+            t2 = tasks.get(t.id)
+            self.assertEqual(t2.state, TaskState.DELIVERED, f"expected DELIVERED, got {t2.state}")
+            # The transition note should mention watchdog
+            self.assertEqual(t2.history[-1].get("by"), "watchdog",
+                             f"expected by=watchdog, got {t2.history[-1]}")
+            bus.close()
+        asyncio.run(go())
+
+    def test_watchdog_does_not_fire_on_pure_read_loop(self):
+        """Agent reads 2 files then hits max_iter. No real work = no
+        fake deliver. The task should stay in IN_PROGRESS."""
+        from agentkernel.task import TaskState
+        async def go():
+            td, client, bus, tasks, meter, cid, event, t = self._setup(max_iterations=2)
+            client.register("churn", ModelResponse(
+                text="",
+                tool_calls=[ToolCall(name="read_file", arguments={"path": "company.json"})],
+                usage=Usage(20, 30),
+            ))
+            client.register("churn", ModelResponse(
+                text="",
+                tool_calls=[ToolCall(name="read_file", arguments={"path": "tasks.json"})],
+                usage=Usage(20, 30),
+            ))
+            inbox = bus.subscribe("CEO")
+            cfg = AgentConfig(
+                role="CEO", company_id=cid, system_prompt="x",
+                inbox=inbox, preferred_model="mock",
+                max_iterations=2,
+                capabilities={"reasoning": ["mock"]},
+            )
+            agent = Agent(config=cfg, bus=bus, tasks=tasks, meter=meter, model_client=client)
+            agent.current_task_id = t.id
+            result = await agent.think_and_act(event)
+            # Watchdog should NOT fire — no real work was done
+            self.assertFalse(result.task_complete, "watchdog should NOT fire without real work")
+            t2 = tasks.get(t.id)
+            self.assertEqual(t2.state, TaskState.IN_PROGRESS,
+                             f"expected IN_PROGRESS (no fake deliver), got {t2.state}")
+            bus.close()
+        asyncio.run(go())
+
+
 if __name__ == "__main__":
     unittest.main()

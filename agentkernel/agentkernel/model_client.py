@@ -47,8 +47,8 @@ class ModelClient(Protocol):
         model: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
-        temperature: float = 0.4,
-        max_tokens: int = 4096,
+        temperature: float = 1.0,
+        max_tokens: int = 8192,
     ) -> ModelResponse: ...
 
 
@@ -78,8 +78,8 @@ class MockModelClient:
         model: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
-        temperature: float = 0.4,
-        max_tokens: int = 4096,
+        temperature: float = 1.0,
+        max_tokens: int = 8192,
     ) -> ModelResponse:
         self.calls.append({"model": model, "messages": messages, "tools": tools})
         # The agent's system prompt contains "# Company context" + role-specific
@@ -199,8 +199,8 @@ class RealModelClient:
         model: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
-        temperature: float = 0.4,
-        max_tokens: int = 4096,
+        temperature: float = 1.0,
+        max_tokens: int = 8192,
     ) -> ModelResponse:
         provider = self._classify(model)
         if provider == "openai":
