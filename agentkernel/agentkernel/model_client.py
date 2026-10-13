@@ -97,13 +97,14 @@ class MockModelClient:
         role = "unknown"
         # Match the specific opener phrases used in agentkernel.prompts
         OPENERS = {
-            "CEO": "You are the CEO of this company.",
-            "CFO": "You are the CFO of this company.",
-            "COO": "You are the COO of this company.",
-            "Designer": "You are the Designer of this company.",
-            "Copywriter": "You are the Copywriter of this company.",
-            "QC": "You are the QC reviewer of this company.",
-            "Sales": "You are the Sales agent of this company.",
+            "CEO": "You are the CEO",
+            "CFO": "You are the CFO",
+            "COO": "You are the COO",
+            "Designer": "You are the Designer",
+            "Copywriter": "You are the Copywriter",
+            "Integrator": "You are an Integrator",
+            "QC": "You are the QC",
+            "Sales": "You are the Sales",
         }
         for r, opener in OPENERS.items():
             if opener in (system_msg or ""):

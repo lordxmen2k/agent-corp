@@ -11,11 +11,13 @@ import logging
 import os
 import time
 import traceback
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .bus import MessageBus
+from .prompts import ROLE_TOOL_ALLOWLIST
 from .message import Message, MessageKind
 from .meter import Meter, Usage
 from .model_client import ModelClient, ModelResponse, MockModelClient, RealModelClient, ToolCall
@@ -40,7 +42,12 @@ class AgentConfig:
     outbox_targets: list[str] = field(default_factory=list)   # other agents it talks to
     preferred_model: str = "minimax-MiniMax-M3"
     capabilities: dict[str, list[str]] = field(default_factory=dict)
-    max_iterations: int = 50   # max think-act-respond cycles per wakeup.
+    max_iterations: int = 30   # max think-act-respond cycles per wakeup.
+    # 30 is per the vendor guidance (Vision Agents defaults to 3; 30-50
+    # is the recommended range for production agent loops with a 1M-
+    # context MoE model). The previous 32 was OK for small flows; real
+    # multi-step jobs can need 30+ tool calls when the model has to
+    # read brief → decompose → dispatch → collect → write → ship.
     # 50 is per the vendor guidance (Vision Agents defaults to 3; 30-50
     # is the recommended range for production agent loops with a 1M-
     # context MoE model). The previous 32 was OK for small flows; real
@@ -67,6 +74,11 @@ class Agent:
     # full message objects here, not flattened text. Append-only during
     # think_and_act; compacted at ~50-60% context fill (see _compact).
     history: list[dict[str, Any]] = field(default_factory=list)
+    # Per-task state for the CEO. Keyed by task_id. Each entry is a
+    # dict with: step (1-7), revision_count, deliverables_expected (int),
+    # and verdicts (dict of subtask_id -> "pass"|"fail"). Injected
+    # into the system prompt on every wake-up so the CEO can resume.
+    _task_state: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Stuck detection: track the last N (tool_name, json(args)) tuples
     # so we can break the loop if the model is calling the same tool
     # with the same args 3 times in a row.
@@ -129,13 +141,57 @@ class Agent:
     # ---- internals ----
 
     async def _wait_for_event(self) -> Message | None:
-        # Wait for an inbox message OR a periodic tick.
+        # Wait for an inbox message OR a wake-up event (v3) OR a periodic tick.
+        # The wake-up queue is on the bus for all roles, so any future role
+        # can use barriers without further wiring.
+        wakeup_q = self.bus.get_wakeup_queue()
+        deadline = self.config.tick_seconds * 10
         try:
-            return await asyncio.wait_for(
-                self.config.inbox.get(), timeout=self.config.tick_seconds * 10
-            )
-        except asyncio.TimeoutError:
+            inbox_task = asyncio.create_task(self.config.inbox.get())
+            wakeup_task = asyncio.create_task(wakeup_q.get()) if wakeup_q else None
+            tasks = [t for t in (inbox_task, wakeup_task) if t]
+            done, _pending = await asyncio.wait(tasks, timeout=deadline, return_when=asyncio.FIRST_COMPLETED)
+            for d in done:
+                try:
+                    result = d.result()
+                except Exception:
+                    continue
+                if d is inbox_task and isinstance(result, Message):
+                    return result
+                if d is wakeup_task and isinstance(result, dict):
+                    # Synthesize a Message from the barrier wake-up event
+                    return self._wakeup_to_message(result)
             return None
+        except Exception:
+            return None
+
+    def _wakeup_to_message(self, event: dict[str, Any]) -> Message:
+        """Turn a barrier wake-up event into a Message the CEO can
+        consume. The body is the event payload."""
+        body = dict(event)
+        body["_is_wakeup"] = True
+        return Message(
+            id=event.get("barrier_id", str(uuid.uuid4())),
+            timestamp=time.time(),
+            from_role="HARNESS",
+            to_role="CEO",
+            kind=MessageKind.STATUS,
+            body=body,
+            task_id=event.get("task_id"),
+            company_id=self.config.company_id,
+        )
+
+    def _drain_wakeup(self) -> Message | None:
+        """Pop one wake-up event from the bus's wakeup queue, if any.
+        Returns the synthesized Message or None."""
+        wakeup_q = self.bus.get_wakeup_queue()
+        try:
+            event = wakeup_q.get_nowait()
+        except Exception:
+            return None
+        if not isinstance(event, dict):
+            return None
+        return self._wakeup_to_message(event)
 
     def _set_state(self, action: str, note: str = "") -> None:
         self.last_action = action
@@ -196,9 +252,19 @@ class Agent:
         self._run_input_tokens = 0
         self._run_output_tokens = 0
         self._recent_tool_calls = []
+        # v3: track fan-out requests the CEO is making this turn. When
+        # the turn ends with >1 outstanding request, we open a barrier.
+        self._fan_out_reqs: list[tuple[str, str, str]] = []  # (barrier_id, recipient, task_id)
 
         # Build context: full agent history (preserved across turns) +
         # the new event as the latest user message.
+        # v3: if a wake-up event from a barrier is pending, use it
+        # instead of the caller-supplied event. This is the
+        # barrier_complete path: the CEO was waiting on N replies and
+        # the bus pushed a wake-up when the last one landed.
+        wakeup = self._drain_wakeup()
+        if wakeup is not None:
+            event = wakeup
         ctx = self._build_context(event)
 
         for i in range(max_iters):
@@ -291,8 +357,8 @@ class Agent:
                     self._recent_tool_calls.append((tc.name, json.dumps(tc.arguments, sort_keys=True)))
                 if len(self._recent_tool_calls) > 5:
                     self._recent_tool_calls = self._recent_tool_calls[-5:]
-                if (len(self._recent_tool_calls) >= 3
-                        and self._recent_tool_calls[-1] == self._recent_tool_calls[-2] == self._recent_tool_calls[-3]):
+                if (len(self._recent_tool_calls) >= 2
+                        and self._recent_tool_calls[-1] == self._recent_tool_calls[-2]):
                     log.warning("stuck detection: %s called the same tool 3x in a row: %s",
                                 self.config.role, self._recent_tool_calls[-1][0])
                     self._set_state("waiting", f"stuck: same tool call 3x ({self._recent_tool_calls[-1][0]})")
@@ -416,7 +482,31 @@ class Agent:
         agent can see other agents' messages, but the history list is
         what carries the model's own previous reasoning chain.
         """
+        # Auto-set current_task_id from the event if not already known —
+        # the watchdog needs it to know which task to close. This way the
+        # CEO's first think_and_act (where it receives the OWNER message
+        # with task_id) automatically picks up the task.
+        if not self.current_task_id:
+            tid = event.task_id or (event.body.get("task_id") if isinstance(event.body, dict) else None)
+            if tid:
+                self.current_task_id = tid
         sys = build_system_prompt(self.config.role, _company_from_agent(self))
+        # CEO: inject a one-line "state" reminder so the model can resume
+        # the workflow on a long run. Cheap, no model call.
+        if self.config.role == "CEO" and self.current_task_id:
+            st = self._task_state.setdefault(self.current_task_id, {
+                "step": 1,
+                "revision_count": 0,
+                "deliverables_expected": 1,
+                "verdicts": {},
+            })
+            state_line = (
+                f"step={st['step']} revisions={st['revision_count']} "
+                f"expected={st['deliverables_expected']} "
+                f"passes={sum(1 for v in st['verdicts'].values() if v == 'pass')} "
+                f"fails={sum(1 for v in st['verdicts'].values() if v == 'fail')}"
+            )
+            sys = f"{sys}\n\n# YOUR CURRENT TASK STATE\n{state_line}"
         msgs: list[dict[str, Any]] = [{"role": "system", "content": sys}]
         # 1) preserved history (full assistant messages with reasoning + tool_calls)
         for h in self.history:
@@ -434,7 +524,16 @@ class Agent:
         return msgs
 
     def _available_tools(self) -> list[Tool]:
-        out = list(BUILTIN_TOOLS)
+        # Per-role tool allowlist. This is the structural guarantee that
+        # the CEO cannot do the work itself (no read_file, write_file,
+        # run_python). The allowlist is defined in prompts.py and is
+        # the source of truth for which tools each role has.
+        allowlist = ROLE_TOOL_ALLOWLIST.get(self.config.role)
+        if allowlist is None:
+            # unknown role: give it everything (defensive)
+            out = list(BUILTIN_TOOLS)
+        else:
+            out = [t for t in BUILTIN_TOOLS if t.name in allowlist]
         out.extend(capability_tools_for(self.config.role, self.config.capabilities))
         return out
 
@@ -449,7 +548,28 @@ class Agent:
             model_client=self.model_client,
             on_ping_user=self._ping_user,
         )
-        for t in self._available_tools():
+        available = self._available_tools()
+        available_names = {t.name for t in available}
+        if tc.name not in available_names:
+            # Per-role policy: the model tried to call a tool it doesn't
+            # have. Return a clear error so the model can correct itself.
+            allow = ROLE_TOOL_ALLOWLIST.get(self.config.role, set())
+            if self.config.role == "CEO":
+                msg = (
+                    f"CEO may not call {tc.name!r}. The CEO is a project manager "
+                    "and only has these tools: " + ", ".join(sorted(allow)) + ". "
+                    "If a task needs reading, writing, code execution, or research, "
+                    "delegate it to the right agent: Sales (market fit), CFO (quote), "
+                    "COO (assignment), Copywriter/Designer (production), QC (review)."
+                )
+            else:
+                msg = (
+                    f"tool {tc.name!r} is not available to role {self.config.role!r}. "
+                    f"Allowed tools: {', '.join(sorted(allow))}."
+                )
+            log.warning("tool %s blocked for role %s: not in available set", tc.name, self.config.role)
+            return {"error": msg}
+        for t in available:
             if t.name == tc.name:
                 try:
                     return await t.fn(tc.arguments, ctx)

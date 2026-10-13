@@ -78,18 +78,93 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         return {"error": "send_message requires 'kind' (one of: " + ", ".join(k.value for k in MessageKind) + ")"}
     if body is None:
         return {"error": "send_message requires 'body' (object)"}
+    # Be forgiving: real models often use "task" / "message" / etc. when
+    # the schema says "request". Map common synonyms.
+    KIND_ALIASES = {
+        "task": "request",
+        "message": "request",
+        "msg": "request",
+        "reply": "response",
+        "answer": "response",
+        "alert": "broadcast",
+    }
+    kind_norm = str(kind).lower()
+    kind_norm = KIND_ALIASES.get(kind_norm, kind_norm)
     try:
-        kind_enum = MessageKind(kind)
+        kind_enum = MessageKind(kind_norm)
     except ValueError:
         return {"error": f"send_message: invalid kind {kind!r}, must be one of: " + ", ".join(k.value for k in MessageKind)}
+    # Normalize the recipient: real models use lowercase, but the bus
+    # routes by the canonical role name (CEO, Sales, etc.). Map to the
+    # canonical case so messages actually reach the agent.
+    CANONICAL_ROLES = {
+        "OWNER": "OWNER",
+        "CEO": "CEO",
+        "CFO": "CFO",
+        "COO": "COO",
+        "DESIGNER": "Designer",
+        "COPYWRITER": "Copywriter",
+        "QC": "QC",
+        "SALES": "Sales",
+        "DASHBOARD": "DASHBOARD",
+    }
+    if to == "*":
+        to_norm = "*"
+    else:
+        to_norm = CANONICAL_ROLES.get(to.upper(), to.title())
     msg = Message.new(
         from_role=ctx.role,
-        to_role=to,
+        to_role=to_norm,
         kind=kind_enum,
         body=body,
         task_id=args.get("task_id"),
         company_id=ctx.company_id,
     )
+
+    # v3: CEO fan-out barrier. When the CEO sends a `request`, the
+    # kernel opens a barrier for the recipient. If the CEO sends a
+    # second request in the same turn to a different recipient, the
+    # barrier is widened so it only completes when BOTH reply.
+    if ctx.role == "CEO" and kind_enum == MessageKind.REQUEST and to_norm not in ("OWNER", "*", "DASHBOARD"):
+        task_id = args.get("task_id") or ""
+        # Find an open barrier for this task, or open a new one
+        open_b = None
+        for b in ctx.bus._barriers.values():
+            if b.task_id == task_id and not b.completed and not b.timed_out:
+                open_b = b
+                break
+        if open_b is None:
+            ctx.bus.open_barrier(task_id, {to_norm}, timeout_s=180.0)
+        else:
+            # widen: add this recipient
+            open_b.expected.add(to_norm)
+
+    # v3: if this is a QC verdict for a subtask, record the verdict
+    # on the subtask and release dependents. The body has
+    # `verdict: pass|fail` and `subtask_id`.
+    if ctx.role == "QC" and kind_enum == MessageKind.RESPONSE and isinstance(body, dict):
+        verdict = body.get("verdict")
+        sub_id = body.get("subtask_id")
+        if verdict in ("pass", "fail") and sub_id:
+            sub = ctx.tasks.get_subtask(sub_id)
+            if sub is not None:
+                from .task import SubtaskState
+                if verdict == "pass":
+                    sub.transition(SubtaskState.PASSED, by="QC", note=str(body.get("notes", "")))
+                else:
+                    sub.transition(SubtaskState.FAILED, by="QC", note=str(body.get("notes", "")))
+                sub.last_verdict = verdict
+                sub.last_notes = str(body.get("notes", ""))
+                if body.get("deliverable_path"):
+                    sub.deliverable_path = body["deliverable_path"]
+                ctx.tasks.save_subtask(sub)
+                if verdict == "pass":
+                    _release_dependents(sub, ctx)
+                    # Check all_final_passed: if every final subtask is
+                    # passed, wake the CEO with all_final_passed.
+                    if ctx.tasks.all_finals_passed(sub.parent_id):
+                        _emit_all_final_passed(sub.parent_id, ctx)
+
     await ctx.bus.publish(msg)
     return {"sent": True, "message_id": msg.id}
 
@@ -147,6 +222,24 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         return {"error": "update_task requires 'task_id'"}
     if not status:
         return {"error": "update_task requires 'status' (one of: " + ", ".join(s.value for s in TaskState) + ")"}
+    note = args.get("note", "")
+
+    # v3: if task_id matches a subtask id, update the subtask instead.
+    # Subtasks have their own state machine (READY/RUNNING/IN_QC/PASSED/FAILED/...).
+    sub = ctx.tasks.get_subtask(task_id)
+    if sub is not None:
+        from .task import SubtaskState
+        try:
+            new_state = SubtaskState(status)
+        except ValueError:
+            return {"error": f"update_task(subtask): invalid status {status!r}, must be one of: " + ", ".join(s.value for s in SubtaskState)}
+        sub.transition(new_state, by=ctx.role, note=note)
+        ctx.tasks.save_subtask(sub)
+        # If a subtask just became PASSED, release dependents that were BLOCKED.
+        if new_state == SubtaskState.PASSED:
+            _release_dependents(sub, ctx)
+        return {"subtask_id": sub.id, "state": sub.state.value}
+
     t: Task | None = ctx.tasks.get(task_id)
     if t is None:
         return {"error": f"task {task_id} not found"}
@@ -154,7 +247,6 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         new_state = TaskState(status)
     except ValueError:
         return {"error": f"update_task: invalid status {status!r}, must be one of: " + ", ".join(s.value for s in TaskState)}
-    note = args.get("note", "")
     old = t.state
     t.transition(new_state, by=ctx.role, note=note)
     if note:
@@ -200,21 +292,62 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
         return {"error": "create_subtask requires 'parent_id'"}
     if not assigned_to:
         return {"error": "create_subtask requires 'assigned_to' (role name)"}
-    t = Task.new(title=title, spec=spec, created_by=ctx.role)
-    t.parent_id = parent_id
-    t.assigned_to = assigned_to
-    t.transition(TaskState.QUEUED if hasattr(TaskState, "QUEUED") else TaskState.SUBMITTED, by=ctx.role)
-    ctx.tasks.save(t)
-    # notify assignee
+    depends_on = args.get("depends_on") or []
+    final = bool(args.get("final", False))
+    supersedes = args.get("supersedes")
+
+    # v3: create a Subtask in the task table. If it has no deps
+    # (or all deps are passed), mark it READY and dispatch the
+    # assigned worker immediately by publishing a REQUEST to the role.
+    from .task import Subtask, SubtaskState
+    sub = Subtask.new(
+        parent_id=parent_id,
+        assigned_to=assigned_to,
+        title=title,
+        spec=spec,
+        final=final,
+        depends_on=depends_on,
+        supersedes=supersedes,
+    )
+    # Validate deps exist (if named)
+    if depends_on:
+        all_subs = {s.id: s for s in ctx.tasks.all_subtasks(parent_id=parent_id)}
+        all_subs[sub.id] = sub  # include self for the just-created one
+        for dep_id in depends_on:
+            if dep_id not in all_subs:
+                sub.transition(SubtaskState.FAILED, by="harness",
+                               note=f"unknown dependency: {dep_id}")
+                ctx.tasks.save_subtask(sub)
+                return {"error": f"unknown dependency: {dep_id}", "subtask_id": sub.id}
+        # recompute is_ready with the new subtask in the map
+        if sub.is_ready(all_subs):
+            sub.transition(SubtaskState.READY, by="harness", note="no deps")
+            ctx.tasks.save_subtask(sub)
+        else:
+            ctx.tasks.save_subtask(sub)
+            return {"subtask_id": sub.id, "state": sub.state.value}
+    else:
+        sub.transition(SubtaskState.READY, by="harness", note="no deps")
+        ctx.tasks.save_subtask(sub)
+
+    # Dispatch the worker (in a real harness this would go through a
+    # pool; for now we publish to the role's queue).
     await ctx.bus.publish(Message.new(
         from_role=ctx.role,
         to_role=assigned_to,
         kind=MessageKind.REQUEST,
-        body={"title": t.title, "spec": t.spec, "task_id": t.id},
-        task_id=t.id,
+        body={
+            "title": sub.title,
+            "spec": sub.spec,
+            "subtask_id": sub.id,
+            "task_id": parent_id,
+        },
+        task_id=parent_id,
         company_id=ctx.company_id,
     ))
-    return {"task_id": t.id}
+    sub.transition(SubtaskState.RUNNING, by="harness", note="dispatched")
+    ctx.tasks.save_subtask(sub)
+    return {"subtask_id": sub.id, "state": sub.state.value}
 
 
 @tool(
@@ -291,22 +424,37 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     path = args.get("path")
     if not path:
         return {"error": "read_file requires 'path'"}
-    # Read from the company volume's WORKSPACE/ dir. Falls back to the
-    # volume root and the legacy /tmp/agent-corp-data/{id}/workspace/
-    # path for older deployments.
+    # Track reads per (agent, file) so we can warn on repeat reads.
+    # Real models often get stuck re-reading the same brief file. After
+    # the 2nd read of the same file, we return the cached content with
+    # a hint to move on. This is purely advisory — the model can still
+    # call the tool, but the stuck-detector will fire faster.
+    if not hasattr(ctx, "_read_counts"):
+        ctx._read_counts = {}
+    key = (ctx.role, path)
+    ctx._read_counts[key] = ctx._read_counts.get(key, 0) + 1
     agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
     base = Path(agc) / "companies" / ctx.company_id / "workspace"
     vol_root = Path(agc) / "companies" / ctx.company_id
     p = base / path
     if not p.exists():
-        # try volume root (e.g. for staged data/input.csv)
         p = vol_root / path
     if not p.exists():
-        # legacy fallback
         p = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace") / path
     if not p.exists():
         return {"error": f"file not found: {p}"}
-    return {"path": str(p), "content": p.read_text(encoding="utf-8")}
+    content = p.read_text(encoding="utf-8")
+    if ctx._read_counts[key] > 1:
+        return {
+            "path": str(p),
+            "content": content,
+            "_hint": (
+                f"You have already read this file {ctx._read_counts[key]-1} time(s). "
+                "Stop reading and proceed to the next step. Call send_message "
+                "to delegate to the next agent in the workflow."
+            ),
+        }
+    return {"path": str(p), "content": content}
 
 
 @tool(
@@ -370,6 +518,87 @@ BUILTIN_TOOLS: list[Tool] = [
     _send_message, _read_messages, _update_task,
     _create_subtask, _ping_user, _write_file, _read_file, _run_python,
 ]
+
+
+def _release_dependents(passed_subtask, ctx) -> None:
+    """When a subtask becomes PASSED, find every subtask whose
+    `depends_on` referenced it, and if all of its deps are now passed,
+    transition it to READY and dispatch the worker."""
+    from .task import SubtaskState
+    from .message import Message, MessageKind
+    siblings = ctx.tasks.all_subtasks(parent_id=passed_subtask.parent_id)
+    all_map = {s.id: s for s in siblings}
+    for s in siblings:
+        if s.state != SubtaskState.BLOCKED:
+            continue
+        if passed_subtask.id not in s.depends_on:
+            continue
+        if s.is_ready(all_map):
+            s.transition(SubtaskState.READY, by="harness", note="deps passed")
+            ctx.tasks.save_subtask(s)
+            # dispatch
+            try:
+                import asyncio
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    asyncio.ensure_future(_dispatch(s, ctx))
+                else:
+                    loop.run_until_complete(_dispatch(s, ctx))
+            except Exception:
+                pass
+
+
+async def _dispatch(sub, ctx) -> None:
+    """Send the worker a REQUEST to start its READY subtask."""
+    from .task import SubtaskState
+    from .message import Message, MessageKind
+    await ctx.bus.publish(Message.new(
+        from_role="harness",
+        to_role=sub.assigned_to,
+        kind=MessageKind.REQUEST,
+        body={
+            "title": sub.title,
+            "spec": sub.spec,
+            "subtask_id": sub.id,
+            "task_id": sub.parent_id,
+        },
+        task_id=sub.parent_id,
+        company_id=ctx.company_id,
+    ))
+    sub.transition(SubtaskState.RUNNING, by="harness", note="dispatched after deps")
+    ctx.tasks.save_subtask(sub)
+
+
+def _emit_all_final_passed(task_id: str, ctx) -> None:
+    """Push an `all_final_passed` wake-up event onto the CEO's queue
+    along with the full subtask table. Idempotent.
+    """
+    from .task import SubtaskState
+    subs = [s.to_dict() for s in ctx.tasks.all_subtasks(parent_id=task_id)]
+    # Compact each subtask dict for the wake-up payload
+    payload_subs = []
+    for s in ctx.tasks.all_subtasks(parent_id=task_id):
+        payload_subs.append({
+            "subtask_id": s.id,
+            "assigned_to": s.assigned_to,
+            "status": s.state.value,
+            "final": s.final,
+            "depends_on": s.depends_on,
+            "revision_count": s.revision_count,
+            "last_verdict": s.last_verdict,
+            "last_notes": s.last_notes,
+            "deliverable_path": s.deliverable_path,
+        })
+    event = {
+        "event": "all_final_passed",
+        "task_id": task_id,
+        "task_status": "",
+        "subtasks": payload_subs,
+    }
+    try:
+        ctx.bus.get_wakeup_queue().put_nowait(event)
+    except Exception:
+        pass
 
 
 def capability_tools_for(role: str, capabilities: dict[str, list[str]]) -> list[Tool]:

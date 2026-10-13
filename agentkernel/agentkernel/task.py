@@ -2,6 +2,11 @@
 
 A Task is the unit of work that flows through the company. The state
 machine is the contract every agent and watchdog has to honor.
+
+A Subtask is a piece of work assigned to a single worker role by the
+COO. Subtasks form a graph via `depends_on`; a subtask with no deps
+starts `ready`, otherwise `blocked`. Subtasks are reviewed by QC, and
+the ones marked `final=true` are the ones the CEO ships.
 """
 from __future__ import annotations
 
@@ -25,12 +30,13 @@ class TaskState(str, Enum):
     CUSTOMER_SIM = "customer_sim"
     CEO_REVIEW = "ceo_review"
     DELIVERED = "delivered"
+    DECLINED = "declined"
     RETIRED = "retired"
     FAILED = "failed"
 
     @classmethod
     def terminal(cls) -> set["TaskState"]:
-        return {cls.DELIVERED, cls.RETIRED, cls.FAILED}
+        return {cls.DELIVERED, cls.DECLINED, cls.RETIRED, cls.FAILED}
 
 
 # Which states pass which gates and which bounce back to COO_ASSIGNED.
@@ -101,3 +107,93 @@ class Task:
         d = json.loads(s)
         d["state"] = TaskState(d["state"])
         return Task(**d)
+
+
+# ---- v3: Subtasks ----
+
+class SubtaskState(str, Enum):
+    BLOCKED = "blocked"      # waiting on dependencies
+    READY = "ready"          # dependencies passed, waiting for a worker instance
+    RUNNING = "running"      # a worker instance has started
+    IN_QC = "in_qc"          # worker finished, QC is reviewing
+    PASSED = "passed"        # QC approved
+    FAILED = "failed"        # QC rejected
+    SUPERSEDED = "superseded"  # replaced by a revision
+
+    @classmethod
+    def terminal(cls) -> set["SubtaskState"]:
+        return {cls.PASSED, cls.FAILED, cls.SUPERSEDED}
+
+
+@dataclass
+class Subtask:
+    id: str
+    parent_id: str                       # parent Task id
+    assigned_to: str                     # role: Copywriter, Designer, Integrator, etc.
+    title: str
+    spec: dict[str, Any]                 # brief, shared_brief, assignment, requirements, output_path, etc.
+    state: SubtaskState
+    created_at: float
+    updated_at: float
+    final: bool = False                  # True if this is part of the shippable output
+    depends_on: list[str] = field(default_factory=list)  # subtask ids
+    supersedes: str | None = None        # subtask id this one replaces
+    revision_count: int = 0
+    last_verdict: str = ""               # "pass" | "fail" | ""
+    last_notes: str = ""
+    deliverable_path: str = ""           # path written by the worker
+    history: list[dict[str, Any]] = field(default_factory=list)
+
+    @staticmethod
+    def new(parent_id: str, assigned_to: str, title: str, spec: dict[str, Any],
+            final: bool = False, depends_on: list[str] | None = None,
+            supersedes: str | None = None) -> "Subtask":
+        now = time.time()
+        deps = depends_on or []
+        state = SubtaskState.BLOCKED if deps else SubtaskState.READY
+        return Subtask(
+            id=str(uuid.uuid4()),
+            parent_id=parent_id,
+            assigned_to=assigned_to,
+            title=title,
+            spec=spec,
+            state=state,
+            created_at=now,
+            updated_at=now,
+            final=final,
+            depends_on=deps,
+            supersedes=supersedes,
+        )
+
+    def transition(self, new_state: SubtaskState, by: str, note: str = "") -> None:
+        old = self.state
+        self.state = new_state
+        self.updated_at = time.time()
+        self.history.append({
+            "at": self.updated_at,
+            "from": old.value,
+            "to": new_state.value,
+            "by": by,
+            "note": note,
+        })
+
+    def is_ready(self, all_subtasks: dict[str, "Subtask"]) -> bool:
+        """A subtask is ready if all dependencies are PASSED (or have no deps)."""
+        if not self.depends_on:
+            return True
+        for dep_id in self.depends_on:
+            dep = all_subtasks.get(dep_id)
+            if not dep or dep.state != SubtaskState.PASSED:
+                return False
+        return True
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["state"] = self.state.value
+        return d
+
+    @staticmethod
+    def from_dict(d: dict[str, Any]) -> "Subtask":
+        d = dict(d)
+        d["state"] = SubtaskState(d["state"])
+        return Subtask(**d)

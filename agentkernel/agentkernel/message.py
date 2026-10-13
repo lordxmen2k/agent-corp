@@ -69,5 +69,17 @@ class Message:
         d["kind"] = MessageKind(d["kind"])
         return Message(**d)
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "timestamp": self.timestamp,
+            "from": self.from_role,
+            "to": self.to_role,
+            "kind": self.kind.value,
+            "body": self.body,
+            "task_id": self.task_id,
+            "company_id": self.company_id,
+        }
+
     def is_for(self, role: str) -> bool:
         return self.to_role == role or self.to_role == "*"
