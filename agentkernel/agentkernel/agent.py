@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -39,13 +40,12 @@ class AgentConfig:
     outbox_targets: list[str] = field(default_factory=list)   # other agents it talks to
     preferred_model: str = "minimax-MiniMax-M3"
     capabilities: dict[str, list[str]] = field(default_factory=dict)
-    max_iterations: int = 32   # max think-act-respond cycles per wakeup.
-    # Set to 32 to give real agent work room: a 1M-context model can hold
-    # a multi-step plan in memory and a full job can need 20+ tool calls
-    # (read brief, decompose, dispatch to COO/Copy/QC, collect responses,
-    # write deliverable, ship). The previous cap of 16 was killing the
-    # loop on real jobs; see 10-company test report for the 0/10-delivered
-    # failure mode.
+    max_iterations: int = 50   # max think-act-respond cycles per wakeup.
+    # 50 is per the vendor guidance (Vision Agents defaults to 3; 30-50
+    # is the recommended range for production agent loops with a 1M-
+    # context MoE model). The previous 32 was OK for small flows; real
+    # multi-step jobs can need 30+ tool calls when the model has to
+    # read brief → decompose → dispatch → collect → write → ship.
     tick_seconds: float = 0.5  # how often the loop checks for new events
 
 
@@ -61,6 +61,20 @@ class Agent:
     last_active_at: float = 0.0
     current_task_id: str | None = None
     _stopped: bool = False
+    # Per-agent OpenAI-style history. The MiniMax API needs the full
+    # assistant message preserved across turns (including reasoning_details
+    # and tool_calls) so the reasoning chain stays intact. We keep the
+    # full message objects here, not flattened text. Append-only during
+    # think_and_act; compacted at ~50-60% context fill (see _compact).
+    history: list[dict[str, Any]] = field(default_factory=list)
+    # Stuck detection: track the last N (tool_name, json(args)) tuples
+    # so we can break the loop if the model is calling the same tool
+    # with the same args 3 times in a row.
+    _recent_tool_calls: list[tuple[str, str]] = field(default_factory=list)
+    # Cumulative token spend for this agent's current run (used by the
+    # budget guard in think_and_act).
+    _run_input_tokens: int = 0
+    _run_output_tokens: int = 0
 
     # ---- public ----
 
@@ -152,34 +166,92 @@ class Agent:
     async def think_and_act(self, event: Message) -> "_ActResult":
         """Run a think-act loop on the given event until the model
         either emits a tool call (we execute it and loop), or returns
-        a non-tool text response (we return it as the final action)."""
-        ctx = self._build_context(event)
+        a non-tool text response (we return it as the final action).
+
+        Maintains a per-agent `history` (OpenAI-style message list) so
+        the full assistant message — including reasoning_details and
+        tool_calls — is preserved across turns. This is required by the
+        MiniMax API: stripping the reasoning to save tokens degrades
+        multi-step tool use over long runs.
+
+        Loop safety:
+          - iteration cap (config.max_iterations, default 32)
+          - stuck detection: same (tool, args) 3x in a row → break
+          - budget guard: abort if cumulative tokens > AGENT_RUN_TOKEN_BUDGET
+          - per-call timeout + retry on 429/5xx
+          - checkpoint after every round (resume on crash)
+          - watchdog auto-delivers if max_iters hit on a task with
+            real work AND the model never called update_task(delivered)
+        """
         new_messages: list[Message] = []
         task_complete = False
         last_text = ""
-        # Count "real work" tool calls: write_file, run_python, send_message
-        # (to anyone except DASHBOARD), update_task. We use this to decide
-        # whether the watchdog should auto-deliver a task that hit
-        # max_iterations without an explicit update_task(delivered).
-        # If the agent only did read_file / read_messages, that's not real
-        # work and we should NOT pretend the task is done.
-        real_work_done = 0
         REAL_WORK_TOOLS = {"write_file", "run_python", "send_message", "update_task", "create_subtask"}
+        real_work_done = 0
+        # Per-run budgets
+        max_iters = self.config.max_iterations
+        token_budget = int(os.environ.get("AGENT_RUN_TOKEN_BUDGET", "200000"))  # 200k tokens
+        per_call_timeout = float(os.environ.get("AGENT_CALL_TIMEOUT", "120"))   # 120s
+        max_retries = int(os.environ.get("AGENT_CALL_RETRIES", "3"))
+        self._run_input_tokens = 0
+        self._run_output_tokens = 0
+        self._recent_tool_calls = []
 
-        for i in range(self.config.max_iterations):
+        # Build context: full agent history (preserved across turns) +
+        # the new event as the latest user message.
+        ctx = self._build_context(event)
+
+        for i in range(max_iters):
             self._set_state("calling_tool" if i > 0 else "thinking", f"iteration {i}")
             tools_schema = [to_openai_tool_schema(t) for t in self._available_tools()]
-            try:
-                resp: ModelResponse = await self.model_client.call(
-                    model=self.config.preferred_model,
-                    messages=ctx,
-                    tools=tools_schema if tools_schema else None,
-                )
-            except Exception as e:
-                # real network failure -> surface to user as a ping
-                self._set_state("waiting", f"model call failed: {e}")
-                await self._ping_user(f"model call failed for {self.config.role}", str(e)[:200])
+
+            # Per-call timeout + retry on 429/5xx
+            resp: ModelResponse | None = None
+            last_err: Exception | None = None
+            for attempt in range(max_retries):
+                try:
+                    resp = await asyncio.wait_for(
+                        self.model_client.call(
+                            model=self.config.preferred_model,
+                            messages=ctx,
+                            tools=tools_schema if tools_schema else None,
+                        ),
+                        timeout=per_call_timeout,
+                    )
+                    break
+                except asyncio.TimeoutError as e:
+                    last_err = e
+                    log.warning("model call timeout (attempt %d/%d): %s", attempt+1, max_retries, e)
+                    if attempt < max_retries - 1:
+                        await asyncio.sleep(2 ** attempt)
+                except Exception as e:
+                    last_err = e
+                    # Retry on 429/5xx; surface other errors immediately
+                    msg = str(e)
+                    transient = ("429" in msg or "500" in msg or "502" in msg or "503" in msg or "504" in msg
+                                or "rate" in msg.lower() or "timeout" in msg.lower())
+                    if transient and attempt < max_retries - 1:
+                        log.warning("model call transient error (attempt %d/%d): %s", attempt+1, max_retries, e)
+                        await asyncio.sleep(2 ** attempt)
+                        continue
+                    # Non-transient: surface to user
+                    self._set_state("waiting", f"model call failed: {e}")
+                    await self._ping_user(f"model call failed for {self.config.role}", str(e)[:200])
+                    return _ActResult(new_messages=[], task_complete=False)
+            if resp is None:
+                # All retries exhausted
+                self._set_state("waiting", f"model call failed after {max_retries} attempts: {last_err}")
+                await self._ping_user(f"model call failed for {self.config.role} after retries", str(last_err)[:200] if last_err else "")
                 return _ActResult(new_messages=[], task_complete=False)
+
+            # Track budget
+            self._run_input_tokens += resp.usage.input_tokens
+            self._run_output_tokens += resp.usage.output_tokens
+            if self._run_input_tokens + self._run_output_tokens > token_budget:
+                log.warning("budget guard: %s aborted at iter %d (in=%d out=%d budget=%d)",
+                            self.config.role, i, self._run_input_tokens, self._run_output_tokens, token_budget)
+                self._set_state("waiting", f"budget guard: hit {token_budget} tokens")
+                break
 
             self.meter.record(
                 self.config.role,
@@ -188,15 +260,54 @@ class Agent:
                 cost_credits=_credits_for(resp.usage),
             )
 
+            # CRITICAL: append the FULL assistant message to history.
+            # Preserve reasoning_details and tool_calls so the reasoning
+            # chain stays intact across turns.
+            assistant_msg: dict[str, Any] = {"role": "assistant"}
+            if resp.text:
+                assistant_msg["content"] = resp.text
+            else:
+                assistant_msg["content"] = ""
+            if resp.tool_calls:
+                assistant_msg["tool_calls"] = [
+                    {
+                        "id": f"call_{i}_{idx}",
+                        "type": "function",
+                        "function": {
+                            "name": tc.name,
+                            "arguments": json.dumps(tc.arguments, ensure_ascii=False),
+                        },
+                    }
+                    for idx, tc in enumerate(resp.tool_calls)
+                ]
+            # Carry any extra fields the provider returned (reasoning_details, etc.)
+            for k, v in (resp.extra or {}).items():
+                assistant_msg[k] = v
+            self.history.append(assistant_msg)
+
+            # Stuck detection
             if resp.has_tool_calls:
+                for tc in resp.tool_calls:
+                    self._recent_tool_calls.append((tc.name, json.dumps(tc.arguments, sort_keys=True)))
+                if len(self._recent_tool_calls) > 5:
+                    self._recent_tool_calls = self._recent_tool_calls[-5:]
+                if (len(self._recent_tool_calls) >= 3
+                        and self._recent_tool_calls[-1] == self._recent_tool_calls[-2] == self._recent_tool_calls[-3]):
+                    log.warning("stuck detection: %s called the same tool 3x in a row: %s",
+                                self.config.role, self._recent_tool_calls[-1][0])
+                    self._set_state("waiting", f"stuck: same tool call 3x ({self._recent_tool_calls[-1][0]})")
+                    break
+
+            if resp.has_tool_calls:
+                # Add tool result messages to history so the model sees
+                # them on the next call (required by OpenAI/MiniMax tool
+                # calling protocol).
                 for tc in resp.tool_calls:
                     self._set_state("calling_tool", f"tool: {tc.name}")
                     if tc.name in REAL_WORK_TOOLS:
                         real_work_done += 1
                     out = await self._execute_tool(tc, event)
-                    # log the tool call to the bus (audit only — agents
-                    # don't act on each other's tool calls; the dashboard
-                    # consumes them via the DASHBOARD inbox)
+                    # log the tool call to the bus (audit only)
                     await self.bus.publish(Message.new(
                         from_role=self.config.role,
                         to_role="DASHBOARD",
@@ -205,7 +316,13 @@ class Agent:
                         task_id=self.current_task_id,
                         company_id=self.config.company_id,
                     ))
-                    # if the tool produced a new outgoing message, add it
+                    # tool result message for the next model call
+                    tool_result_content = json.dumps(_safe(out), ensure_ascii=False)[:8000]
+                    self.history.append({
+                        "role": "tool",
+                        "tool_call_id": f"call_{i}_{resp.tool_calls.index(tc)}",
+                        "content": tool_result_content,
+                    })
                     if isinstance(out, dict) and out.get("new_message"):
                         new_messages.append(Message.new(
                             from_role=self.config.role,
@@ -215,6 +332,8 @@ class Agent:
                             task_id=self.current_task_id,
                             company_id=self.config.company_id,
                         ))
+                # Checkpoint after every round
+                self.checkpoint()
                 continue
 
             # No tool call: parse the text and decide what to do
@@ -235,8 +354,6 @@ class Agent:
                 break
 
             if action["action"] == "tool":
-                # model wants to call a tool but the provider didn't surface it
-                # (some small models do this). Execute via the manual path.
                 try:
                     if action["name"] in REAL_WORK_TOOLS:
                         real_work_done += 1
@@ -262,19 +379,10 @@ class Agent:
             break
 
         if not task_complete:
-            self._set_state("waiting", "max iterations reached")
-            # Watchdog: if ANY agent hits max iterations on a non-terminal
-            # task AND has done at least one piece of "real work" (write_file,
-            # run_python, or send_message to a non-DASHBOARD recipient),
-            # auto-deliver the task. The 1.5B model often runs out of
-            # iteration budget on multi-step chat-style jobs without ever
-            # calling update_task(delivered), leaving the user without a
-            # result. Without this watchdog, the 10-company test shows
-            # 0/10 tasks ever reaching delivered.
-            #
-            # We only auto-deliver when there was real work — if the agent
-            # spent all 16 iterations just reading files, that's a real
-            # failure and we should NOT ship a fake "delivered" status.
+            self._set_state("waiting", "max iterations / budget / stuck reached")
+            # Watchdog: auto-deliver if there was real work but the
+            # model never called update_task(delivered). Without this
+            # the 1.5B model would leave the task in_progress forever.
             if self.current_task_id and real_work_done:
                 t = self.tasks.get(self.current_task_id)
                 if t and t.state in (
@@ -289,7 +397,7 @@ class Agent:
                     )
                     t.transition(
                         TaskState.DELIVERED, by="watchdog",
-                        note=f"auto-closed by watchdog: role={self.config.role} did {real_work_done} real-work tool calls in {i+1} iterations, model never called update_task(delivered)",
+                        note=f"auto-closed by watchdog: role={self.config.role} did {real_work_done} real-work tool calls, model never called update_task(delivered)",
                     )
                     self.tasks.save(t)
                     task_complete = True
@@ -297,17 +405,31 @@ class Agent:
         return _ActResult(new_messages=new_messages, task_complete=task_complete)
 
     def _build_context(self, event: Message) -> list[dict[str, Any]]:
+        """Build the OpenAI-style message list to send to the model.
+
+        Per MiniMax vendor guidance, we MUST preserve the full assistant
+        message across turns (including reasoning_details and tool_calls).
+        We do this by maintaining self.history as the source of truth and
+        appending the latest event as a new user message at the end.
+
+        The bus replay is also included as supplementary context so the
+        agent can see other agents' messages, but the history list is
+        what carries the model's own previous reasoning chain.
+        """
         sys = build_system_prompt(self.config.role, _company_from_agent(self))
         msgs: list[dict[str, Any]] = [{"role": "system", "content": sys}]
-        # history
+        # 1) preserved history (full assistant messages with reasoning + tool_calls)
+        for h in self.history:
+            msgs.append(dict(h))  # shallow copy
+        # 2) bus replay as plain user/assistant text for cross-agent visibility
         recent = self.bus.replay(limit=30)
         for m in recent[-20:]:
             if m.from_role == self.config.role and m.kind == MessageKind.STATUS:
-                continue  # don't echo our own status back
+                continue
             role = "assistant" if m.from_role == self.config.role else "user"
             content = f"[{m.from_role} → {m.to_role}] {m.kind.value}: {json.dumps(m.body)[:2000]}"
             msgs.append({"role": role, "content": content})
-        # the new event goes in last
+        # 3) the new event as the latest user message
         msgs.append({"role": "user", "content": _format_event(event)})
         return msgs
 

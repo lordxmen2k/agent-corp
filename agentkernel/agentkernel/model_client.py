@@ -35,6 +35,11 @@ class ModelResponse:
     raw: Any = None
     model: str = ""
     finish_reason: str = ""
+    # Extra fields the provider returned (reasoning_details, etc.) that
+    # the agent loop should carry forward into history to preserve the
+    # reasoning chain. Per MiniMax vendor guidance, these must NOT be
+    # stripped between turns.
+    extra: dict[str, Any] = field(default_factory=dict)
 
     @property
     def has_tool_calls(self) -> bool:
@@ -48,7 +53,7 @@ class ModelClient(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
-        max_tokens: int = 8192,
+        max_tokens: int = 16000,
     ) -> ModelResponse: ...
 
 
@@ -79,7 +84,7 @@ class MockModelClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
-        max_tokens: int = 8192,
+        max_tokens: int = 16000,
     ) -> ModelResponse:
         self.calls.append({"model": model, "messages": messages, "tools": tools})
         # The agent's system prompt contains "# Company context" + role-specific
@@ -200,7 +205,7 @@ class RealModelClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
-        max_tokens: int = 8192,
+        max_tokens: int = 16000,
     ) -> ModelResponse:
         provider = self._classify(model)
         if provider == "openai":
@@ -328,54 +333,155 @@ class RealModelClient:
         We use the OpenAI SDK with the MiniMax base URL so we get retries,
         streaming, and tool-call parsing for free.
 
-        MiniMax-M3 / M3.1 reasoning defaults to "max" effort, which burns
-        most of max_tokens on <think>...</think> blocks. We set
-        reasoning_effort="low" to keep the model focused on the actual
-        answer / tool call instead of a long internal monologue. Setting
-        "none" or disabling thinking returns 400, so "low" is the floor.
+        Per MiniMax vendor docs (Oct 2026):
+          - temperature: 1.0 (API rejects 0.0)
+          - top_p: 0.95
+          - thinking: {type: "adaptive"} keeps reasoning on (recommended
+            for agentic + multi-step tool use; non-thinking is for cheap
+            classification only)
+          - reasoning_split: True puts thinking into a separate
+            reasoning_details field that the agent loop MUST preserve
+            across turns so the reasoning chain stays intact
+          - max_tokens: leave headroom for thinking + tool call output
+            (vendor recommends 16k+ for agentic flows)
         """
         key = self._key("minimax")
         if not key:
             return self._unauthorized("minimax", model)
+        base_url = os.environ.get("MINIMAX_BASE_URL", "https://api.minimax.io/v1")
+
+        # Try the openai SDK first; fall back to a urllib-based path if
+        # the SDK is not installed in this environment.
         try:
             from openai import AsyncOpenAI
+            client = AsyncOpenAI(api_key=key, base_url=base_url)
+            use_sdk = True
         except ImportError:
-            return self._unauthorized("minimax (SDK not installed)", model)
-        base_url = os.environ.get("MINIMAX_BASE_URL", "https://api.minimax.io/v1")
-        client = AsyncOpenAI(api_key=key, base_url=base_url)
+            use_sdk = False
+            client = None  # type: ignore[assignment]
+
         kwargs: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "temperature": temperature,
+            "top_p": 0.95,
             "max_tokens": max_tokens,
-            # Lower reasoning budget so max_tokens is not eaten by <think> blocks
-            "reasoning_effort": os.environ.get("MINIMAX_REASONING_EFFORT", "low"),
+            # Adaptive thinking: keep reasoning on (recommended for
+            # agentic + tool use), let the model decide how much to
+            # spend per call. reasoning_split=True returns the
+            # thinking as a separate reasoning_details field that
+            # we must preserve across turns.
+            "extra_body": {
+                "thinking": {"type": "adaptive"},
+                "reasoning_split": True,
+            },
         }
         if tools:
             kwargs["tools"] = tools
-        r = await client.chat.completions.create(**kwargs)
-        choice = r.choices[0]
-        text = choice.message.content or ""
-        # MiniMax models prepend <think>...</think> blocks; strip them.
+
+        if use_sdk:
+            r = await client.chat.completions.create(**kwargs)
+            choice = r.choices[0]
+            text = choice.message.content or ""
+            extra: dict[str, Any] = {}
+            if "</think>" in text:
+                text = text.split("</think>", 1)[1].lstrip()
+            for rd_field in ("reasoning_details", "reasoning", "thinking", "reasoning_content"):
+                if hasattr(choice.message, rd_field):
+                    val = getattr(choice.message, rd_field)
+                    if val:
+                        extra[rd_field] = val
+                        break
+            tool_calls: list[ToolCall] = []
+            if getattr(choice.message, "tool_calls", None):
+                for tc in choice.message.tool_calls:
+                    try:
+                        args = json.loads(tc.function.arguments or "{}")
+                    except Exception:
+                        args = {}
+                    tool_calls.append(ToolCall(name=tc.function.name, arguments=args))
+            return ModelResponse(
+                text=text,
+                tool_calls=tool_calls,
+                usage=Usage(
+                    input_tokens=getattr(r.usage, "prompt_tokens", 0) or 0,
+                    output_tokens=getattr(r.usage, "completion_tokens", 0) or 0,
+                ),
+                model=model,
+                finish_reason=choice.finish_reason or "",
+                extra=extra,
+            )
+
+        # ---- urllib fallback (no openai SDK) ----
+        import urllib.request
+        import urllib.error
+        import ssl
+        ssl_ctx = ssl.create_default_context()
+        if os.environ.get("MINIMAX_INSECURE", "0") == "1":
+            ssl_ctx.check_hostname = False
+            ssl_ctx.verify_mode = ssl.CERT_NONE
+        body = json.dumps(kwargs, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base_url}/chat/completions",
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            },
+            data=body,
+        )
+        try:
+            with urllib.request.urlopen(req, context=ssl_ctx, timeout=120) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")[:500]
+            return ModelResponse(
+                text=f"minimax HTTP {e.code}: {err_body}",
+                finish_reason="error",
+            )
+        except Exception as e:
+            return ModelResponse(
+                text=f"minimax urllib error: {e}",
+                finish_reason="error",
+            )
+
+        choices = raw.get("choices") or []
+        if not choices:
+            return ModelResponse(
+                text=f"minimax: no choices in response: {json.dumps(raw)[:200]}",
+                finish_reason="error",
+            )
+        choice = choices[0]
+        msg = choice.get("message") or {}
+        text = msg.get("content") or ""
+        extra = {}
         if "</think>" in text:
             text = text.split("</think>", 1)[1].lstrip()
-        tool_calls: list[ToolCall] = []
-        if getattr(choice.message, "tool_calls", None):
-            for tc in choice.message.tool_calls:
-                try:
-                    args = json.loads(tc.function.arguments or "{}")
-                except Exception:
-                    args = {}
-                tool_calls.append(ToolCall(name=tc.function.name, arguments=args))
+        for rd_field in ("reasoning_details", "reasoning", "thinking", "reasoning_content"):
+            if msg.get(rd_field):
+                extra[rd_field] = msg[rd_field]
+                break
+        tool_calls = []
+        for tc in msg.get("tool_calls") or []:
+            try:
+                args = json.loads(tc.get("function", {}).get("arguments") or "{}")
+            except Exception:
+                args = {}
+            tool_calls.append(ToolCall(
+                name=tc.get("function", {}).get("name", ""),
+                arguments=args,
+            ))
+        usage = raw.get("usage") or {}
         return ModelResponse(
             text=text,
             tool_calls=tool_calls,
             usage=Usage(
-                input_tokens=getattr(r.usage, "prompt_tokens", 0) or 0,
-                output_tokens=getattr(r.usage, "completion_tokens", 0) or 0,
+                input_tokens=usage.get("prompt_tokens") or 0,
+                output_tokens=usage.get("completion_tokens") or 0,
             ),
             model=model,
-            finish_reason=choice.finish_reason or "",
+            finish_reason=choice.get("finish_reason", "") or "",
+            extra=extra,
         )
 
     async def _call_custom(self, model, messages, tools, temperature, max_tokens) -> ModelResponse:
