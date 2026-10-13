@@ -67,11 +67,26 @@ class ToolContext:
     },
 )
 async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    # Validate required args explicitly so a malformed tool call from
+    # the model doesn't crash the agent loop with a KeyError.
+    to = args.get("to")
+    kind = args.get("kind")
+    body = args.get("body")
+    if not to:
+        return {"error": "send_message requires 'to' (role name, OWNER, or * for broadcast)"}
+    if not kind:
+        return {"error": "send_message requires 'kind' (one of: " + ", ".join(k.value for k in MessageKind) + ")"}
+    if body is None:
+        return {"error": "send_message requires 'body' (object)"}
+    try:
+        kind_enum = MessageKind(kind)
+    except ValueError:
+        return {"error": f"send_message: invalid kind {kind!r}, must be one of: " + ", ".join(k.value for k in MessageKind)}
     msg = Message.new(
         from_role=ctx.role,
-        to_role=args["to"],
-        kind=MessageKind(args["kind"]),
-        body=args["body"],
+        to_role=to,
+        kind=kind_enum,
+        body=body,
         task_id=args.get("task_id"),
         company_id=ctx.company_id,
     )
@@ -126,10 +141,19 @@ async def _read_messages(args: dict[str, Any], ctx: ToolContext) -> dict[str, An
     },
 )
 async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-    t: Task | None = ctx.tasks.get(args["task_id"])
+    task_id = args.get("task_id")
+    status = args.get("status")
+    if not task_id:
+        return {"error": "update_task requires 'task_id'"}
+    if not status:
+        return {"error": "update_task requires 'status' (one of: " + ", ".join(s.value for s in TaskState) + ")"}
+    t: Task | None = ctx.tasks.get(task_id)
     if t is None:
-        return {"error": f"task {args['task_id']} not found"}
-    new_state = TaskState(args["status"])
+        return {"error": f"task {task_id} not found"}
+    try:
+        new_state = TaskState(status)
+    except ValueError:
+        return {"error": f"update_task: invalid status {status!r}, must be one of: " + ", ".join(s.value for s in TaskState)}
     note = args.get("note", "")
     old = t.state
     t.transition(new_state, by=ctx.role, note=note)
@@ -164,15 +188,27 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     },
 )
 async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-    t = Task.new(title=args["title"], spec=args["spec"], created_by=ctx.role)
-    t.parent_id = args["parent_id"]
-    t.assigned_to = args["assigned_to"]
+    title = args.get("title")
+    spec = args.get("spec")
+    parent_id = args.get("parent_id")
+    assigned_to = args.get("assigned_to")
+    if not title:
+        return {"error": "create_subtask requires 'title'"}
+    if spec is None:
+        return {"error": "create_subtask requires 'spec' (object)"}
+    if not parent_id:
+        return {"error": "create_subtask requires 'parent_id'"}
+    if not assigned_to:
+        return {"error": "create_subtask requires 'assigned_to' (role name)"}
+    t = Task.new(title=title, spec=spec, created_by=ctx.role)
+    t.parent_id = parent_id
+    t.assigned_to = assigned_to
     t.transition(TaskState.QUEUED if hasattr(TaskState, "QUEUED") else TaskState.SUBMITTED, by=ctx.role)
     ctx.tasks.save(t)
     # notify assignee
     await ctx.bus.publish(Message.new(
         from_role=ctx.role,
-        to_role=args["assigned_to"],
+        to_role=assigned_to,
         kind=MessageKind.REQUEST,
         body={"title": t.title, "spec": t.spec, "task_id": t.id},
         task_id=t.id,
@@ -194,15 +230,19 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     },
 )
 async def _ping_user(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    reason = args.get("reason")
+    if not reason:
+        return {"error": "ping_user requires 'reason'"}
+    suggested = args.get("suggested_action", "")
     await ctx.bus.publish(Message.new(
         from_role=ctx.role,
         to_role="OWNER",
         kind=MessageKind.PING_USER,
-        body={"reason": args["reason"], "suggested_action": args.get("suggested_action", "")},
+        body={"reason": reason, "suggested_action": suggested},
         company_id=ctx.company_id,
     ))
     if ctx.on_ping_user:
-        await ctx.on_ping_user(args["reason"], args.get("suggested_action", ""))
+        await ctx.on_ping_user(reason, suggested)
     return {"pinged": True}
 
 
@@ -220,15 +260,20 @@ async def _ping_user(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 )
 async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     from pathlib import Path
+    path = args.get("path")
+    content = args.get("content")
+    if not path:
+        return {"error": "write_file requires 'path'"}
+    if content is None:
+        return {"error": "write_file requires 'content'"}
     # Write to the company volume's WORKSPACE/ dir (the agent's working
-    # area). Falls back to the volume root or legacy path for older
-    # deployments. The volume is at AGENT_CORP_DATA/companies/{company_id}/.
+    # area). The volume is at AGENT_CORP_DATA/companies/{company_id}/.
     agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
     base = Path(agc) / "companies" / ctx.company_id / "workspace"
     base.mkdir(parents=True, exist_ok=True)
-    p = base / args["path"]
+    p = base / path
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(args["content"], encoding="utf-8")
+    p.write_text(content, encoding="utf-8")
     return {"path": str(p)}
 
 
@@ -243,19 +288,22 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 )
 async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     from pathlib import Path
+    path = args.get("path")
+    if not path:
+        return {"error": "read_file requires 'path'"}
     # Read from the company volume's WORKSPACE/ dir. Falls back to the
     # volume root and the legacy /tmp/agent-corp-data/{id}/workspace/
     # path for older deployments.
     agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
     base = Path(agc) / "companies" / ctx.company_id / "workspace"
     vol_root = Path(agc) / "companies" / ctx.company_id
-    p = base / args["path"]
+    p = base / path
     if not p.exists():
         # try volume root (e.g. for staged data/input.csv)
-        p = vol_root / args["path"]
+        p = vol_root / path
     if not p.exists():
         # legacy fallback
-        p = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace") / args["path"]
+        p = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace") / path
     if not p.exists():
         return {"error": f"file not found: {p}"}
     return {"path": str(p), "content": p.read_text(encoding="utf-8")}

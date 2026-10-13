@@ -311,6 +311,35 @@ class TestToolRegistry(unittest.TestCase):
         self.assertNotIn("image_generate", names)
         self.assertNotIn("text_generate", names)
 
+    def test_builtin_tools_validate_required_args(self):
+        """Every built-in tool should return a graceful error when the
+        model omits a required argument, instead of raising KeyError
+        and crashing the agent loop."""
+        import asyncio
+
+        class Ctx:
+            role = "CEO"
+            company_id = "test"
+            bus = None
+            tasks = None
+            model_client = None
+            on_ping_user = None
+
+        async def go():
+            ctx = Ctx()
+            for t in BUILTIN_TOOLS:
+                if t.name in (
+                    "send_message", "read_file", "write_file", "ping_user",
+                    "update_task", "create_subtask",
+                ):
+                    r = await t.fn({}, ctx)
+                    self.assertIn(
+                        "error", r,
+                        f"{t.name}({{}}) should return an error, got {r}",
+                    )
+
+        asyncio.run(go())
+
 
 class TestJobLifecycle(unittest.TestCase):
     """End-to-end: CEO receives job -> quotes -> assigns -> worker -> QC -> delivered."""
