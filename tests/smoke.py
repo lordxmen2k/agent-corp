@@ -51,10 +51,10 @@ def run_unittests() -> bool:
         capture_output=True, text=True, timeout=60,
     )
     if r.returncode != 0:
-        fail(f"agentkernel tests failed:\n{r.stdout}\n{r.stderr}")
+        fail(f"agentkernel tests failed:\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}")
         return False
-    # count tests as "ok" appearing at end of line (unittest -v format)
-    n = sum(1 for line in r.stdout.splitlines() if line.rstrip().endswith("ok"))
+    # unittest -v prints to stderr, not stdout
+    n = sum(1 for line in r.stderr.splitlines() if line.rstrip().endswith("ok"))
     ok(f"agentkernel: {n} tests passed")
     # control-plane
     r = subprocess.run(
@@ -63,9 +63,9 @@ def run_unittests() -> bool:
         capture_output=True, text=True, timeout=60,
     )
     if r.returncode != 0:
-        fail(f"control-plane tests failed:\n{r.stdout}\n{r.stderr}")
+        fail(f"control-plane tests failed:\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}")
         return False
-    n = sum(1 for line in r.stdout.splitlines() if line.rstrip().endswith("ok"))
+    n = sum(1 for line in r.stderr.splitlines() if line.rstrip().endswith("ok"))
     ok(f"control-plane: {n} tests passed")
     return True
 
@@ -91,7 +91,7 @@ def run_live_e2e(api_key: str) -> bool:
             return True  # don't fail the smoke test for a key issue
         fail(f"live tests failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
         return False
-    n = sum(1 for line in r.stdout.splitlines() if line.rstrip().endswith("ok"))
+    n = sum(1 for line in r.stderr.splitlines() if line.rstrip().endswith("ok"))
     ok(f"live MiniMax: {n} tests passed")
     return True
 
