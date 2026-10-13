@@ -62,7 +62,9 @@ class TestLiveMiniMax(unittest.TestCase):
     def test_minimax_api_responds_to_simple_prompt(self):
         async def go():
             client = RealModelClient()
-            model = "minimax-MiniMax-M3"
+            # The MiniMax API accepts these names (no minimax- prefix,
+            # no slash). Wrong forms return HTTP 400.
+            model = "MiniMax-M3"
             messages = [
                 {"role": "system", "content": "You are a helpful assistant. Reply briefly."},
                 {"role": "user", "content": "What is 2+2? Reply with just the number."},
@@ -88,7 +90,7 @@ class TestLiveMiniMax(unittest.TestCase):
     def test_minimax_api_supports_tool_calling(self):
         async def go():
             client = RealModelClient()
-            model = "minimax-MiniMax-M3"
+            model = "MiniMax-M3"
             messages = [
                 {"role": "system", "content": "You are an agent. Use tools when appropriate."},
                 {"role": "user", "content": "Send a message to the CFO asking for a quote. Use the send_message tool."},

@@ -40,3 +40,6 @@ dist/
 .plugin-cache/
 attachments/
 /tmp/
+.home/
+*.tsbuildinfo
+package-lock.json
