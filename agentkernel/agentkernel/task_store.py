@@ -40,6 +40,7 @@ class TaskStore:
                     revisions=d.get("revisions", 0),
                     notes=d.get("notes", []),
                     history=d.get("history", []),
+                    deadline_at=d.get("deadline_at", 0.0),
                 )
                 self._cache[t.id] = t
         except Exception:
@@ -75,6 +76,7 @@ class TaskStore:
             "parent_id": t.parent_id, "artifacts": t.artifacts,
             "cost_virtual": t.cost_virtual, "cost_real": t.cost_real,
             "revisions": t.revisions, "notes": t.notes, "history": t.history,
+            "deadline_at": t.deadline_at,
         }
 
     def get(self, task_id: str) -> Task | None:

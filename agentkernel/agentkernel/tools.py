@@ -159,7 +159,7 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     sub.deliverable_path = body["deliverable_path"]
                 ctx.tasks.save_subtask(sub)
                 if verdict == "pass":
-                    _release_dependents(sub, ctx)
+                    await _release_dependents(sub, ctx)
                     # Check all_final_passed: if every final subtask is
                     # passed, wake the CEO with all_final_passed.
                     if ctx.tasks.all_finals_passed(sub.parent_id):
@@ -237,7 +237,7 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         ctx.tasks.save_subtask(sub)
         # If a subtask just became PASSED, release dependents that were BLOCKED.
         if new_state == SubtaskState.PASSED:
-            _release_dependents(sub, ctx)
+            await _release_dependents(sub, ctx)
         return {"subtask_id": sub.id, "state": sub.state.value}
 
     t: Task | None = ctx.tasks.get(task_id)
@@ -520,12 +520,11 @@ BUILTIN_TOOLS: list[Tool] = [
 ]
 
 
-def _release_dependents(passed_subtask, ctx) -> None:
+async def _release_dependents(passed_subtask, ctx) -> None:
     """When a subtask becomes PASSED, find every subtask whose
     `depends_on` referenced it, and if all of its deps are now passed,
     transition it to READY and dispatch the worker."""
     from .task import SubtaskState
-    from .message import Message, MessageKind
     siblings = ctx.tasks.all_subtasks(parent_id=passed_subtask.parent_id)
     all_map = {s.id: s for s in siblings}
     for s in siblings:
@@ -536,16 +535,7 @@ def _release_dependents(passed_subtask, ctx) -> None:
         if s.is_ready(all_map):
             s.transition(SubtaskState.READY, by="harness", note="deps passed")
             ctx.tasks.save_subtask(s)
-            # dispatch
-            try:
-                import asyncio
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    asyncio.ensure_future(_dispatch(s, ctx))
-                else:
-                    loop.run_until_complete(_dispatch(s, ctx))
-            except Exception:
-                pass
+            await _dispatch(s, ctx)
 
 
 async def _dispatch(sub, ctx) -> None:

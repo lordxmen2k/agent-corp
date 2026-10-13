@@ -18,7 +18,7 @@ from typing import Any
 
 from .bus import MessageBus
 from .prompts import ROLE_TOOL_ALLOWLIST
-from .message import Message, MessageKind
+from .message import Message, MessageKind, OWNER
 from .meter import Meter, Usage
 from .model_client import ModelClient, ModelResponse, MockModelClient, RealModelClient, ToolCall
 from .prompts import build_system_prompt
@@ -249,6 +249,31 @@ class Agent:
         token_budget = int(os.environ.get("AGENT_RUN_TOKEN_BUDGET", "200000"))  # 200k tokens
         per_call_timeout = float(os.environ.get("AGENT_CALL_TIMEOUT", "120"))   # 120s
         max_retries = int(os.environ.get("AGENT_CALL_RETRIES", "3"))
+
+        # v3.1: deadline check. If the task has a deadline_at and it's
+        # in the past, auto-decline and end the loop. The CEO is the
+        # only role that should care, but every agent must respect it
+        # because they all might be in the loop when the deadline hits.
+        if self.current_task_id and self.config.role == "CEO":
+            cur = self.tasks.get(self.current_task_id)
+            if cur and cur.deadline_at and cur.deadline_at < time.time() \
+                    and cur.state not in TaskState.terminal():
+                reason = f"deadline reached at {cur.deadline_at:.0f} (now={time.time():.0f})"
+                log.warning("deadline watchdog: declining %s — %s", cur.id, reason)
+                cur.transition(TaskState.DECLINED, by="deadline-watchdog", note=reason)
+                self.tasks.save(cur)
+                # Send a STATUS to OWNER so they know
+                try:
+                    msg = Message.new(
+                        from_role="harness", to_role=OWNER, kind=MessageKind.PING_USER,
+                        body={"reason": "deadline reached", "task_id": cur.id,
+                              "note": reason},
+                        task_id=cur.id, company_id=self.config.company_id,
+                    )
+                    new_messages.append(msg)
+                except Exception:
+                    pass
+                return _ActResult(new_messages=new_messages, task_complete=True)
         self._run_input_tokens = 0
         self._run_output_tokens = 0
         self._recent_tool_calls = []

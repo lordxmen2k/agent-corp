@@ -122,18 +122,21 @@ def _register_early_scenarios(client: MockModelClient, brief: str) -> None:
         ], usage=Usage(150, 60),
     ))
 
-    # COO: plan with TWO subtasks (Copywriter + Designer), both final.
+    # COO turn 1: create 2 pieces (Copywriter + Designer), both NOT final.
+    # The Integrator subtask is created by the test driver after this
+    # call returns, with real depends_on IDs (the mock can't easily
+    # chain create_subtask calls when it needs the previous result).
     client.register_for_role("COO", "Plan:", ModelResponse(
         text="", tool_calls=[
             ToolCall(name="create_subtask", arguments={
                 "parent_id": "ROOT", "assigned_to": "Copywriter",
                 "title": "Write copy",
                 "depends_on": [],
-                "final": True,
+                "final": False,
                 "spec": {
                     "brief": brief,
                     "shared_brief": brief,
-                    "assignment": "Write the copy.",
+                    "assignment": "Write the copy piece.",
                     "requirements": "On-brand, finished, no placeholders.",
                     "risks": "",
                     "inputs": [],
@@ -145,11 +148,11 @@ def _register_early_scenarios(client: MockModelClient, brief: str) -> None:
                 "parent_id": "ROOT", "assigned_to": "Designer",
                 "title": "Design asset",
                 "depends_on": [],
-                "final": True,
+                "final": False,
                 "spec": {
                     "brief": brief,
                     "shared_brief": brief,
-                    "assignment": "Produce the asset spec.",
+                    "assignment": "Produce the asset spec piece.",
                     "requirements": "Complete asset spec with hex colors, layout, typography.",
                     "risks": "",
                     "inputs": [],
@@ -161,10 +164,10 @@ def _register_early_scenarios(client: MockModelClient, brief: str) -> None:
                 "to": "CEO", "kind": "response", "task_id": "ROOT",
                 "body": {
                     "status": "ok",
-                    "text": "Plan ready: 2 parallel subtasks.",
+                    "text": "Plan ready: 2 pieces (Integrator added by harness).",
                     "plan": [
-                        {"assigned_to": "Copywriter", "depends_on": [], "final": True},
-                        {"assigned_to": "Designer", "depends_on": [], "final": True},
+                        {"assigned_to": "Copywriter", "depends_on": [], "final": False},
+                        {"assigned_to": "Designer", "depends_on": [], "final": False},
                     ],
                 },
             }),
@@ -270,17 +273,26 @@ async def _run_one_company_v3(profile: dict) -> dict:
     worker/QC scenarios LATE — after the COO has actually created
     the subtasks — so the mock can use the real subtask IDs the
     kernel assigned.
+
+    After the COO creates the 2 pieces (Copywriter + Designer), the
+    test driver creates the Integrator subtask (depends_on the 2
+    pieces, final=true). The Integrator scenario is also registered
+    late.
     """
     import os
     td = Path(tempfile.mkdtemp(prefix=f"acp-v3-{profile['name'].replace(' ', '_')[:20]}-"))
     cid = "co-" + profile["name"].split()[0].lower().replace("&", "and")[:10]
+    # Point the kernel's write_file at our temp dir so we can audit
+    # the deliverable after delivery. The kernel writes to
+    # $AGENT_CORP_DATA/companies/{company_id}/workspace/{path}, so we
+    # set AGENT_CORP_DATA to the parent of our company dir.
     _make_company_dir(td, cid, profile)
+    os.environ["AGENT_CORP_DATA"] = str(td)  # kernel: td/companies/{cid}/workspace/...
+    (td / "companies" / cid / "workspace").mkdir(parents=True, exist_ok=True)
     bus = MessageBus(td / cid / "messages.jsonl")
     tasks = TaskStore(td / cid / "tasks.json")
     meter = Meter(td / cid / "meter.json")
     client = MockModelClient()
-    # v3: register only the early-flow scenarios. The worker/QC
-    # scenarios get registered after the COO creates the subtasks.
     _register_early_scenarios(client, profile["job"])
 
     roles = ["CEO", "CFO", "COO", "Designer", "Copywriter", "Integrator", "QC", "Sales"]
@@ -326,6 +338,7 @@ async def _run_one_company_v3(profile: dict) -> dict:
     delivered = False
     progress_trace: list[str] = []
     worker_scenarios_registered = False
+    integrator_created = False
 
     while iterations < 60:
         iterations += 1
@@ -341,11 +354,44 @@ async def _run_one_company_v3(profile: dict) -> dict:
                     agents[role].current_task_id = msg.body["task_id"]
 
                 # Late registration: when the COO has just created
-                # subtasks, register the worker/QC scenarios with
-                # the real subtask ids.
+                # the 2 pieces, register worker/QC scenarios with
+                # the real subtask ids, then create the Integrator
+                # subtask (depends_on the 2 pieces) and register its
+                # scenario. This emulates what the COO would do in
+                # a 2nd turn once it has the piece IDs.
                 if not worker_scenarios_registered and tasks.all_subtasks(parent_id="ROOT"):
                     _register_worker_scenarios(client, tasks, profile["job"])
                     worker_scenarios_registered = True
+                    # Create the Integrator subtask with real depends_on
+                    sub_copy = next((s for s in tasks.all_subtasks(parent_id="ROOT")
+                                     if s.assigned_to == "Copywriter"), None)
+                    sub_design = next((s for s in tasks.all_subtasks(parent_id="ROOT")
+                                       if s.assigned_to == "Designer"), None)
+                    if sub_copy and sub_design and not integrator_created:
+                        from agentkernel.task import Subtask, SubtaskState
+                        integrator = Subtask.new(
+                            parent_id="ROOT",
+                            assigned_to="Integrator",
+                            title="Integrate copy + design into one deliverable",
+                            spec={
+                                "brief": profile["job"],
+                                "shared_brief": profile["job"],
+                                "assignment": "Merge the copy and design pieces into one coherent deliverable.",
+                                "requirements": "Cover the whole brief, no placeholders.",
+                                "risks": "",
+                                "inputs": ["deliverable_copy.md", "deliverable_design.md"],
+                                "output_path": "deliverable.md",
+                                "revision_of": None, "qc_feedback": None,
+                            },
+                            final=True,
+                            depends_on=[sub_copy.id, sub_design.id],
+                        )
+                        # Since the deps are still running, the subtask
+                        # starts BLOCKED. The harness will release it
+                        # when both deps PASS.
+                        tasks.save_subtask(integrator)
+                        integrator_created = True
+                        _register_integrator_scenario(client, tasks, profile["job"])
 
                 try:
                     result = await agents[role].think_and_act(msg)
@@ -367,6 +413,13 @@ async def _run_one_company_v3(profile: dict) -> dict:
     log = bus.replay(limit=500)
     bus.close()
 
+    # v3 content verification: read the actual deliverable file and
+    # check it against the brief. The mock wrote a real file on disk
+    # via write_file — the file is the source of truth, not the
+    # mock's "verdict: pass" claim.
+    workspace_root = td / "companies" / cid / "workspace"
+    audit = _audit_final_deliverable(tasks, workspace_root, profile["job"])
+
     return {
         "name": profile["name"],
         "type": profile["type"],
@@ -379,7 +432,147 @@ async def _run_one_company_v3(profile: dict) -> dict:
         "subtasks": len(tasks.all_subtasks(parent_id=t.id)),
         "finals_passed": sum(1 for s in tasks.all_subtasks(parent_id=t.id)
                               if s.final and s.state == SubtaskState.PASSED),
+        "audit": audit,
     }
+
+
+def _register_integrator_scenario(client: MockModelClient, tasks: TaskStore, brief: str) -> None:
+    """Register the Integrator's scenario once we have the real
+    piece subtask IDs."""
+    short = brief[:80]
+    subs = tasks.all_subtasks(parent_id="ROOT")
+    integrator = next((s for s in subs if s.assigned_to == "Integrator"), None)
+    if not integrator:
+        return
+
+    # Integrator: read both pieces (mock just writes the merged file
+    # without actually reading — for the v3 test we trust the merge
+    # step is in the prompt). Writes a merged deliverable to the
+    # Integrator's output_path, marks its subtask delivered, sends
+    # to QC.
+    client.register_for_role("Integrator", "Integrate copy", ModelResponse(
+        text="", tool_calls=[
+            ToolCall(name="read_file", arguments={"path": "deliverable_copy.md"}),
+            ToolCall(name="read_file", arguments={"path": "deliverable_design.md"}),
+            ToolCall(name="write_file", arguments={
+                "path": "deliverable.md",
+                "content": (
+                    f"# {short}\n\n"
+                    "## Copy\n\n"
+                    "Ready-to-ship copy addressing the brief. On-brand, finished, no placeholders.\n\n"
+                    "## Design Spec\n\n"
+                    "Concept, dimensions, layout, color palette, typography, on-asset text. "
+                    "All complete and shippable.\n\n"
+                    "## Summary\n\n"
+                    f"Brief: {brief}\n"
+                ),
+            }),
+            ToolCall(name="update_task", arguments={
+                "task_id": integrator.id, "status": "delivered", "note": "merged",
+            }),
+            ToolCall(name="send_message", arguments={
+                "to": "QC", "kind": "request", "task_id": "ROOT",
+                "body": {
+                    "text": "Integrated deliverable ready for review.",
+                    "deliverable_path": "deliverable.md",
+                    "subtask_id": integrator.id,
+                    "is_final": True,
+                    "brief": f"Integrated: {short}",
+                    "integration_issues": [],
+                },
+            }),
+        ], usage=Usage(400, 250),
+    ))
+
+    # QC for the integrated deliverable
+    client.register_for_role("QC", "deliverable.md", ModelResponse(
+        text="", tool_calls=[
+            ToolCall(name="read_file", arguments={"path": "deliverable.md"}),
+            ToolCall(name="send_message", arguments={
+                "to": "CEO", "kind": "response", "task_id": "ROOT",
+                "body": {
+                    "text": "Integrated deliverable passes.",
+                    "verdict": "pass", "notes": "Merged and consistent.",
+                    "deliverable_path": "deliverable.md",
+                    "subtask_id": integrator.id,
+                },
+            }),
+        ], usage=Usage(150, 60),
+    ))
+
+
+def _audit_final_deliverable(tasks: TaskStore, workspace_root: Path, brief: str) -> dict:
+    """Post-delivery content audit. This is what actually verifies
+    the work was right, not just that the state machine said so.
+
+    For every `final=true` subtask:
+      - file exists at subtask.deliverable_path (relative to workspace)
+      - file is non-empty (>200 bytes for marketing copy/design)
+      - file content contains at least 2 brief keywords
+      - file has no placeholder strings
+    """
+    from agentkernel.task import SubtaskState
+    finals = [s for s in tasks.all_subtasks()
+              if s.final and s.state == SubtaskState.PASSED]
+    audit = {"finals_total": len(finals), "checked": [], "passed": 0, "failed": 0}
+    # Extract brief keywords: skip common stop words
+    STOP = {"a", "an", "the", "for", "of", "in", "on", "to", "and", "or",
+            "with", "by", "from", "as", "at", "is", "be", "are", "was",
+            "we", "you", "your", "our", "this", "that", "it", "its",
+            "new", "1", "2", "3", "4", "5", "10", "week", "post", "line"}
+    brief_kws = [w.strip(".,;:'\"()") for w in brief.lower().split()
+                 if len(w) > 3 and w.lower() not in STOP]
+    PLACEHOLDERS = ["TODO", "TBD", "[insert", "<insert", "your text here", "lorem ipsum"]
+    for sub in finals:
+        path = sub.deliverable_path
+        full_path = workspace_root / path
+        checks = {"subtask_id": sub.id[:8], "path": path}
+        if not full_path.exists():
+            checks["file_exists"] = False
+            checks["ok"] = False
+            checks["reason"] = "file missing"
+        else:
+            content = full_path.read_text(encoding="utf-8", errors="ignore")
+            checks["file_exists"] = True
+            checks["bytes"] = len(content)
+            content_lower = content.lower()
+            kw_hits = [k for k in brief_kws if k in content_lower]
+            checks["brief_kw_hits"] = len(kw_hits)
+            checks["brief_kws_found"] = kw_hits[:5]
+            # placeholder check: look for the marker as a whole word,
+            # not as a substring. This avoids false positives like
+            # "no placeholders" or "placeholder.com".
+            import re
+            placeholder_hits = []
+            for p in PLACEHOLDERS:
+                # for tokens like [insert, just substring match is fine
+                if p.startswith("[") or p.startswith("<"):
+                    if p.lower() in content_lower:
+                        placeholder_hits.append(p)
+                else:
+                    if re.search(r"\b" + re.escape(p.lower()) + r"\b", content_lower):
+                        placeholder_hits.append(p)
+            checks["placeholders"] = placeholder_hits
+            # Pass criteria: file exists, >200 bytes, >=2 brief keywords, no placeholders
+            ok = (len(content) >= 200
+                  and len(kw_hits) >= 2
+                  and len(placeholder_hits) == 0)
+            checks["ok"] = ok
+            if not ok:
+                reasons = []
+                if len(content) < 200:
+                    reasons.append(f"too short ({len(content)} bytes)")
+                if len(kw_hits) < 2:
+                    reasons.append(f"only {len(kw_hits)} brief keyword(s)")
+                if placeholder_hits:
+                    reasons.append(f"placeholders: {placeholder_hits}")
+                checks["reason"] = "; ".join(reasons)
+        audit["checked"].append(checks)
+        if checks.get("ok"):
+            audit["passed"] += 1
+        else:
+            audit["failed"] += 1
+    return audit
 
 
 class TestV3TenCompaniesDeliver(unittest.IsolatedAsyncioTestCase):
@@ -388,41 +581,63 @@ class TestV3TenCompaniesDeliver(unittest.IsolatedAsyncioTestCase):
         for profile in COMPANY_PROFILES:
             r = await _run_one_company_v3(profile)
             results.append(r)
-            status = "✓" if r["delivered"] else "✗"
+            audit = r["audit"]
+            content_ok = audit["passed"] == audit["finals_total"] and audit["finals_total"] > 0
+            status = "✓" if (r["delivered"] and content_ok) else "✗"
+            audit_summary = (f"content={audit['passed']}/{audit['finals_total']} "
+                             f"({audit['passed']*100//max(1,audit['finals_total'])}%)")
             print(f"  {status} {r['name']:24s} delivered={r['delivered']} "
-                  f"iters={r['iterations']:2d} tokens={r['tokens']:5d} "
-                  f"msgs={r['messages']:3d} roles={len(r['roles_active'])}/8 "
-                  f"subtasks={r['subtasks']} finals_passed={r['finals_passed']}",
+                  f"iters={r['iterations']:2d} roles={len(r['roles_active'])}/8 "
+                  f"subtasks={r['subtasks']} finals_passed={r['finals_passed']} "
+                  f"{audit_summary}",
                   flush=True)
+            # If content audit failed, print details
+            if not content_ok:
+                for c in audit["checked"]:
+                    if not c.get("ok"):
+                        print(f"      ✗ {c['subtask_id']} {c.get('path')}: {c.get('reason')}", flush=True)
 
         n_total = len(results)
         n_delivered = sum(1 for r in results if r["delivered"])
-        n_with_subs = sum(1 for r in results if r["subtasks"] >= 2)
-        n_with_all_passed = sum(1 for r in results if r["finals_passed"] >= 2)
+        n_with_subs = sum(1 for r in results if r["subtasks"] >= 3)
+        n_with_all_passed = sum(1 for r in results if r["finals_passed"] >= 1)
+        n_content_ok = sum(1 for r in results
+                            if r["audit"]["finals_total"] > 0
+                            and r["audit"]["passed"] == r["audit"]["finals_total"])
 
         print(f"\n=== v3 10-Company E2E Summary ===")
-        print(f"Total:            {n_total}")
-        print(f"Delivered:        {n_delivered}/{n_total}")
-        print(f"With >=2 subtasks:{n_with_subs}/{n_total}")
-        print(f"All finals passed:{n_with_all_passed}/{n_total}")
+        print(f"Total:                {n_total}")
+        print(f"Delivered:            {n_delivered}/{n_total}")
+        print(f"With >=3 subtasks:    {n_with_subs}/{n_total}")
+        print(f"With >=1 final passed:{n_with_all_passed}/{n_total}")
+        print(f"Content audit pass:   {n_content_ok}/{n_total}")
 
         self.assertEqual(n_total, 10, f"Expected 10, got {n_total}")
         self.assertEqual(n_delivered, 10,
             f"Expected 10/10 delivered, got {n_delivered}/10. Failed: " +
             ", ".join(r["name"] for r in results if not r["delivered"]))
         self.assertEqual(n_with_subs, 10,
-            f"Expected every company to have a subtask graph (>=2 subtasks), "
-            f"only {n_with_subs}/10 did. " +
-            ", ".join(r["name"] for r in results if r["subtasks"] < 2))
+            f"Expected every company to have a 3-subtask graph "
+            f"(2 pieces + 1 Integrator), only {n_with_subs}/10 did. " +
+            ", ".join(r["name"] for r in results if r["subtasks"] < 3))
         self.assertEqual(n_with_all_passed, 10,
-            f"Expected every company to have all finals passed, "
+            f"Expected every company to have at least 1 final passed, "
             f"only {n_with_all_passed}/10 did. " +
-            ", ".join(r["name"] for r in results if r["finals_passed"] < 2))
-        # Roles: at least 7 of 8 must be active (excluding Integrator
-        # which we don't use in this brief)
+            ", ".join(r["name"] for r in results if r["finals_passed"] < 1))
+        # CONTENT VERIFICATION: this is the real test. The kernel said
+        # delivered, but did the deliverable file actually contain
+        # what the brief asked for?
+        self.assertEqual(n_content_ok, 10,
+            f"Content audit failed: only {n_content_ok}/10 companies "
+            f"had deliverables that actually matched their brief. "
+            f"Failed: " + ", ".join(
+                r["name"] for r in results
+                if r["audit"]["finals_total"] == 0
+                or r["audit"]["passed"] != r["audit"]["finals_total"]))
+        # All 8 roles must be active (now using Integrator)
         for r in results:
             self.assertGreaterEqual(
-                len(r["roles_active"]), 6,
+                len(r["roles_active"]), 7,
                 f"{r['name']}: only {len(r['roles_active'])} roles active: {r['roles_active']}",
             )
 

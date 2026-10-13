@@ -17,6 +17,8 @@ export function CompanyDetail() {
   const [jobTitle, setJobTitle] = useState('')
   const [jobSpec, setJobSpec] = useState('')
   const [submittingJob, setSubmittingJob] = useState(false)
+  // v3.1: deadline presets for the job form
+  const [jobDeadlinePreset, setJobDeadlinePreset] = useState('1800')
   const [meter, setMeter] = useState<any>(null)
   const [tasks, setTasks] = useState<any[]>([])
   const [pings, setPings] = useState<any[]>([])
@@ -88,7 +90,11 @@ export function CompanyDetail() {
       if (jobSpec.trim()) {
         try { spec = JSON.parse(jobSpec) } catch { spec = { text: jobSpec } }
       }
-      await api.submitJob(id, { title: jobTitle, spec })
+      const dl = parseInt(jobDeadlinePreset, 10)
+      await api.submitJob(id, {
+        title: jobTitle, spec,
+        deadline_seconds: isNaN(dl) ? 1800 : dl,
+      })
       setShowJobInput(false)
       setJobTitle('')
       setJobSpec('')
@@ -104,9 +110,18 @@ export function CompanyDetail() {
     if (!confirm('Retire this job? It moves to the archive.')) return
     try {
       await api.retireJob(id, taskId)
-      refresh()
+      setTimeout(refresh, 500)
     } catch (e: any) {
       alert(`Retire failed: ${e.message}`)
+    }
+  }
+
+  async function extendDeadline(taskId: string, addSeconds: number) {
+    try {
+      await api.extendDeadline(id, taskId, addSeconds)
+      setTimeout(refresh, 500)
+    } catch (e: any) {
+      alert(`Extend failed: ${e.message}`)
     }
   }
 
@@ -200,6 +215,7 @@ export function CompanyDetail() {
                 tasks={tasks}
                 onRetire={retireJob}
                 onSubmit={() => setShowJobInput(true)}
+                onExtend={extendDeadline}
               />
             )}
             {tab === 'log' && <LogView log={log} />}
@@ -235,6 +251,25 @@ export function CompanyDetail() {
                 className="w-full bg-bg border border-border rounded px-3 py-2 focus:border-accent outline-none font-mono text-sm"
               />
             </label>
+            <label className="block mb-4">
+              <div className="text-sm text-slate-400 mb-1">Time to complete</div>
+              <select
+                value={jobDeadlinePreset}
+                onChange={e => setJobDeadlinePreset(e.target.value)}
+                className="w-full bg-bg border border-border rounded px-3 py-2 focus:border-accent outline-none"
+              >
+                <option value="300">5 minutes (quick copy)</option>
+                <option value="1800">30 minutes (default)</option>
+                <option value="7200">2 hours (design + research)</option>
+                <option value="28800">8 hours (full day)</option>
+                <option value="86400">24 hours (multi-piece)</option>
+                <option value="259200">3 days (long-running)</option>
+                <option value="0">No deadline (run as long as it takes)</option>
+              </select>
+              <p className="text-xs text-slate-500 mt-1">
+                The job auto-declines if not delivered by the deadline. You can extend it later from the Jobs list.
+              </p>
+            </label>
             <div className="flex justify-end gap-2">
               <button onClick={() => setShowJobInput(false)} className="px-3 py-2 text-slate-400 hover:text-slate-200">Cancel</button>
               <button
@@ -252,7 +287,18 @@ export function CompanyDetail() {
   )
 }
 
-function JobsView({ tasks, onRetire, onSubmit }: { tasks: any[]; onRetire: (id: string) => void; onSubmit: () => void }) {
+function JobsView({ tasks, onRetire, onSubmit, onExtend }: {
+  tasks: any[]; onRetire: (id: string) => void; onSubmit: () => void;
+  onExtend: (id: string, addSeconds: number) => void;
+}) {
+  // v3.1: format the remaining time as a human-readable string.
+  function fmtRemaining(secs: number): string {
+    if (secs <= 0) return "overdue"
+    if (secs < 60) return `${secs}s left`
+    if (secs < 3600) return `${Math.round(secs / 60)}m left`
+    if (secs < 86400) return `${(secs / 3600).toFixed(1)}h left`
+    return `${(secs / 86400).toFixed(1)}d left`
+  }
   return (
     <div>
       <div className="flex items-center justify-between mb-3">
@@ -261,28 +307,72 @@ function JobsView({ tasks, onRetire, onSubmit }: { tasks: any[]; onRetire: (id: 
       </div>
       {tasks.length === 0 && <div className="text-xs text-slate-500 italic">No jobs yet.</div>}
       <div className="space-y-2">
-        {tasks.map(t => (
-          <div key={t.id} className="border border-border bg-bg rounded p-3">
-            <div className="flex items-start justify-between mb-1">
-              <div className="text-sm font-medium">{t.title}</div>
-              <div className={`text-xs px-2 py-0.5 rounded ${
-                t.state === 'delivered' ? 'bg-emerald-900/40 text-emerald-300' :
-                t.state === 'failed' ? 'bg-red-900/40 text-red-300' :
-                t.state === 'retired' ? 'bg-slate-800 text-slate-400' :
-                'bg-amber-900/40 text-amber-300'
-              }`}>{t.state}</div>
+        {tasks.map(t => {
+          // v3.1: deadline display. Compute remaining from
+          // `t.deadline_at` (set by /api/jobs) and the current time.
+          // The dashboard refreshes tasks every poll, so this stays
+          // roughly accurate.
+          const now = Date.now() / 1000
+          const hasDeadline = t.deadline_at && t.deadline_at > 0
+          const remaining = hasDeadline ? Math.round(t.deadline_at - now) : null
+          const isRunning = !["delivered", "failed", "retired", "declined"].includes(t.state)
+          return (
+            <div key={t.id} className="border border-border bg-bg rounded p-3">
+              <div className="flex items-start justify-between mb-1">
+                <div className="text-sm font-medium">{t.title}</div>
+                <div className={`text-xs px-2 py-0.5 rounded ${
+                  t.state === 'delivered' ? 'bg-emerald-900/40 text-emerald-300' :
+                  t.state === 'declined' ? 'bg-orange-900/40 text-orange-300' :
+                  t.state === 'failed' ? 'bg-red-900/40 text-red-300' :
+                  t.state === 'retired' ? 'bg-slate-800 text-slate-400' :
+                  'bg-amber-900/40 text-amber-300'
+                }`}>{t.state}</div>
+              </div>
+              <div className="text-xs text-slate-500 font-mono">{t.id}</div>
+              <div className="text-xs text-slate-400 mt-1">
+                {t.cost_virtual > 0 && <>Cost: <span className="font-mono">{t.cost_virtual.toFixed(4)} cr</span> · </>}
+                {t.revisions > 0 && <>Revisions: {t.revisions} · </>}
+                Updated: {new Date(t.updated_at * 1000).toLocaleTimeString()}
+                {hasDeadline && remaining !== null && (
+                  <span className={
+                    remaining < 60 ? "text-red-400 ml-1" :
+                    remaining < 600 ? "text-amber-400 ml-1" :
+                    "text-slate-400 ml-1"
+                  }>
+                    · {fmtRemaining(remaining)}
+                  </span>
+                )}
+              </div>
+              {isRunning && hasDeadline && (
+                <div className="mt-2 flex gap-1 flex-wrap">
+                  <button
+                    onClick={() => onExtend(t.id, 1800)}
+                    className="text-xs px-2 py-0.5 border border-border bg-surface hover:border-accent rounded text-slate-300"
+                    title="Add 30 minutes"
+                  >+30m</button>
+                  <button
+                    onClick={() => onExtend(t.id, 7200)}
+                    className="text-xs px-2 py-0.5 border border-border bg-surface hover:border-accent rounded text-slate-300"
+                    title="Add 2 hours"
+                  >+2h</button>
+                  <button
+                    onClick={() => onExtend(t.id, 28800)}
+                    className="text-xs px-2 py-0.5 border border-border bg-surface hover:border-accent rounded text-slate-300"
+                    title="Add 8 hours"
+                  >+8h</button>
+                  <button
+                    onClick={() => onExtend(t.id, 86400)}
+                    className="text-xs px-2 py-0.5 border border-border bg-surface hover:border-accent rounded text-slate-300"
+                    title="Add 1 day"
+                  >+1d</button>
+                </div>
+              )}
+              {t.state === 'delivered' && (
+                <button onClick={() => onRetire(t.id)} className="mt-2 text-xs text-slate-400 hover:text-slate-200">Retire</button>
+              )}
             </div>
-            <div className="text-xs text-slate-500 font-mono">{t.id}</div>
-            <div className="text-xs text-slate-400 mt-1">
-              {t.cost_virtual > 0 && <>Cost: <span className="font-mono">{t.cost_virtual.toFixed(4)} cr</span> · </>}
-              {t.revisions > 0 && <>Revisions: {t.revisions} · </>}
-              Updated: {new Date(t.updated_at * 1000).toLocaleTimeString()}
-            </div>
-            {t.state === 'delivered' && (
-              <button onClick={() => onRetire(t.id)} className="mt-2 text-xs text-slate-400 hover:text-slate-200">Retire</button>
-            )}
-          </div>
-        ))}
+          )
+        })}
       </div>
     </div>
   )

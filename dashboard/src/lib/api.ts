@@ -75,8 +75,10 @@ export const api = {
   getCompany: (id: string) => http<Company>(`/api/companies/${id}`),
   deleteCompany: (id: string) => http<{ deleted: string }>(`/api/companies/${id}`, { method: 'DELETE' }),
   recharge: (id: string, amount: number) => http<{ current_balance: number }>(`/api/companies/${id}/recharge`, { method: 'POST', body: JSON.stringify({ amount }) }),
-  submitJob: (id: string, body: { title: string; spec: any }) => http<{ task_id: string; state: string }>(`/api/companies/${id}/jobs`, { method: 'POST', body: JSON.stringify(body) }),
+  submitJob: (id: string, body: { title: string; spec: any; deadline_seconds?: number }) => http<{ task_id: string; state: string; deadline_at: number }>(`/api/companies/${id}/jobs`, { method: 'POST', body: JSON.stringify(body) }),
   retireJob: (id: string, jobId: string) => http<any>(`/api/companies/${id}/jobs/${jobId}/retire`, { method: 'POST' }),
+  extendDeadline: (id: string, jobId: string, addSeconds: number) => http<{ task_id: string; deadline_at: number }>(`/api/companies/${id}/jobs/${jobId}/deadline`, { method: 'POST', body: JSON.stringify({ add_seconds: addSeconds }) }),
+  getDeadline: (id: string, jobId: string) => http<{ task_id: string; deadline_at: number; remaining_s: number; state: string }>(`/api/companies/${id}/jobs/${jobId}/deadline`),
   // logs + meter
   getLog: (id: string, limit = 200) => http<{ messages: LogMessage[] }>(`/api/companies/${id}/log?limit=${limit}`),
   getMeter: (id: string) => http<any>(`/api/companies/${id}/meter`),

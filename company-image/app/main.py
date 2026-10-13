@@ -210,6 +210,12 @@ class JobIn(BaseModel):
     title: str
     spec: dict[str, Any]
     submitted_by: str = "OWNER"
+    # v3.1: optional per-job deadline in seconds from now. If not
+    # given, defaults to 1800 (30min) which is the kernel's default
+    # for marketing jobs. Predefined ranges in the dashboard:
+    # 5min/30min/2hr/8hr/24hr/3d. The kernel auto-declines the job
+    # if the deadline passes before delivery.
+    deadline_seconds: int | None = None
 
 
 @asynccontextmanager
@@ -311,18 +317,24 @@ async def submit_job(body: JobIn):
     s = _state()
     from agentkernel.task import Task
     task = Task.new(title=body.title, spec=body.spec, created_by=body.submitted_by)
+    # v3.1: deadline. Default 1800s (30min). 0 means no deadline.
+    deadline_s = body.deadline_seconds if body.deadline_seconds is not None else 1800
+    if deadline_s > 0:
+        import time as _time
+        task.deadline_at = _time.time() + deadline_s
     s.tasks.save(task)
     # message the CEO
     msg = Message.new(
         from_role="OWNER",
         to_role="CEO",
         kind=MessageKind.REQUEST,
-        body={"title": task.title, "spec": task.spec, "task_id": task.id, "title_short": task.title},
+        body={"title": task.title, "spec": task.spec, "task_id": task.id,
+              "title_short": task.title, "deadline_at": task.deadline_at},
         task_id=task.id,
         company_id=COMPANY_ID,
     )
     await s.bus.publish(msg)
-    return {"task_id": task.id, "state": task.state.value}
+    return {"task_id": task.id, "state": task.state.value, "deadline_at": task.deadline_at}
 
 
 @app.post("/api/jobs/{task_id}/retire")
@@ -332,6 +344,52 @@ async def retire_job(task_id: str):
     if not ok:
         raise HTTPException(404, "task not found")
     return {"retired": task_id}
+
+
+# v3.1: extend / override the deadline on a running job. The
+# dashboard uses this when a job needs more time. The kernel will
+# auto-decline a job if its deadline passes; this lets the user push
+# the deadline out.
+class DeadlineOverrideIn(BaseModel):
+    add_seconds: int | None = None  # relative: add N seconds from now
+    set_at: float | None = None     # absolute: set deadline_at to this unix time
+
+
+@app.post("/api/jobs/{task_id}/deadline")
+async def override_deadline(task_id: str, body: DeadlineOverrideIn):
+    import time as _time
+    s = _state()
+    t = s.tasks.get(task_id)
+    if not t:
+        raise HTTPException(404, "task not found")
+    if body.add_seconds is not None:
+        t.deadline_at = _time.time() + int(body.add_seconds)
+    elif body.set_at is not None:
+        t.deadline_at = float(body.set_at)
+    else:
+        raise HTTPException(400, "either add_seconds or set_at required")
+    t.history.append({
+        "at": _time.time(), "from": t.state.value, "to": t.state.value,
+        "by": "deadline-override", "note": f"deadline_at set to {t.deadline_at:.0f}",
+    })
+    s.tasks.save(t)
+    return {"task_id": t.id, "deadline_at": t.deadline_at}
+
+
+@app.get("/api/jobs/{task_id}/deadline")
+async def get_deadline(task_id: str):
+    s = _state()
+    t = s.tasks.get(task_id)
+    if not t:
+        raise HTTPException(404, "task not found")
+    import time as _time
+    now = _time.time()
+    return {
+        "task_id": t.id,
+        "deadline_at": t.deadline_at,
+        "remaining_s": int(t.deadline_at - now) if t.deadline_at else None,
+        "state": t.state.value,
+    }
 
 
 @app.get("/api/tasks")
@@ -349,6 +407,7 @@ def list_tasks():
                 "revisions": t.revisions,
                 "created_at": t.created_at,
                 "updated_at": t.updated_at,
+                "deadline_at": t.deadline_at,
             }
             for t in s.tasks.all()
         ]

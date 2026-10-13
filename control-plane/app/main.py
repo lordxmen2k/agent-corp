@@ -356,6 +356,40 @@ async def retire_job(company_id: str, job_id: str):
     return r.json() if r.status_code < 400 else {"error": r.text}
 
 
+# v3.1: extend or override the deadline on a running job. The
+# dashboard uses this for the "give it more time" button.
+@app.post("/api/companies/{company_id}/jobs/{job_id}/deadline")
+async def override_deadline(company_id: str, job_id: str, body: dict):
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        raise HTTPException(404, "company not found")
+    import httpx
+    url = f"http://localhost:{c.container_port}/api/jobs/{job_id}/deadline"
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.post(url, json=body)
+    except Exception as e:
+        raise HTTPException(502, f"company container unreachable: {e}")
+    return r.json() if r.status_code < 400 else {"error": r.text}
+
+
+@app.get("/api/companies/{company_id}/jobs/{job_id}/deadline")
+async def get_deadline(company_id: str, job_id: str):
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        raise HTTPException(404, "company not found")
+    import httpx
+    url = f"http://localhost:{c.container_port}/api/jobs/{job_id}/deadline"
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.get(url)
+    except Exception as e:
+        raise HTTPException(502, f"company container unreachable: {e}")
+    return r.json() if r.status_code < 400 else {"error": r.text}
+
+
 @app.get("/api/companies/{company_id}/log")
 def get_log(company_id: str, limit: int = 200):
     s = get_session()

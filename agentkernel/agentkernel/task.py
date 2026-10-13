@@ -64,6 +64,9 @@ class Task:
     revisions: int = 0                 # times a watchdog kicked it back
     notes: list[dict[str, Any]] = field(default_factory=list)
     history: list[dict[str, Any]] = field(default_factory=list)  # state transitions
+    # v3.1: per-job deadline. Absolute timestamp (time.time()).
+    # 0.0 means "no deadline." The kernel auto-declines if past.
+    deadline_at: float = 0.0
 
     @staticmethod
     def new(title: str, spec: dict[str, Any], created_by: str) -> "Task":

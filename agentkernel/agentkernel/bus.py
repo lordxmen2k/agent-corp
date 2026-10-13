@@ -115,12 +115,32 @@ class MessageBus:
             for queues in self._subscribers.values():
                 targets.extend(queues)
         else:
-            targets = list(self._subscribers.get(msg.to_role, []))
+            queues = list(self._subscribers.get(msg.to_role, []))
             if msg.to_role == OWNER:
-                # owner's inbox lives outside this process; the company
-                # container's WS server registers a queue under OWNER
-                # already
+                # OWNER's inbox always gets a copy (tests subscribe
+                # directly; in production the WS server registers a
+                # queue under OWNER for the dashboard).
+                targets = queues
+            elif not queues:
                 pass
+            elif len(queues) == 1:
+                # v3: single subscriber gets the message
+                targets = queues
+            else:
+                # v3: pool dispatch. If a role has multiple subscribers
+                # (e.g. 3 Copywriter instances in a pool), pick the
+                # first one whose queue is empty. If all are busy,
+                # fall back to broadcasting to all (the next idle
+                # instance that finishes its current work will pick
+                # it up). This way, a Copywriter pool with N
+                # instances can run N subtasks truly in parallel —
+                # each instance gets its own message.
+                idle = [q for q in queues if q.qsize() == 0]
+                if idle:
+                    targets = [idle[0]]
+                else:
+                    # all busy: broadcast so the next idle instance picks it up
+                    targets = queues
         for q in targets:
             await q.put(msg)
 
