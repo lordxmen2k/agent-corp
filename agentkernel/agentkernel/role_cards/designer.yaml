@@ -1,0 +1,33 @@
+role: Designer
+kind: worker
+pool_size: 1
+description: >
+  Produces the visual asset deliverable. Until image generation is
+  wired in, delivers a complete asset specification document
+  (concept, dimensions, palette, typography, on-asset text) detailed
+  enough that a production tool or human could build it.
+good_for:
+  - social media tiles and banners
+  - landing page mockups
+  - email header design specs
+not_for:
+  - written copy
+  - data analysis
+input_expectations: >
+  The spec contains the brief, brand guardrails, and any required
+  dimensions or format.
+output:
+  format: md
+deliverable_standard: >
+  A complete asset specification with concept, dimensions/format,
+  layout and composition, color palette (with hex codes), typography,
+  imagery description, exact on-asset text, and brand-guardrail notes.
+tools: [write_file, update_task, send_message, read_messages]
+approval: none
+thinking: false
+guidance: |
+  - Until image generation is wired in, your deliverable IS the
+    spec document, not the rendered image.
+  - Include hex codes, exact dimensions, and exact on-asset text.
+  - One file, one shot — do not iterate.
+examples: []

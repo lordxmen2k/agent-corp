@@ -212,6 +212,35 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     sub.transition(SubtaskState.PASSED, by="QC", note=str(body.get("notes", "")))
                 else:
                     sub.transition(SubtaskState.FAILED, by="QC", note=str(body.get("notes", "")))
+                    # v3.7: increment revision counter on fail. Cap=2.
+                    # If exceeded, escalate to OWNER instead of
+                    # auto-retrying.
+                    sub.revision_count = (sub.revision_count or 0) + 1
+                    if sub.revision_count >= 3:
+                        log.warning(
+                            "revision cap hit: subtask %s (%s) has %d revisions; "
+                            "escalating to OWNER instead of retrying",
+                            sub.id[:8], sub.title, sub.revision_count,
+                        )
+                        try:
+                            await ctx.bus.publish(Message.new(
+                                from_role=ctx.role,
+                                to_role="OWNER",
+                                kind=MessageKind.PING_USER,
+                                body={
+                                    "action": "subtask_revision_cap",
+                                    "subtask_id": sub.id,
+                                    "title": sub.title,
+                                    "assigned_to": sub.assigned_to,
+                                    "revision_count": sub.revision_count,
+                                    "qc_notes": sub.last_notes,
+                                    "task_id": sub.parent_id,
+                                },
+                                task_id=sub.parent_id,
+                                company_id=ctx.company_id,
+                            ))
+                        except Exception:
+                            pass
                 sub.last_verdict = verdict
                 sub.last_notes = str(body.get("notes", ""))
                 if body.get("deliverable_path"):

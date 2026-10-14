@@ -96,17 +96,24 @@ class MockModelClient:
         )
         role = "unknown"
         # Match the specific opener phrases used in agentkernel.prompts
-        OPENERS = {
-            "CEO": "You are the CEO",
-            "CFO": "You are the CFO",
-            "COO": "You are the COO",
-            "Designer": "You are the Designer",
-            "Copywriter": "You are the Copywriter",
-            "Integrator": "You are an Integrator",
-            "QC": "You are the QC",
-            "Sales": "You are the Sales",
-        }
-        for r, opener in OPENERS.items():
+        # and the role-card renderer. v3.7: workers use "You are a {role}"
+        # (from the generic worker template), orchestrators use
+        # "You are the {role}" (from prompts.py).
+        OPENERS = [
+            ("CEO", "You are the CEO"),
+            ("CFO", "You are the CFO"),
+            ("COO", "You are the COO"),
+            ("Integrator", "You are an Integrator"),
+            ("QC", "You are the QC"),
+            ("Sales", "You are the Sales"),
+            # Workers (role cards)
+            ("Copywriter", "You are a Copywriter"),
+            ("Designer", "You are a Designer"),
+            ("Categorizer", "You are a Categorizer"),
+            ("Reconciler", "You are a Reconciler"),
+            ("Report Writer", "You are a Report Writer"),
+        ]
+        for r, opener in OPENERS:
             if opener in (system_msg or ""):
                 role = r
                 break

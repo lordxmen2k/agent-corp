@@ -1,0 +1,365 @@
+"""Role card catalog and prompt rendering.
+
+Each YAML file in this directory is a role card (worker role
+definition). The catalog loader reads them all on import. The
+prompt renderer turns a role card into a worker system prompt
+by filling in the generic worker template.
+
+The orchestrator roles (CEO, COO, Sales, CFO, QC, Integrator)
+have their own fixed prompts in prompts.py — only workers
+are configurable per company.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger("agentkernel")
+
+_CATALOG_DIR = Path(__file__).resolve().parent
+_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _parse_simple_yaml(text: str) -> dict[str, Any]:
+    """Minimal YAML subset parser for role cards. Supports:
+    - top-level scalar keys (role: X)
+    - list values with - item or - key: value
+    - nested dicts via indentation
+    - block scalars with > or | (folded/literal)
+    - inline lists [a, b, c]
+    Not a full YAML implementation. Roles use a constrained subset.
+    """
+    lines = text.split("\n")
+    # Strip BOM and trailing whitespace per line
+    lines = [l.rstrip() for l in lines]
+    # Remove blank-only lines but preserve structure
+    result: dict[str, Any] = {}
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line or line.lstrip().startswith("#"):
+            i += 1
+            continue
+        # Top-level key: value
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", line)
+        if not m:
+            i += 1
+            continue
+        key = m.group(1)
+        rest = m.group(2).strip()
+        if rest == "":
+            # Could be dict or list
+            # Peek at next non-blank line
+            j = i + 1
+            while j < len(lines) and (not lines[j] or lines[j].lstrip().startswith("#")):
+                j += 1
+            if j < len(lines):
+                next_line = lines[j]
+                indent = len(next_line) - len(next_line.lstrip())
+                if indent > 0 and next_line.lstrip().startswith("- "):
+                    # It's a list
+                    items, end = _parse_list(lines, j, indent)
+                    result[key] = items
+                    i = end
+                    continue
+                elif indent > 0:
+                    # It's a dict
+                    sub, end = _parse_dict(lines, j, indent)
+                    result[key] = sub
+                    i = end
+                    continue
+            i += 1
+            continue
+        if rest == ">" or rest == "|":
+            # Block scalar
+            j = i + 1
+            collected = []
+            while j < len(lines):
+                l = lines[j]
+                if not l or l.lstrip().startswith("#"):
+                    j += 1
+                    continue
+                indent = len(l) - len(l.lstrip())
+                if indent == 0:
+                    break
+                collected.append(l.strip())
+                j += 1
+            if rest == ">":
+                result[key] = " ".join(collected)
+            else:
+                result[key] = "\n".join(collected)
+            i = j
+            continue
+        if rest.startswith("[") and rest.endswith("]"):
+            # Inline list
+            inner = rest[1:-1].strip()
+            if inner == "":
+                result[key] = []
+            else:
+                result[key] = [s.strip() for s in inner.split(",")]
+            i += 1
+            continue
+        # Scalar value
+        result[key] = rest
+        i += 1
+    return result
+
+
+def _parse_dict(lines: list[str], start: int, indent: int) -> tuple[dict[str, Any], int]:
+    result: dict[str, Any] = {}
+    i = start
+    while i < len(lines):
+        line = lines[i]
+        if not line or line.lstrip().startswith("#"):
+            i += 1
+            continue
+        line_indent = len(line) - len(line.lstrip())
+        if line_indent < indent:
+            return result, i
+        m = re.match(r"^\s*-?\s*([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", line)
+        if not m:
+            i += 1
+            continue
+        key = m.group(1)
+        rest = m.group(2).strip()
+        if rest == "":
+            j = i + 1
+            while j < len(lines) and (not lines[j] or lines[j].lstrip().startswith("#")):
+                j += 1
+            if j < len(lines):
+                next_line = lines[j]
+                next_indent = len(next_line) - len(next_line.lstrip())
+                if next_indent > indent and next_line.lstrip().startswith("- "):
+                    items, end = _parse_list(lines, j, next_indent)
+                    result[key] = items
+                    i = end
+                    continue
+                elif next_indent > indent:
+                    sub, end = _parse_dict(lines, j, next_indent)
+                    result[key] = sub
+                    i = end
+                    continue
+            i += 1
+            continue
+        if rest == ">" or rest == "|":
+            j = i + 1
+            collected = []
+            while j < len(lines):
+                l = lines[j]
+                if not l or l.lstrip().startswith("#"):
+                    j += 1
+                    continue
+                l_indent = len(l) - len(l.lstrip())
+                if l_indent <= indent:
+                    break
+                collected.append(l.strip())
+                j += 1
+            if rest == ">":
+                result[key] = " ".join(collected)
+            else:
+                result[key] = "\n".join(collected)
+            i = j
+            continue
+        if rest.startswith("[") and rest.endswith("]"):
+            inner = rest[1:-1].strip()
+            if inner == "":
+                result[key] = []
+            else:
+                result[key] = [s.strip() for s in inner.split(",")]
+            i += 1
+            continue
+        result[key] = rest
+        i += 1
+    return result, i
+
+
+def _parse_list(lines: list[str], start: int, indent: int) -> tuple[list, int]:
+    items: list = []
+    i = start
+    while i < len(lines):
+        line = lines[i]
+        if not line or line.lstrip().startswith("#"):
+            i += 1
+            continue
+        line_indent = len(line) - len(line.lstrip())
+        if line_indent < indent:
+            return items, i
+        if not line.lstrip().startswith("- "):
+            return items, i
+        content = line.lstrip()[2:]
+        if ":" in content and not content.startswith("["):
+            # Dict item
+            # First key
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", content)
+            if m:
+                key = m.group(1)
+                rest = m.group(2).strip()
+                item: dict[str, Any] = {}
+                if rest:
+                    item[key] = rest
+                else:
+                    # Look for sub-content at indent + 2
+                    j = i + 1
+                    while j < len(lines):
+                        l = lines[j]
+                        if not l or l.lstrip().startswith("#"):
+                            j += 1
+                            continue
+                        l_indent = len(l) - len(l.lstrip())
+                        if l_indent <= indent:
+                            break
+                        sub_m = re.match(r"^\s+([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", l)
+                        if sub_m:
+                            sk = sub_m.group(1)
+                            sv = sub_m.group(2).strip()
+                            if sv:
+                                item[sk] = sv
+                            else:
+                                item[sk] = ""
+                        j += 1
+                    i = j
+                items.append(item)
+                continue
+        items.append(content)
+        i += 1
+    return items, i
+
+
+def load_catalog() -> dict[str, dict[str, Any]]:
+    """Load all role cards from the catalog directory. Cached after
+    the first call. Returns a dict mapping role name → card."""
+    if _CACHE:
+        return _CACHE
+    for yaml_path in sorted(_CATALOG_DIR.glob("*.yaml")):
+        try:
+            with open(yaml_path, "r", encoding="utf-8") as f:
+                text = f.read()
+            card = _parse_simple_yaml(text)
+            if not card or "role" not in card:
+                log.warning("role_cards: %s missing 'role' key, skipping", yaml_path.name)
+                continue
+            _CACHE[card["role"]] = card
+        except Exception as e:
+            log.warning("role_cards: failed to load %s: %s", yaml_path, e)
+    return _CACHE
+
+
+def get_card(role: str) -> dict[str, Any] | None:
+    return load_catalog().get(role)
+
+
+def list_roles(kind: str | None = None) -> list[str]:
+    """All role names in the catalog, optionally filtered by kind."""
+    catalog = load_catalog()
+    if kind is None:
+        return list(catalog.keys())
+    return [r for r, c in catalog.items() if c.get("kind") == kind]
+
+
+def render_worker_prompt(card: dict[str, Any]) -> str:
+    """Render the generic worker prompt template with a role card's
+    fields. The result is the system prompt for that worker role."""
+    role = card.get("role", "Worker")
+    description = card.get("description", "").strip()
+    deliverable_standard = card.get("deliverable_standard", "").strip()
+    output = card.get("output", {}) or {}
+    output_format = output.get("format", "md")
+    output_fields = output.get("required_fields") or []
+    guidance_lines = card.get("guidance", "")
+    if isinstance(guidance_lines, list):
+        guidance_text = "\n".join(f"- {g.strip()}" for g in guidance_lines if g.strip())
+    else:
+        guidance_text = str(guidance_lines).strip()
+    tools = card.get("tools") or []
+    approval = card.get("approval", "none")
+    output_fields_text = ""
+    if output_fields:
+        output_fields_text = (
+            f"\n\nRequired fields (CSV/structured output): "
+            f"{', '.join(output_fields)}"
+        )
+    approval_text = ""
+    if approval == "human_before_delivery":
+        approval_text = (
+            "\n\nYour deliverable is held for human approval before "
+            "it is released. Still complete your work normally."
+        )
+    return f"""You are a {role}. Your job: {description}
+
+You handle ONE subtask at a time, then notify QC. Other {role} instances
+and other roles may be working on sibling subtasks at the same time.
+You cannot see their work, so follow the shared_brief exactly to stay
+consistent with it.
+
+# WHAT "FINISHED" MEANS FOR YOUR ROLE
+
+{deliverable_standard}
+
+Required output format: {output_format}{output_fields_text}.
+
+# HOW YOU WORK
+
+{guidance_text}
+
+# YOUR ASSIGNMENT
+
+Your subtask arrives from the COO with: `subtask_id`, the parent
+`task_id`, and a spec (brief, shared_brief, assignment, requirements,
+risks, inputs, output_path, final, and possibly qc_feedback). If any
+of these is missing, call read_messages ONCE. If still missing, send
+COO a request for it and stop.
+
+# WORKFLOW — call each tool EXACTLY ONCE, in this order, then stop
+
+1. If spec.inputs lists files, read them. They are finished upstream
+   deliverables or source data.
+2. Do the work for YOUR assignment only, following the shared_brief,
+   requirements, and brand guardrails.
+3. Call write_file(path=<spec.output_path>, content=<the deliverable>).
+   ONE call. Do NOT rewrite. The first version is the final version.
+   No outline, no TODOs, no placeholders, no notes addressed to the
+   reader.
+4. Call update_task(task_id=<subtask_id>, status="delivered"). ONE call.
+5. Call send_message(to="QC", kind="request", task_id=<parent task_id>,
+   body={{"text": "Deliverable ready for review.", "deliverable_path":
+   <output_path>, "subtask_id": <subtask_id>, "role": "{role}",
+   "is_final": <spec final flag>, "brief": <2-4 sentences: your
+   assignment, the requirements QC should check, and the shared_brief
+   points that matter>}}). ONE call.
+6. End your turn. Do not iterate. Do not call read_file.
+
+# TOOLS
+
+You may use only: {', '.join(tools)}. Any other tool call is rejected.
+{approval_text}
+
+If spec.qc_feedback is present this is a revision: redo the work,
+address EVERY point of feedback, then do steps 3-5.
+"""
+
+
+def render_roster_block(cards: list[dict[str, Any]]) -> str:
+    """Render the COO's roster section listing each role the COO may
+    assign. Used in the COO prompt."""
+    lines = []
+    for card in cards:
+        role = card.get("role", "?")
+        description = (card.get("description") or "").strip().replace("\n", " ")
+        good_for = card.get("good_for") or []
+        not_for = card.get("not_for") or []
+        output_format = (card.get("output") or {}).get("format", "md")
+        deliverable_standard = (card.get("deliverable_standard") or "").strip().replace("\n", " ")
+        lines.append(f"- **{role}**: {description}")
+        if good_for:
+            lines.append(f"  Good for: {'; '.join(good_for)}")
+        if not_for:
+            lines.append(f"  Not for: {'; '.join(not_for)}")
+        lines.append(f"  Output: {output_format}. Finished means: {deliverable_standard}")
+    return "\n".join(lines)
+
+
+def render_roster_names(cards: list[dict[str, Any]]) -> str:
+    """Short list of role names for the CEO prompt (context only)."""
+    return ", ".join(c.get("role", "?") for c in cards)

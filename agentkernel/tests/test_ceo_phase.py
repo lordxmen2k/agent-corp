@@ -37,7 +37,12 @@ def make_ctx(role: str = "CEO", bus: MessageBus | None = None, company_id: str =
 
 class TestCEOPhase(unittest.TestCase):
     def setUp(self) -> None:
-        self.bus = MessageBus(Path("/tmp/agent-corp-test-phase.jsonl"))
+        # Use a unique path per test to avoid persisted state
+        # from previous runs (v3.7 added kernel_state.json
+        # persistence that survives across test invocations).
+        import time as _t
+        p = Path(f"/tmp/agent-corp-test-phase-{int(_t.time()*1000)}-{id(self)}.jsonl")
+        self.bus = MessageBus(p)
         self.task_id = "task-1"
         self.ctx = make_ctx(bus=self.bus)
 

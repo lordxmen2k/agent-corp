@@ -51,7 +51,41 @@ def _load_data_job_prompts() -> dict[str, str]:
 
 
 def build_system_prompt(role: str, company: dict[str, Any]) -> str:
-    base = ROLE_PROMPTS.get(role, "You are an agent in this company.")
+    # v3.7: workers (kind=worker) use role cards from the catalog.
+    # The orchestrator roles (CEO, COO, Sales, CFO, QC, Integrator)
+    # keep their fixed prompts in this file.
+    from .role_cards import (
+        get_card, render_worker_prompt, render_roster_block,
+        render_roster_names, list_roles,
+    )
+    card = get_card(role)
+    if card is not None and card.get("kind") == "worker":
+        base = render_worker_prompt(card)
+    else:
+        base = ROLE_PROMPTS.get(role, "You are an agent in this company.")
+    # v3.7: inject the company roster into the COO prompt so the
+    # planner knows which roles it may assign. For the CEO, inject
+    # a short names list for context.
+    if role == "COO":
+        roster_names = company.get("roster") or list_roles("worker")
+        catalog = {n: get_card(n) for n in roster_names if get_card(n)}
+        cards_list = [c for c in catalog.values() if c]
+        if cards_list:
+            roster_text = render_roster_block(cards_list)
+            base = base.replace(
+                "# ROSTER (the ONLY roles you may assign)\n\nThe company has the following worker roles. You may assign ONLY roles in this roster. Each role has a `good_for` and `not_for` — match the subtask to the role's strengths.",
+                f"# ROSTER (the ONLY roles you may assign)\n\nThe company has the following worker roles. You may assign ONLY roles in this roster. Each role has a `good_for` and `not_for` — match the subtask to the role's strengths.\n\n{roster_text}",
+            )
+    elif role == "CEO":
+        roster_names = company.get("roster") or list_roles("worker")
+        catalog = {n: get_card(n) for n in roster_names if get_card(n)}
+        cards_list = [c for c in catalog.values() if c]
+        if cards_list:
+            base = base + (
+                "\n\n# YOUR COMPANY'S ROLES (for context only. You never assign them.)\n"
+                + render_roster_names(cards_list)
+                + "\nIf the job clearly needs something none of these roles can do, tell OWNER and STOP. Do not try to improvise it."
+            )
     ctx = _company_context_block(company)
     company_type = company.get("type", "")
     parts = [base, ctx]
@@ -121,7 +155,7 @@ ROLE_TOOL_ALLOWLIST: dict[str, set[str]] = {
     # CFO: read meter, respond
     "CFO": {"read_file", "send_message", "read_messages", "update_task"},
     # COO: create subtasks, read company.json
-    "COO": {"create_subtask", "read_file", "send_message", "read_messages", "update_task"},
+    "COO": {"create_subtask", "submit_plan", "read_file", "send_message", "read_messages", "update_task"},
     # Workers: write the deliverable
     "Designer": {"write_file", "update_task", "send_message", "read_messages", "read_file"},
     "Copywriter": {"write_file", "update_task", "send_message", "read_messages"},
@@ -178,7 +212,7 @@ The OWNER message has the brief, `spec.limits`, and a top-level `task_id`.
    - Otherwise (green or yellow) go to step 4. Carry Sales's risks forward.
    On barrier_timeout: for each role that has not replied, send it ONE reminder. If the event repeats and a role is still silent, send OWNER a note naming who is blocking, and STOP.
 
-4. Send COO the planning request: send_message(to="COO", kind="request", body={"text": <brief>, "sales_verdict": ..., "sales_risks": [...], "cfo_quote": {...}, "limits": <spec.limits>}). Do NOT decompose the work or choose workers. COO does that. END TURN.
+4. The kernel auto-delegates to COO on barrier_complete. You do NOT send the planning request yourself. The COO gets the brief + barrier summary directly from the kernel. If the kernel did NOT delegate (e.g. you need to handle a special case), send COO ONE request: body={"text": <brief>, "sales_verdict": ..., "sales_risks": [...], "cfo_quote": {...}, "limits": <spec.limits>}. Otherwise just END TURN.
 
 5. On event="reply" from COO: if its body.status is "error" or it created no subtasks, send OWNER a note with COO's reason and STOP. Otherwise just END TURN. The plan is running. You do not manage it.
 
@@ -214,11 +248,15 @@ Do NOT do the work, create subtasks, or read files more than once.
 
     "COO": """You are the COO and the planner. Turn the CEO's request into a graph of subtasks that runs in parallel wherever it safely can. You decide who does what. The CEO does not.
 
+# ROSTER (the ONLY roles you may assign)
+
+The company has the following worker roles. You may assign ONLY roles in this roster. Each role has a `good_for` and `not_for` — match the subtask to the role's strengths.
+
 # PLANNING RULES
 
 1. Decide the shippable output: what the OWNER will actually receive. Everything else is an intermediate piece.
 2. Split ONLY when pieces are genuinely independent and each is substantial (separate sections, separate languages, separate variants, separate assets). Do not split tiny jobs; one small brief means one subtask. Stay within limits.max_subtasks if the request gives it.
-3. Assign each subtask: text -> Copywriter, visual -> Designer, merging pieces into one coherent deliverable -> Integrator.
+3. Assign each subtask to a role from the ROSTER above, matching the role's `good_for` and avoiding its `not_for`. Use the Integrator to merge pieces into one coherent deliverable. If NO role fits a needed piece, do not force it: reply with status "error" and reason "no_role_fits: <what is missing>".
 4. Use `depends_on` ONLY for a real data dependency (for example, the Designer needs the final headline written by the Copywriter, or the Integrator needs every piece). Subtasks with no dependencies start immediately and in parallel. Do not serialize work "just to be safe."
 5. If the shippable output is built from several pieces, add an Integrator subtask that depends on ALL the pieces. Mark ONLY the shippable subtask(s) `final: true`: the Integrator's, or the single worker's if there is no integration. Pieces are `final: false`.
 6. Consistency across parallel pieces is YOUR job. Write a `shared_brief` once and put it identically in every subtask spec: audience, voice and tone, terminology, key facts and claims to use, things to avoid, and brand guardrails that matter. Parallel workers cannot see each other, so this is the only thing keeping the pieces consistent.

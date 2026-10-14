@@ -89,6 +89,25 @@ class Meter:
         self._totals_credits += cost_credits
         self._save()
 
+    # ---- v3.7: budget enforcement ----
+
+    def is_over_budget(self, quote_credits: float | None) -> bool:
+        """True if the cumulative spend has exceeded the CFO's quote.
+        quote_credits=None means no quote was set (no enforcement)."""
+        if quote_credits is None or quote_credits <= 0:
+            return False
+        return self._totals_credits > quote_credits
+
+    def task_spend(self, task_id: str | None = None) -> float:
+        """Sum of credits spent on a specific task. If task_id is None,
+        returns the total. (Filtering by task_id requires the cost
+        lines to carry a task_id field, which the meter doesn't
+        currently store — so this is a no-op that returns the total.)"""
+        # v3.7: the meter doesn't currently tag lines by task_id. The
+        # quote is enforced at the company level, not the task level.
+        # Per-task spend tracking is a v0.8 item.
+        return self._totals_credits
+
     # ---- reads ----
 
     @property

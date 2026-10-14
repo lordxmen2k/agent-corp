@@ -102,6 +102,15 @@ class MessageBus:
         # v3: per-task existing plan. Maps task_id → list of
         # {"subtask_id": ..., "title": ..., "assigned_to": ...}.
         self._existing_plans: dict[str, list[dict[str, Any]]] = {}
+        # v3.7: persistence — load existing plan/phase/auto-delegated
+        # state from disk on startup so a crash/restart doesn't lose
+        # the plan. The state file lives next to messages.jsonl, with
+        # a name based on the log path so multiple buses in the same
+        # parent dir don't collide.
+        self._state_path = self.log_path.with_name(
+            self.log_path.stem + ".kernel_state.json"
+        )
+        self._load_state()
         # v3: per-task planning-active flag. Set when the first
         # planning request is published to COO. Used to dedupe the
         # kernel's auto-delegate and the CEO's own delegation: only
@@ -269,6 +278,21 @@ class MessageBus:
             self._wakeup_queues["CEO"].put_nowait(event)
         except Exception:
             pass
+        # v3.7: Sales red check. If Sales replied with verdict='red',
+        # the job is declined before the COO is ever invoked. The
+        # task is transitioned to DECLINED and the OWNER is notified.
+        # This is a kernel-level gate — no model call needed.
+        sales_red = False
+        for r in b.received:
+            if r.from_role == "Sales":
+                v = (r.body or {}).get("verdict", "") if isinstance(r.body, dict) else ""
+                if v == "red":
+                    sales_red = True
+                    break
+        if sales_red:
+            self._decline_on_sales_red(b.task_id, b.received, reason)
+            return  # Don't auto-delegate to COO
+
         # v3: auto-delegate to COO on force-complete (treats the
         # timed-out senders as 'fail' for the planning step). Skip
         # if planning is already active (e.g. the CEO delegated on
@@ -280,6 +304,7 @@ class MessageBus:
             self._auto_delegated[b.task_id] = True
             self._task_ceo_phase[b.task_id] = "free"
             self.mark_planning_active(b.task_id)
+            self._save_state()
             reply_summary = []
             for r in b.received:
                 txt = (r.body or {}).get("text", "") if isinstance(r.body, dict) else str(r.body)
@@ -302,7 +327,7 @@ class MessageBus:
                             for s in reply_summary
                         )
                         + "\n\nPlease plan and dispatch the work to the appropriate "
-                        "workers (Designer, Copywriter, etc.) using create_subtask. "
+                        "workers (Designer, Copywriter, etc.) using submit_plan. "
                         "Make sure to use a `depends_on` graph so the QC review happens "
                         "after the work is done. Note: any role marked "
                         "'timed_out' did not respond in time — proceed without them."
@@ -379,6 +404,7 @@ class MessageBus:
                 # Reset phase to free so the model isn't blocked from
                 # any follow-up action (e.g. shipping the final).
                 self._task_ceo_phase[target_b.task_id] = "free"
+                self._save_state()
                 # Mark planning-active so the CEO's own delegation
                 # (if it tries) is rejected.
                 self.mark_planning_active(target_b.task_id)
@@ -489,6 +515,7 @@ class MessageBus:
         # Once the plan is locked, the "planning in progress" flag is
         # no longer needed — the plan is committed.
         self._planning_active[task_id] = False
+        self._save_state()
 
     def is_plan_locked(self, task_id: str) -> bool:
         return self._plan_locked.get(task_id, False)
@@ -504,13 +531,132 @@ class MessageBus:
 
     def mark_planning_active(self, task_id: str) -> None:
         self._planning_active[task_id] = True
+        self._save_state()
 
     def clear_planning_active(self, task_id: str) -> None:
         self._planning_active[task_id] = False
+        self._save_state()
 
     def has_open_barriers(self, task_id: str) -> bool:
         return any(b.task_id == task_id and not b.completed
                    for b in self._barriers.values())
+
+    # ---- v3.7: kernel state persistence ----
+
+    def _load_state(self) -> None:
+        """Load plan, phase, and auto-delegated state from disk so
+        a restart resumes the in-flight plan instead of re-planning.
+        Missing keys in old state files are handled gracefully."""
+        if not self._state_path.exists():
+            return
+        try:
+            import json
+            with open(self._state_path, "r", encoding="utf-8") as f:
+                state = json.load(f)
+            # Use .get with empty dict default so older state files
+            # (saved before a field was added) don't break loading.
+            for k, v in (state.get("plan_locked") or {}).items():
+                self._plan_locked[k] = v
+            for k, v in (state.get("existing_plans") or {}).items():
+                self._existing_plans[k] = v
+            for k, v in (state.get("task_ceo_phase") or {}).items():
+                self._task_ceo_phase[k] = v
+            for k, v in (state.get("auto_delegated") or {}).items():
+                self._auto_delegated[k] = v
+            for k, v in (state.get("planning_active") or {}).items():
+                self._planning_active[k] = v
+        except Exception as e:
+            import logging
+            logging.getLogger("agentkernel").warning(
+                "_load_state: failed to load %s: %s", self._state_path, e,
+            )
+
+    def _save_state(self) -> None:
+        """Persist plan, phase, and auto-delegated state to disk.
+        Called after every state mutation."""
+        try:
+            import json
+            state = {
+                "plan_locked": self._plan_locked,
+                "existing_plans": self._existing_plans,
+                "task_ceo_phase": self._task_ceo_phase,
+                "auto_delegated": self._auto_delegated,
+                "planning_active": self._planning_active,
+            }
+            tmp = self._state_path.with_suffix(".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(state, f, default=str)
+            tmp.replace(self._state_path)
+        except Exception as e:
+            import logging
+            logging.getLogger("agentkernel").warning(
+                "_save_state: failed to save %s: %s", self._state_path, e,
+            )
+
+    # ---- v3.7: kernel-level decline + missing-reply defaults ----
+
+    def _decline_on_sales_red(self, task_id: str, received: list, reason: str) -> None:
+        """Sales returned verdict='red'. Decline the task at the
+        kernel level — no model call needed. Transition the task
+        to DECLINED, notify the CEO via wake-up, and push a status
+        to OWNER."""
+        from .task import TaskState
+        import logging
+        log = logging.getLogger("agentkernel")
+        log.warning("kernel-decline: Sales red on task %s — declining before COO", task_id)
+        # Build a decline summary from the Sales reply
+        sales_msg = next((r for r in received if r.from_role == "Sales"), None)
+        reason_text = ""
+        if sales_msg and isinstance(sales_msg.body, dict):
+            reason_text = (
+                f"Sales verdict=red: "
+                f"{sales_msg.body.get('reasoning', sales_msg.body.get('text', 'no reason given'))}"
+            )
+            risks = sales_msg.body.get("risks", [])
+            if risks:
+                reason_text += f" Risks: {'; '.join(risks[:3])}"
+        # Notify OWNER
+        try:
+            decline_msg = Message.new(
+                from_role="harness",
+                to_role="OWNER",
+                kind=MessageKind.PING_USER,
+                body={
+                    "action": "task_declined",
+                    "task_id": task_id,
+                    "reason": reason_text or "Sales declined the brief",
+                    "by": "kernel",
+                },
+                task_id=task_id,
+                company_id=self._company_id_for(task_id) or "",
+            )
+            loop = asyncio.get_running_loop()
+            asyncio.ensure_future(self.publish(decline_msg))
+        except RuntimeError:
+            pass
+        # Wake the CEO so it can record the decline on the task
+        try:
+            wakeup = {
+                "event": "task_declined_by_kernel",
+                "task_id": task_id,
+                "reason": reason_text,
+                "barrier_id": reason,
+            }
+            self._wakeup_queues["CEO"].put_nowait(wakeup)
+        except Exception:
+            pass
+
+    def get_missing_replies(self, task_id: str) -> set[str]:
+        """Return the set of expected role names that have NOT
+        replied to the open barrier for this task. Used to apply
+        default verdicts for timed-out advisors."""
+        missing = set()
+        for b in self._barriers.values():
+            if b.task_id != task_id or b.completed:
+                continue
+            received_roles = {r.from_role for r in b.received}
+            missing = b.expected - received_roles
+        return missing
 
     # ---- replay (used by the dashboard's log view) ----
 

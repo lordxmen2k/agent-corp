@@ -25,8 +25,10 @@ from agentkernel.task import Task
 
 class TestPlanningDedupe(unittest.TestCase):
     def setUp(self):
-        self.bus = MessageBus(Path("/tmp/agent-corp-test-dedupe.jsonl"))
-        self.tasks = TaskStore(Path("/tmp/agent-corp-test-dedupe-tasks.json"))
+        import time as _t
+        suffix = f"{int(_t.time()*1000)}-{id(self)}"
+        self.bus = MessageBus(Path(f"/tmp/agent-corp-test-dedupe-{suffix}.jsonl"))
+        self.tasks = TaskStore(Path(f"/tmp/agent-corp-test-dedupe-{suffix}-tasks.json"))
         self.task = Task.new(title="t", spec={"brief": "b"}, created_by="OWNER")
         self.task.id = "task-1"
         self.tasks._cache[self.task.id] = self.task

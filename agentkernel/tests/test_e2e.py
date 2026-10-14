@@ -109,21 +109,20 @@ class TestEndToEnd(unittest.TestCase):
             # COO
             _set(client, "COO", "Please assign this job", ModelResponse(
                 text="", tool_calls=[
-                    ToolCall(name="create_subtask", arguments={
-                        "parent_id": "ROOT", "assigned_to": "Copywriter",
-                        "title": "Write 100 words",
-                        "spec": {"text": "Write 100 words for an eco bamboo bottle."}
-                    }),
-                    ToolCall(name="create_subtask", arguments={
-                        "parent_id": "ROOT", "assigned_to": "Designer",
-                        "title": "Design hero image",
-                        "spec": {"text": "Generate hero image for the product."}
+                    ToolCall(name="submit_plan", arguments={
+                        "task_id": "ROOT",
+                        "subtasks": [
+                            {"title": "Write 100 words", "assigned_to": "Copywriter",
+                             "spec": {"text": "Write 100 words for an eco bamboo bottle."}},
+                            {"title": "Design hero image", "assigned_to": "Designer",
+                             "spec": {"text": "Generate hero image for the product."}},
+                        ],
                     }),
                 ], usage=Usage(220, 110),
             ))
 
             # Copywriter
-            _set(client, "Copywriter", "[COO → Copywriter]", ModelResponse(
+            _set(client, "Copywriter", "Write 100 words", ModelResponse(
                 text="", tool_calls=[ToolCall(name="send_message", arguments={
                     "to": "QC", "kind": "request",
                     "body": {"text": "Copy draft: 'Sip sustainably with our eco bamboo bottle.'"}
@@ -131,7 +130,7 @@ class TestEndToEnd(unittest.TestCase):
             ))
 
             # Designer
-            _set(client, "Designer", "[COO → Designer]", ModelResponse(
+            _set(client, "Designer", "Design hero image", ModelResponse(
                 text="", tool_calls=[ToolCall(name="send_message", arguments={
                     "to": "QC", "kind": "request",
                     "body": {"text": "Hero image: <placeholder PNG>"}
