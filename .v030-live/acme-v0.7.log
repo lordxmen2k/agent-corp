@@ -1,0 +1,20 @@
+Traceback (most recent call last):
+  File "/run/csi/mount-root/nas/eab0d61a99b6696edb3d2aff87b585e8/.v030-live/run_company.py", line 88, in <module>
+    asyncio.run(main())
+  File "/usr/lib/python3.11/asyncio/runners.py", line 190, in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.11/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.11/asyncio/base_events.py", line 653, in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+  File "/run/csi/mount-root/nas/eab0d61a99b6696edb3d2aff87b585e8/.v030-live/run_company.py", line 78, in main
+    cp = boot_control_plane(port)
+         ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/tests/headless_onboarding.py", line 203, in boot_control_plane
+    raise RuntimeError(f"control plane failed to come up on :{port}\nlog: {log_text[-2000:]}")
+RuntimeError: control plane failed to come up on :18091
+log: /usr/bin/python3: No module named uvicorn
+

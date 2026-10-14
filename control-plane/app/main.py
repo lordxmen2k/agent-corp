@@ -73,6 +73,7 @@ class CompanyCreate(BaseModel):
     guardrails: list[str] = Field(default_factory=lambda: [
         "no competitor logos", "no AI provider watermarks", "factual claims must be sourced"
     ])
+    roster: list[str] = Field(default_factory=list)
     models: list[CompanyModelIn] = Field(default_factory=list)
     quickstart: bool = False
 
@@ -211,6 +212,7 @@ async def create_company(body: CompanyCreate):
         "type": body.type,
         "personas": body.personas,
         "guardrails": body.guardrails,
+        "roster": body.roster or [],
         "capabilities": {  # populated for the agent kernel
             cap: [m.model_id for m in models if m.capability == cap]
             for cap in {m.capability for m in models}

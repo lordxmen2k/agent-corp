@@ -136,6 +136,9 @@ class CompanyState:
     role_hourly: dict[str, float] = {
         "CEO": 150.0, "CFO": 120.0, "COO": 100.0, "Designer": 85.0,
         "Copywriter": 75.0, "QC": 70.0, "Sales": 90.0,
+        # v3.7: bookkeeping + integrator rates
+        "Categorizer": 60.0, "Reconciler": 90.0, "Report Writer": 100.0,
+        "Integrator": 80.0,
     }
     pings: list[dict[str, Any]] = []  # recent user-facing pings
 
@@ -174,7 +177,16 @@ async def _start_agents() -> None:
     s.model_client = RealModelClient()
     s.agents = {}
     s.agent_tasks = {}
-    roles = ["CEO", "CFO", "COO", "Designer", "Copywriter", "QC", "Sales"]
+    # v3.7: roster-driven agent spawning. The orchestrators are
+    # always there; workers come from the company config's roster.
+    # If no roster is configured, default to the marketing roster
+    # (Copywriter + Designer) for backward compatibility.
+    orchestrators = ["CEO", "CFO", "COO", "QC", "Sales", "Integrator"]
+    roster = s.config.get("roster") or ["Copywriter", "Designer"]
+    roles = orchestrators + [r for r in roster if r not in orchestrators]
+    # Always include Integrator for parallel-piece merging
+    if "Integrator" not in roles:
+        roles.append("Integrator")
     caps = s.config.get("capabilities", {}) or {}
     for role in roles:
         inbox = s.bus.subscribe(role)

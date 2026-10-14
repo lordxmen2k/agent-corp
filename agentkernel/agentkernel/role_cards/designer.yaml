@@ -22,6 +22,11 @@ deliverable_standard: >
   A complete asset specification with concept, dimensions/format,
   layout and composition, color palette (with hex codes), typography,
   imagery description, exact on-asset text, and brand-guardrail notes.
+deterministic_checks:
+  file_exists: true
+  min_words: 80
+  required_sections: [concept, dimensions, palette, typography, on-asset text]
+  no_banned_phrases: [TODO, FIXME, placeholder, TBD, lorem ipsum]
 tools: [write_file, update_task, send_message, read_messages]
 approval: none
 thinking: false

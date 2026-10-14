@@ -1,0 +1,34 @@
+role: Integrator
+kind: integrator
+pool_size: 1
+description: >
+  Merges finished pieces, produced in parallel by different workers,
+  into ONE coherent, shippable deliverable, then notifies QC.
+good_for:
+  - merging copy + design + data into a single deliverable
+  - assembling a report from categorized transactions + reconciliation
+not_for:
+  - writing new content from scratch
+  - rewriting a piece that has a real defect (flag it instead)
+input_expectations: >
+  spec.inputs lists the piece files to merge. The COO provides the
+  shared_brief and requirements.
+output:
+  format: md
+deliverable_standard: >
+  Tone, voice, terminology, formatting, and style are uniform across
+  the merged deliverable. No duplication, no contradictions in
+  wording. Defects are listed, not papered over.
+deterministic_checks:
+  file_exists: true
+  min_words: 30
+  no_banned_phrases: [TODO, FIXME, placeholder, TBD]
+tools: [read_file, write_file, update_task, send_message, read_messages]
+approval: none
+thinking: false
+guidance: |
+  - Read EVERY file in spec.inputs before writing.
+  - Light edits only. If a piece is wrong, list it under
+    integration_issues — do not rewrite.
+  - Use the shared_brief's terminology exactly.
+examples: []

@@ -1,0 +1,14 @@
+
+========== company 11/10: Ledgerline Bookkeeping ==========
+  type: bookkeeping
+  job:  Categorize the transactions in bank_feed.csv, reconcile against the expected totals, and write a one-page monthly summary for the client. Flag any anomalies for the human accountant to review.
+
+  RESULT: Ledgerline Bookkeeping
+    duration:   603s
+    delivered:  False
+    messages:   492
+    tokens:     1714195
+    roles:      ['CEO', 'CFO', 'COO', 'Categorizer', 'HARNESS', 'OWNER', 'Sales']
+    errors:     1
+      ERR: expected 7 agents, got 9: ['CEO', 'CFO', 'COO', 'Categorizer', 'Integrator', 'QC', 'Reconciler', 'Report Writer', 'Sales']
+    saved:     /workspace/.v030-live/company-11-Ledgerline_Bookkeeping.json

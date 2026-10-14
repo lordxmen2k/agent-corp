@@ -101,10 +101,32 @@ def _parse_simple_yaml(text: str) -> dict[str, Any]:
                 result[key] = [s.strip() for s in inner.split(",")]
             i += 1
             continue
-        # Scalar value
-        result[key] = rest
+        # Scalar value — try to detect int/bool
+        result[key] = _coerce_scalar(rest)
         i += 1
     return result
+
+
+def _coerce_scalar(s: str) -> Any:
+    """Try to parse a string as int, float, bool, or keep as string.
+    YAML scalars come in as strings from the parser; we want numbers
+    to be numbers for the deterministic checks."""
+    s = s.strip()
+    if s.lower() in ("true", "yes"):
+        return True
+    if s.lower() in ("false", "no"):
+        return False
+    if s.lower() in ("null", "~", ""):
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        pass
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    return s
 
 
 def _parse_dict(lines: list[str], start: int, indent: int) -> tuple[dict[str, Any], int]:
@@ -170,7 +192,7 @@ def _parse_dict(lines: list[str], start: int, indent: int) -> tuple[dict[str, An
                 result[key] = [s.strip() for s in inner.split(",")]
             i += 1
             continue
-        result[key] = rest
+        result[key] = _coerce_scalar(rest)
         i += 1
     return result, i
 
@@ -222,7 +244,7 @@ def _parse_list(lines: list[str], start: int, indent: int) -> tuple[list, int]:
                     i = j
                 items.append(item)
                 continue
-        items.append(content)
+        items.append(_coerce_scalar(content))
         i += 1
     return items, i
 

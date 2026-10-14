@@ -130,6 +130,25 @@ COMPANY_PROFILES = [
         "guardrails": ["no jurisdiction-specific legal advice", "always recommend a lawyer"],
         "job": "Explain NDAs in 200 words for a non-lawyer founder audience",
     },
+    {
+        "name": "Ledgerline Bookkeeping",
+        "tagline": "Clean books without the monthly scramble.",
+        "type": "bookkeeping",
+        "personas": [
+            {"name": "Small-business owner", "description": "Runs a 5-30 person business, hates bookkeeping."},
+            {"name": "Office manager", "description": "Handles finances part-time."},
+        ],
+        "guardrails": [
+            "Never give tax or legal advice",
+            "Never invent figures",
+            "Every client-facing document is reviewed by a human before it leaves",
+        ],
+        "roster": ["Categorizer", "Reconciler", "Report Writer", "Integrator"],
+        "input_files": {
+            "bank_feed": "tests/data_jobs/ledgerline_live/data/bank_feed.csv",
+        },
+        "job": "Categorize the transactions in bank_feed.csv, reconcile against the expected totals, and write a one-page monthly summary for the client. Flag any anomalies for the human accountant to review.",
+    },
 ]
 
 
@@ -204,6 +223,36 @@ def boot_control_plane(port: int = 18080) -> subprocess.Popen:
     return p
 
 
+def _render_roster_block(roster: list[str]) -> str:
+    """Render a roster of worker role names into a markdown block
+    that the CEO can read. Looks up each role's role card and
+    surfaces the description + good_for + not_for so the CEO
+    knows which worker to assign.
+
+    If a role doesn't have a card, we list it anyway so the
+    CEO can see the full roster, with a note.
+    """
+    try:
+        from agentkernel.role_cards import get_card
+    except ImportError:
+        return "\n".join(f"- {r}" for r in roster)
+
+    lines = []
+    for role in roster:
+        card = get_card(role)
+        if card is None:
+            lines.append(f"- **{role}** (no role card defined)")
+            continue
+        lines.append(f"- **{role}** — {card.get('description', '').strip()}")
+        good_for = card.get("good_for") or []
+        if good_for:
+            lines.append(f"  - Good for: " + "; ".join(good_for))
+        not_for = card.get("not_for") or []
+        if not_for:
+            lines.append(f"  - Not for: " + "; ".join(not_for))
+    return "\n".join(lines)
+
+
 def stage_brief(profile: dict, job_title: str) -> str:
     """Write the company's job brief to data_root/briefs/<slug>.md so the
     control plane can copy it into the company volume on create_company.
@@ -222,6 +271,13 @@ def stage_brief(profile: dict, job_title: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", profile["name"].lower()).strip("-")
     fname = f"{slug}-initial-job.md"
     fpath = briefs_dir / fname
+
+    # Render the roster block from the company profile's roster.
+    # If the profile doesn't have a roster, default to marketing roster
+    # (Copywriter + Designer) for backward compatibility.
+    roster = profile.get("roster") or ["Copywriter", "Designer"]
+    roster_block = _render_roster_block(roster)
+
     md = f"""# {job_title}
 
 **Company:** {profile['name']}
@@ -247,21 +303,27 @@ def stage_brief(profile: dict, job_title: str) -> str:
 
 ## Required Workflow (do these in order)
 
-You are the CEO of this 7-person company. Other agents you can talk to:
+You are the CEO of this company. Other agents you can talk to:
 - **Sales** (market-fit / risk gate)
 - **CFO** (cost quote in real $ and virtual credits)
 - **COO** (project manager, creates subtasks for workers)
-- **Designer** (visual assets)
-- **Copywriter** (text content)
 - **QC** (quality reviewer, must approve before shipping)
+- **Integrator** (merges parallel pieces into one deliverable)
+
+### Your roster of workers
+
+This company has the following workers available. Assign subtasks to the
+worker whose `good_for` list matches the job:
+
+__ROSTER_BLOCK__
 
 ### Steps (you MUST follow all of these)
 
 1. **Read this brief** with `read_file` so you understand the full job. ✓ (you did this)
 2. **Send to Sales** with `send_message(to="Sales", ...)` to get a market-fit verdict. Wait for the reply.
 3. **Send to CFO** with `send_message(to="CFO", ...)` to get a cost quote. Wait for the reply.
-4. **Send to COO** with `send_message(to="COO", ...)` with the job spec. Ask COO to create a subtask for the worker that best fits (Copywriter for text, Designer for visual).
-5. **Wait for the worker** to deliver. The worker will write a file like `deliverable.md` and notify QC.
+4. **Send to COO** with `send_message(to="COO", ...)` with the job spec. Ask COO to create a subtask for the worker(s) whose `good_for` list matches the brief. The COO decides who does what.
+5. **Wait for the worker(s)** to deliver. Each worker writes a file and notifies QC.
 6. **Wait for QC's approval** — QC will send a `pass` / `fail` verdict back to you.
 7. **On QC pass, call `update_task(task_id="<task_id>", status="delivered")`** to ship. Also send a final summary message to `OWNER` with `send_message(to="OWNER", ...)`.
 
@@ -272,6 +334,7 @@ You are the CEO of this 7-person company. Other agents you can talk to:
 - Do NOT use `read_file` more than 3 times on the same path — it means you're stuck.
 - If the model returns a `pass` from QC, SHIP the task with `update_task` immediately.
 """
+    md = md.replace("__ROSTER_BLOCK__", roster_block)
     fpath.write_text(md)
     return fname
 
@@ -283,6 +346,7 @@ def submit_company(ctrl_port: int, profile: dict, api_key: str | None) -> tuple[
         "type": profile["type"],
         "personas": profile["personas"],
         "guardrails": profile["guardrails"],
+        "roster": profile.get("roster") or [],
         "models": [
             {
                 "provider": "minimax",
