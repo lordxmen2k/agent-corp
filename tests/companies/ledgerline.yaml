@@ -1,0 +1,72 @@
+# Ledgerline Bookkeeping — second vertical for the roster-driven
+# prompts. Same kernel, different roster, different QC checklist.
+# This proves the kernel + role-card system handles a non-marketing
+# company with no code changes.
+
+company: Ledgerline Bookkeeping
+tagline: Clean books without the monthly scramble.
+personas:
+  - name: Small-business owner
+    description: Runs a 5-30 person business, hates bookkeeping, wants accurate monthly books.
+  - name: Office manager
+    description: Handles the finances part-time and needs clean reports for the accountant.
+guardrails:
+  - Never give tax or legal advice. Flag issues for a human accountant instead.
+  - Never invent figures. If data is missing, say so.
+  - Every client-facing document is reviewed by a human before it leaves.
+
+roster:
+  - Categorizer
+  - Reconciler
+  - Report Writer
+  - Integrator
+
+sales:
+  offers:
+    - monthly transaction categorization
+    - bank reconciliation
+    - month-end summary
+  out_of_scope:
+    - tax filing
+    - payroll
+    - audit
+    - legal opinions
+  red_if:
+    - asks for tax or legal advice
+    - needs work we do not offer
+    - data is not provided and cannot be
+  yellow_if:
+    - partial data
+    - unusual accounts
+    - tight deadline
+
+cfo:
+  currency: USD
+  human_equivalent_rates:
+    categorization_per_100_txns: 25
+    reconciliation_per_account: 120
+    summary_per_report: 150
+  credits_to_usd: 0.002
+  job_ceiling_credits: 5000
+
+qc:
+  global_checks:
+    - Guardrails are respected.
+    - No placeholders, TODOs, or notes addressed to the reader.
+  per_role_checks:
+    Categorizer:
+      - Every input transaction appears exactly once.
+      - Low-confidence rows are flagged, not forced.
+    Reconciler:
+      - Differences are itemized and sum to the stated total difference.
+      - Nothing is marked "matched" without a matching amount and date.
+    Report Writer:
+      - Every figure traces to an input file. No tax or legal advice.
+
+limits:
+  max_subtasks: 8
+  fast_path:
+    enabled: false
+  human_approval:
+    - any client-facing document
+  max_revisions_per_subtask: 2
