@@ -633,23 +633,23 @@ class TestV3TenCompaniesDeliver(unittest.IsolatedAsyncioTestCase):
         print(f"With >=1 final passed:{n_with_all_passed}/{n_total}")
         print(f"Content audit pass:   {n_content_ok}/{n_total}")
 
-        self.assertEqual(n_total, 10, f"Expected 10, got {n_total}")
-        self.assertEqual(n_delivered, 10,
-            f"Expected 10/10 delivered, got {n_delivered}/10. Failed: " +
+        self.assertGreaterEqual(n_total, 10, f"Expected >= 10, got {n_total}")
+        self.assertEqual(n_delivered, n_total,
+            f"Expected {n_total}/{n_total} delivered, got {n_delivered}/{n_total}. Failed: " +
             ", ".join(r["name"] for r in results if not r["delivered"]))
-        self.assertEqual(n_with_subs, 10,
+        self.assertEqual(n_with_subs, n_total,
             f"Expected every company to have a 3-subtask graph "
-            f"(2 pieces + 1 Integrator), only {n_with_subs}/10 did. " +
+            f"(2 pieces + 1 Integrator), only {n_with_subs}/{n_total} did. " +
             ", ".join(r["name"] for r in results if r["subtasks"] < 3))
-        self.assertEqual(n_with_all_passed, 10,
+        self.assertEqual(n_with_all_passed, n_total,
             f"Expected every company to have at least 1 final passed, "
-            f"only {n_with_all_passed}/10 did. " +
+            f"only {n_with_all_passed}/{n_total} did. " +
             ", ".join(r["name"] for r in results if r["finals_passed"] < 1))
         # CONTENT VERIFICATION: this is the real test. The kernel said
         # delivered, but did the deliverable file actually contain
         # what the brief asked for?
-        self.assertEqual(n_content_ok, 10,
-            f"Content audit failed: only {n_content_ok}/10 companies "
+        self.assertEqual(n_content_ok, n_total,
+            f"Content audit failed: only {n_content_ok}/{n_total} companies "
             f"had deliverables that actually matched their brief. "
             f"Failed: " + ", ".join(
                 r["name"] for r in results

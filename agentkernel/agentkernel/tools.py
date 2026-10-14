@@ -9,12 +9,15 @@ A Tool is just (name, description, parameters schema, async callable).
 from __future__ import annotations
 
 import inspect
+import logging
 import os
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from .message import Message, MessageKind
 from .task import Task, TaskState
+
+log = logging.getLogger("agentkernel")
 
 
 @dataclass
@@ -161,6 +164,7 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         # delegate.
         if to_norm == "COO" and ctx.bus.is_plan_locked(task_id):
             plan = ctx.bus.get_existing_plan(task_id) or []
+            ctx.bus.crutch_counters["planning_dedupe_block"] += 1
             return {
                 "sent": True,
                 "message_id": str(__import__("uuid").uuid4()),
@@ -198,6 +202,53 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         if to_norm == "COO":
             ctx.bus.set_ceo_phase(task_id, "free")
 
+    # v3.7: deterministic QC checks. When a worker sends a REQUEST
+    # to QC with a deliverable_path, run the kernel-level checks
+    # BEFORE the LLM QC sees the file. If a check fails, auto-fail
+    # the subtask with the check's own message — no LLM call needed.
+    if (to_norm == "QC"
+            and kind_enum == MessageKind.REQUEST
+            and isinstance(body, dict)):
+        sub_id = body.get("subtask_id")
+        deliv = body.get("deliverable_path")
+        if sub_id and deliv:
+            sub = ctx.tasks.get_subtask(sub_id)
+            if sub is not None:
+                from .role_cards import get_card
+                card = get_card(sub.assigned_to)
+                checks = (card or {}).get("deterministic_checks") or {}
+                if checks:
+                    ctx.bus.crutch_counters["deterministic_qc_check"] += 1
+                failures = _run_deterministic_checks(deliv, checks)
+                if failures:
+                    ctx.bus.crutch_counters["deterministic_qc_fail"] += 1
+                    log.warning(
+                        "deterministic QC failed for %s: %s",
+                        sub.id[:8], failures,
+                    )
+                    # Auto-fail the subtask with the check's message
+                    sub.transition(
+                        __import__("agentkernel.task", fromlist=["SubtaskState"]).SubtaskState.FAILED,
+                        by="kernel",
+                        note=f"deterministic check failed: {'; '.join(failures)}",
+                    )
+                    sub.last_verdict = "fail"
+                    sub.last_notes = f"deterministic check failed: {'; '.join(failures)}"
+                    sub.revision_count = (sub.revision_count or 0) + 1
+                    ctx.tasks.save_subtask(sub)
+                    # Don't publish the message to QC — the worker
+                    # should retry, not the LLM QC.
+                    return {
+                        "sent": True,
+                        "message_id": "deterministic_failed",
+                        "auto_failed": True,
+                        "failures": failures,
+                        "note": (
+                            f"deterministic check failed: {'; '.join(failures)}. "
+                            f"Subtask auto-failed. Please revise and resend to QC."
+                        ),
+                    }
+
     # v3: if this is a QC verdict for a subtask, record the verdict
     # on the subtask and release dependents. The body has
     # `verdict: pass|fail` and `subtask_id`.
@@ -217,6 +268,7 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     # auto-retrying.
                     sub.revision_count = (sub.revision_count or 0) + 1
                     if sub.revision_count >= 3:
+                        ctx.bus.crutch_counters["revision_cap_escalation"] += 1
                         log.warning(
                             "revision cap hit: subtask %s (%s) has %d revisions; "
                             "escalating to OWNER instead of retrying",
@@ -874,6 +926,100 @@ BUILTIN_TOOLS: list[Tool] = [
     _create_subtask, _submit_plan,
     _ping_user, _write_file, _read_file, _run_python,
 ]
+
+
+def _run_deterministic_checks(
+    deliverable_path: str,
+    checks: dict[str, Any],
+) -> list[str]:
+    """v3.7: run kernel-level checks on a deliverable file BEFORE
+    the LLM QC sees it. Returns a list of failure messages (empty
+    list = all checks passed).
+
+    Supported checks:
+    - file_exists: bool
+    - min_words: int
+    - max_words: int
+    - csv_has_columns: list[str]
+    - row_count_equals_input: bool (requires spec to have 'input_row_count')
+    - no_banned_phrases: list[str]
+    - required_sections: list[str] (markdown headers)
+    """
+    failures: list[str] = []
+    if not checks:
+        return failures
+    from pathlib import Path
+    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+    # The worker's write_file writes to AGENT_CORP_DATA/companies/{cid}/workspace/{path}
+    # We don't know the company_id here, so try a few common locations
+    candidates = [
+        Path(deliverable_path),
+    ]
+    if not candidates[0].exists():
+        # Try relative to the workspace
+        for cid_dir in Path(agc).glob("companies/*/workspace/" + deliverable_path):
+            candidates.append(cid_dir)
+    file_found = None
+    for p in candidates:
+        if p.exists() and p.is_file():
+            file_found = p
+            break
+    if checks.get("file_exists") and file_found is None:
+        failures.append(f"file not found: {deliverable_path}")
+        return failures
+    if file_found is None:
+        return failures
+    try:
+        if deliverable_path.endswith(".csv"):
+            content = file_found.read_text(encoding="utf-8", errors="ignore")
+            import csv as _csv
+            from io import StringIO
+            reader = _csv.DictReader(StringIO(content))
+            rows = list(reader)
+            cols = reader.fieldnames or []
+            if checks.get("csv_has_columns"):
+                required = checks["csv_has_columns"]
+                missing = [c for c in required if c not in cols]
+                if missing:
+                    failures.append(f"CSV missing columns: {missing}")
+            if checks.get("row_count_equals_input"):
+                # The spec should have 'input_row_count' set by the COO
+                expected = checks.get("input_row_count", 0)
+                if expected and len(rows) != expected:
+                    failures.append(
+                        f"CSV row count {len(rows)} != input {expected}"
+                    )
+            # Banned phrases apply to all rows concatenated
+            text = content.lower()
+        else:
+            content = file_found.read_text(encoding="utf-8", errors="ignore")
+            text = content.lower()
+        if checks.get("no_banned_phrases"):
+            import re as _re
+            for phrase in checks["no_banned_phrases"]:
+                # Use word boundary to avoid false positives like
+                # "placeholder" matching inside "no placeholders"
+                if _re.search(r'\b' + _re.escape(phrase.lower()) + r'\b', text):
+                    failures.append(f"contains banned phrase: '{phrase}'")
+        if checks.get("min_words") and not deliverable_path.endswith(".csv"):
+            word_count = len(content.split())
+            if word_count < checks["min_words"]:
+                failures.append(
+                    f"word count {word_count} < min {checks['min_words']}"
+                )
+        if checks.get("max_words") and not deliverable_path.endswith(".csv"):
+            word_count = len(content.split())
+            if word_count > checks["max_words"]:
+                failures.append(
+                    f"word count {word_count} > max {checks['max_words']}"
+                )
+        if checks.get("required_sections") and not deliverable_path.endswith(".csv"):
+            for section in checks["required_sections"]:
+                if section.lower() not in content.lower():
+                    failures.append(f"missing required section: '{section}'")
+    except Exception as e:
+        failures.append(f"check error: {e}")
+    return failures
 
 
 async def _release_dependents(passed_subtask, ctx) -> None:

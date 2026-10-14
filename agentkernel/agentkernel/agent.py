@@ -505,11 +505,13 @@ class Agent:
                             "forcibly ending the turn to prevent a loop.",
                             self.config.role, tool_calls_this_turn, max_tc,
                         )
+                        self.bus.crutch_counters["max_tool_calls_cap"] += 1
                         self._turn_stopped = True
                         self._turn_stop_reason = f"tool cap hit ({max_tc})"
                     # v3.6: after submit_plan succeeds, the turn must
                     # end. The model may not call more tools.
                     if tc.name == "submit_plan" and isinstance(out, dict) and out.get("submitted"):
+                        self.bus.crutch_counters["turn_stopped_forced"] += 1
                         self._turn_stopped = True
                         self._turn_stop_reason = "submit_plan succeeded"
                     # v3.6: after the COO sends its reply to the CEO
@@ -520,6 +522,7 @@ class Agent:
                             and isinstance(out, dict) and out.get("sent")
                             and tc.arguments.get("to", "").upper() == "CEO"
                             and tc.arguments.get("kind") == "response"):
+                        self.bus.crutch_counters["turn_stopped_forced"] += 1
                         self._turn_stopped = True
                         self._turn_stop_reason = "COO sent reply to CEO"
                     # log the tool call to the bus (audit only)

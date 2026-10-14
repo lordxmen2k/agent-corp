@@ -91,6 +91,20 @@ class MessageBus:
         # delegation message to COO (the model won't reliably do it).
         # This flag ensures we only auto-delegate once per task.
         self._auto_delegated: dict[str, bool] = {}
+        # v3: crutch counters — log how often the kernel has to
+        # cover for the model. High counts mean the prompts are
+        # not carrying their share. See tests/test_eval_set.py
+        # for the eval set that reads these.
+        self.crutch_counters: dict[str, int] = {
+            "auto_delegate": 0,           # kernel auto-sent CEO→COO
+            "planning_dedupe_block": 0,   # kernel blocked a second delegation
+            "sales_red_decline": 0,       # kernel auto-declined on Sales red
+            "deterministic_qc_fail": 0,   # auto-fail before LLM QC
+            "deterministic_qc_check": 0,  # total deterministic checks run
+            "max_tool_calls_cap": 0,      # model hit 8 tool calls per turn
+            "turn_stopped_forced": 0,     # kernel forced _turn_stopped
+            "revision_cap_escalation": 0, # subtask hit 2 failures, ping OWNER
+        }
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.
         self._auto_delegate_futures: dict[str, Any] = {}
@@ -304,6 +318,7 @@ class MessageBus:
             self._auto_delegated[b.task_id] = True
             self._task_ceo_phase[b.task_id] = "free"
             self.mark_planning_active(b.task_id)
+            self.crutch_counters["auto_delegate"] += 1
             self._save_state()
             reply_summary = []
             for r in b.received:
@@ -565,6 +580,10 @@ class MessageBus:
                 self._auto_delegated[k] = v
             for k, v in (state.get("planning_active") or {}).items():
                 self._planning_active[k] = v
+            for k, v in (state.get("crutch_counters") or {}).items():
+                # Only restore known counters; new counters stay at default
+                if k in self.crutch_counters:
+                    self.crutch_counters[k] = v
         except Exception as e:
             import logging
             logging.getLogger("agentkernel").warning(
@@ -582,6 +601,7 @@ class MessageBus:
                 "task_ceo_phase": self._task_ceo_phase,
                 "auto_delegated": self._auto_delegated,
                 "planning_active": self._planning_active,
+                "crutch_counters": self.crutch_counters,
             }
             tmp = self._state_path.with_suffix(".tmp")
             with open(tmp, "w", encoding="utf-8") as f:
@@ -603,6 +623,7 @@ class MessageBus:
         from .task import TaskState
         import logging
         log = logging.getLogger("agentkernel")
+        self.crutch_counters["sales_red_decline"] += 1
         log.warning("kernel-decline: Sales red on task %s — declining before COO", task_id)
         # Build a decline summary from the Sales reply
         sales_msg = next((r for r in received if r.from_role == "Sales"), None)
