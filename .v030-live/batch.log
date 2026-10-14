@@ -1,0 +1,210 @@
+
+========== 1/10: Acme Marketing Co ==========
+  RESULT: Acme Marketing Co
+    duration:   602s
+    delivered:  False
+    messages:   433
+    tokens:     878677
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/803c55eb1a7e
+      copied messages.jsonl (329,398 bytes)
+      copied tasks.json (810 bytes)
+      copied subtasks.json (3,541 bytes)
+      copied meter.json (27,339 bytes)
+      copied messages.kernel_state.json (741 bytes)
+      copied company.json (550 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/01_acme_marketing_co
+
+========== 2/10: BlueWave Studio ==========
+  RESULT: BlueWave Studio
+    duration:   167s
+    delivered:  True
+    messages:   232
+    tokens:     322081
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/5df52a312a83
+      copied messages.jsonl (201,685 bytes)
+      copied tasks.json (978 bytes)
+      copied subtasks.json (4,964 bytes)
+      copied meter.json (15,102 bytes)
+      copied messages.kernel_state.json (742 bytes)
+      copied company.json (434 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/02_bluewave_studio
+
+========== 3/10: CodeForge Labs ==========
+  RESULT: CodeForge Labs
+    duration:   601s
+    delivered:  False
+    messages:   247
+    tokens:     382216
+    roles:      ['CEO', 'CFO', 'COO', 'HARNESS', 'OWNER', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/270734fcbf7f
+      copied messages.jsonl (178,224 bytes)
+      copied tasks.json (5,346 bytes)
+      copied subtasks.json (4,224 bytes)
+      copied meter.json (15,975 bytes)
+      copied messages.kernel_state.json (763 bytes)
+      copied company.json (415 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/03_codeforge_labs
+
+========== 4/10: Sunlit Media ==========
+  RESULT: Sunlit Media
+    duration:   603s
+    delivered:  False
+    messages:   356
+    tokens:     716235
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/ad10e0e63f73
+      copied messages.jsonl (342,373 bytes)
+      copied tasks.json (2,516 bytes)
+      copied subtasks.json (5,229 bytes)
+      copied meter.json (22,478 bytes)
+      copied messages.kernel_state.json (743 bytes)
+      copied company.json (494 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/04_sunlit_media
+
+========== 5/10: Ironclad Copy ==========
+  RESULT: Ironclad Copy
+    duration:   601s
+    delivered:  False
+    messages:   313
+    tokens:     551364
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/75ed16212e87
+      copied messages.jsonl (283,386 bytes)
+      copied tasks.json (803 bytes)
+      copied subtasks.json (3,638 bytes)
+      copied meter.json (20,662 bytes)
+      copied messages.kernel_state.json (748 bytes)
+      copied company.json (410 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/05_ironclad_copy
+
+========== 6/10: Verdant Health ==========
+  RESULT: Verdant Health
+    duration:   603s
+    delivered:  False
+    messages:   294
+    tokens:     544733
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/3949b5b8bba2
+      copied messages.jsonl (296,745 bytes)
+      copied tasks.json (801 bytes)
+      copied subtasks.json (5,743 bytes)
+      copied meter.json (19,349 bytes)
+      copied messages.kernel_state.json (501 bytes)
+      copied company.json (450 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/06_verdant_health
+
+========== 7/10: Lumen Analytics ==========
+  RESULT: Lumen Analytics
+    duration:   602s
+    delivered:  False
+    messages:   231
+    tokens:     330301
+    roles:      ['CEO', 'CFO', 'COO', 'HARNESS', 'OWNER', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/09a60d3594d7
+      copied messages.jsonl (179,393 bytes)
+      copied tasks.json (803 bytes)
+      copied subtasks.json (3,088 bytes)
+      copied meter.json (15,609 bytes)
+      copied messages.kernel_state.json (754 bytes)
+      copied company.json (397 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/07_lumen_analytics
+
+========== 8/10: Northstar Education ==========
+  RESULT: Northstar Education
+    duration:   602s
+    delivered:  False
+    messages:   443
+    tokens:     1035142
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/ab2610ccba79
+      copied messages.jsonl (417,237 bytes)
+      copied tasks.json (816 bytes)
+      copied subtasks.json (4,313 bytes)
+      copied meter.json (27,672 bytes)
+      copied messages.kernel_state.json (774 bytes)
+      copied company.json (421 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/08_northstar_education
+
+========== 9/10: Saltwater Creative ==========
+  RESULT: Saltwater Creative
+    duration:   602s
+    delivered:  False
+    messages:   405
+    tokens:     750984
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/eb435239a673
+      copied messages.jsonl (313,235 bytes)
+      copied tasks.json (810 bytes)
+      copied subtasks.json (3,627 bytes)
+      copied meter.json (25,674 bytes)
+      copied messages.kernel_state.json (745 bytes)
+      copied company.json (440 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/09_saltwater_creative
+
+========== 10/10: Foundry Legal ==========
+  RESULT: Foundry Legal
+    duration:   265s
+    delivered:  True
+    messages:   327
+    tokens:     544028
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/18578103b28a
+      copied messages.jsonl (238,489 bytes)
+      copied tasks.json (1,091 bytes)
+      copied subtasks.json (4,832 bytes)
+      copied meter.json (20,847 bytes)
+      copied messages.kernel_state.json (744 bytes)
+      copied company.json (443 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/10_foundry_legal
+
+========== 11/10: Ledgerline Bookkeeping ==========
+    staged data/bank_feed.csv (3528 bytes)
+  RESULT: Ledgerline Bookkeeping
+    duration:   602s
+    delivered:  False
+    messages:   434
+    tokens:     1113049
+    roles:      ['CEO', 'CFO', 'COO', 'HARNESS', 'OWNER', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/58941fd67d4b
+      copied messages.jsonl (491,698 bytes)
+      copied tasks.json (14,314 bytes)
+      copied subtasks.json (11,774 bytes)
+      copied meter.json (23,273 bytes)
+      copied messages.kernel_state.json (501 bytes)
+      copied company.json (710 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/11_ledgerline_bookkeeping

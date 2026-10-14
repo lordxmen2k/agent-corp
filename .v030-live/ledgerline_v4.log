@@ -1,0 +1,14 @@
+
+========== company 11/10: Ledgerline Bookkeeping ==========
+  type: bookkeeping
+  job:  Categorize the transactions in `data/bank_feed.csv` (staged in the company volume), reconcile against the expected totals, and write a one-page monthly summary for the client. Flag any anomalies for the human accountant to review.
+    staged data/bank_feed.csv (3528 bytes)
+
+  RESULT: Ledgerline Bookkeeping
+    duration:   601s
+    delivered:  False
+    messages:   303
+    tokens:     645572
+    roles:      ['CEO', 'CFO', 'COO', 'Categorizer', 'HARNESS', 'OWNER', 'Sales']
+    errors:     0
+    saved:     /workspace/.v030-live/company-11-Ledgerline_Bookkeeping.json

@@ -147,7 +147,7 @@ COMPANY_PROFILES = [
         "input_files": {
             "bank_feed": "tests/data_jobs/ledgerline_live/data/bank_feed.csv",
         },
-        "job": "Categorize the transactions in bank_feed.csv, reconcile against the expected totals, and write a one-page monthly summary for the client. Flag any anomalies for the human accountant to review.",
+        "job": "Categorize the transactions in `data/bank_feed.csv` (staged in the company volume), reconcile against the expected totals, and write a one-page monthly summary for the client. Flag any anomalies for the human accountant to review.",
     },
 ]
 
@@ -289,7 +289,11 @@ def stage_brief(profile: dict, job_title: str) -> str:
 
 ## Input data
 
-{chr(10).join(f"- `{k}` -> `data/{Path(v).name}` (staged in the company volume)" for k, v in (profile.get("input_files") or {}).items()) or "_no input data staged_"}
+The following files are staged in the company's workspace:
+
+{chr(10).join(f"- `data/{Path(v).name}` — {k} (full path: `data/{Path(v).name}`)" for k, v in (profile.get("input_files") or {}).items()) or "_no input data staged_"}
+
+Workers MUST read these files using their read_file or run_python tools, passing the path as `data/<filename>` (the company volume is the working directory).
 
 ## Personas (your customer)
 

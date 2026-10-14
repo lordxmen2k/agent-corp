@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO / "tests"))
 
 os.environ['MINIMAX_API_KEY'] = '[REDACTED-PROVIDER-KEY]'
 os.environ['MINIMAX_INSECURE'] = '1'
-os.environ['AGENT_RUN_TOKEN_BUDGET'] = '150000'
+os.environ['AGENT_RUN_TOKEN_BUDGET'] = '300000'
 os.environ['AGENT_CALL_TIMEOUT'] = '90'
 
 OUT_BASE = REPO / ".v030-live" / "batch"
@@ -51,7 +51,7 @@ async def main():
             print(f"\n========== {idx+1}/10: {p['name']} ==========", flush=True)
             t0 = time.time()
             try:
-                r = run_one_company(port, p, os.environ['MINIMAX_API_KEY'], job_timeout_s=600)
+                r = run_one_company(port, p, os.environ['MINIMAX_API_KEY'], job_timeout_s=900)
             except Exception as e:
                 print(f"  EXCEPTION: {type(e).__name__}: {e}", flush=True)
                 r = {"name": p['name'], "errors": [str(e)]}

@@ -16,7 +16,7 @@ sys.path.insert(0, str(REPO / "tests"))
 
 os.environ['MINIMAX_API_KEY'] = '[REDACTED-PROVIDER-KEY]'
 os.environ['MINIMAX_INSECURE'] = '1'
-os.environ['AGENT_RUN_TOKEN_BUDGET'] = '150000'
+os.environ['AGENT_RUN_TOKEN_BUDGET'] = '300000'
 os.environ['AGENT_CALL_TIMEOUT'] = '90'
 # AGENT_CORP_DATA is set by boot_control_plane for the CP subprocess,
 # but stage_brief runs in THIS process, so it needs the same value.
@@ -33,7 +33,7 @@ run_one_company = mod.run_one_company
 OUT_DIR = REPO / ".v030-live"
 OUT_DIR.mkdir(exist_ok=True)
 
-async def run_one(idx: int, port: int = 18091, timeout: int = 600) -> dict:
+async def run_one(idx: int, port: int = 18091, timeout: int = 900) -> dict:
     p = COMPANY_PROFILES[idx]
     # ensure AGENT_CORP_DATA matches the CP's data root (so brief staging
     # aligns with the volume staging on create_company)
