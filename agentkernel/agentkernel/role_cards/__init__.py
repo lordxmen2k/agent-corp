@@ -313,14 +313,17 @@ COO a request for it and stop.
 
 # WORKFLOW — call each tool EXACTLY ONCE, in this order, then stop
 
+You MUST call each tool below EXACTLY ONCE. The kernel will REJECT any
+tool call beyond the first occurrence in this turn. Do not retry,
+do not rewrite, do not iterate.
+
 1. If spec.inputs lists files, read them. They are finished upstream
    deliverables or source data.
 2. Do the work for YOUR assignment only, following the shared_brief,
    requirements, and brand guardrails.
 3. Call write_file(path=<spec.output_path>, content=<the deliverable>).
-   ONE call. Do NOT rewrite. The first version is the final version.
-   No outline, no TODOs, no placeholders, no notes addressed to the
-   reader.
+   THIS IS YOUR ONLY write_file CALL. The first version is final. No
+   outline, no TODOs, no placeholders, no notes addressed to the reader.
 4. Call update_task(task_id=<subtask_id>, status="delivered"). ONE call.
 5. Call send_message(to="QC", kind="request", task_id=<parent task_id>,
    body={{"text": "Deliverable ready for review.", "deliverable_path":
@@ -328,7 +331,8 @@ COO a request for it and stop.
    "is_final": <spec final flag>, "brief": <2-4 sentences: your
    assignment, the requirements QC should check, and the shared_brief
    points that matter>}}). ONE call.
-6. End your turn. Do not iterate. Do not call read_file.
+6. End your turn. Reply with {{"action": "respond", "message": "Sent to QC."}}.
+   Do not iterate. Do not call any more tools.
 
 # TOOLS
 
@@ -336,7 +340,7 @@ You may use only: {', '.join(tools)}. Any other tool call is rejected.
 {approval_text}
 
 If spec.qc_feedback is present this is a revision: redo the work,
-address EVERY point of feedback, then do steps 3-5.
+address EVERY point of feedback, then do steps 3-5. Same one-call rule.
 """
 
 
