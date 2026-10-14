@@ -448,8 +448,16 @@ class Agent:
                     self._recent_tool_calls.append((tc.name, json.dumps(tc.arguments, sort_keys=True)))
                 if len(self._recent_tool_calls) > 5:
                     self._recent_tool_calls = self._recent_tool_calls[-5:]
+                # v3.8: read_file and run_python are LEGITIMATELY re-callable
+                # (re-read after a write, re-run after a state change).
+                # Don't trip the stuck detector on them. Only fire on
+                # tools that should be one-shot (write_file, update_task,
+                # send_message).
+                non_repeatable = {"write_file", "update_task", "send_message",
+                                  "submit_plan", "create_subtask", "ping_user"}
                 if (len(self._recent_tool_calls) >= 2
-                        and self._recent_tool_calls[-1] == self._recent_tool_calls[-2]):
+                        and self._recent_tool_calls[-1] == self._recent_tool_calls[-2]
+                        and self._recent_tool_calls[-1][0] in non_repeatable):
                     log.warning("stuck detection: %s called the same tool 3x in a row: %s",
                                 self.config.role, self._recent_tool_calls[-1][0])
                     self._set_state("waiting", f"stuck: same tool call 3x ({self._recent_tool_calls[-1][0]})")

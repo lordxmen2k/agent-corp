@@ -68,7 +68,9 @@ def process_company(company_dir: Path) -> dict:
     tok = (meter.get("input_tokens", 0) or 0) + (meter.get("output_tokens", 0) or 0)
     msgs = result.get("bus_summary", {}).get("total_messages", 0)
     roles = sorted((result.get("bus_summary", {}) or {}).get("roles_active", []))
-    duration = result.get("total_duration_s", 0)
+    duration = (result.get("total_duration_s")
+                or result.get("duration_s")
+                or result.get("stages", {}).get("final", {}).get("duration_s", 0))
 
     # Build the flow diagram
     messages_path = company_dir / "messages.jsonl"

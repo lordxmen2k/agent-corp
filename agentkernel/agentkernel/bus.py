@@ -104,6 +104,7 @@ class MessageBus:
             "max_tool_calls_cap": 0,      # model hit 8 tool calls per turn
             "turn_stopped_forced": 0,     # kernel forced _turn_stopped
             "revision_cap_escalation": 0, # subtask hit 2 failures, ping OWNER
+            "parent_id_normalized": 0,    # COO used a subtask id as parent, coerced
         }
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.

@@ -74,6 +74,7 @@ class CompanyCreate(BaseModel):
         "no competitor logos", "no AI provider watermarks", "factual claims must be sourced"
     ])
     roster: list[str] = Field(default_factory=list)
+    input_files: dict[str, str] = Field(default_factory=dict)
     models: list[CompanyModelIn] = Field(default_factory=list)
     quickstart: bool = False
 
@@ -234,6 +235,22 @@ async def create_company(body: CompanyCreate):
         shutil.copy(shared_data, volume / "data" / "input.csv")
         (volume / "workspace" / "data").mkdir(parents=True, exist_ok=True)
         shutil.copy(shared_data, volume / "workspace" / "data" / "input.csv")
+    # v0.8: per-company input files. The company profile can list
+    # files to stage (e.g. Ledgerline's bank_feed.csv). Each entry
+    # is {"<key>": "<relative-path-from-repo>"}. Resolved relative
+    # to the repo root.
+    if body.input_files:
+        repo_root = Path(__file__).resolve().parents[2]
+        (volume / "data").mkdir(parents=True, exist_ok=True)
+        (volume / "workspace" / "data").mkdir(parents=True, exist_ok=True)
+        for key, rel_path in body.input_files.items():
+            src = repo_root / rel_path
+            if not src.exists():
+                continue
+            # Stage as data/<key>.csv (or whatever the basename is)
+            dst_name = src.name
+            shutil.copy(src, volume / "data" / dst_name)
+            shutil.copy(src, volume / "workspace" / "data" / dst_name)
     shared_briefs = data_root / "briefs"
     if shared_briefs.exists():
         (volume / "briefs").mkdir(parents=True, exist_ok=True)

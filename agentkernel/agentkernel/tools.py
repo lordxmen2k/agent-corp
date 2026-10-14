@@ -432,6 +432,29 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
         return {"error": "create_subtask requires 'parent_id'"}
     if not assigned_to:
         return {"error": "create_subtask requires 'assigned_to' (role name)"}
+    # v3.8: reject subtask-as-parent. If parent_id matches a known
+    # subtask but NOT a known task, the model is creating nested
+    # subtasks (an infinite recursion bug we hit on the Ledgerline
+    # live run). Force the model back to the top-level task_id.
+    if (ctx.tasks.get(parent_id) is None
+            and ctx.tasks.get_subtask(parent_id) is not None):
+        # Find the top-level task for this subtask chain
+        cur = ctx.tasks.get_subtask(parent_id)
+        top_task_id = cur.parent_id if cur else None
+        # Walk up in case of deep nesting
+        while top_task_id and ctx.tasks.get(top_task_id) is None:
+            parent_sub = ctx.tasks.get_subtask(top_task_id)
+            top_task_id = parent_sub.parent_id if parent_sub else None
+        if top_task_id is None:
+            top_task_id = cur.parent_id if cur else None
+        ctx.bus.crutch_counters["parent_id_normalized"] += 1
+        log.warning(
+            "create_subtask: parent_id=%s is a subtask, not a task. "
+            "Coercing to top-level task_id=%s. (This is a kernel "
+            "fix-up; the model's prompt is not carrying its share.)",
+            parent_id, top_task_id,
+        )
+        parent_id = top_task_id or parent_id
     depends_on = args.get("depends_on") or []
     final = bool(args.get("final", False))
     supersedes = args.get("supersedes")
@@ -581,6 +604,23 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         return {"error": "submit_plan requires 'task_id'"}
     if not plan_items or not isinstance(plan_items, list):
         return {"error": "submit_plan requires non-empty 'subtasks' list"}
+    # v3.8: same parent_id fix as _create_subtask — coerce subtask-id
+    # to top-level task-id.
+    if (ctx.tasks.get(task_id) is None
+            and ctx.tasks.get_subtask(task_id) is not None):
+        cur = ctx.tasks.get_subtask(task_id)
+        top_task_id = cur.parent_id if cur else None
+        while top_task_id and ctx.tasks.get(top_task_id) is None:
+            parent_sub = ctx.tasks.get_subtask(top_task_id)
+            top_task_id = parent_sub.parent_id if parent_sub else None
+        if top_task_id is None:
+            top_task_id = cur.parent_id if cur else None
+        ctx.bus.crutch_counters["parent_id_normalized"] += 1
+        log.warning(
+            "submit_plan: task_id=%s is a subtask, not a task. "
+            "Coercing to top-level task_id=%s.", task_id, top_task_id,
+        )
+        task_id = top_task_id or task_id
 
     # Idempotency: if a plan is already locked for this task, return
     # the existing plan ids.

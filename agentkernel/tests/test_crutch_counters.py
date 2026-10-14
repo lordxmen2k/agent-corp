@@ -34,6 +34,7 @@ class TestCrutchCounters(unittest.TestCase):
             "max_tool_calls_cap",
             "turn_stopped_forced",
             "revision_cap_escalation",
+            "parent_id_normalized",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

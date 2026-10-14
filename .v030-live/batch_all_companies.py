@@ -34,9 +34,10 @@ from headless_onboarding import boot_control_plane, COMPANY_PROFILES
 
 
 async def main():
-    # Only run the 10 marketing companies (indices 0-9). Skip Ledgerline (10)
-    # since it has known live-test issues.
-    indices = list(range(10))
+    # Run all 10 marketing companies + Ledgerline (index 10).
+    # Ledgerline is the bookkeeping company with a real bank_feed.csv
+    # to categorize; its live result is the v0.8.1 proof point.
+    indices = list(range(11))
     port = 18091
     cp = boot_control_plane(port)
     try:
@@ -50,7 +51,7 @@ async def main():
             print(f"\n========== {idx+1}/10: {p['name']} ==========", flush=True)
             t0 = time.time()
             try:
-                r = run_one_company(port, p, os.environ['MINIMAX_API_KEY'], job_timeout_s=300)
+                r = run_one_company(port, p, os.environ['MINIMAX_API_KEY'], job_timeout_s=600)
             except Exception as e:
                 print(f"  EXCEPTION: {type(e).__name__}: {e}", flush=True)
                 r = {"name": p['name'], "errors": [str(e)]}

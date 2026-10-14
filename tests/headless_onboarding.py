@@ -287,6 +287,10 @@ def stage_brief(profile: dict, job_title: str) -> str:
 
 {profile['job']}
 
+## Input data
+
+{chr(10).join(f"- `{k}` -> `data/{Path(v).name}` (staged in the company volume)" for k, v in (profile.get("input_files") or {}).items()) or "_no input data staged_"}
+
 ## Personas (your customer)
 
 """
@@ -347,6 +351,7 @@ def submit_company(ctrl_port: int, profile: dict, api_key: str | None) -> tuple[
         "personas": profile["personas"],
         "guardrails": profile["guardrails"],
         "roster": profile.get("roster") or [],
+        "input_files": profile.get("input_files") or {},
         "models": [
             {
                 "provider": "minimax",
@@ -446,6 +451,21 @@ def run_one_company(ctrl_port: int, profile: dict, api_key: str | None, job_time
         "duration_s": round(time.time() - t0, 2),
         "path": f"briefs/{brief_fname}",
     }
+    # v0.8.1: stage any input_files in the profile into data_root/data/
+    # so the control plane's create_company can copy them to the volume.
+    # The control plane's input_files support reads from the repo root;
+    # we also stage them as data/<basename> for the legacy path.
+    if profile.get("input_files"):
+        import shutil
+        data_root = Path(os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane"))
+        data_dir = data_root / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        repo_root = Path("/workspace")
+        for key, rel_path in profile["input_files"].items():
+            src = repo_root / rel_path
+            if src.exists():
+                shutil.copy(src, data_dir / src.name)
+                print(f"    staged data/{src.name} ({src.stat().st_size} bytes)", flush=True)
     t0 = time.time()
     status, body = submit_company(ctrl_port, profile, api_key)
     result["stages"]["create"] = {"status": status, "duration_s": round(time.time() - t0, 2), "body": body if status == 200 else str(body)[:500]}
@@ -474,12 +494,14 @@ def run_one_company(ctrl_port: int, profile: dict, api_key: str | None, job_time
         result["errors"].append(f"company container did not become ready in 90s")
         return result
 
-    # 3. Verify all 7 agents are up
+    # 3. Verify agents are up. v0.8: roster can be 7-9 (orchestrators +
+    # roster workers + Integrator). 7 = the original marketing roster,
+    # 9 = Ledgerline (Categorizer, Reconciler, Report Writer, Integrator).
     agents = fetch_agents(ctrl_port, company_id)
     result["agents"] = agents
     result["stages"]["agents"] = {"count": len(agents), "roles": sorted(agents.keys())}
-    if len(agents) != 7:
-        result["errors"].append(f"expected 7 agents, got {len(agents)}: {sorted(agents.keys())}")
+    if len(agents) < 7 or len(agents) > 10:
+        result["errors"].append(f"expected 7-10 agents, got {len(agents)}: {sorted(agents.keys())}")
 
     # 4. Submit the job
     t0 = time.time()
