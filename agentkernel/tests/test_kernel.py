@@ -438,8 +438,12 @@ class TestWatchdogAutoDeliver(unittest.TestCase):
         return td, client, bus, tasks, meter, cid, event, t
 
     def test_watchdog_fires_after_real_work(self):
-        """Agent does 1 write_file then 1 read_file then hits max_iter.
-        Watchdog should auto-deliver because there was real work."""
+        """Watchdog auto-deliver was disabled in v3. The CEO must call
+        update_task(delivered) explicitly. The v0.4.1 content audit
+        catches the real case where state says delivered but the file
+        doesn't exist. This test now asserts the task stays in its
+        pre-watchdog state when the CEO hits max_iter without an
+        explicit close."""
         from agentkernel.task import TaskState
         async def go():
             td, client, bus, tasks, meter, cid, event, t = self._setup(max_iterations=2)
@@ -473,13 +477,12 @@ class TestWatchdogAutoDeliver(unittest.TestCase):
             agent = Agent(config=cfg, bus=bus, tasks=tasks, meter=meter, model_client=client)
             agent.current_task_id = t.id
             result = await agent.think_and_act(event)
-            # Watchdog should have auto-delivered (we had 1 real work call)
-            self.assertTrue(result.task_complete, "watchdog should have set task_complete=True")
+            # Watchdog is OFF in v3: task should NOT be auto-delivered.
+            # The model must explicitly call update_task(delivered).
+            self.assertFalse(result.task_complete, "watchdog must NOT auto-deliver in v3")
             t2 = tasks.get(t.id)
-            self.assertEqual(t2.state, TaskState.DELIVERED, f"expected DELIVERED, got {t2.state}")
-            # The transition note should mention watchdog
-            self.assertEqual(t2.history[-1].get("by"), "watchdog",
-                             f"expected by=watchdog, got {t2.history[-1]}")
+            self.assertNotEqual(t2.state, TaskState.DELIVERED,
+                                f"v3: must NOT auto-deliver, got {t2.state}")
             bus.close()
         asyncio.run(go())
 

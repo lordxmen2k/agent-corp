@@ -340,6 +340,23 @@ async def _run_one_company_v3(profile: dict) -> dict:
     worker_scenarios_registered = False
     integrator_created = False
 
+    async def pump_ceo_wakeup():
+        """If the CEO has a barrier_complete wake-up event waiting,
+        call think_and_act with no event so the kernel drains the
+        wakeup queue and runs the CEO on the wakeup event."""
+        nonlocal made_progress
+        wakeup_q = bus.get_wakeup_queue("CEO")
+        if wakeup_q.qsize() == 0:
+            return
+        try:
+            # Pass None so think_and_act drains the wakeup queue itself
+            result = await agents["CEO"].think_and_act(None)
+            made_progress = True
+            for nm in result.new_messages:
+                await bus.publish(nm)
+        except Exception as e:
+            progress_trace.append(f"  EXC CEO-wakeup: {type(e).__name__}: {e}")
+
     while iterations < 60:
         iterations += 1
         made_progress = False
@@ -400,6 +417,10 @@ async def _run_one_company_v3(profile: dict) -> dict:
                     continue
                 for nm in result.new_messages:
                     await bus.publish(nm)
+        # After processing inboxes, drain the CEO's wakeup queue
+        # (barrier_complete, all_final_passed, etc.) so the CEO
+        # acts on wake-up events.
+        await pump_ceo_wakeup()
 
         current = tasks.get(t.id)
         if current and current.state == TaskState.DELIVERED:

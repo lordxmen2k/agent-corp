@@ -167,6 +167,10 @@ async def _start_agents() -> None:
     s.bus = MessageBus(VOLUME / "messages.jsonl")
     s.tasks = TaskStore(VOLUME / "tasks.json")
     s.meter = Meter(VOLUME / "meter.json")
+    # Wire the bus's auto-delegate path so it can stamp the
+    # company_id on the COO delegation message the kernel creates
+    # when the CEO's fan-out barrier completes.
+    s.bus.set_company_id_resolver(lambda _tid: COMPANY_ID or "")
     s.model_client = RealModelClient()
     s.agents = {}
     s.agent_tasks = {}

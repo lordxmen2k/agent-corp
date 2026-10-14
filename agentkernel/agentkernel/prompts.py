@@ -54,12 +54,16 @@ def build_system_prompt(role: str, company: dict[str, Any]) -> str:
     base = ROLE_PROMPTS.get(role, "You are an agent in this company.")
     ctx = _company_context_block(company)
     company_type = company.get("type", "")
-    overrides = _load_data_job_prompts()
-    override = overrides.get(role, "")
     parts = [base, ctx]
-    if override:
-        parts.append("# V0.2 DATA-JOB OVERRIDE (active for this company)")
-        parts.append(override)
+    # v3: the v0.2 data-job override only applies to actual data-job
+    # companies (types prefixed with 0X_), not to marketing/content/etc
+    # companies which should run the full v3 parallel flow.
+    if company_type and company_type.split("_")[0].isdigit():
+        overrides = _load_data_job_prompts()
+        override = overrides.get(role, "")
+        if override:
+            parts.append("# V0.2 DATA-JOB OVERRIDE (active for this company)")
+            parts.append(override)
     return "\n\n".join(parts)
 
 

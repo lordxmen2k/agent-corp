@@ -127,17 +127,52 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     # barrier is widened so it only completes when BOTH reply.
     if ctx.role == "CEO" and kind_enum == MessageKind.REQUEST and to_norm not in ("OWNER", "*", "DASHBOARD"):
         task_id = args.get("task_id") or ""
-        # Find an open barrier for this task, or open a new one
-        open_b = None
+        # v3: phase enforcement. After the CEO has fanned out once and
+        # gotten barrier_complete back, the v3 prompt says the CEO
+        # MUST send to COO before fanning out again. If the model
+        # tries to re-fan to Sales/CFO instead, refuse and tell the
+        # model to send to COO.
+        ceo_phase = ctx.bus.get_ceo_phase(task_id)
+        if ceo_phase == "delegated" and to_norm not in ("COO", "OWNER"):
+            return {
+                "error": (
+                    f"v3 phase error: you have already fanned out to "
+                    f"Sales/CFO and received barrier_complete. Per the v3 "
+                    f"workflow, your NEXT send_message MUST be to COO "
+                    f"(to hand off the planning). Re-fanning to "
+                    f"{to_norm} without delegating to COO is forbidden. "
+                    f"Reply with: "
+                    f"{{'action': 'send_message', 'to': 'COO', "
+                    f"'kind': 'request', 'body': {{'text': "
+                    f"'Please plan and dispatch this task'}}."
+                )
+            }
+        # v3: limit the CEO to ONE fan-out per turn. If the CEO tries
+        # to re-send to a recipient that's already in an open barrier
+        # (i.e. the CEO is stuck in a loop re-asking the same role),
+        # refuse the call and tell the CEO to end the turn.
         for b in ctx.bus._barriers.values():
             if b.task_id == task_id and not b.completed and not b.timed_out:
-                open_b = b
+                if to_norm in b.expected:
+                    return {
+                        "error": (
+                            f"you already sent to {to_norm} in this turn "
+                            f"and the barrier is still open. Stop sending and "
+                            f"end your turn — the harness will wake you when "
+                            f"all expected replies land. Reply with "
+                            f"{{'action': 'respond', 'message': 'waiting on {to_norm}'}}."
+                        )
+                    }
+                # Not in the barrier yet — widen it
+                b.expected.add(to_norm)
                 break
-        if open_b is None:
-            ctx.bus.open_barrier(task_id, {to_norm}, timeout_s=180.0)
         else:
-            # widen: add this recipient
-            open_b.expected.add(to_norm)
+            # No open barrier — open a new one
+            ctx.bus.open_barrier(task_id, {to_norm}, timeout_s=60.0)
+        # If the CEO is sending to COO, the phase transitions to 'free'
+        # (or 'shipping' if the brief said "this is the final wrap").
+        if to_norm == "COO":
+            ctx.bus.set_ceo_phase(task_id, "free")
 
     # v3: if this is a QC verdict for a subtask, record the verdict
     # on the subtask and release dependents. The body has
@@ -586,7 +621,7 @@ def _emit_all_final_passed(task_id: str, ctx) -> None:
         "subtasks": payload_subs,
     }
     try:
-        ctx.bus.get_wakeup_queue().put_nowait(event)
+        ctx.bus.get_wakeup_queue("CEO").put_nowait(event)
     except Exception:
         pass
 

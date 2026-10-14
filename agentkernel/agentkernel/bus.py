@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from .message import Message, OWNER
+from .message import Message, MessageKind, OWNER
 
 
 @dataclass
@@ -77,8 +77,26 @@ class MessageBus:
         self._lock = asyncio.Lock()
         # v3: barriers for fan-in
         self._barriers: dict[str, Barrier] = {}
-        # wake-up queue: events the harness has prepared for the CEO
-        self._wakeup_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        # wake-up queue: per-agent, so a CEO's barrier event only
+        # wakes the CEO. Other agents' loops don't accidentally pop
+        # the CEO's wake-up.
+        self._wakeup_queues: dict[str, asyncio.Queue[dict[str, Any]]] = defaultdict(asyncio.Queue)
+        # v3: per-task CEO phase tracker. After the first barrier_complete
+        # for a task, the CEO is in 'delegated' phase and MUST send to
+        # COO before fanning out again. This forces the v3 model to
+        # follow the prompt's step-4 (send to COO) instruction.
+        self._task_ceo_phase: dict[str, str] = {}
+        # v3: per-task auto-delegation flag. The first time a CEO's
+        # fan-out barrier completes, the kernel itself publishes a
+        # delegation message to COO (the model won't reliably do it).
+        # This flag ensures we only auto-delegate once per task.
+        self._auto_delegated: dict[str, bool] = {}
+        # v3: keep strong references to the auto-delegate publish
+        # futures so they're not garbage-collected before they run.
+        self._auto_delegate_futures: dict[str, Any] = {}
+        # Optional company_id resolver. Set by the company image so the
+        # kernel can stamp the company_id on auto-generated messages.
+        self._company_id_resolver: callable = None  # type: ignore[assignment]
         # pending reply-to mapping: when a message is published with
         # `in_reply_to=<barrier_id>`, we look it up here and complete
         # the barrier if this was the last missing reply.
@@ -108,10 +126,18 @@ class MessageBus:
         self._log_fp.write(msg.to_jsonl() + "\n")
         # 2) barrier fan-in: if this message is a reply to a barrier,
         # record it and emit a wake-up event if the barrier is now complete.
-        self._record_barrier_reply(msg)
+        suppressed_for_barrier = self._record_barrier_reply(msg)
         # 3) fan out
         targets: list[asyncio.Queue[Message]] = []
-        if msg.to_role == "*":
+        if suppressed_for_barrier:
+            # v3: the message is a reply into an OPEN barrier. The
+            # CEO is waiting for ALL replies, so we don't deliver this
+            # one to the CEO's inbox individually — that would make the
+            # CEO process each reply as a separate wake-up instead of
+            # the single barrier_complete. The CEO will be woken by the
+            # barrier_complete event with all replies attached.
+            pass
+        elif msg.to_role == "*":
             for queues in self._subscribers.values():
                 targets.extend(queues)
         else:
@@ -162,17 +188,125 @@ class MessageBus:
             created_at=time.time(),
             timeout_s=timeout_s,
         )
+        # Mark the CEO's phase as fanning_out; it transitions to
+        # 'delegated' when the barrier completes, and to 'free' when
+        # the CEO sends to COO (or any non-watchdog role).
+        self._task_ceo_phase[task_id] = "fanning_out"
+        # v3: schedule a watchdog timer. If the barrier doesn't
+        # complete by timeout, fire barrier_complete anyway with
+        # the replies we have. This is critical when the model
+        # gets stuck in a re-fan-out loop and never gives the
+        # workers a chance to reply.
+        try:
+            loop = asyncio.get_running_loop()
+            loop.call_later(
+                timeout_s,
+                lambda b=bid: self._force_complete_barrier(b, reason="timeout"),
+            )
+        except RuntimeError:
+            pass
         return bid
 
-    def _record_barrier_reply(self, msg: Message) -> None:
+    def _force_complete_barrier(self, barrier_id: str, reason: str = "timeout") -> None:
+        """Force-complete a barrier with whatever replies we have.
+        Used by the watchdog timer when the workers don't reply in time.
+        Marks the barrier as completed/timed_out and pushes a wake-up."""
+        b = self._barriers.get(barrier_id)
+        if b is None or b.completed:
+            return
+        # Mark each missing expected sender as timed out
+        for sender in b.expected:
+            if sender not in b.by_sender:
+                fake = Message.new(
+                    from_role="HARNESS",
+                    to_role="CEO",
+                    kind=MessageKind.RESPONSE,
+                    body={
+                        "text": f"({sender} did not respond in time — auto-failing the barrier)",
+                        "verdict": "fail",
+                        "timed_out": True,
+                    },
+                    task_id=b.task_id,
+                )
+                b.by_sender[sender] = fake
+                b.received.append(fake)
+        b.timed_out = True
+        # Mark complete and push wake-up
+        b.completed = True
+        self._task_ceo_phase[b.task_id] = "delegated"
+        event = {
+            "event": "barrier_complete",
+            "barrier_id": b.barrier_id,
+            "task_id": b.task_id,
+            "task_status": self._peek_task_status(b.task_id),
+            "replies": [m.to_dict() for m in b.received],
+            "timed_out": True,
+            "reason": reason,
+        }
+        try:
+            self._wakeup_queues["CEO"].put_nowait(event)
+        except Exception:
+            pass
+        # v3: auto-delegate to COO on force-complete (treats the
+        # timed-out senders as 'fail' for the planning step).
+        if not self._auto_delegated.get(b.task_id):
+            self._auto_delegated[b.task_id] = True
+            self._task_ceo_phase[b.task_id] = "free"
+            reply_summary = []
+            for r in b.received:
+                txt = (r.body or {}).get("text", "") if isinstance(r.body, dict) else str(r.body)
+                reply_summary.append({
+                    "from": r.from_role,
+                    "verdict": (r.body or {}).get("verdict", "") if isinstance(r.body, dict) else "",
+                    "text": txt[:600],
+                })
+            delegation = Message.new(
+                from_role="HARNESS",
+                to_role="COO",
+                kind=MessageKind.REQUEST,
+                body={
+                    "text": (
+                        f"CEO delegated (barrier {b.barrier_id} {reason}): "
+                        f"replies from "
+                        f"{sorted(set(r.from_role for r in b.received))}:\n\n"
+                        + "\n\n---\n\n".join(
+                            f"**{s['from']}** ({s['verdict']}): {s['text']}"
+                            for s in reply_summary
+                        )
+                        + "\n\nPlease plan and dispatch the work to the appropriate "
+                        "workers (Designer, Copywriter, etc.) using create_subtask. "
+                        "Make sure to use a `depends_on` graph so the QC review happens "
+                        "after the work is done. Note: any role marked "
+                        "'timed_out' did not respond in time — proceed without them."
+                    ),
+                },
+                task_id=b.task_id,
+                company_id=self._company_id_for(b.task_id) or "",
+            )
+            try:
+                loop = asyncio.get_running_loop()
+                fut = asyncio.ensure_future(self.publish(delegation))
+                self._auto_delegate_futures[b.task_id] = fut
+            except RuntimeError as e:
+                import logging
+                logging.getLogger("agentkernel").warning(
+                    "force_complete: no running loop: %s", e,
+                )
+                pass
+
+    def _record_barrier_reply(self, msg: Message) -> bool:
         """If a message is a RESPONSE addressed to the CEO and matches
         an open barrier's expected sender, record it. If the barrier
         is now complete, push a wake-up event onto the CEO's queue.
+
+        Returns True if the message was consumed by a barrier (and
+        therefore should NOT be delivered to the CEO's inbox
+        individually). Returns False otherwise.
         """
         if msg.kind.value != "response":
-            return
+            return False
         if msg.to_role != "CEO":
-            return
+            return False
         # Find an open barrier expecting this sender, with the same task_id
         target_b = None
         for b in self._barriers.values():
@@ -184,8 +318,13 @@ class MessageBus:
                 target_b = b
                 break
         if target_b is None:
-            return
+            return False
+        # Consume this message into the barrier; the CEO will only be
+        # woken once via barrier_complete.
         if target_b.add_reply(msg):
+            # Barrier complete: CEO must now delegate to COO (or take
+            # some other action) before fanning out again.
+            self._task_ceo_phase[target_b.task_id] = "delegated"
             event = {
                 "event": "barrier_complete",
                 "barrier_id": target_b.barrier_id,
@@ -193,10 +332,69 @@ class MessageBus:
                 "task_status": self._peek_task_status(target_b.task_id),
                 "replies": [m.to_dict() for m in target_b.received],
             }
+            # Route the wake-up to the CEO's per-agent queue.
             try:
-                self._wakeup_queue.put_nowait(event)
+                self._wakeup_queues["CEO"].put_nowait(event)
             except Exception:
                 pass
+            # v3: auto-delegate to COO. The MiniMax-M3 model has shown
+            # it won't reliably send to COO on its own after a
+            # barrier_complete. So when the CEO's first fan-out
+            # barrier completes, the kernel itself publishes a
+            # delegation request to COO with the Sales/CFO replies
+            # attached. The CEO's phase resets to 'free' so the
+            # model can continue the loop.
+            if not self._auto_delegated.get(target_b.task_id):
+                self._auto_delegated[target_b.task_id] = True
+                # Reset phase to free so the model isn't blocked from
+                # any follow-up action (e.g. shipping the final).
+                self._task_ceo_phase[target_b.task_id] = "free"
+                # Build a delegation message to COO.
+                reply_summary = []
+                for r in target_b.received:
+                    txt = (r.body or {}).get("text", "") if isinstance(r.body, dict) else str(r.body)
+                    reply_summary.append({
+                        "from": r.from_role,
+                        "verdict": (r.body or {}).get("verdict", "") if isinstance(r.body, dict) else "",
+                        "text": txt[:600],
+                    })
+                delegation = Message.new(
+                    from_role="HARNESS",
+                    to_role="COO",
+                    kind=MessageKind.REQUEST,
+                    body={
+                        "text": (
+                            f"CEO delegated: fan-out barrier complete for task "
+                            f"{target_b.task_id}. Replies from "
+                            f"{sorted(set(r.from_role for r in target_b.received))}:\n\n"
+                            + "\n\n---\n\n".join(
+                                f"**{s['from']}** ({s['verdict']}): {s['text']}"
+                                for s in reply_summary
+                            )
+                            + "\n\nPlease plan and dispatch the work to the appropriate "
+                            "workers (Designer, Copywriter, etc.) using create_subtask. "
+                            "Make sure to use a `depends_on` graph so the QC review happens "
+                            "after the work is done."
+                        ),
+                    },
+                    task_id=target_b.task_id,
+                    company_id=self._company_id_for(target_b.task_id) or "",
+                )
+                # Publish directly (bypasses the CEO inbox; COO gets it).
+                # Note: this is fire-and-forget from a sync context; we
+                # schedule it as a task and keep a strong reference.
+                try:
+                    loop = asyncio.get_running_loop()
+                    fut = asyncio.ensure_future(self.publish(delegation))
+                    self._auto_delegate_futures[target_b.task_id] = fut
+                except RuntimeError as e:
+                    # No running loop — fall back to a sync log entry.
+                    import logging
+                    logging.getLogger("agentkernel").warning(
+                        "auto-delegate: no running loop: %s", e,
+                    )
+                    pass
+        return True
 
     def _peek_task_status(self, task_id: str) -> str:
         """Read task state. The bus doesn't own the task table, so
@@ -220,8 +418,35 @@ class MessageBus:
         b = self._barriers.get(barrier_id)
         return b.summary() if b else None
 
-    def get_wakeup_queue(self) -> asyncio.Queue[dict[str, Any]]:
-        return self._wakeup_queue
+    def get_wakeup_queue(self, role: str | None = None) -> asyncio.Queue[dict[str, Any]]:
+        """Per-agent wake-up queue. Defaults to the CEO's queue if no
+        role is given (most wake-up events are CEO-targeted)."""
+        target = role or "CEO"
+        return self._wakeup_queues[target]
+
+    def get_ceo_phase(self, task_id: str) -> str:
+        """Return the current CEO phase for a task ('free' /
+        'fanning_out' / 'delegated' / 'shipping'). Used by the kernel
+        to enforce the v3 prompt's step-4 transition."""
+        return self._task_ceo_phase.get(task_id, "free")
+
+    def set_ceo_phase(self, task_id: str, phase: str) -> None:
+        """Set the CEO phase. Called when the CEO sends to COO
+        (delegated → free) or when the kernel advances the flow."""
+        self._task_ceo_phase[task_id] = phase
+
+    def set_company_id_resolver(self, fn) -> None:
+        """Inject a callable that maps task_id → company_id. Used by
+        the auto-delegate path when constructing COO messages."""
+        self._company_id_resolver = fn
+
+    def _company_id_for(self, task_id: str) -> str | None:
+        if self._company_id_resolver is None:
+            return None
+        try:
+            return self._company_id_resolver(task_id)
+        except Exception:
+            return None
 
     def has_open_barriers(self, task_id: str) -> bool:
         return any(b.task_id == task_id and not b.completed

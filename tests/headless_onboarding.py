@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -203,6 +204,78 @@ def boot_control_plane(port: int = 18080) -> subprocess.Popen:
     return p
 
 
+def stage_brief(profile: dict, job_title: str) -> str:
+    """Write the company's job brief to data_root/briefs/<slug>.md so the
+    control plane can copy it into the company volume on create_company.
+
+    The brief includes an explicit step-by-step playbook so a small
+    model like MiniMax-M3 knows exactly what to do: read brief, get
+    market fit, get a quote, assign to workers, get deliverables, QC,
+    ship. Without this the model reads the brief and gets stuck.
+
+    Returns the file name. The brief is the same markdown the agent will
+    see if it tries to read briefs/<slug>.md.
+    """
+    data_root = Path(os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane"))
+    briefs_dir = data_root / "briefs"
+    briefs_dir.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^a-z0-9]+", "-", profile["name"].lower()).strip("-")
+    fname = f"{slug}-initial-job.md"
+    fpath = briefs_dir / fname
+    md = f"""# {job_title}
+
+**Company:** {profile['name']}
+**Type:** {profile['type']}
+
+## The Job
+
+{profile['job']}
+
+## Personas (your customer)
+
+"""
+    for p in profile.get("personas", []):
+        md += f"- **{p.get('name','')}** — {p.get('description','')}\n"
+    md += """
+
+## Guardrails
+
+"""
+    for g in profile.get("guardrails", []):
+        md += f"- {g}\n"
+    md += """
+
+## Required Workflow (do these in order)
+
+You are the CEO of this 7-person company. Other agents you can talk to:
+- **Sales** (market-fit / risk gate)
+- **CFO** (cost quote in real $ and virtual credits)
+- **COO** (project manager, creates subtasks for workers)
+- **Designer** (visual assets)
+- **Copywriter** (text content)
+- **QC** (quality reviewer, must approve before shipping)
+
+### Steps (you MUST follow all of these)
+
+1. **Read this brief** with `read_file` so you understand the full job. ✓ (you did this)
+2. **Send to Sales** with `send_message(to="Sales", ...)` to get a market-fit verdict. Wait for the reply.
+3. **Send to CFO** with `send_message(to="CFO", ...)` to get a cost quote. Wait for the reply.
+4. **Send to COO** with `send_message(to="COO", ...)` with the job spec. Ask COO to create a subtask for the worker that best fits (Copywriter for text, Designer for visual).
+5. **Wait for the worker** to deliver. The worker will write a file like `deliverable.md` and notify QC.
+6. **Wait for QC's approval** — QC will send a `pass` / `fail` verdict back to you.
+7. **On QC pass, call `update_task(task_id="<task_id>", status="delivered")`** to ship. Also send a final summary message to `OWNER` with `send_message(to="OWNER", ...)`.
+
+### Important
+
+- ALWAYS set the `task_id` field on `send_message` so the recipient can find the task.
+- ALWAYS pass `task_id` to `update_task` (look at the original request body — it has the task_id).
+- Do NOT use `read_file` more than 3 times on the same path — it means you're stuck.
+- If the model returns a `pass` from QC, SHIP the task with `update_task` immediately.
+"""
+    fpath.write_text(md)
+    return fname
+
+
 def submit_company(ctrl_port: int, profile: dict, api_key: str | None) -> tuple[int, dict | str]:
     body = {
         "name": profile["name"],
@@ -240,10 +313,17 @@ def wait_for_company_ready(ctrl_port: int, company_id: str, timeout_s: float = 6
     return wait_for_health(f"http://127.0.0.1:{port}/api/health", timeout_s=timeout_s)
 
 
-def submit_job(ctrl_port: int, company_id: str, title: str, brief: str) -> tuple[int, dict | str]:
+def submit_job(ctrl_port: int, company_id: str, title: str, brief: str, brief_path: str | None = None) -> tuple[int, dict | str]:
     body = {
         "title": title,
-        "spec": {"brief": brief},
+        "spec": {
+            "brief": brief,
+            "brief_path": brief_path or "",
+            "instructions": (
+                "Follow the workflow in your system prompt. "
+                "Pass the top-level task_id on every send_message and update_task call."
+            ),
+        },
     }
     return http_post(f"http://127.0.0.1:{ctrl_port}/api/companies/{company_id}/jobs", body)
 
@@ -289,6 +369,19 @@ def run_one_company(ctrl_port: int, profile: dict, api_key: str | None, job_time
     }
 
     # 1. Create the company (steps 1-6 collapsed into one POST)
+    # Stage the brief on disk first so the CEO can read briefs/<slug>.md
+    # NOTE: stage_brief must run AFTER boot_control_plane, because the
+    # CP wipes the data root on boot. Callers should stage via
+    # stage_brief() in run_one_company before submit_company, but
+    # since run_one_company is called AFTER boot_control_plane, the
+    # order in the test driver is: boot → run_one → stage_brief → submit.
+    t0 = time.time()
+    job_title = profile["name"] + " — initial job"
+    brief_fname = stage_brief(profile, job_title)
+    result["stages"]["stage_brief"] = {
+        "duration_s": round(time.time() - t0, 2),
+        "path": f"briefs/{brief_fname}",
+    }
     t0 = time.time()
     status, body = submit_company(ctrl_port, profile, api_key)
     result["stages"]["create"] = {"status": status, "duration_s": round(time.time() - t0, 2), "body": body if status == 200 else str(body)[:500]}
@@ -326,7 +419,12 @@ def run_one_company(ctrl_port: int, profile: dict, api_key: str | None, job_time
 
     # 4. Submit the job
     t0 = time.time()
-    job_status, job_body = submit_job(ctrl_port, company_id, profile["name"] + " — initial job", profile["job"])
+    job_status, job_body = submit_job(
+        ctrl_port, company_id,
+        profile["name"] + " — initial job",
+        profile["job"],
+        brief_path=f"briefs/{brief_fname}",
+    )
     result["stages"]["submit_job"] = {"status": job_status, "duration_s": round(time.time() - t0, 2), "body": job_body if job_status == 200 else str(job_body)[:500]}
     if job_status != 200:
         result["errors"].append(f"submit_job failed: HTTP {job_status} — {str(job_body)[:300]}")

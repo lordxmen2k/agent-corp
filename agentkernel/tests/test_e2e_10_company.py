@@ -74,29 +74,34 @@ def _register_scenarios(client: MockModelClient, brief: str) -> None:
     will NOT fire if the agent's incoming text is "Please quote." (no
     "this job" suffix). Keep match strings short and stable.
     """
-    # CEO: receives job from OWNER, asks CFO for quote
+    # CEO: receives job from OWNER, asks Sales for market fit (step 2 in new flow)
     client.register_for_role("CEO", "[OWNER → CEO]", ModelResponse(
-        text="", tool_calls=[ToolCall(name="send_message", arguments={
-            "to": "CFO", "kind": "request",
-            # Substring "Please quote" must appear here (used as CFO match below)
-            "body": {"text": f"New job: {brief[:80]}. Please quote."},
-        })], usage=Usage(200, 80),
-    ))
-    # CEO: receives CFO quote, asks Sales for market fit
-    client.register_for_role("CEO", "[CFO → CEO]", ModelResponse(
         text="", tool_calls=[ToolCall(name="send_message", arguments={
             "to": "Sales", "kind": "request",
             # Substring "Market fit" must appear here (used as Sales match below)
-            "body": {"text": "Market fit check on this job."},
+            "body": {"text": f"New job: {brief[:80]}. Market fit check."},
+        })], usage=Usage(200, 80),
+    ))
+    # CEO: receives Sales verdict, asks CFO for quote (step 3)
+    client.register_for_role("CEO", "[Sales → CEO]", ModelResponse(
+        text="", tool_calls=[ToolCall(name="send_message", arguments={
+            "to": "CFO", "kind": "request",
+            # Substring "Please quote" must appear here (used as CFO match below)
+            "body": {"text": "Please quote this job."},
         })], usage=Usage(220, 90),
     ))
-    # CEO: receives Sales approval, asks COO to assign
-    client.register_for_role("CEO", "[Sales → CEO]", ModelResponse(
+    # CEO: receives CFO quote, asks COO to assign (step 4)
+    client.register_for_role("CEO", "[CFO → CEO]", ModelResponse(
         text="", tool_calls=[ToolCall(name="send_message", arguments={
             "to": "COO", "kind": "request",
             # Substring "Please assign" must appear here (used as COO match below)
-            "body": {"text": "Please assign this job. Sales approved."},
+            "body": {"text": "Please assign this job. CFO quoted."},
         })], usage=Usage(140, 60),
+    ))
+    # CEO: receives COO assignment, waits for QC (no action yet)
+    client.register_for_role("CEO", "[COO → CEO]", ModelResponse(
+        text="", tool_calls=[],  # respond with no tool call → end turn
+        usage=Usage(140, 60),
     ))
     # CEO: receives QC approvals, ships the parent task
     client.register_for_role("CEO", "deliverable", ModelResponse(

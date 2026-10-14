@@ -1,0 +1,181 @@
+{
+  "name": "Acme Marketing Co",
+  "type": "marketing_agency",
+  "personas": [
+    {
+      "name": "Skeptical SMB owner",
+      "description": "Watches every dollar."
+    },
+    {
+      "name": "First-time founder",
+      "description": "Excited but anxious about budget."
+    }
+  ],
+  "guardrails": [
+    "no competitor logos",
+    "no AI watermarks",
+    "factual claims sourced"
+  ],
+  "job": "Write 3 email subject lines for a SaaS free trial campaign",
+  "stages": {
+    "stage_brief": {
+      "duration_s": 0.0,
+      "path": "briefs/acme-marketing-co-initial-job.md"
+    },
+    "create": {
+      "status": 200,
+      "duration_s": 0.06,
+      "body": {
+        "id": "d305ed930a1d",
+        "name": "Acme Marketing Co",
+        "tagline": "Conversion-focused campaigns for SMBs",
+        "type": "marketing_agency",
+        "status": "running",
+        "personas": [
+          {
+            "name": "Skeptical SMB owner",
+            "description": "Watches every dollar."
+          },
+          {
+            "name": "First-time founder",
+            "description": "Excited but anxious about budget."
+          }
+        ],
+        "guardrails": [
+          "no competitor logos",
+          "no AI watermarks",
+          "factual claims sourced"
+        ],
+        "created_at": 1791931842.952945,
+        "updated_at": 1791931842.952953,
+        "container_id": "subprocess-544",
+        "container_port": 35799,
+        "network_alias": "company-d305ed930a1d",
+        "credits": {
+          "starting": 1000000.0,
+          "current": 1000000.0,
+          "spent": 0.0
+        },
+        "models": [
+          {
+            "provider": "minimax",
+            "model_id": "MiniMax-M3",
+            "capability": "reasoning",
+            "enabled": true,
+            "has_key": true
+          }
+        ]
+      }
+    },
+    "boot": {
+      "ready": true,
+      "duration_s": 1.62
+    },
+    "agents": {
+      "count": 7,
+      "roles": [
+        "CEO",
+        "CFO",
+        "COO",
+        "Copywriter",
+        "Designer",
+        "QC",
+        "Sales"
+      ]
+    },
+    "submit_job": {
+      "status": 200,
+      "duration_s": 0.09,
+      "body": {
+        "task_id": "5197d603-cb84-4e4e-8023-1e06647abe29",
+        "state": "submitted",
+        "deadline_at": 1791933644.7039475
+      }
+    },
+    "first_token": {
+      "duration_s": 24.03,
+      "tokens": 10946
+    },
+    "final": {
+      "duration_s": 111.74,
+      "message_count": 0,
+      "delivered": true
+    }
+  },
+  "errors": [],
+  "warnings": [
+    "only 0 roles were active: []"
+  ],
+  "company_id": "d305ed930a1d",
+  "port": 35799,
+  "credits": {
+    "starting": 1000000.0,
+    "current": 1000000.0,
+    "spent": 0.0
+  },
+  "agents": {
+    "CEO": {
+      "role": "CEO",
+      "last_action": "idle",
+      "last_active_at": 0.0,
+      "current_task_id": null
+    },
+    "CFO": {
+      "role": "CFO",
+      "last_action": "idle",
+      "last_active_at": 0.0,
+      "current_task_id": null
+    },
+    "COO": {
+      "role": "COO",
+      "last_action": "idle",
+      "last_active_at": 0.0,
+      "current_task_id": null
+    },
+    "Designer": {
+      "role": "Designer",
+      "last_action": "idle",
+      "last_active_at": 0.0,
+      "current_task_id": null
+    },
+    "Copywriter": {
+      "role": "Copywriter",
+      "last_action": "idle",
+      "last_active_at": 0.0,
+      "current_task_id": null
+    },
+    "QC": {
+      "role": "QC",
+      "last_action": "idle",
+      "last_active_at": 0.0,
+      "current_task_id": null
+    },
+    "Sales": {
+      "role": "Sales",
+      "last_action": "idle",
+      "last_active_at": 0.0,
+      "current_task_id": null
+    }
+  },
+  "task_id": "5197d603-cb84-4e4e-8023-1e06647abe29",
+  "meter_final": {
+    "credit_account": {
+      "starting": 1000000.0,
+      "current": 1000000.0,
+      "spent": 0.0
+    },
+    "meter": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "credits": 0.0,
+      "recent": []
+    }
+  },
+  "bus_summary": {
+    "total_messages": 0,
+    "roles_active": [],
+    "messages_by_role": {}
+  },
+  "duration_s": 113.5
+}

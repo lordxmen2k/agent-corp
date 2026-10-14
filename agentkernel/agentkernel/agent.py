@@ -83,6 +83,12 @@ class Agent:
     # so we can break the loop if the model is calling the same tool
     # with the same args 3 times in a row.
     _recent_tool_calls: list[tuple[str, str]] = field(default_factory=list)
+    # v3 stuck-on-errors: track consecutive tool calls that returned an
+    # `error` result. If 3 in a row have the same (tool, args) signature,
+    # break the loop — the model isn't reading the error and won't stop
+    # on its own. This is the v3 case where the model is stuck in a
+    # re-fan-out loop and ignores the kernel's phase errors.
+    _consecutive_errors: list[tuple[str, str]] = field(default_factory=list)
     # Cumulative token spend for this agent's current run (used by the
     # budget guard in think_and_act).
     _run_input_tokens: int = 0
@@ -102,6 +108,33 @@ class Agent:
                 if result.new_messages:
                     for m in result.new_messages:
                         await self.bus.publish(m)
+                # v3: if the agent's think_and_act exited via stuck
+                # (task_complete=False, no new_messages, but the agent
+                # received a REQUEST) — auto-publish a "stuck" RESPONSE
+                # back to the originator so any open barrier can
+                # complete. Without this, the barrier times out and
+                # the CEO sits idle for the full timeout.
+                if (not result.task_complete
+                        and not result.new_messages
+                        and event.kind.value == "request"
+                        and event.from_role in ("CEO", "COO", "HARNESS", "OWNER")):
+                    stuck_resp = Message.new(
+                        from_role=self.config.role,
+                        to_role=event.from_role,
+                        kind=MessageKind.RESPONSE,
+                        body={
+                            "text": (
+                                f"({self.config.role} could not make progress: "
+                                f"think_and_act exited via stuck detection with no "
+                                f"tool calls completed. Auto-failing the request.)"
+                            ),
+                            "verdict": "fail",
+                            "stuck": True,
+                        },
+                        task_id=self.current_task_id,
+                        company_id=self.config.company_id,
+                    )
+                    await self.bus.publish(stuck_resp)
                 if result.task_complete:
                     self.current_task_id = None
                 self.checkpoint()
@@ -142,9 +175,9 @@ class Agent:
 
     async def _wait_for_event(self) -> Message | None:
         # Wait for an inbox message OR a wake-up event (v3) OR a periodic tick.
-        # The wake-up queue is on the bus for all roles, so any future role
+        # The wake-up queue is per-agent on the bus, so any future role
         # can use barriers without further wiring.
-        wakeup_q = self.bus.get_wakeup_queue()
+        wakeup_q = self.bus.get_wakeup_queue(self.config.role)
         deadline = self.config.tick_seconds * 10
         try:
             inbox_task = asyncio.create_task(self.config.inbox.get())
@@ -159,7 +192,6 @@ class Agent:
                 if d is inbox_task and isinstance(result, Message):
                     return result
                 if d is wakeup_task and isinstance(result, dict):
-                    # Synthesize a Message from the barrier wake-up event
                     return self._wakeup_to_message(result)
             return None
         except Exception:
@@ -182,9 +214,9 @@ class Agent:
         )
 
     def _drain_wakeup(self) -> Message | None:
-        """Pop one wake-up event from the bus's wakeup queue, if any.
+        """Pop one wake-up event from this agent's wakeup queue, if any.
         Returns the synthesized Message or None."""
-        wakeup_q = self.bus.get_wakeup_queue()
+        wakeup_q = self.bus.get_wakeup_queue(self.config.role)
         try:
             event = wakeup_q.get_nowait()
         except Exception:
@@ -219,7 +251,7 @@ class Agent:
         except Exception:
             pass
 
-    async def think_and_act(self, event: Message) -> "_ActResult":
+    async def think_and_act(self, event: Message | None = None) -> "_ActResult":
         """Run a think-act loop on the given event until the model
         either emits a tool call (we execute it and loop), or returns
         a non-tool text response (we return it as the final action).
@@ -283,13 +315,14 @@ class Agent:
 
         # Build context: full agent history (preserved across turns) +
         # the new event as the latest user message.
-        # v3: if a wake-up event from a barrier is pending, use it
-        # instead of the caller-supplied event. This is the
-        # barrier_complete path: the CEO was waiting on N replies and
-        # the bus pushed a wake-up when the last one landed.
-        wakeup = self._drain_wakeup()
-        if wakeup is not None:
-            event = wakeup
+        # v3: if no event was supplied, drain a wake-up event (the
+        # run() loop uses this path when the wakeup wins the race
+        # against the inbox). If neither an event nor a wakeup is
+        # available, return early.
+        if event is None:
+            event = self._drain_wakeup()
+            if event is None:
+                return _ActResult(new_messages=[], task_complete=False)
         ctx = self._build_context(event)
 
         for i in range(max_iters):
@@ -423,6 +456,34 @@ class Agent:
                             task_id=self.current_task_id,
                             company_id=self.config.company_id,
                         ))
+                    # v3: track consecutive error results. If the model
+                    # keeps calling tools and getting errors back, the
+                    # model isn't reading the errors — break the loop
+                    # and let the next wakeup drive a different action.
+                    # We use a soft count: if the last 4 tool calls
+                    # all returned errors, break (catches the alternating
+                    # Sales/CFO fan-out loop too).
+                    if isinstance(out, dict) and out.get("error"):
+                        self._consecutive_errors.append(True)
+                        if len(self._consecutive_errors) > 8:
+                            self._consecutive_errors = self._consecutive_errors[-8:]
+                        if len(self._consecutive_errors) >= 4 and all(self._consecutive_errors[-4:]):
+                            log.warning(
+                                "v3 stuck-on-errors: %s got 4 consecutive error "
+                                "results. Breaking the loop so the next wakeup "
+                                "can drive a different action.",
+                                self.config.role,
+                            )
+                            self._set_state(
+                                "waiting",
+                                "v3 stuck-on-errors: 4 consecutive error results",
+                            )
+                            return _ActResult(
+                                new_messages=new_messages,
+                                task_complete=False,
+                            )
+                    else:
+                        self._consecutive_errors = []
                 # Checkpoint after every round
                 self.checkpoint()
                 continue
@@ -471,27 +532,74 @@ class Agent:
 
         if not task_complete:
             self._set_state("waiting", "max iterations / budget / stuck reached")
-            # Watchdog: auto-deliver if there was real work but the
-            # model never called update_task(delivered). Without this
-            # the 1.5B model would leave the task in_progress forever.
-            if self.current_task_id and real_work_done:
+            # Watchdog (legacy v0.3 era) used to auto-deliver here when
+            # the 1.5B model did real work but never called
+            # update_task(delivered). Disabled in v3+ — the MiniMax-M3
+            # model MUST explicitly close the task. Auto-closing was
+            # producing false positives (delivered=True with no actual
+            # deliverable). v0.4.1 content audit catches the real case.
+            pass
+
+        # v3: lazy-model guard. If the CEO responded to an OWNER
+        # request with a pure "respond" action and no real work, the
+        # model is being lazy. The kernel itself opens a barrier and
+        # publishes fan-out requests to Sales+CFO, so the workflow
+        # progresses even when the model just says "got it".
+        if (event is not None
+                and event.from_role == "OWNER"
+                and self.config.role == "CEO"
+                and self.current_task_id is not None
+                and not getattr(self, "_lazy_model_fanned", False)):
+            # Only kick in if the model did NOT do any tool calls
+            # (real work). If it called send_message to anyone, the
+            # normal flow is in progress.
+            if real_work_done == 0:
+                self._lazy_model_fanned = True
                 t = self.tasks.get(self.current_task_id)
-                if t and t.state in (
-                    TaskState.SUBMITTED, TaskState.QUOTING, TaskState.QUOTED,
-                    TaskState.AWAITING_USER_APPROVAL, TaskState.SALES_REVIEW,
-                    TaskState.COO_ASSIGNED, TaskState.IN_PROGRESS,
-                    TaskState.QC_REVIEW, TaskState.CEO_REVIEW, TaskState.CUSTOMER_SIM,
-                ):
-                    log.info(
-                        "watchdog: auto-closing task %s as delivered (was %s, role=%s, work_done=%d)",
-                        t.id, t.state.value, self.config.role, real_work_done,
+                if t:
+                    spec = t.spec if isinstance(t.spec, dict) else {"brief": str(t.spec or "")}
+                    brief = spec.get("brief", t.title)
+                    audience = spec.get("audience", "Skeptical SMB owner (default persona)")
+                    # Auto fan-out to Sales (vet) and CFO (quote)
+                    import json as _json
+                    for role, body in [
+                        ("Sales", _json.dumps({
+                            "text": (
+                                f"New job for vetting.\n\nClient: {self.config.company_id}\n"
+                                f"Task: {brief}\n"
+                                f"Audience: {audience}\n"
+                                f"Please give a green/yellow/red verdict and any risks."
+                            ),
+                        })),
+                        ("CFO", _json.dumps({
+                            "text": (
+                                f"New job for quoting.\n\nClient: {self.config.company_id}\n"
+                                f"Task: {brief}\n"
+                                f"Deliverable: see brief\n"
+                                f"Audience: {audience}\n"
+                                f"Please provide a quote and margin check."
+                            ),
+                        })),
+                    ]:
+                        new_messages.append(Message.new(
+                            from_role="HARNESS",
+                            to_role=role,
+                            kind=MessageKind.REQUEST,
+                            body=json.loads(body),
+                            task_id=self.current_task_id,
+                            company_id=self.config.company_id,
+                        ))
+                    # Open a barrier for the auto fan-out
+                    self.bus.open_barrier(self.current_task_id, {"Sales", "CFO"}, timeout_s=90.0)
+                    log.warning(
+                        "v3 lazy-model guard: kernel fanned out to Sales+CFO on "
+                        "behalf of lazy CEO for task %s",
+                        self.current_task_id,
                     )
-                    t.transition(
-                        TaskState.DELIVERED, by="watchdog",
-                        note=f"auto-closed by watchdog: role={self.config.role} did {real_work_done} real-work tool calls, model never called update_task(delivered)",
-                    )
-                    self.tasks.save(t)
-                    task_complete = True
+                    # Override task_complete: the loop will publish the
+                    # messages and then re-wait for the barrier.
+                    task_complete = False
+                    self._set_state("waiting", "lazy-model: kernel fanned out, waiting for replies")
 
         return _ActResult(new_messages=new_messages, task_complete=task_complete)
 
