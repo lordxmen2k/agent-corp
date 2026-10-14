@@ -35,6 +35,7 @@ class TestCrutchCounters(unittest.TestCase):
             "turn_stopped_forced",
             "revision_cap_escalation",
             "parent_id_normalized",
+            "auto_delivered_slow_ceo",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

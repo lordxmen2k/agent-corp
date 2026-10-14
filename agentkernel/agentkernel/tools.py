@@ -1194,6 +1194,64 @@ def _emit_all_final_passed(task_id: str, ctx) -> None:
         ctx.bus.get_wakeup_queue("CEO").put_nowait(event)
     except Exception:
         pass
+    # v3.8.1: schedule a 30s watchdog. If the CEO doesn't update
+    # the task to DELIVERED by then, auto-deliver (kernel crutch).
+    _schedule_auto_deliver(task_id, ctx)
+
+
+def _schedule_auto_deliver(task_id: str, ctx) -> None:
+    """If the CEO doesn't mark the task delivered within 30s of
+    all_final_passed, auto-deliver it. This is a kernel crutch
+    for slow CEOs (the model is sometimes too slow to call
+    update_task(delivered) before the job timeout). Counter:
+    auto_delivered_slow_ceo.
+    """
+    import asyncio
+    from .task import TaskState
+    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+
+    async def _watch():
+        try:
+            await asyncio.sleep(30)
+        except Exception:
+            return
+        t = ctx.tasks.get(task_id)
+        if t is None:
+            return
+        if t.state == TaskState.DELIVERED:
+            return
+        # All finals must STILL be passed
+        if not ctx.tasks.all_finals_passed(task_id):
+            return
+        ctx.bus.crutch_counters["auto_delivered_slow_ceo"] += 1
+        log.warning(
+            "auto-deliver: task %s not delivered by CEO 30s after "
+            "all_final_passed; auto-delivering (kernel crutch).",
+            task_id[:8],
+        )
+        t.transition(TaskState.DELIVERED, by="kernel",
+                     note="auto-delivered by kernel: CEO too slow")
+        ctx.tasks.save(t)
+        # Wake the CEO with a status event so it can react if still around
+        try:
+            ctx.bus.get_wakeup_queue("CEO").put_nowait({
+                "event": "task_auto_delivered",
+                "task_id": task_id,
+            })
+        except Exception:
+            pass
+
+    # Fire and forget
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        try:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        except Exception:
+            return
+    if loop.is_running():
+        loop.create_task(_watch())
 
 
 def capability_tools_for(role: str, capabilities: dict[str, list[str]]) -> list[Tool]:
