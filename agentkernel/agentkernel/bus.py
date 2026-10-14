@@ -94,6 +94,19 @@ class MessageBus:
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.
         self._auto_delegate_futures: dict[str, Any] = {}
+        # v3: per-task plan state. Once a COO calls submit_plan for a
+        # task, the plan is locked and any subsequent submit_plan
+        # returns the existing plan. Prevents the model from
+        # re-planning on every wakeup.
+        self._plan_locked: dict[str, bool] = {}
+        # v3: per-task existing plan. Maps task_id → list of
+        # {"subtask_id": ..., "title": ..., "assigned_to": ...}.
+        self._existing_plans: dict[str, list[dict[str, Any]]] = {}
+        # v3: per-task planning-active flag. Set when the first
+        # planning request is published to COO. Used to dedupe the
+        # kernel's auto-delegate and the CEO's own delegation: only
+        # the first one wins.
+        self._planning_active: dict[str, bool] = {}
         # Optional company_id resolver. Set by the company image so the
         # kernel can stamp the company_id on auto-generated messages.
         self._company_id_resolver: callable = None  # type: ignore[assignment]
@@ -168,7 +181,16 @@ class MessageBus:
                     # all busy: broadcast so the next idle instance picks it up
                     targets = queues
         for q in targets:
+            import logging
+            logging.getLogger("agentkernel").info(
+                "put: msg.id=%s to=%s q.id=%d qsize_before=%d",
+                msg.id[:8], msg.to_role, id(q), q.qsize(),
+            )
             await q.put(msg)
+            logging.getLogger("agentkernel").info(
+                "put-ok: msg.id=%s to=%s q.id=%d qsize_after=%d",
+                msg.id[:8], msg.to_role, id(q), q.qsize(),
+            )
 
     # ---- v3: barrier (fan-in) for parallel CEO requests ----
 
@@ -248,10 +270,16 @@ class MessageBus:
         except Exception:
             pass
         # v3: auto-delegate to COO on force-complete (treats the
-        # timed-out senders as 'fail' for the planning step).
-        if not self._auto_delegated.get(b.task_id):
+        # timed-out senders as 'fail' for the planning step). Skip
+        # if planning is already active (e.g. the CEO delegated on
+        # its own before the barrier timed out) or if the plan is
+        # already locked (e.g. COO already submitted a plan).
+        if (not self._auto_delegated.get(b.task_id)
+                and not self.is_planning_active(b.task_id)
+                and not self.is_plan_locked(b.task_id)):
             self._auto_delegated[b.task_id] = True
             self._task_ceo_phase[b.task_id] = "free"
+            self.mark_planning_active(b.task_id)
             reply_summary = []
             for r in b.received:
                 txt = (r.body or {}).get("text", "") if isinstance(r.body, dict) else str(r.body)
@@ -344,11 +372,16 @@ class MessageBus:
             # delegation request to COO with the Sales/CFO replies
             # attached. The CEO's phase resets to 'free' so the
             # model can continue the loop.
-            if not self._auto_delegated.get(target_b.task_id):
+            if (not self._auto_delegated.get(target_b.task_id)
+                    and not self.is_planning_active(target_b.task_id)
+                    and not self.is_plan_locked(target_b.task_id)):
                 self._auto_delegated[target_b.task_id] = True
                 # Reset phase to free so the model isn't blocked from
                 # any follow-up action (e.g. shipping the final).
                 self._task_ceo_phase[target_b.task_id] = "free"
+                # Mark planning-active so the CEO's own delegation
+                # (if it tries) is rejected.
+                self.mark_planning_active(target_b.task_id)
                 # Build a delegation message to COO.
                 reply_summary = []
                 for r in target_b.received:
@@ -447,6 +480,33 @@ class MessageBus:
             return self._company_id_resolver(task_id)
         except Exception:
             return None
+
+    def lock_plan(self, task_id: str, plan: list[dict[str, Any]]) -> None:
+        """Record that a plan was submitted for this task. Subsequent
+        submit_plan calls return the existing plan."""
+        self._plan_locked[task_id] = True
+        self._existing_plans[task_id] = plan
+        # Once the plan is locked, the "planning in progress" flag is
+        # no longer needed — the plan is committed.
+        self._planning_active[task_id] = False
+
+    def is_plan_locked(self, task_id: str) -> bool:
+        return self._plan_locked.get(task_id, False)
+
+    def get_existing_plan(self, task_id: str) -> list[dict[str, Any]] | None:
+        return self._existing_plans.get(task_id)
+
+    def is_planning_active(self, task_id: str) -> bool:
+        """True if a planning request has been published for this task
+        but the plan has not yet been submitted. Used to dedupe
+        auto-delegate and CEO-delegate requests."""
+        return self._planning_active.get(task_id, False)
+
+    def mark_planning_active(self, task_id: str) -> None:
+        self._planning_active[task_id] = True
+
+    def clear_planning_active(self, task_id: str) -> None:
+        self._planning_active[task_id] = False
 
     def has_open_barriers(self, task_id: str) -> bool:
         return any(b.task_id == task_id and not b.completed

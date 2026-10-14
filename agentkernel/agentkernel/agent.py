@@ -43,6 +43,10 @@ class AgentConfig:
     preferred_model: str = "minimax-MiniMax-M3"
     capabilities: dict[str, list[str]] = field(default_factory=dict)
     max_iterations: int = 30   # max think-act-respond cycles per wakeup.
+    max_tool_calls_per_turn: int = 8  # hard cap on tool calls per turn.
+    # Stops the model from looping on create_subtask / send_message
+    # when the tool is idempotent but the model keeps trying. After
+    # this many tool calls, the turn is forcibly ended.
     # 30 is per the vendor guidance (Vision Agents defaults to 3; 30-50
     # is the recommended range for production agent loops with a 1M-
     # context MoE model). The previous 32 was OK for small flows; real
@@ -179,22 +183,37 @@ class Agent:
         # can use barriers without further wiring.
         wakeup_q = self.bus.get_wakeup_queue(self.config.role)
         deadline = self.config.tick_seconds * 10
+        # v3 critical fix: Use asyncio.wait_for (which CANCELS the
+        # pending task on timeout) instead of asyncio.wait (which
+        # does NOT cancel). Without this, when wait times out, the
+        # inbox.get() task is still pending; if a put happens
+        # microseconds later, the task consumes the item but the
+        # result is never delivered to the run loop (the message is
+        # silently lost). asyncio.wait_for cancels the task on
+        # timeout, which causes the get() to raise CancelledError
+        # WITHOUT consuming the item, so the next wait sees it.
+        import logging
+        log = logging.getLogger("agentkernel")
         try:
-            inbox_task = asyncio.create_task(self.config.inbox.get())
-            wakeup_task = asyncio.create_task(wakeup_q.get()) if wakeup_q else None
-            tasks = [t for t in (inbox_task, wakeup_task) if t]
-            done, _pending = await asyncio.wait(tasks, timeout=deadline, return_when=asyncio.FIRST_COMPLETED)
-            for d in done:
+            inbox_coro = self.config.inbox.get()
+            try:
+                msg = await asyncio.wait_for(inbox_coro, timeout=deadline)
+                if isinstance(msg, Message):
+                    return msg
+            except asyncio.TimeoutError:
+                pass
+            # No inbox message; try wakeup
+            if wakeup_q is not None:
+                wakeup_coro = wakeup_q.get()
                 try:
-                    result = d.result()
-                except Exception:
-                    continue
-                if d is inbox_task and isinstance(result, Message):
-                    return result
-                if d is wakeup_task and isinstance(result, dict):
-                    return self._wakeup_to_message(result)
+                    evt = await asyncio.wait_for(wakeup_coro, timeout=0.1)
+                    if isinstance(evt, dict):
+                        return self._wakeup_to_message(evt)
+                except asyncio.TimeoutError:
+                    pass
             return None
-        except Exception:
+        except Exception as e:
+            log.warning("_wait[%s]: error: %s", self.config.role, e)
             return None
 
     def _wakeup_to_message(self, event: dict[str, Any]) -> Message:
@@ -276,6 +295,15 @@ class Agent:
         last_text = ""
         REAL_WORK_TOOLS = {"write_file", "run_python", "send_message", "update_task", "create_subtask"}
         real_work_done = 0
+        # v3.6: "make stop real" — after a successful submit_plan or
+        # after the COO sends its reply to the CEO, no more tool
+        # calls are accepted in this turn. The model is told it must
+        # end the turn. This stops the COO from looping "plan, send
+        # reply, plan again, send reply, ...".
+        self._turn_stopped = False
+        self._turn_stop_reason: str | None = None
+        # v3.6: per-turn tool call counter (for the hard cap)
+        self._tool_calls_this_turn = 0
         # Per-run budgets
         max_iters = self.config.max_iterations
         token_budget = int(os.environ.get("AGENT_RUN_TOKEN_BUDGET", "200000"))  # 200k tokens
@@ -423,14 +451,72 @@ class Agent:
                     break
 
             if resp.has_tool_calls:
-                # Add tool result messages to history so the model sees
-                # them on the next call (required by OpenAI/MiniMax tool
-                # calling protocol).
+                # v3.6: hard cap on tool calls per turn. Counts across
+                # all model iterations in this turn. Stops a runaway
+                # model from looping on the same tool.
+                tool_calls_this_turn = getattr(self, "_tool_calls_this_turn", 0)
+                max_tc = self.config.max_tool_calls_per_turn
                 for tc in resp.tool_calls:
+                    # v3.6: "make stop real" — if this turn is already
+                    # stopped (e.g. after submit_plan or after the COO
+                    # sent its reply), reject any further tool calls.
+                    if self._turn_stopped:
+                        out = {
+                            "error": (
+                                f"turn already stopped ({self._turn_stop_reason}); "
+                                f"you must end your turn NOW. Do not call more tools."
+                            )
+                        }
+                        tool_result_content = json.dumps(out)[:8000]
+                        self.history.append({
+                            "role": "tool",
+                            "tool_call_id": f"call_{i}_{resp.tool_calls.index(tc)}",
+                            "content": tool_result_content,
+                        })
+                        # Also surface to DASHBOARD for visibility
+                        try:
+                            await self.bus.publish(Message.new(
+                                from_role=self.config.role,
+                                to_role="DASHBOARD",
+                                kind=MessageKind.TOOL_CALL,
+                                body={"tool": tc.name, "args": tc.arguments,
+                                      "result": _safe(out), "rejected": True},
+                                task_id=self.current_task_id,
+                                company_id=self.config.company_id,
+                            ))
+                        except Exception:
+                            pass
+                        continue
                     self._set_state("calling_tool", f"tool: {tc.name}")
                     if tc.name in REAL_WORK_TOOLS:
                         real_work_done += 1
                     out = await self._execute_tool(tc, event)
+                    # v3.6: increment per-turn tool call counter
+                    tool_calls_this_turn += 1
+                    self._tool_calls_this_turn = tool_calls_this_turn
+                    if tool_calls_this_turn > max_tc:
+                        log.warning(
+                            "tool cap: %s hit %d tool calls in this turn (cap=%d); "
+                            "forcibly ending the turn to prevent a loop.",
+                            self.config.role, tool_calls_this_turn, max_tc,
+                        )
+                        self._turn_stopped = True
+                        self._turn_stop_reason = f"tool cap hit ({max_tc})"
+                    # v3.6: after submit_plan succeeds, the turn must
+                    # end. The model may not call more tools.
+                    if tc.name == "submit_plan" and isinstance(out, dict) and out.get("submitted"):
+                        self._turn_stopped = True
+                        self._turn_stop_reason = "submit_plan succeeded"
+                    # v3.6: after the COO sends its reply to the CEO
+                    # (send_message(CEO, kind=response)), the turn
+                    # must end. The COO is done.
+                    if (tc.name == "send_message"
+                            and self.config.role == "COO"
+                            and isinstance(out, dict) and out.get("sent")
+                            and tc.arguments.get("to", "").upper() == "CEO"
+                            and tc.arguments.get("kind") == "response"):
+                        self._turn_stopped = True
+                        self._turn_stop_reason = "COO sent reply to CEO"
                     # log the tool call to the bus (audit only)
                     await self.bus.publish(Message.new(
                         from_role=self.config.role,

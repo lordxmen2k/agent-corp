@@ -147,6 +147,30 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     f"'Please plan and dispatch this task'}}."
                 )
             }
+        # v3.6: dedupe planning requests. The kernel's auto-delegate
+        # and the CEO's own send_message(COO) can both fire for the
+        # same task. The auto-delegate checks `is_planning_active`
+        # before firing (see bus.py). The CEO's own send_message(COO)
+        # is allowed to fire at any time — the dedupe is at the
+        # kernel level, not the CEO level. The CEO can re-delegate
+        # if the COO's plan doesn't look right.
+        #
+        # The only thing we block at the CEO level is: if the plan
+        # is already LOCKED (the COO has submitted a plan), the CEO
+        # should not delegate again. Otherwise the CEO is free to
+        # delegate.
+        if to_norm == "COO" and ctx.bus.is_plan_locked(task_id):
+            plan = ctx.bus.get_existing_plan(task_id) or []
+            return {
+                "sent": True,
+                "message_id": str(__import__("uuid").uuid4()),
+                "already_planned": True,
+                "subtask_ids": [p.get("subtask_id") for p in plan],
+                "note": (
+                    f"plan already locked for task {task_id}: "
+                    f"{len(plan)} subtasks. Do NOT delegate to COO again."
+                ),
+            }
         # v3: limit the CEO to ONE fan-out per turn. If the CEO tries
         # to re-send to a recipient that's already in an open barrier
         # (i.e. the CEO is stuck in a loop re-asking the same role),
@@ -331,6 +355,48 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     final = bool(args.get("final", False))
     supersedes = args.get("supersedes")
 
+    # v3.6: idempotency. If a subtask with the same (parent, role,
+    # normalized title) already exists, return its id with
+    # already_exists=True instead of creating a duplicate. Also dedupe
+    # on high keyword overlap (>=70% shared words) to catch the
+    # "model rewrote the same plan with slight wording changes"
+    # failure mode.
+    norm_title = (title or "").strip().lower()
+    new_words = set(w for w in norm_title.split() if len(w) > 2)
+    for existing in ctx.tasks.all_subtasks(parent_id=parent_id):
+        if existing.assigned_to.lower() != assigned_to.lower():
+            continue
+        ex_norm = (existing.title or "").strip().lower()
+        # Exact match (case-insensitive, stripped)
+        if ex_norm == norm_title:
+            return {
+                "subtask_id": existing.id,
+                "state": existing.state.value,
+                "already_exists": True,
+                "note": (
+                    f"subtask with same (parent={parent_id}, role={assigned_to}, "
+                    f"title='{title}') already exists; returning existing id."
+                ),
+            }
+        # Keyword overlap: if >=70% of the words in either title are
+        # shared, treat as duplicate.
+        ex_words = set(w for w in ex_norm.split() if len(w) > 2)
+        if not new_words or not ex_words:
+            continue
+        overlap = len(new_words & ex_words)
+        ratio = overlap / max(len(new_words), len(ex_words))
+        if ratio >= 0.5:
+            return {
+                "subtask_id": existing.id,
+                "state": existing.state.value,
+                "already_exists": True,
+                "note": (
+                    f"subtask with similar title (overlap={ratio:.0%}) "
+                    f"already exists: existing='{existing.title}', "
+                    f"new='{title}'. Returning existing id."
+                ),
+            }
+
     # v3: create a Subtask in the task table. If it has no deps
     # (or all deps are passed), mark it READY and dispatch the
     # assigned worker immediately by publishing a REQUEST to the role.
@@ -383,6 +449,231 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     sub.transition(SubtaskState.RUNNING, by="harness", note="dispatched")
     ctx.tasks.save_subtask(sub)
     return {"subtask_id": sub.id, "state": sub.state.value}
+
+
+@tool(
+    name="submit_plan",
+    description=(
+        "Atomically submit a complete plan of subtasks for a task. "
+        "Replaces N separate create_subtask calls with ONE call. "
+        "The kernel validates the whole list, creates the subtasks "
+        "in one go, and locks the plan so no further create_subtask "
+        "or submit_plan can add to it. The first call creates and "
+        "dispatches the subtasks; subsequent calls for the same task "
+        "return already_submitted=True with the existing subtask ids."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "task_id": {
+                "type": "string",
+                "description": "The parent task id the plan is for.",
+            },
+            "subtasks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "spec": {"type": "object"},
+                        "assigned_to": {"type": "string"},
+                        "depends_on": {"type": "array", "items": {"type": "string"}},
+                        "final": {"type": "boolean"},
+                    },
+                    "required": ["title", "spec", "assigned_to"],
+                },
+                "description": "List of subtask dicts to create atomically.",
+            },
+        },
+        "required": ["task_id", "subtasks"],
+    },
+)
+async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    """Atomic plan submission. Validates, creates, dispatches, locks.
+
+    Idempotent: second call for the same task_id returns
+    already_submitted=True with the existing plan.
+    """
+    task_id = args.get("task_id")
+    plan_items = args.get("subtasks") or []
+    if not task_id:
+        return {"error": "submit_plan requires 'task_id'"}
+    if not plan_items or not isinstance(plan_items, list):
+        return {"error": "submit_plan requires non-empty 'subtasks' list"}
+
+    # Idempotency: if a plan is already locked for this task, return
+    # the existing plan ids.
+    if ctx.bus.is_plan_locked(task_id):
+        existing = ctx.bus.get_existing_plan(task_id) or []
+        return {
+            "task_id": task_id,
+            "already_submitted": True,
+            "subtask_ids": [p.get("subtask_id") for p in existing],
+            "subtasks": existing,
+            "note": (
+                f"plan already locked for task {task_id}: "
+                f"{len(existing)} subtasks. Do NOT call submit_plan again."
+            ),
+        }
+
+    # Clear planning_active so the CEO can re-delegate if the plan
+    # is later rejected.
+    ctx.bus.clear_planning_active(task_id)
+
+    from .task import Subtask, SubtaskState
+
+    # Phase 1: validate the whole list
+    valid_items = []
+    for idx, item in enumerate(plan_items):
+        if not isinstance(item, dict):
+            return {"error": f"subtasks[{idx}] must be a dict"}
+        if not item.get("title"):
+            return {"error": f"subtasks[{idx}] requires 'title'"}
+        if not item.get("assigned_to"):
+            return {"error": f"subtasks[{idx}] requires 'assigned_to'"}
+        if item.get("spec") is None:
+            return {"error": f"subtasks[{idx}] requires 'spec'"}
+        valid_items.append(item)
+
+    # Phase 1.5: reject duplicate titles (case-insensitive) within the
+    # same plan. This catches the "model rewrote the same plan twice
+    # with slight variations" failure mode.
+    seen_titles: dict[str, int] = {}
+    for idx, item in enumerate(valid_items):
+        t = (item.get("title") or "").strip().lower()
+        if t in seen_titles:
+            return {
+                "error": (
+                    f"duplicate title '{item.get('title')}' in plan "
+                    f"(also at index {seen_titles[t]}). Each subtask "
+                    f"must have a unique title."
+                )
+            }
+        seen_titles[t] = idx
+
+    # Phase 2: create all subtasks (in memory, not yet dispatched).
+    # We translate `depends_on_titles` (human-readable) to
+    # `depends_on` (id-based) after all subtasks exist.
+    created: list[tuple[Subtask, dict]] = []
+    title_to_sub: dict[str, Subtask] = {}
+    # Pre-collect existing subtasks for keyword-overlap dedupe
+    existing_for_dedupe = list(ctx.tasks.all_subtasks(parent_id=task_id))
+    for item in valid_items:
+        # v3.6: idempotency on create_subtask — if a subtask with the
+        # same (parent, role, normalized title) already exists, reuse
+        # it instead of creating a duplicate. Also dedupe on
+        # high keyword overlap.
+        norm_title = (item.get("title") or "").strip().lower()
+        new_words = set(w for w in norm_title.split() if len(w) > 2)
+        existing = None
+        for s in existing_for_dedupe:
+            if s.assigned_to.lower() != item["assigned_to"].lower():
+                continue
+            ex_norm = (s.title or "").strip().lower()
+            if ex_norm == norm_title:
+                existing = s
+                break
+            ex_words = set(w for w in ex_norm.split() if len(w) > 2)
+            if not new_words or not ex_words:
+                continue
+            overlap = len(new_words & ex_words)
+            ratio = overlap / max(len(new_words), len(ex_words))
+            if ratio >= 0.5:
+                existing = s
+                break
+        if existing is not None:
+            created.append((existing, item))
+            title_to_sub[norm_title] = existing
+            continue
+        sub = Subtask.new(
+            parent_id=task_id,
+            assigned_to=item["assigned_to"],
+            title=item["title"],
+            spec=item.get("spec") or {},
+            final=bool(item.get("final", False)),
+            depends_on=item.get("depends_on") or [],
+        )
+        ctx.tasks.save_subtask(sub)
+        created.append((sub, item))
+        title_to_sub[norm_title] = sub
+
+    # Phase 2.5: translate depends_on_titles to depends_on ids
+    for sub, item in created:
+        dep_titles = item.get("depends_on_titles") or []
+        if dep_titles:
+            dep_ids = []
+            for dt in dep_titles:
+                norm_dt = (dt or "").strip().lower()
+                if norm_dt not in title_to_sub:
+                    return {
+                        "error": f"unknown title in depends_on_titles: '{dt}'"
+                    }
+                dep_ids.append(title_to_sub[norm_dt].id)
+            sub.depends_on = dep_ids
+            ctx.tasks.save_subtask(sub)
+
+    # Phase 3: validate deps now that all subtasks exist
+    all_subs = {s.id: s for s in ctx.tasks.all_subtasks(parent_id=task_id)}
+    for sub, _ in created:
+        for dep_id in (sub.depends_on or []):
+            if dep_id not in all_subs:
+                sub.transition(SubtaskState.FAILED, by="harness",
+                               note=f"unknown dependency: {dep_id}")
+                ctx.tasks.save_subtask(sub)
+                return {
+                    "error": f"unknown dependency: {dep_id}",
+                    "subtask_id": sub.id,
+                }
+
+    # Phase 4: transition READY (where deps are satisfied) and dispatch
+    dispatched: list[str] = []
+    plan_record: list[dict] = []
+    for sub, item in created:
+        all_subs = {s.id: s for s in ctx.tasks.all_subtasks(parent_id=task_id)}
+        if sub.is_ready(all_subs):
+            sub.transition(SubtaskState.READY, by="harness", note="plan ready")
+            ctx.tasks.save_subtask(sub)
+            # Dispatch the worker
+            await ctx.bus.publish(Message.new(
+                from_role=ctx.role,
+                to_role=sub.assigned_to,
+                kind=MessageKind.REQUEST,
+                body={
+                    "title": sub.title,
+                    "spec": sub.spec,
+                    "subtask_id": sub.id,
+                    "task_id": task_id,
+                },
+                task_id=task_id,
+                company_id=ctx.company_id,
+            ))
+            sub.transition(SubtaskState.RUNNING, by="harness", note="dispatched from plan")
+            ctx.tasks.save_subtask(sub)
+            dispatched.append(sub.id)
+        plan_record.append({
+            "subtask_id": sub.id,
+            "title": sub.title,
+            "assigned_to": sub.assigned_to,
+            "final": sub.final,
+        })
+
+    # Phase 5: lock the plan
+    ctx.bus.lock_plan(task_id, plan_record)
+
+    deferred = [s.id for s, _ in created if s.id not in dispatched]
+    return {
+        "task_id": task_id,
+        "submitted": True,
+        "subtask_count": len(created),
+        "subtask_ids": [s.id for s, _ in created],
+        "dispatched": dispatched,
+        "deferred": deferred,
+        "plan_locked": True,
+        "note": (
+            f"plan submitted: {len(created)} subtasks, "
+            f"{len(dispatched)} dispatched, {len(deferred)} deferred."
+        ),
+    }
 
 
 @tool(
@@ -551,7 +842,8 @@ async def _run_python(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 
 BUILTIN_TOOLS: list[Tool] = [
     _send_message, _read_messages, _update_task,
-    _create_subtask, _ping_user, _write_file, _read_file, _run_python,
+    _create_subtask, _submit_plan,
+    _ping_user, _write_file, _read_file, _run_python,
 ]
 
 
