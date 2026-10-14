@@ -119,7 +119,8 @@ class MessageBus:
                         continue
                     all_files_exist = True
                     for s in finals:
-                        dp = s.get("deliverable_path")
+                        # First try deliverable_path, then spec.output_path
+                        dp = s.get("deliverable_path") or s.get("spec", {}).get("output_path", "")
                         if not dp:
                             all_files_exist = False
                             break

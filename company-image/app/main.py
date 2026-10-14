@@ -174,6 +174,11 @@ async def _start_agents() -> None:
     # company_id on the COO delegation message the kernel creates
     # when the CEO's fan-out barrier completes.
     s.bus.set_company_id_resolver(lambda _tid: COMPANY_ID or "")
+    # v3.8.1: start the auto-deliver watchdog. If all final
+    # subtasks have deliverable files on disk but the CEO is
+    # too slow to call update_task(delivered), the watchdog
+    # marks the task DELIVERED on the kernel's behalf.
+    s.bus.start_watchdog(COMPANY_ID or "")
     s.model_client = RealModelClient()
     s.agents = {}
     s.agent_tasks = {}
