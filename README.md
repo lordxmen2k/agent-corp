@@ -3,9 +3,11 @@
 > **Self-hosted, agent-run corporations.** One Q/A onboarding. After that, the human is the customer — never the operator.
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Tag](https://img.shields.io/badge/tag-v0.2.0-blue)](https://github.com/lordxmen2k/agent-corp/releases/tag/v0.2.0)
+[![Tag](https://img.shields.io/badge/tag-v0.8.0-blue)](https://github.com/lordxmen2k/agent-corp/releases/tag/v0.8.0)
 
-Each company you create gets its own Docker container with 7 agents (CEO, CFO, COO, Designer, Copywriter, QC, Sales). They coordinate on a real message bus, run on a real ReAct loop, and only ping you as a last resort. Watch them work in a 2D top-down office scene, browse their full conversation log, submit jobs, see cost quotes (real-world $ vs virtual $), and let the watchdogs catch problems before you do.
+Each company you create gets its own Docker container with a configurable roster of agents (CEO, CFO, COO, QC, Sales, plus role-card-driven workers like Copywriter, Designer, Categorizer, Reconciler, Report Writer, Integrator). They coordinate on a real message bus, run on a real ReAct loop, and only ping you as a last resort. Watch them work in a 2D top-down office scene, browse their full conversation log, submit jobs, see cost quotes (real-world $ vs virtual $), and let the watchdogs catch problems before you do.
+
+The same kernel runs any vertical: marketing agencies, bookkeeping firms, design shops, code consultancies — define a roster of role cards and the kernel auto-builds the workflow.
 
 Companies are completely isolated — own container, own volume, own keys, own state. No cross-company communication, ever.
 
@@ -13,13 +15,15 @@ Companies are completely isolated — own container, own volume, own keys, own s
 
 ## What you get
 
-- **7-agent corporate structure** in every company
-- **150-model catalog** across reasoning, image, video, and TTS (Anthropic, OpenAI, Google, xAI, DeepSeek, Meta, Alibaba, MiniMax, Mistral, Cohere, Perplexity, Stability, BFL, Runway, ByteDance, ElevenLabs, Cartesia, MiniMax, and more)
+- **Configurable roster per company** — orchestrators (CEO, COO, Sales, CFO, QC, Integrator) are fixed; workers come from YAML role cards. The bookkeeping company uses a different roster than the marketing company, but the kernel is identical.
+- **Parallel v3 architecture** — COO submits a plan once; the kernel creates all subtasks, dispatches to pools, runs barriers for cross-agent dependencies, and an Integrator merges the pieces. No sequential bottleneck.
+- **Deterministic QC** — every worker deliverable is checked for file_exists, word count, CSV columns, row count, banned phrases, and required sections BEFORE the LLM QC sees it. Auto-fail saves an LLM call per broken deliverable.
+- **150-model catalog** across reasoning, image, video, and TTS (Anthropic, OpenAI, Google, xAI, DeepSeek, Meta, Alibaba, MiniMax, Mistral, Cohere, Perplexity, Stability, BFL, Runway, ByteDance, ElevenLabs, Cartesia, and more)
 - **In-house agent kernel** — custom ReAct loop, asyncio message bus, append-only audit log, JSON-on-disk state persistence, per-company cost metering
 - **One container per company** — true isolation, independent lifecycles
-- **2D office scene** (Phaser 3) — 7 agent sprites, status-driven animations, optional roster mode for low-end devices
-- **Real coordination channel + separate log** — exactly what you asked for
-- **Watchdog gating** — Sales (market-fit), QC (spec compliance), Customer Sim (per-persona end-user feedback) — with revision loops
+- **2D office scene** (Phaser 3) — agent sprites, status-driven animations, optional roster mode for low-end devices
+- **Real coordination channel + separate log** — every message appended to `messages.jsonl` for audit
+- **Watchdog gating** — Sales (market-fit), QC (spec compliance), revision cap = 2 with owner escalation
 - **Credit system** — 1 credit = $0.001 of virtual compute, 1,000,000 starting credits, one-click recharge
 - **Cost quotes** — CFO produces real-world $ (role × hours) and virtual $ (token-derived) per job
 - **Q/A onboarding** — 6 steps, all optional, 30-second Quick Start preset
@@ -37,7 +41,7 @@ Companies are completely isolated — own container, own volume, own keys, own s
 docker --version
 
 # 2. Build the images
-git clone <this repo> agent-corp
+git clone https://github.com/lordxmen2k/agent-corp.git
 cd agent-corp
 docker compose build
 
@@ -75,6 +79,22 @@ npm run dev
 
 In subprocess mode, company containers run as child processes on the host (no Docker required). Same code path, same kernel, same behavior. Perfect for development.
 
+### Local smoke test (no dashboard, no Docker)
+
+```bash
+cd agentkernel
+python -m unittest discover -s tests
+# → 80 tests, all passing in ~5s
+```
+
+For a live e2e run with a real model:
+
+```bash
+MINIMAX_API_KEY=sk-... python3 ../.v030-live/run_company.py 0 18091
+# Loads the first company profile, runs the brief end-to-end,
+# prints RESULT: <company> delivered: True duration: 89s
+```
+
 ---
 
 ## Architecture
@@ -82,7 +102,7 @@ In subprocess mode, company containers run as child processes on the host (no Do
 ```
 ┌────────────────────────────────────────────────────────────┐
 │  Browser (React SPA, Vite, Tailwind, Phaser 3)             │
-│    Dashboard + 2D office + 7 agent sprites + log + jobs    │
+│    Dashboard + 2D office + agent sprites + log + jobs      │
 └────────────────────────┬───────────────────────────────────┘
                          │ HTTP + WebSocket (proxied)
                          ▼
@@ -97,17 +117,46 @@ In subprocess mode, company containers run as child processes on the host (no Do
                          ▼
 ┌────────────────────────────────────────────────────────────┐
 │  Company Container (one per company, fully isolated)       │
-│  • 7 agents (CEO/CFO/COO/Designer/Copywriter/QC/Sales)     │
+│  • 6 orchestrators (CEO/CFO/COO/Sales/QC/Integrator)       │
+│  • N workers from role cards (Copywriter, Designer,        │
+│    Categorizer, Reconciler, Report Writer, ...)            │
 │  • asyncio message bus + append-only messages.jsonl log    │
 │  • Per-agent state files (agents/<role>/state.json)        │
-│  • Encrypted provider keys (decrypted in-memory only)      │
+│  • Deterministic QC + LLM QC                              │
 │  • HTTP API on :7000 (health/jobs/agents/meter/stream)     │
 │  • Persistent volume: ./data/companies/<id>/              │
-└────────────────────────────────────────────────────────────┘
+└────────────────────────┬───────────────────────────────────┘
                          │
                          ▼
         External model providers (OpenAI, Anthropic, MiniMax, ...)
 ```
+
+### How a job flows through the kernel (v3 parallel)
+
+```
+1. OWNER submits brief                  → CEO
+2. CEO plans + delegates to COO         → COO
+3. COO writes the plan                  → submit_plan
+4. Kernel creates subtasks, dispatches  → workers in parallel
+5. Workers (Copywriter, Designer, ...)  → write_file + send_message(QC)
+6. Kernel runs deterministic checks     → auto-fail if format/word/column broken
+7. QC reviews (LLM verdict: pass/fail)  → revision loop (max 2)
+8. Integrator merges pieces             → write_file(deliverable.md)
+9. QC final review                     → task_state = delivered
+10. OWNER sees the result in the dashboard
+```
+
+The kernel owns:
+- `kernel_state.json` — `plan_locked`, `existing_plans`, `task_ceo_phase`
+- Per-agent `wakeup_queues` — agents only wake when there's work for them
+- Barriers — COO only fans out to workers after Sales+CFO verdict
+- Revision cap — after 2 fails, escalate to OWNER (no infinite loop)
+
+The workers own:
+- Their own prompt (rendered from a YAML role card)
+- Their deliverable standard
+- Their deterministic checks
+- Their tools (allowlist per role)
 
 ### Repo layout
 
@@ -116,6 +165,7 @@ agent-corp/
 ├── docker-compose.yml
 ├── README.md
 ├── LICENSE
+├── V0.*_REPORT.md         # one per version
 ├── control-plane/         # FastAPI app, port 8080
 │   ├── app/
 │   │   ├── main.py        # routes + WebSocket proxy
@@ -126,31 +176,34 @@ agent-corp/
 │   └── tests/
 ├── company-image/         # the per-company container
 │   ├── app/
-│   │   └── main.py        # boots 7 agents, HTTP API
+│   │   └── main.py        # boots agents, HTTP API
 │   └── tests/
 ├── agentkernel/           # the in-house agent runtime
 │   ├── agentkernel/
 │   │   ├── agent.py       # the ReAct loop
-│   │   ├── bus.py         # in-process pub/sub
+│   │   ├── bus.py         # in-process pub/sub + barriers + state
 │   │   ├── message.py
 │   │   ├── task.py
 │   │   ├── task_store.py
 │   │   ├── meter.py
 │   │   ├── model_client.py  # routes to 5 providers
-│   │   ├── tools.py       # 7 built-in tools + capability tools
-│   │   └── prompts.py     # 7 role system prompts
-│   └── tests/
+│   │   ├── tools.py       # 7+ built-in tools + deterministic QC
+│   │   ├── prompts.py     # 6 orchestrator prompts + role-card loader
+│   │   └── role_cards/    # YAML cards: copywriter, designer,
+│   │       ├── copywriter.yaml     categorizer, reconciler,
+│   │       ├── designer.yaml       report_writer, integrator
+│   │       ├── categorizer.yaml
+│   │       ├── reconciler.yaml
+│   │       ├── report_writer.yaml
+│   │       └── integrator.yaml
+│   └── tests/             # 80 unit tests
+├── tests/
+│   ├── companies/         # company configs
+│   │   └── ledgerline.yaml
+│   ├── data_jobs/         # 6 ready-to-run business jobs
+│   └── eval_set.py        # 6 eval profiles
 ├── dashboard/             # React SPA, Vite, Tailwind, Phaser 3
 │   ├── src/
-│   │   ├── App.tsx
-│   │   ├── views/
-│   │   │   ├── CompaniesList.tsx
-│   │   │   ├── Onboarding.tsx
-│   │   │   └── CompanyDetail.tsx
-│   │   ├── components/
-│   │   │   ├── OfficeScene.tsx     # 2D office (Phaser)
-│   │   │   └── AgentRoster.tsx     # compact mode
-│   │   └── lib/api.ts
 │   └── tests/
 ├── docs/
 │   ├── superpowers/specs/2026-10-12-agent-corp-design.md
@@ -158,6 +211,55 @@ agent-corp/
 └── scripts/
     └── dev.sh
 ```
+
+---
+
+## Role cards: defining a new company vertical
+
+The kernel has 6 fixed orchestrators (CEO, COO, Sales, CFO, QC, Integrator). Workers are pluggable via YAML role cards in `agentkernel/agentkernel/role_cards/`.
+
+Each card defines:
+
+```yaml
+role: Copywriter
+kind: worker
+pool_size: 2
+description: >
+  Writes finished marketing copy (email subjects, body copy, ...)
+good_for:
+  - writing email subject lines and body copy
+  - writing ad copy, taglines, and headlines
+not_for:
+  - visual design or layout
+  - data analysis or number crunching
+input_expectations: >
+  The spec contains the brief, personas, and brand guardrails.
+output:
+  format: md
+deliverable_standard: >
+  Ready-to-ship copy that addresses the brief, matches the brand
+  voice, and has no placeholders or TODOs.
+deterministic_checks:
+  file_exists: true
+  min_words: 10
+  no_banned_phrases: [TODO, FIXME, placeholder, TBD, xxx, lorem ipsum]
+tools: [write_file, update_task, send_message, read_messages]
+approval: none
+thinking: false
+guidance: |
+  - Write for the persona in the brand's voice.
+  - Match any format or length the spec names.
+  - One file, one shot — do not iterate.
+```
+
+To add a new worker role, drop a YAML file in that directory, list it in the company config's `roster:` field, and the kernel auto-builds the workflow.
+
+The shipped role cards cover two verticals:
+- **Marketing** — Copywriter, Designer
+- **Bookkeeping** — Categorizer, Reconciler, Report Writer
+- **Always** — Integrator (merges pieces)
+
+To add a third vertical, write new role cards. No kernel code changes.
 
 ---
 
@@ -197,10 +299,20 @@ To rotate a key, the user just edits the company settings and the control plane 
 ```bash
 cd agentkernel
 python -m unittest discover -s tests
-# → 19 tests, all passing in <0.02s
+# → 80 tests, all passing in ~5s
 ```
 
-These cover the bus pub/sub + replay, task state machine, meter accumulation, the agent loop with mock model client (responds / calls tools / pings user), the real client provider classification, missing-key ping fallback, the tool registry, and an end-to-end CEO→CFO happy path with the mock client.
+These cover:
+- Bus pub/sub + replay + barriers (`test_bus.py`)
+- Task state machine (`test_task.py`)
+- Meter accumulation + `is_over_budget` (`test_meter.py`)
+- Agent loop with mock model client (`test_agent.py`)
+- Real client provider classification (`test_model_client.py`)
+- Tool registry + deterministic checks (`test_tools.py`, `test_deterministic_checks.py`)
+- 7-agent CEO→CFO→workers→QC→delivered e2e with mock (`test_e2e.py`, `test_e2e_v3.py`)
+- Role card loader + prompt renderer (`test_role_cards.py`)
+- Bookkeeping company config + roster-driven prompts (`test_ledgerline.py`)
+- Planning dedupe + CEO phase + Sales-red decline (`test_planning_dedupe.py`, `test_ceo_phase.py`, `test_sales_red.py`)
 
 ```bash
 cd ../control-plane
@@ -210,6 +322,11 @@ python -m unittest discover -s tests
 ```
 
 ### Online tests (require real model keys + network)
+
+```bash
+MINIMAX_API_KEY=sk-... python3 ../.v030-live/run_company.py 0 18091
+# → Acme Marketing Co delivered: True duration: 89s messages: 165 tokens: 180K errors: 0
+```
 
 See `LIVE_TEST.md` for the 5-minute end-to-end smoke test you run after first deploy.
 
@@ -244,7 +361,7 @@ tar -czf agent-corp-backup-$(date +%Y%m%d).tar.gz $AGENT_CORP_DATA/companies/
 To restore:
 
 ```bash
-tar -xzf agent-corp-backup-20261012.tar.gz -C /
+tar -xzf agent-corp-backup-20261014.tar.gz -C /
 docker compose restart control-plane
 ```
 
@@ -289,6 +406,23 @@ The agents (CEO + Copywriter + QC) supervise the deterministic runner (`jobs/run
 
 ---
 
+## Versions
+
+| Tag | Highlights |
+|---|---|
+| v0.1.0 | First end-to-end company, 7 agents, Docker isolation |
+| v0.2.0 | 6 data jobs, CSV runners, graders |
+| v0.3.0 | Real MiniMax-M3 model driving the 7-agent flow |
+| v0.4.0 | v3 parallel architecture (subtasks + barriers + Integrator) |
+| v0.5.0 | Live verification of v3 parallel kernel |
+| v0.6.0 | Anti-duplicate kernel fixes (submit_plan, planning dedupe, "make stop real", event loop unblock) |
+| v0.7.0 | Kernel correctness (Sales-red decline, persistence, revision cap) + role cards |
+| **v0.8.0** | **Deterministic QC + Ledgerline bookkeeping (2nd vertical)** |
+
+See `V0.*_REPORT.md` in this repo for the per-version breakdown.
+
+---
+
 ## What's intentionally out of scope for v0
 
 - User authentication (God Mode is the only mode — by design)
@@ -296,7 +430,7 @@ The agents (CEO + Copywriter + QC) supervise the deterministic runner (`jobs/run
 - TLS / reverse proxy (use Tailscale or your existing reverse proxy)
 - Per-company pause/resume (companies are always-running; volume-based backup is the durability story)
 - Vector DB / RAG / long-term agent memory (v0.1)
-- More than 7 roles per company (v0.1)
+- More than 7 roles per company (orchestrators + role cards cover current needs)
 - Direct agent-to-user messaging beyond the bus (use the dashboard)
 
 ---
