@@ -385,7 +385,7 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
             continue
         overlap = len(new_words & ex_words)
         ratio = overlap / max(len(new_words), len(ex_words))
-        if ratio >= 0.5:
+        if ratio >= 0.3:
             return {
                 "subtask_id": existing.id,
                 "state": existing.state.value,
@@ -578,7 +578,7 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 continue
             overlap = len(new_words & ex_words)
             ratio = overlap / max(len(new_words), len(ex_words))
-            if ratio >= 0.5:
+            if ratio >= 0.3:
                 existing = s
                 break
         if existing is not None:

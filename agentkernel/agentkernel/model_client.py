@@ -431,9 +431,14 @@ class RealModelClient:
             },
             data=body,
         )
+        # v3.7: run the synchronous urlopen in a thread so the event
+        # loop isn't blocked. Without this, a model call freezes ALL
+        # other agents' coroutines (including their wait_for timers).
         try:
-            with urllib.request.urlopen(req, context=ssl_ctx, timeout=120) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
+            def _do_request():
+                with urllib.request.urlopen(req, context=ssl_ctx, timeout=120) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            raw = await asyncio.to_thread(_do_request)
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")[:500]
             return ModelResponse(

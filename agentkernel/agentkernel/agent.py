@@ -104,6 +104,7 @@ class Agent:
         log.info("agent %s started", self.config.role)
         while not self._stopped:
             try:
+                log.info("run[%s]: waiting for event", self.config.role)
                 event = await self._wait_for_event()
                 if event is None:
                     continue
@@ -183,25 +184,29 @@ class Agent:
         # can use barriers without further wiring.
         wakeup_q = self.bus.get_wakeup_queue(self.config.role)
         deadline = self.config.tick_seconds * 10
-        # v3 critical fix: Use asyncio.wait_for (which CANCELS the
-        # pending task on timeout) instead of asyncio.wait (which
-        # does NOT cancel). Without this, when wait times out, the
-        # inbox.get() task is still pending; if a put happens
-        # microseconds later, the task consumes the item but the
-        # result is never delivered to the run loop (the message is
-        # silently lost). asyncio.wait_for cancels the task on
-        # timeout, which causes the get() to raise CancelledError
-        # WITHOUT consuming the item, so the next wait sees it.
         import logging
         log = logging.getLogger("agentkernel")
         try:
+            # v3.7: check inbox with get_nowait first (avoids the
+            # wait_for cancellation race where the item is in the
+            # queue but get() is blocked). If empty, fall through
+            # to a short wait_for get() to wait for new items.
+            try:
+                msg = self.config.inbox.get_nowait()
+                if isinstance(msg, Message):
+                    log.info("_wait[%s]: got msg from inbox (nowait)", self.config.role)
+                    return msg
+            except asyncio.QueueEmpty:
+                pass
+            # No immediate item; wait briefly for one
             inbox_coro = self.config.inbox.get()
             try:
                 msg = await asyncio.wait_for(inbox_coro, timeout=deadline)
                 if isinstance(msg, Message):
+                    log.info("_wait[%s]: got msg from inbox", self.config.role)
                     return msg
             except asyncio.TimeoutError:
-                pass
+                log.info("_wait[%s]: inbox timeout (qsize=%d)", self.config.role, self.config.inbox.qsize())
             # No inbox message; try wakeup
             if wakeup_q is not None:
                 wakeup_coro = wakeup_q.get()
