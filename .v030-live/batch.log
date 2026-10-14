@@ -1,2 +1,21 @@
 
 ========== 1/10: Acme Marketing Co ==========
+  RESULT: Acme Marketing Co
+    duration:   902s
+    delivered:  False
+    messages:   350
+    tokens:     650350
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/810d07bf3e8b
+      copied messages.jsonl (260,236 bytes)
+      copied tasks.json (810 bytes)
+      copied subtasks.json (2,885 bytes)
+      copied meter.json (22,793 bytes)
+      copied messages.kernel_state.json (831 bytes)
+      copied company.json (550 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/01_acme_marketing_co
+
+========== 2/10: BlueWave Studio ==========

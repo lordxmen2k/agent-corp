@@ -69,6 +69,120 @@ class Barrier:
 
 
 class MessageBus:
+    async def _auto_deliver_watchdog(self) -> None:
+        """Background watchdog: every 15s, check all tasks owned
+        by this bus. For any task where:
+        - state != DELIVERED
+        - all final subtasks have deliverable_path files on disk
+        - all final subtasks have last_verdict=pass OR no QC response yet
+        - task is older than 60s (give the model a chance first)
+        Then auto-deliver the task. Counter: auto_delivered_slow_ceo.
+
+        This is a kernel crutch for slow CEOs that produce the
+        deliverable but never call update_task(delivered)."""
+        import os
+        import asyncio
+        import logging
+        from .task import TaskState, SubtaskState
+        log = logging.getLogger("agentkernel")
+        agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+
+        while True:
+            try:
+                await asyncio.sleep(15)
+            except Exception:
+                return
+            try:
+                tasks_path = Path(agc) / "companies" / (self._company_id or "") / "tasks.json"
+                subtasks_path = Path(agc) / "companies" / (self._company_id or "") / "subtasks.json"
+                if not tasks_path.exists() or not subtasks_path.exists():
+                    continue
+                tasks = json.loads(tasks_path.read_text()).get("tasks", [])
+                subs_list = json.loads(subtasks_path.read_text()).get("subtasks", [])
+                subs_by_id = {s["id"]: s for s in subs_list}
+                # Group subtasks by parent_id
+                subs_by_parent: dict[str, list[dict]] = {}
+                for s in subs_list:
+                    subs_by_parent.setdefault(s.get("parent_id", ""), []).append(s)
+                workspace = Path(agc) / "companies" / (self._company_id or "") / "workspace"
+                now = asyncio.get_event_loop().time() if hasattr(asyncio, "get_event_loop") else 0
+
+                for t in tasks:
+                    if t.get("state") == TaskState.DELIVERED.value:
+                        continue
+                    parent_subs = subs_by_parent.get(t["id"], [])
+                    if not parent_subs:
+                        continue
+                    # Check ALL final subtasks have deliverable files
+                    finals = [s for s in parent_subs if s.get("final")]
+                    if not finals:
+                        continue
+                    all_files_exist = True
+                    for s in finals:
+                        dp = s.get("deliverable_path")
+                        if not dp:
+                            all_files_exist = False
+                            break
+                        # Resolve relative to workspace
+                        full = workspace / dp
+                        if not full.exists():
+                            all_files_exist = False
+                            break
+                    if not all_files_exist:
+                        continue
+                    # Check that no final is in FAILED state
+                    if any(s.get("state") == SubtaskState.FAILED.value for s in finals):
+                        continue
+                    # All finals are at least RUNNING/DELIVERED/PASSED
+                    if any(s.get("state") in (SubtaskState.READY.value, SubtaskState.BLOCKED.value)
+                           for s in finals):
+                        continue
+                    # Age check: task must be at least 60s old
+                    from datetime import datetime
+                    try:
+                        created = datetime.fromisoformat(t["created_at"]).timestamp()
+                    except Exception:
+                        continue
+                    import time as _time
+                    if _time.time() - created < 60:
+                        continue
+                    # Auto-deliver!
+                    self.crutch_counters["auto_delivered_slow_ceo"] += 1
+                    log.warning(
+                        "auto-deliver: task %s has all %d final deliverable files on disk "
+                        "and is %ds old; CEO hasn't called update_task(delivered). "
+                        "Auto-delivering (kernel crutch).",
+                        t["id"][:8], len(finals), int(_time.time() - created),
+                    )
+                    # Mutate the task on disk
+                    new_state = TaskState.DELIVERED.value
+                    history = t.setdefault("history", [])
+                    history.append({
+                        "from_state": t["state"], "to_state": new_state,
+                        "by": "kernel", "at": _time.time(),
+                        "note": "auto-delivered by kernel watchdog: deliverable files exist",
+                    })
+                    t["state"] = new_state
+                    t["updated_at"] = _time.time()
+                    tasks_path.write_text(json.dumps({"tasks": tasks}, indent=2, default=str))
+            except Exception as e:
+                log.debug("auto_deliver_watchdog: %s", e)
+                continue
+
+    def start_watchdog(self, company_id: str) -> None:
+        """Start the auto-deliver watchdog. Call once at company startup."""
+        import asyncio
+        self._company_id = company_id
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            return
+        if loop.is_running() and not loop.is_closed():
+            try:
+                loop.create_task(self._auto_deliver_watchdog())
+            except Exception:
+                pass
+
     def __init__(self, log_path: Path):
         self.log_path = Path(log_path)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)

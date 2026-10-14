@@ -1241,17 +1241,24 @@ def _schedule_auto_deliver(task_id: str, ctx) -> None:
         except Exception:
             pass
 
-    # Fire and forget
+    # Fire and forget. Try to schedule on the running event loop.
+    # If we're not in an async context (e.g. called from a sync
+    # function), the watch is silently dropped — the busy-loop poll
+    # in run_one_company will still catch the task as not-delivered
+    # at the job timeout, so this is safe.
     try:
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
     except RuntimeError:
         try:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+            loop = asyncio.get_event_loop_policy().get_event_loop()
+            if loop.is_closed():
+                return
         except Exception:
             return
-    if loop.is_running():
+    try:
         loop.create_task(_watch())
+    except Exception:
+        pass
 
 
 def capability_tools_for(role: str, capabilities: dict[str, list[str]]) -> list[Tool]:
