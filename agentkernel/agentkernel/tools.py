@@ -514,16 +514,45 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
         depends_on=depends_on,
         supersedes=supersedes,
     )
-    # Validate deps exist (if named)
+    # Validate deps exist (if named). v3.8.1: auto-resolve file-path /
+    # title-string deps to a sibling subtask id, same as _submit_plan.
     if depends_on:
         all_subs = {s.id: s for s in ctx.tasks.all_subtasks(parent_id=parent_id)}
         all_subs[sub.id] = sub  # include self for the just-created one
+        resolved_deps = []
         for dep_id in depends_on:
-            if dep_id not in all_subs:
+            if dep_id in all_subs:
+                resolved_deps.append(dep_id)
+                continue
+            dep_basename = dep_id.split("/")[-1] if "/" in dep_id else dep_id
+            resolved = None
+            for sib in all_subs.values():
+                if sib.id == sub.id:
+                    continue
+                sib_out = (sib.spec or {}).get("output_path", "")
+                if sib_out and sib_out.split("/")[-1] == dep_basename:
+                    resolved = sib.id
+                    break
+            if resolved is None:
+                dep_lower = dep_id.lower()
+                for sib in all_subs.values():
+                    if sib.id == sub.id:
+                        continue
+                    if dep_lower in (sib.title or "").lower():
+                        resolved = sib.id
+                        break
+            if resolved is None:
                 sub.transition(SubtaskState.FAILED, by="harness",
                                note=f"unknown dependency: {dep_id}")
                 ctx.tasks.save_subtask(sub)
                 return {"error": f"unknown dependency: {dep_id}", "subtask_id": sub.id}
+            log.warning(
+                "create_subtask: resolved dep '%s' to subtask %s (file/title match)",
+                dep_id, resolved[:8],
+            )
+            resolved_deps.append(resolved)
+        depends_on = resolved_deps
+        sub.depends_on = resolved_deps
         # recompute is_ready with the new subtask in the map
         if sub.is_ready(all_subs):
             sub.transition(SubtaskState.READY, by="harness", note="no deps")
@@ -733,11 +762,43 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             sub.depends_on = dep_ids
             ctx.tasks.save_subtask(sub)
 
-    # Phase 3: validate deps now that all subtasks exist
+    # Phase 3: validate deps now that all subtasks exist. v3.8.1:
+    # auto-resolve deps that look like file paths ("01-categorized.csv")
+    # by matching to a sibling subtask's output_path basename. If a dep
+    # is a human title ("the categorizer step"), match by title.
     all_subs = {s.id: s for s in ctx.tasks.all_subtasks(parent_id=task_id)}
     for sub, _ in created:
+        new_deps = []
         for dep_id in (sub.depends_on or []):
-            if dep_id not in all_subs:
+            if dep_id in all_subs:
+                new_deps.append(dep_id)
+                continue
+            # Try resolving as a file path basename
+            dep_basename = dep_id.split("/")[-1] if "/" in dep_id else dep_id
+            resolved = None
+            for sib in all_subs.values():
+                if sib.id == sub.id:
+                    continue
+                sib_out = (sib.spec or {}).get("output_path", "")
+                if sib_out and sib_out.split("/")[-1] == dep_basename:
+                    resolved = sib.id
+                    break
+            if resolved is None:
+                # Try title match (case-insensitive, contains)
+                dep_lower = dep_id.lower()
+                for sib in all_subs.values():
+                    if sib.id == sub.id:
+                        continue
+                    if dep_lower in (sib.title or "").lower():
+                        resolved = sib.id
+                        break
+            if resolved is not None:
+                log.warning(
+                    "submit_plan: resolved dep '%s' to subtask %s (file/title match)",
+                    dep_id, resolved[:8],
+                )
+                new_deps.append(resolved)
+            else:
                 sub.transition(SubtaskState.FAILED, by="harness",
                                note=f"unknown dependency: {dep_id}")
                 ctx.tasks.save_subtask(sub)
@@ -745,6 +806,8 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                     "error": f"unknown dependency: {dep_id}",
                     "subtask_id": sub.id,
                 }
+        sub.depends_on = new_deps
+        ctx.tasks.save_subtask(sub)
 
     # Phase 4: transition READY (where deps are satisfied) and dispatch
     dispatched: list[str] = []

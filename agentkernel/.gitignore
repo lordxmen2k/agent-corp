@@ -1,0 +1,4 @@
+agent-corp-jobs-*.zip
+.v030-live/batch/
+.v030-live/*.log
+.v030-live/*.zip

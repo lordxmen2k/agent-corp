@@ -109,7 +109,11 @@ def _company_context_block(company: dict[str, Any]) -> str:
     capabilities = company.get("capabilities", {}) or {}
     p_lines = "\n".join(f"- {p.get('name', '?')}: {p.get('description', '')}" for p in personas) or "- (default) Skeptical SMB owner"
     g_lines = "\n".join(f"- {g}" for g in guardrails) or "- (no custom guardrails)"
-    caps_lines = "\n".join(f"- {k}: {', '.join(v)}" for k, v in capabilities.items()) or "- (no models configured)"
+    caps_lines = "\n".join(
+        f"- {k}: {', '.join(v)} (use for {k} tasks: text generation, "
+        f"categorization, summarization, analysis, code, etc.)"
+        for k, v in capabilities.items()
+    ) or "- (no models configured)"
     return f"""# Company context
 
 Name: {name}
