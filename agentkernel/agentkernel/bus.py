@@ -113,30 +113,29 @@ class MessageBus:
                     parent_subs = subs_by_parent.get(t["id"], [])
                     if not parent_subs:
                         continue
-                    # Check ALL final subtasks have deliverable files
-                    finals = [s for s in parent_subs if s.get("final")]
-                    if not finals:
+                    # Check that no subtask is in FAILED state
+                    if any(s.get("state") == SubtaskState.FAILED.value for s in parent_subs):
                         continue
+                    # Check that no subtask is in READY (unstarted) or BLOCKED
+                    if any(s.get("state") in (SubtaskState.READY.value, SubtaskState.BLOCKED.value)
+                           for s in parent_subs):
+                        continue
+                    # Check that every subtask has its deliverable file
+                    # on disk. This is the strongest signal: the file
+                    # exists, the model produced it. We don't gate on
+                    # `final` because the model sometimes doesn't mark
+                    # subtasks as final even when they're the only ones.
                     all_files_exist = True
-                    for s in finals:
-                        # First try deliverable_path, then spec.output_path
+                    for s in parent_subs:
                         dp = s.get("deliverable_path") or s.get("spec", {}).get("output_path", "")
                         if not dp:
                             all_files_exist = False
                             break
-                        # Resolve relative to workspace
                         full = workspace / dp
                         if not full.exists():
                             all_files_exist = False
                             break
                     if not all_files_exist:
-                        continue
-                    # Check that no final is in FAILED state
-                    if any(s.get("state") == SubtaskState.FAILED.value for s in finals):
-                        continue
-                    # All finals are at least RUNNING/DELIVERED/PASSED
-                    if any(s.get("state") in (SubtaskState.READY.value, SubtaskState.BLOCKED.value)
-                           for s in finals):
                         continue
                     # Age check: task must be at least 60s old
                     import time as _time

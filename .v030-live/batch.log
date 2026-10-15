@@ -1,18 +1,18 @@
 
 ========== 1/10: Acme Marketing Co ==========
   RESULT: Acme Marketing Co
-    duration:   290s
+    duration:   195s
     delivered:  True
-    messages:   373
-    tokens:     559133
+    messages:   348
+    tokens:     579803
     roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
     errors:     0
-    copying from /tmp/agent-corp-run-18091/companies/232c9edf7307
-      copied messages.jsonl (224,268 bytes)
-      copied tasks.json (3,080 bytes)
-      copied subtasks.json (5,018 bytes)
-      copied meter.json (22,876 bytes)
-      copied messages.kernel_state.json (772 bytes)
+    copying from /tmp/agent-corp-run-18091/companies/81b5fc6004bd
+      copied messages.jsonl (318,500 bytes)
+      copied tasks.json (1,551 bytes)
+      copied subtasks.json (5,801 bytes)
+      copied meter.json (21,772 bytes)
+      copied messages.kernel_state.json (771 bytes)
       copied company.json (550 bytes)
       copied workspace/
       copied agents/
@@ -22,16 +22,16 @@
   RESULT: BlueWave Studio
     duration:   902s
     delivered:  False
-    messages:   422
-    tokens:     791375
-    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
+    messages:   329
+    tokens:     639888
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'Sales']
     errors:     0
-    copying from /tmp/agent-corp-run-18091/companies/9d48e6c9506b
-      copied messages.jsonl (364,410 bytes)
-      copied tasks.json (1,708 bytes)
-      copied subtasks.json (4,254 bytes)
-      copied meter.json (27,767 bytes)
-      copied messages.kernel_state.json (782 bytes)
+    copying from /tmp/agent-corp-run-18091/companies/a4003bcf28cc
+      copied messages.jsonl (269,354 bytes)
+      copied tasks.json (809 bytes)
+      copied subtasks.json (5,833 bytes)
+      copied meter.json (22,199 bytes)
+      copied messages.kernel_state.json (789 bytes)
       copied company.json (434 bytes)
       copied workspace/
       copied agents/
