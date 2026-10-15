@@ -139,9 +139,11 @@ class MessageBus:
                            for s in finals):
                         continue
                     # Age check: task must be at least 60s old
-                    from datetime import datetime
+                    import time as _time
                     try:
-                        created = datetime.fromisoformat(t["created_at"]).timestamp()
+                        created = float(t.get("created_at", 0))
+                        if created > 1e10:  # milliseconds
+                            created = created / 1000.0
                     except Exception:
                         continue
                     import time as _time
