@@ -758,12 +758,26 @@ See `LIVE_TEST.md` for the 5-minute end-to-end smoke test you run after first de
 
 ### Docker Compose production
 
+Or use the Makefile (Windows MINGW64 / Linux / Mac — `make` is on every dev box):
+
+```bash
+make build      # build all 3 images
+make up         # start control-plane + dashboard
+make verify     # hit /api/health, /api/companies, /api/catalog/quickstart
+make v084-test  # confirm a spawned company has your MINIMAX_API_KEY
+make logs       # tail control-plane logs
+make down       # stop containers (keeps volumes)
+make down-v     # stop + wipe volumes
+```
+
+Manual equivalent:
+
 ```bash
 # Build images
-docker compose build
+GIT_SSL_NO_VERIFY=1 docker compose build
 
 # Start with restart policy
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+GIT_SSL_NO_VERIFY=1 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 
 # Verify
 curl http://localhost:8080/api/health
