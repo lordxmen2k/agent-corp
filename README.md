@@ -3,7 +3,7 @@
 > **Self-hosted, agent-run corporations.** One Q/A onboarding. After that, the human is the customer — never the operator.
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Tag](https://img.shields.io/badge/tag-v0.8.1-blue)](https://github.com/lordxmen2k/agent-corp/releases/tag/v0.8.1)
+[![Tag](https://img.shields.io/badge/tag-v0.8.3-blue)](https://github.com/lordxmen2k/agent-corp/releases/tag/v0.8.3)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue)](https://www.python.org/downloads/)
 [![React 18](https://img.shields.io/badge/React-18-61dafb)](https://react.dev/)
 
@@ -882,7 +882,9 @@ A company has these files on disk:
 | v0.6.0 | Anti-duplicate kernel fixes (submit_plan, planning dedupe, "make stop real", event loop unblock) |
 | v0.7.0 | Kernel correctness (Sales-red decline, persistence, revision cap) + role cards |
 | v0.8.0 | Deterministic QC + Ledgerline bookkeeping (2nd vertical) |
-| **v0.8.1** | **Batch auto-deliver + Ledgerline fix-up: parent_id normalization, dep auto-resolution, stuck detection fix, input_files staging, 5/11 marketing companies auto-delivered** |
+| v0.8.1 | Batch auto-deliver + Ledgerline fix-up: parent_id normalization, dep auto-resolution, stuck detection fix, input_files staging, 5/11 marketing companies auto-delivered |
+| v0.8.2 | Docker build-context fix + file:// dep removal + company-image source COPY + symlink + 11/11 live delivers |
+| **v0.8.3** | **Pass through `*_API_KEY` env vars to docker-spawned company containers (root-cause fix for 401 on first model call in docker mode)** |
 
 See `V0.*_REPORT.md` in this repo for the per-version breakdown.
 
