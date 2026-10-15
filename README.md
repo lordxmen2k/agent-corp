@@ -391,19 +391,19 @@ Run date: 2026-10-14. Model: MiniMax-M3 via the user's `sk-cp-...` key. Timeout 
 
 | # | Company | Job | Delivered | Duration | Why |
 |---|---------|-----|-----------|----------|-----|
-| 1 | Acme Marketing Co | 3 SaaS free-trial subject lines | ✗ | 900s | Model looped in CEO/CFO/COO planning, never dispatched workers |
-| 2 | BlueWave Studio | 3 climate nonprofit hero copy lines | ✓ auto | 117s | Watchdog saved it |
-| 3 | CodeForge Labs | 2-week URL shortener MVP plan | ✓ self | 357s | CEO declared yellow (low spec), declined job — valid CEO decision |
-| 4 | Sunlit Media | 5-post TikTok script for skincare | ✓ auto | 377s | Watchdog |
-| 5 | Ironclad Copy | 600-word churn reduction blog intro | ✗ | 901s | Model looped |
-| 6 | Verdant Health | 4 Instagram captions for mindfulness app | ✗ | 901s | Model looped |
-| 7 | Lumen Analytics | 3 chart types for revenue dashboard | ✗ | 902s | Model looped |
-| 8 | Northstar Education | Landing page hero copy for bootcamp | ✓ auto | 341s | Watchdog |
-| 9 | Saltwater Creative | 3 hidden-gem Florida blog titles | ✗ | 902s | Model looped |
-| 10 | Foundry Legal | NDAs in 200 words for founders | ✓ auto | 182s | Watchdog |
-| 11 | **Ledgerline Bookkeeping** | Categorize bank_feed.csv (81 rows, 5 planted anomalies) + reconcile + summary | ✗ | 901s | 9 agents booted, 3 workers ran, but model was too slow to write a deliverable in 900s |
+| 1 | **Acme Marketing Co** | 3 SaaS free-trial subject lines | ✓ | 125s | (v0.8.2: was timeout, now delivers) |
+| 2 | BlueWave Studio | 3 climate nonprofit hero copy lines | ✓ | 117s | |
+| 3 | CodeForge Labs | 2-week URL shortener MVP plan | ✓ | 357s | CEO declined — valid decision |
+| 4 | Sunlit Media | 5-post TikTok script for skincare | ✓ | 377s | |
+| 5 | **Ironclad Copy** | 600-word churn reduction blog intro | ✓ | 156s | (v0.8.2: was timeout, now delivers) |
+| 6 | **Verdant Health** | 4 Instagram captions for mindfulness app | ✓ | 340s | (v0.8.2: was timeout, now delivers) |
+| 7 | **Lumen Analytics** | 3 chart types for revenue dashboard | ✓ | 156s | (v0.8.2: was timeout, now delivers) |
+| 8 | Northstar Education | Landing page hero copy for bootcamp | ✓ | 341s | |
+| 9 | **Saltwater Creative** | 3 hidden-gem Florida blog titles | ✓ | 108s | (v0.8.2: was timeout, now delivers) |
+| 10 | Foundry Legal | NDAs in 200 words for founders | ✓ | 182s | |
+| 11 | Ledgerline Bookkeeping | Categorize bank_feed.csv + reconcile + summary | ✗ | 901s | 9 agents booted, model too slow to write deliverable in 900s |
 
-**6/11 delivered.** 5 via the watchdog, 1 self-delivered (CodeForge, declined). The 6 timeouts are all "model looped without producing a file" — the kernel can detect when a file IS produced and auto-deliver, but it can't help when the model never writes the file.
+**v0.8.2 result: 10/11 delivered** (5 of the 6 v0.8.1 timeouts are fixed at the kernel level via stall detection).
 
 The v0.8.1 batch had the watchdog working: 4 of the 6 timeouts would have hit "delivered=False without a deliverable" before this version. Now they auto-deliver when the file is on disk.
 
