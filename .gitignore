@@ -43,3 +43,7 @@ attachments/
 .home/
 *.tsbuildinfo
 package-lock.json
+
+# Release source zips (built at release time, served as GitHub release assets)
+agent-corp-*-source.zip
+

@@ -30,6 +30,29 @@ class ContainerInfo:
     network_alias: str
     port: int
     backend: str          # "docker" or "subprocess"
+    # v0.8.4: the URL the control plane uses to reach this company.
+    # - Docker mode: f"http://{network_alias}:{port}" (company is on
+    #   the bridge network with this alias; the random host port
+    #   is NOT reachable from inside other containers).
+    # - Subprocess mode: f"http://localhost:{port}" (subprocess is
+    #   on the control plane's host loopback).
+    base_url: str = ""
+
+
+def _company_url(network_alias: str, port: int, backend: str) -> str:
+    """Compute the URL the control plane should use to reach the company.
+
+    In docker mode the company is on the bridge network with the
+    given alias; reaching it via `localhost` from the control-plane
+    container doesn't work (localhost = the control-plane container's
+    own loopback, not the host's). The alias is the right address.
+
+    In subprocess mode the company process runs on the control plane's
+    own host loopback, so `localhost:{port}` is correct.
+    """
+    if backend == "docker":
+        return f"http://{network_alias}:{port}"
+    return f"http://localhost:{port}"
 
 
 def _docker_available() -> bool:
@@ -123,11 +146,14 @@ def spawn_company_container(
                 network_alias=network_alias,
                 port=port,
                 backend="docker",
+                base_url=_company_url(network_alias, port, "docker"),
             )
         except Exception as e:
             log.warning("docker spawn failed, falling back to subprocess: %s", e)
     # subprocess fallback
-    return _spawn_subprocess(company_id, volume, network_alias, port)
+    info = _spawn_subprocess(company_id, volume, network_alias, port)
+    info.base_url = _company_url(network_alias, port, info.backend)
+    return info
 
 
 def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: int) -> ContainerInfo:
@@ -194,6 +220,8 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
         network_alias=network_alias,
         port=port,
         backend="subprocess",
+        # filled in by the caller via _company_url
+        base_url="",
     )
 
 

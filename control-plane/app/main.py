@@ -150,6 +150,19 @@ def quickstart():
 
 # ---- companies ----
 
+def _company_base_url(c) -> str:
+    """Return the URL the control plane uses to reach this company.
+
+    Set at spawn time by docker_ops.spawn_company_container. Existing
+    rows from before v0.8.4 have base_url="" — for those we fall back
+    to localhost:{port} which works for subprocess-on-host dev. In
+    docker mode the user should delete and recreate the company to
+    pick up the v0.8.4 fix; that's a one-time cost."""
+    if c.base_url:
+        return c.base_url
+    return f"http://localhost:{c.container_port}"
+
+
 def _serialize_company(c: Company, detailed: bool = False) -> dict[str, Any]:
     out = {
         "id": c.id,
@@ -294,6 +307,7 @@ async def create_company(body: CompanyCreate):
         network_alias=network_alias,
         container_id=info.container_id,
         container_port=port,
+        base_url=info.base_url,
         personas=body.personas,
         guardrails=body.guardrails,
     )
@@ -369,7 +383,8 @@ async def submit_job(company_id: str, body: JobSubmit):
     # Forward to the company container's HTTP API
     import httpx
     payload = {"title": body.title, "spec": body.spec, "submitted_by": "OWNER"}
-    url = f"http://localhost:{c.container_port}/api/jobs"
+    base = _company_base_url(c)
+    url = f"{base}/api/jobs"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             r = await client.post(url, json=payload)
@@ -387,7 +402,8 @@ async def retire_job(company_id: str, job_id: str):
     if not c:
         raise HTTPException(404, "company not found")
     import httpx
-    url = f"http://localhost:{c.container_port}/api/jobs/{job_id}/retire"
+    base = _company_base_url(c)
+    url = f"{base}/api/jobs/{job_id}/retire"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             r = await client.post(url)
@@ -408,7 +424,8 @@ async def override_deadline(company_id: str, job_id: str, body: dict):
     if not c:
         raise HTTPException(404, "company not found")
     import httpx
-    url = f"http://localhost:{c.container_port}/api/jobs/{job_id}/deadline"
+    base = _company_base_url(c)
+    url = f"{base}/api/jobs/{job_id}/deadline"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             r = await client.post(url, json=body)
@@ -424,7 +441,8 @@ async def get_deadline(company_id: str, job_id: str):
     if not c:
         raise HTTPException(404, "company not found")
     import httpx
-    url = f"http://localhost:{c.container_port}/api/jobs/{job_id}/deadline"
+    base = _company_base_url(c)
+    url = f"{base}/api/jobs/{job_id}/deadline"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             r = await client.get(url)
@@ -512,8 +530,17 @@ async def company_stream(websocket: WebSocket, company_id: str):
         return
     await websocket.accept()
     # Proxy: connect to the company container's WebSocket
+    # v0.8.4: use c.base_url (set at spawn time by docker_ops). In
+    # docker mode that's http://{network_alias}:{port} (works from
+    # inside the control-plane container via the bridge network). In
+    # subprocess mode that's http://localhost:{port} (works because
+    # the subprocess shares the control-plane's host loopback). The
+    # previous hardcoded localhost:{port} only worked when both the
+    # control plane and the company were on the same host.
     import websockets
-    target = f"ws://localhost:{c.container_port}/api/stream"
+    base = _company_base_url(c)
+    ws_base = "ws" + base[4:]  # http:// -> ws://
+    target = f"{ws_base}/api/stream"
     try:
         async with websockets.connect(target, open_timeout=5.0) as upstream:
             # forward both directions
@@ -539,6 +566,61 @@ async def company_stream(websocket: WebSocket, company_id: str):
     except Exception as e:
         log.warning("ws proxy error: %s", e)
         await websocket.close()
+
+
+# ---- HTTP proxy to company container ----
+# v0.8.4: the dashboard used to call http://localhost:{container_port}
+# directly from the browser. That works in subprocess mode (where the
+# company is on the control plane's host loopback AND that loopback is
+# shared with the browser's host — true in dev/sandbox) but BREAKS in
+# docker mode (the company is on the bridge network, not the host's
+# loopback) AND in subprocess-inside-docker mode (the company is on
+# the control plane CONTAINER's loopback, not the user's host).
+#
+# Fix: the control plane now proxies all company-only endpoints
+# (/api/companies/{id}/agents, /tasks, /pings, /config) to the
+# company container via c.base_url. The browser only ever talks to
+# /api/* on the dashboard nginx → control plane. The proxy is
+# transparent — same request shape, same response.
+
+import httpx
+
+_COMPANY_PROXY_PATHS = ("agents", "tasks", "pings", "config", "quickstart", "meter", "stream-state")
+
+
+@app.get("/api/companies/{company_id}/{path:path}")
+async def proxy_company_get(company_id: str, path: str, request: Request):
+    if path not in _COMPANY_PROXY_PATHS:
+        raise HTTPException(404, f"unknown company endpoint: {path}")
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        raise HTTPException(404, "company not found")
+    base = _company_base_url(c)
+    target = f"{base}/api/{path}"
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            r = await client.get(target, params=request.query_params)
+        return JSONResponse(content=r.json(), status_code=r.status_code)
+    except httpx.ConnectError as e:
+        log.warning("company proxy GET %s: connection refused: %s", target, e)
+        # Company not ready yet — return empty payload so the dashboard
+        # doesn't error out, it just shows nothing for this company.
+        # 503 so the caller can distinguish "not ready" from "really broken".
+        if path in ("agents", "tasks", "pings"):
+            return JSONResponse(content={"agents": [], "tasks": [], "pings": []}, status_code=200)
+        if path == "stream-state":
+            return JSONResponse(content={"state": "unknown"}, status_code=200)
+        return JSONResponse(
+            content={"error": "company_not_ready", "detail": str(e)},
+            status_code=503,
+        )
+    except Exception as e:
+        log.warning("company proxy GET %s failed: %s", target, e)
+        return JSONResponse(
+            content={"error": "company_proxy_failed", "detail": str(e)},
+            status_code=502,
+        )
 
 
 # ---- dashboard SPA ----

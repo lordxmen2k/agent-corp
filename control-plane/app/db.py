@@ -49,6 +49,14 @@ class Company(Base):
     network_alias: Mapped[str] = mapped_column(String(128))
     container_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     container_port: Mapped[int] = mapped_column(Integer, default=7000)
+    # v0.8.4: the URL the control plane uses to reach this company.
+    # - docker mode: f"http://{network_alias}:{container_port}"
+    # - subprocess mode: f"http://localhost:{container_port}"
+    # Set at spawn time by docker_ops.spawn_company_container. Used by
+    # the WebSocket proxy and the HTTP proxy in app.main so the dashboard
+    # (and the control plane itself) never have to guess how to reach
+    # the company from the host or from inside a container.
+    base_url: Mapped[str] = mapped_column(String(256), default="")
     personas: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     guardrails: Mapped[list[str]] = mapped_column(JSON, default=list)
     created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())

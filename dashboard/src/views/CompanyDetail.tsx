@@ -32,21 +32,25 @@ export function CompanyDetail() {
       setMeter(m)
       const l = await api.getLog(id, 200)
       setLog(l.messages)
-      // agents + tasks
-      const companyUrl = `http://localhost:${c.container_port}`
+      // agents + tasks + pings: go through the control plane proxy
+      // (v0.8.4). The control plane forwards to the company container
+      // via c.base_url (bridge-network alias in docker mode, localhost
+      // in subprocess mode). The browser never reaches for the
+      // company's port directly because the port may not be reachable
+      // from the host when the company runs in a different network.
       try {
-        const ar = await fetch(`${companyUrl}/api/agents`)
+        const ar = await fetch(`/api/companies/${id}/agents`)
         if (ar.ok) setAgents(await ar.json())
       } catch {}
       try {
-        const tr = await fetch(`${companyUrl}/api/tasks`)
+        const tr = await fetch(`/api/companies/${id}/tasks`)
         if (tr.ok) {
           const tj = await tr.json()
           setTasks(tj.tasks || [])
         }
       } catch {}
       try {
-        const pr = await fetch(`${companyUrl}/api/pings`)
+        const pr = await fetch(`/api/companies/${id}/pings`)
         if (pr.ok) {
           const pj = await pr.json()
           setPings(pj.pings || [])
