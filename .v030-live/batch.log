@@ -3,16 +3,16 @@
   RESULT: Acme Marketing Co
     duration:   902s
     delivered:  False
-    messages:   380
-    tokens:     722012
+    messages:   407
+    tokens:     706785
     roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
     errors:     0
-    copying from /tmp/agent-corp-run-18091/companies/5d86eb44f548
-      copied messages.jsonl (258,164 bytes)
-      copied tasks.json (1,349 bytes)
-      copied subtasks.json (2,655 bytes)
-      copied meter.json (24,427 bytes)
-      copied messages.kernel_state.json (784 bytes)
+    copying from /tmp/agent-corp-run-18091/companies/1daeff5f4761
+      copied messages.jsonl (276,149 bytes)
+      copied tasks.json (1,781 bytes)
+      copied subtasks.json (3,360 bytes)
+      copied meter.json (26,026 bytes)
+      copied messages.kernel_state.json (771 bytes)
       copied company.json (550 bytes)
       copied workspace/
       copied agents/

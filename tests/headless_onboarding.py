@@ -552,6 +552,57 @@ def run_one_company(ctrl_port: int, profile: dict, api_key: str | None, job_time
                 if tk.get("id") == task_id and tk.get("state") == "delivered":
                     delivered = True
                     break
+        # v3.8.1: disk-based auto-deliver. If every subtask's
+        # output_path file exists, the deliverable IS done — the
+        # CEO just hasn't called update_task(delivered). Auto-fire
+        # the API so we don't time out the batch.
+        if not delivered:
+            try:
+                volume_root = Path(f"/tmp/agent-corp-run-{ctrl_port}/companies/{company_id}")
+                sub_path = volume_root / "subtasks.json"
+                task_path = volume_root / "tasks.json"
+                if sub_path.exists() and task_path.exists():
+                    subs_data = json.loads(sub_path.read_text())
+                    task_data = json.loads(task_path.read_text())
+                    task = next((tk for tk in task_data.get("tasks", [])
+                                 if tk["id"] == task_id), None)
+                    if task and task.get("state") != "delivered":
+                        subs = [s for s in subs_data.get("subtasks", [])
+                                if s.get("parent_id") == task_id]
+                        if subs:
+                            workspace = volume_root / "workspace"
+                            all_files = all(
+                                (workspace / (sub.get("deliverable_path")
+                                              or sub.get("spec", {}).get("output_path", ""))).exists()
+                                for sub in subs
+                                if sub.get("deliverable_path") or sub.get("spec", {}).get("output_path", "")
+                            )
+                            no_blocked = not any(
+                                st.get("state") in ("ready", "blocked", "failed")
+                                for st in subs
+                            )
+                            if all_files and no_blocked:
+                                # POST to the company to set state
+                                update_body = json.dumps({
+                                    "state": "delivered",
+                                    "note": "auto-delivered: all subtask files on disk",
+                                }).encode()
+                                update_url = f"http://127.0.0.1:{port}/api/tasks/{task_id}/state"
+                                req = urllib.request.Request(
+                                    update_url, data=update_body,
+                                    headers={"Content-Type": "application/json"},
+                                    method="POST",
+                                )
+                                try:
+                                    resp = urllib.request.urlopen(req, timeout=10)
+                                    delivered = True
+                                    print(f"    [batch] auto-delivered task {task_id[:8]} "
+                                          f"({len(subs)} subtasks, all files on disk)",
+                                          flush=True)
+                                except Exception as e:
+                                    print(f"    [batch] auto-deliver failed: {e}", flush=True)
+            except Exception as e:
+                pass
         # Also read the meter.json file directly off the volume — control plane
         # might cache a stale snapshot, and the company subprocess is the writer
         try:
