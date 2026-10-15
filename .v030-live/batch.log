@@ -1,2 +1,40 @@
 
 ========== 1/10: Acme Marketing Co ==========
+  RESULT: Acme Marketing Co
+    duration:   290s
+    delivered:  True
+    messages:   373
+    tokens:     559133
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/232c9edf7307
+      copied messages.jsonl (224,268 bytes)
+      copied tasks.json (3,080 bytes)
+      copied subtasks.json (5,018 bytes)
+      copied meter.json (22,876 bytes)
+      copied messages.kernel_state.json (772 bytes)
+      copied company.json (550 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/01_acme_marketing_co
+
+========== 2/10: BlueWave Studio ==========
+  RESULT: BlueWave Studio
+    duration:   902s
+    delivered:  False
+    messages:   422
+    tokens:     791375
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
+    errors:     0
+    copying from /tmp/agent-corp-run-18091/companies/9d48e6c9506b
+      copied messages.jsonl (364,410 bytes)
+      copied tasks.json (1,708 bytes)
+      copied subtasks.json (4,254 bytes)
+      copied meter.json (27,767 bytes)
+      copied messages.kernel_state.json (782 bytes)
+      copied company.json (434 bytes)
+      copied workspace/
+      copied agents/
+    saved:     /workspace/.v030-live/batch/02_bluewave_studio
+
+========== 3/10: CodeForge Labs ==========

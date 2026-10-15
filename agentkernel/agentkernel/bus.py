@@ -175,16 +175,28 @@ class MessageBus:
     def start_watchdog(self, company_id: str) -> None:
         """Start the auto-deliver watchdog. Call once at company startup."""
         import asyncio
+        import logging
+        log = logging.getLogger("agentkernel")
         self._company_id = company_id
         try:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
         except RuntimeError:
-            return
-        if loop.is_running() and not loop.is_closed():
             try:
-                loop.create_task(self._auto_deliver_watchdog())
-            except Exception:
-                pass
+                loop = asyncio.get_event_loop()
+            except RuntimeError:
+                log.warning("start_watchdog: no event loop, skipping")
+                return
+        if not loop.is_running():
+            log.warning("start_watchdog: loop not running, skipping")
+            return
+        if loop.is_closed():
+            log.warning("start_watchdog: loop closed, skipping")
+            return
+        try:
+            task = loop.create_task(self._auto_deliver_watchdog())
+            log.info("start_watchdog: started auto-deliver watchdog (company=%s)", company_id[:8])
+        except Exception as e:
+            log.warning("start_watchdog: failed to create task: %s", e)
 
     def __init__(self, log_path: Path):
         self.log_path = Path(log_path)
