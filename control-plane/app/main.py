@@ -201,94 +201,94 @@ def list_companies():
 
 @app.post("/api/companies")
 async def create_company(body: CompanyCreate):
-    s = get_session()
-    # 1. Validate / expand the model list
-    models: list[CompanyModelIn]
-    if body.quickstart:
-        models = [CompanyModelIn(**m) for m in catalog_mod.quick_start_preset()]
-    else:
-        models = body.models
-    if not models:
-        raise HTTPException(400, "no models provided")
-    # Each model must exist in the catalog
-    for m in models:
-        if catalog_mod.by_id(m.model_id) is None:
-            raise HTTPException(400, f"unknown model: {m.model_id}")
-    # 2. Allocate volume + id
-    company_id = uuid.uuid4().hex[:12]
-    data_root = Path(os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane"))
-    volume = docker_ops.create_volume(company_id, data_root)
-    network_alias = f"company-{company_id}"
-    # 3. Pick a free port for the company container
-    port = docker_ops.find_free_port()
-    # 4. Write the company config + providers.json (plaintext, on volume;
-    #    the subprocess will load keys into env vars and not write them
-    #    back to disk in plaintext)
-    docker_ops.write_company_config(volume, {
-        "id": company_id,
-        "name": body.name,
-        "tagline": body.tagline,
-        "type": body.type,
-        "personas": body.personas,
-        "guardrails": body.guardrails,
-        "roster": body.roster or [],
-        "capabilities": {  # populated for the agent kernel
-            cap: [m.model_id for m in models if m.capability == cap]
-            for cap in {m.capability for m in models}
-        },
-    })
-    # v0.2: if there's a data/input.csv at the data root, copy it into
-    # the company volume so the agents (CWD = volume) can read it.
-    # The driver writes the CSV before calling POST /api/companies; this
-    # block picks it up and stages it on the volume.
-    data_root = Path(os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane"))
-    shared_data = data_root / "data" / "input.csv"
-    if shared_data.exists():
-        # Stage in BOTH the volume root (so the CEO can read it via
-        # `read_file("data/input.csv")` with cwd=volume) and the
-        # workspace/ dir (so the Copywriter's read_file("data/input.csv")
-        # also finds it under the AGENT_CORP_DATA/companies/.../workspace/
-        # path that the read_file tool uses).
-        (volume / "data").mkdir(parents=True, exist_ok=True)
-        shutil.copy(shared_data, volume / "data" / "input.csv")
-        (volume / "workspace" / "data").mkdir(parents=True, exist_ok=True)
-        shutil.copy(shared_data, volume / "workspace" / "data" / "input.csv")
-    # v0.8: per-company input files. The company profile can list
-    # files to stage (e.g. Ledgerline's bank_feed.csv). Each entry
-    # is {"<key>": "<relative-path-from-repo>"}. Resolved relative
-    # to the repo root.
-    if body.input_files:
-        repo_root = Path(__file__).resolve().parents[2]
-        (volume / "data").mkdir(parents=True, exist_ok=True)
-        (volume / "workspace" / "data").mkdir(parents=True, exist_ok=True)
-        for key, rel_path in body.input_files.items():
-            src = repo_root / rel_path
-            if not src.exists():
-                continue
-            # Stage as data/<key>.csv (or whatever the basename is)
-            dst_name = src.name
-            shutil.copy(src, volume / "data" / dst_name)
-            shutil.copy(src, volume / "workspace" / "data" / dst_name)
-    shared_briefs = data_root / "briefs"
-    if shared_briefs.exists():
-        (volume / "briefs").mkdir(parents=True, exist_ok=True)
-        (volume / "workspace" / "briefs").mkdir(parents=True, exist_ok=True)
-        for f in shared_briefs.iterdir():
-            shutil.copy(f, volume / "briefs" / f.name)
-            shutil.copy(f, volume / "workspace" / "briefs" / f.name)
-    providers = {m.provider: m.api_key for m in models if m.api_key}
-    docker_ops.write_providers(volume, providers)
-    # 5. Spawn the container
-    info = docker_ops.spawn_company_container(
-        company_id=company_id, volume=volume,
-        network_alias=network_alias, port=port,
-    )
-    # 6. Persist to DB
-    c = Company(
-        id=company_id,
-        name=body.name,
-        tagline=body.tagline,
-        type=body.type,
+    try:
+        s = get_session()
+        # 1. Validate / expand the model list
+        models: list[CompanyModelIn]
+        if body.quickstart:
+            models = [CompanyModelIn(**m) for m in catalog_mod.quick_start_preset()]
+        else:
+            models = body.models
+        if not models:
+            raise HTTPException(400, "no models provided")
+        # Each model must exist in the catalog
+        for m in models:
+            if catalog_mod.by_id(m.model_id) is None:
+                raise HTTPException(400, f"unknown model: {m.model_id}")
+        # 2. Allocate volume + id
+        company_id = uuid.uuid4().hex[:12]
+        data_root = Path(os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane"))
+        volume = docker_ops.create_volume(company_id, data_root)
+        network_alias = f"company-{company_id}"
+        # 3. Pick a free port for the company container
+        port = docker_ops.find_free_port()
+        # 4. Write the company config + providers.json (plaintext, on volume;
+        #    the subprocess will load keys into env vars and not write them
+        #    back to disk in plaintext)
+        docker_ops.write_company_config(volume, {
+            "id": company_id,
+            "name": body.name,
+            "tagline": body.tagline,
+            "type": body.type,
+            "personas": body.personas,
+            "guardrails": body.guardrails,
+            "roster": body.roster or [],
+            "capabilities": {  # populated for the agent kernel
+                cap: [m.model_id for m in models if m.capability == cap]
+                for cap in {m.capability for m in models}
+            },
+        })
+        # v0.2: if there's a data/input.csv at the data root, copy it into
+        # the company volume so the agents (CWD = volume) can read it.
+        # The driver writes the CSV before calling POST /api/companies; this
+        # block picks it up and stages it on the volume.
+        shared_data = data_root / "data" / "input.csv"
+        if shared_data.exists():
+            # Stage in BOTH the volume root (so the CEO can read it via
+            # `read_file("data/input.csv")` with cwd=volume) and the
+            # workspace/ dir (so the Copywriter's read_file("data/input.csv")
+            # also finds it under the AGENT_CORP_DATA/companies/.../workspace/
+            # path that the read_file tool uses).
+            (volume / "data").mkdir(parents=True, exist_ok=True)
+            shutil.copy(shared_data, volume / "data" / "input.csv")
+            (volume / "workspace" / "data").mkdir(parents=True, exist_ok=True)
+            shutil.copy(shared_data, volume / "workspace" / "data" / "input.csv")
+        # v0.8: per-company input files. The company profile can list
+        # files to stage (e.g. Ledgerline's bank_feed.csv). Each entry
+        # is {"<key>": "<relative-path-from-repo>"}. Resolved relative
+        # to the repo root.
+        if body.input_files:
+            repo_root = Path(__file__).resolve().parents[2]
+            (volume / "data").mkdir(parents=True, exist_ok=True)
+            (volume / "workspace" / "data").mkdir(parents=True, exist_ok=True)
+            for key, rel_path in body.input_files.items():
+                src = repo_root / rel_path
+                if not src.exists():
+                    continue
+                # Stage as data/<key>.csv (or whatever the basename is)
+                dst_name = src.name
+                shutil.copy(src, volume / "data" / dst_name)
+                shutil.copy(src, volume / "workspace" / "data" / dst_name)
+        shared_briefs = data_root / "briefs"
+        if shared_briefs.exists():
+            (volume / "briefs").mkdir(parents=True, exist_ok=True)
+            (volume / "workspace" / "briefs").mkdir(parents=True, exist_ok=True)
+            for f in shared_briefs.iterdir():
+                shutil.copy(f, volume / "briefs" / f.name)
+                shutil.copy(f, volume / "workspace" / "briefs" / f.name)
+        providers = {m.provider: m.api_key for m in models if m.api_key}
+        docker_ops.write_providers(volume, providers)
+        # 5. Spawn the container
+        info = docker_ops.spawn_company_container(
+            company_id=company_id, volume=volume,
+            network_alias=network_alias, port=port,
+        )
+        # 6. Persist to DB
+        c = Company(
+            id=company_id,
+            name=body.name,
+            tagline=body.tagline,
+            type=body.type,
         status="running" if info.backend == "subprocess" else "starting",
         volume_path=str(volume),
         network_alias=network_alias,
@@ -297,23 +297,29 @@ async def create_company(body: CompanyCreate):
         personas=body.personas,
         guardrails=body.guardrails,
     )
-    s.add(c)
-    s.flush()
-    for m in models:
-        cm = CompanyModel(
-            company_id=company_id,
-            capability=m.capability,
-            provider=m.provider,
-            model_id=m.model_id,
-            enabled=True,
-            api_key_enc=keys.encrypt(m.api_key) if m.api_key else None,
-        )
-        s.add(cm)
-    s.add(CreditAccount(company_id=company_id))
-    s.commit()
-    log.info("created company %s (%s) on port %s via %s",
-             company_id, body.name, port, info.backend)
-    return _serialize_company(c, detailed=True)
+        s.add(c)
+        s.flush()
+        for m in models:
+            cm = CompanyModel(
+                company_id=company_id,
+                capability=m.capability,
+                provider=m.provider,
+                model_id=m.model_id,
+                enabled=True,
+                api_key_enc=keys.encrypt(m.api_key) if m.api_key else None,
+            )
+            s.add(cm)
+        s.add(CreditAccount(company_id=company_id))
+        s.commit()
+        log.info("created company %s (%s) on port %s via %s",
+                 company_id, body.name, port, info.backend)
+        return _serialize_company(c, detailed=True)
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback as _tb
+        log.error("create_company failed: %s\n%s", e, _tb.format_exc())
+        raise HTTPException(500, f"create_company failed: {type(e).__name__}: {e}")
 
 
 @app.get("/api/companies/{company_id}")
