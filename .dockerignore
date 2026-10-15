@@ -1,0 +1,38 @@
+# Exclude only what's NOT needed for the docker build context.
+# We need: agentkernel/, control-plane/, dashboard/, company-image/
+# (so don't exclude them).
+
+# Git
+.git
+.gitignore
+
+# Local dev artifacts
+.v030-live/
+__pycache__/
+*.pyc
+*.pyo
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Build outputs (let the dockerfiles generate them)
+node_modules/
+dashboard/dist/
+*.egg-info/
+
+# Tests + docs that aren't needed in the image
+tests/
+docs/
+drafts/
+attachments/
+jobs/
+scripts/
+*.md
+!README.md
+LICENSE
+
+# Sensitive — never copy these
+.env
+*.key
+*.pem

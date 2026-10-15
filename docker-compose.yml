@@ -1,36 +1,55 @@
-version: "3.9"
-
-# Agent Corp — self-hosted agent-run corporations.
-#
-# One control plane + N company containers, one per corporation.
-# The user creates companies via the dashboard at http://localhost:8080.
-
 services:
   control-plane:
-    build: ./control-plane
+    build:
+      context: .
+      dockerfile: control-plane/Dockerfile
     container_name: agent-corp-control-plane
-    ports:
-      - "8080:8080"
+    # NOT exposed to host — only the dashboard talks to it
+    expose:
+      - "8080"
     volumes:
       - control-plane-data:/data
       - /var/run/docker.sock:/var/run/docker.sock   # for spawning company containers
     environment:
       AGENT_CORP_DATA: /data
       AGENT_CORP_PORT: "8080"
+      # Pass through host env so the kernel can call external models
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
     networks:
       - agent-corp-net
     restart: unless-stopped
 
   dashboard:
-    build: ./dashboard
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
     container_name: agent-corp-dashboard
+    # Only port 8080 is exposed to the host — the user goes to
+    # http://localhost:8080 and the dashboard nginx proxies /api
+    # to the control-plane.
     ports:
-      - "5173:80"
+      - "8080:80"
     depends_on:
       - control-plane
     networks:
       - agent-corp-net
     restart: unless-stopped
+
+  # Pre-build the company-image so the control plane can spawn
+  # N company containers on demand without rebuilding each time.
+  company-image:
+    build:
+      context: .
+      dockerfile: company-image/Dockerfile
+    image: agent-corp-company:latest
+    container_name: agent-corp-company-image-builder
+    # Don't run this service — just build the image
+    command: ["true"]
+    networks:
+      - agent-corp-net
 
 volumes:
   control-plane-data:
