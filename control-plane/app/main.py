@@ -104,6 +104,19 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Agent Corp Control Plane", version="0.1.0", lifespan=lifespan)
 
 
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    """Log the full traceback so 500s are debuggable from the control-plane logs."""
+    import traceback as _tb
+    log.error("unhandled exception on %s %s: %s\n%s",
+             request.method, request.url.path, exc, _tb.format_exc())
+    # Return a JSON error so the dashboard can show it
+    return JSONResponse(
+        status_code=500,
+        content={"error": "internal_server_error", "detail": str(exc), "path": str(request.url.path)},
+    )
+
+
 @app.middleware("http")
 async def close_session_per_request(request, call_next):
     """Remove the thread-local scoped session after every request so the
@@ -176,9 +189,14 @@ def _serialize_company(c: Company, detailed: bool = False) -> dict[str, Any]:
 
 @app.get("/api/companies")
 def list_companies():
-    s = get_session()
-    companies = s.query(Company).order_by(Company.created_at.desc()).all()
-    return {"companies": [_serialize_company(c) for c in companies]}
+    try:
+        s = get_session()
+        companies = s.query(Company).order_by(Company.created_at.desc()).all()
+        return {"companies": [_serialize_company(c) for c in companies]}
+    except Exception as e:
+        import traceback as _tb
+        log.error("list_companies failed: %s\n%s", e, _tb.format_exc())
+        raise HTTPException(500, f"list_companies failed: {e}")
 
 
 @app.post("/api/companies")
