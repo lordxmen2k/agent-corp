@@ -95,8 +95,8 @@ class MessageBus:
             try:
                 tasks_path = Path(agc) / "companies" / (self._company_id or "") / "tasks.json"
                 subtasks_path = Path(agc) / "companies" / (self._company_id or "") / "subtasks.json"
-                log.debug("auto-deliver watchdog tick: tasks_path=%s exists=%s",
-                          tasks_path, tasks_path.exists())
+                log.info("auto-deliver watchdog tick: tasks_path=%s exists=%s company_id=%s",
+                         tasks_path, tasks_path.exists(), self._company_id)
                 if not tasks_path.exists() or not subtasks_path.exists():
                     continue
                 tasks = json.loads(tasks_path.read_text()).get("tasks", [])
@@ -141,8 +141,8 @@ class MessageBus:
                             missing_files.append(dp)
                             break
                     if not all_files_exist:
-                        log.debug("auto-deliver watchdog: task %s missing files: %s",
-                                  t["id"][:8], missing_files)
+                        log.info("auto-deliver watchdog: task %s missing files: %s",
+                                 t["id"][:8], missing_files)
                         continue
                     # Age check: task must be at least 60s old
                     import time as _time
