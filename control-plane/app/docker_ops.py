@@ -93,15 +93,26 @@ def spawn_company_container(
         try:
             import docker  # type: ignore
             client = docker.from_env()
+            # v0.8.3: pass through any provider API keys that are
+            # present in our env. The control plane inherits them
+            # from docker-compose env interpolation (or the host
+            # shell), but the spawned company container does NOT
+            # inherit them by default. Without this, every company
+            # booted via docker mode hits RealModelClient with an
+            # empty key and 401s on the first model call.
+            env: dict[str, str] = {
+                "COMPANY_ID": company_id,
+                "COMPANY_PORT": str(port),
+                "AGENT_CORP_DATA": "/data",
+            }
+            for k, v in os.environ.items():
+                if k.endswith("_API_KEY") and v:
+                    env[k] = v
             container = client.containers.run(
                 image=image,
                 name=f"agent-corp-company-{company_id}",
                 network="agent-corp-net",
-                environment={
-                    "COMPANY_ID": company_id,
-                    "COMPANY_PORT": str(port),
-                    "AGENT_CORP_DATA": "/data",
-                },
+                environment=env,
                 volumes={str(volume): {"bind": "/data", "mode": "rw"}},
                 ports={f"{port}/tcp": port},
                 detach=True,
