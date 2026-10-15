@@ -31,4 +31,15 @@ guidance: |
   - Use the chart of accounts if provided. Never invent categories.
   - A transaction you cannot place with confidence is flagged, not forced.
   - Do not alter amounts, dates, or descriptions.
+
+  ## Speed protocol (CRITICAL)
+  - DO NOT re-read the same file more than once. The CSV was already
+    read on iteration 0. After that, your next tool call MUST be
+    run_python to process the data, then write_file to save the result.
+  - Use ONE run_python call to: load the CSV, categorize every row,
+    flag low-confidence rows, and stage the output as a dict in memory.
+  - Use ONE write_file call immediately after to save the categorized.csv.
+  - Use ONE update_task call to mark the subtask status="delivered".
+  - Then send_message to QC and END your turn.
+  - Total tool calls: 3-4, not 8. Speed matters.
 examples: []

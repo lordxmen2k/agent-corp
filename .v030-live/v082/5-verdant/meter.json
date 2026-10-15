@@ -1,0 +1,807 @@
+{
+  "input_tokens": 359301,
+  "output_tokens": 45906,
+  "credits": 1.7664930000000003,
+  "lines": [
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2685,
+      "output_tokens": 580,
+      "cost_credits": 0.016755,
+      "at": 1792044782.3764563
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 92,
+      "cost_credits": 0.009336,
+      "at": 1792044785.7807832
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 88,
+      "cost_credits": 0.009276,
+      "at": 1792044789.120508
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 87,
+      "cost_credits": 0.009261,
+      "at": 1792044790.524742
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 88,
+      "cost_credits": 0.009276,
+      "at": 1792044792.7599766
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 154,
+      "cost_credits": 0.010266,
+      "at": 1792044794.6487753
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 583,
+      "cost_credits": 0.016074,
+      "at": 1792044795.1189027
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2685,
+      "output_tokens": 352,
+      "cost_credits": 0.013335,
+      "at": 1792044798.1944351
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 90,
+      "cost_credits": 0.009306,
+      "at": 1792044798.8754838
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 148,
+      "cost_credits": 0.010176,
+      "at": 1792044800.505921
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 523,
+      "cost_credits": 0.015174,
+      "at": 1792044802.4254832
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 78,
+      "cost_credits": 0.009126,
+      "at": 1792044803.423494
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2685,
+      "output_tokens": 428,
+      "cost_credits": 0.014475,
+      "at": 1792044803.6111214
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 113,
+      "cost_credits": 0.009651,
+      "at": 1792044805.0032244
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 135,
+      "cost_credits": 0.009981,
+      "at": 1792044806.7172587
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 72,
+      "cost_credits": 0.009036,
+      "at": 1792044807.9582298
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 76,
+      "cost_credits": 0.009096,
+      "at": 1792044810.207476
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 950,
+      "cost_credits": 0.021579,
+      "at": 1792044811.9202497
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 102,
+      "cost_credits": 0.009486,
+      "at": 1792044813.0127723
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 85,
+      "cost_credits": 0.009231,
+      "at": 1792044816.8484588
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 91,
+      "cost_credits": 0.009321,
+      "at": 1792044818.3386962
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 645,
+      "cost_credits": 0.017004,
+      "at": 1792044818.6213834
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 107,
+      "cost_credits": 0.009561,
+      "at": 1792044821.7666779
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 123,
+      "cost_credits": 0.009801,
+      "at": 1792044823.5345385
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 72,
+      "cost_credits": 0.009036,
+      "at": 1792044825.082509
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 86,
+      "cost_credits": 0.009246,
+      "at": 1792044826.4525635
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 481,
+      "cost_credits": 0.014544,
+      "at": 1792044827.9211364
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 73,
+      "cost_credits": 0.009051,
+      "at": 1792044829.2181911
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 134,
+      "cost_credits": 0.009966,
+      "at": 1792044830.803176
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 145,
+      "cost_credits": 0.010131,
+      "at": 1792044832.770963
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 78,
+      "cost_credits": 0.009126,
+      "at": 1792044836.2362862
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 104,
+      "cost_credits": 0.009516,
+      "at": 1792044838.0456545
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 606,
+      "cost_credits": 0.016419,
+      "at": 1792044839.9816353
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 74,
+      "cost_credits": 0.009066,
+      "at": 1792044840.4924
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 113,
+      "cost_credits": 0.009651,
+      "at": 1792044842.00065
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 113,
+      "cost_credits": 0.009651,
+      "at": 1792044843.3024168
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 106,
+      "cost_credits": 0.009546,
+      "at": 1792044845.596215
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 64,
+      "cost_credits": 0.008916,
+      "at": 1792044849.7395287
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 499,
+      "cost_credits": 0.014814,
+      "at": 1792044850.508192
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 88,
+      "cost_credits": 0.009276,
+      "at": 1792044853.246634
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 103,
+      "cost_credits": 0.009501,
+      "at": 1792044856.1274889
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 5535,
+      "output_tokens": 975,
+      "cost_credits": 0.03123,
+      "at": 1792044857.262191
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 98,
+      "cost_credits": 0.009426,
+      "at": 1792044858.058809
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 681,
+      "cost_credits": 0.017544,
+      "at": 1792044858.9648612
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 75,
+      "cost_credits": 0.009081,
+      "at": 1792044860.2248435
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 80,
+      "cost_credits": 0.009156,
+      "at": 1792044861.536976
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 120,
+      "cost_credits": 0.009756,
+      "at": 1792044862.9845424
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 374,
+      "cost_credits": 0.012939,
+      "at": 1792044863.0902507
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 5535,
+      "output_tokens": 701,
+      "cost_credits": 0.02712,
+      "at": 1792044863.2270446
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 134,
+      "cost_credits": 0.009966,
+      "at": 1792044864.7299936
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 5535,
+      "output_tokens": 245,
+      "cost_credits": 0.02028,
+      "at": 1792044866.4686444
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 99,
+      "cost_credits": 0.009441,
+      "at": 1792044869.9806495
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 684,
+      "cost_credits": 0.017589,
+      "at": 1792044870.8364446
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 90,
+      "cost_credits": 0.009306,
+      "at": 1792044871.4443407
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 119,
+      "cost_credits": 0.009741,
+      "at": 1792044873.6177976
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 6258,
+      "output_tokens": 584,
+      "cost_credits": 0.027534,
+      "at": 1792044874.9607582
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 573,
+      "cost_credits": 0.015924,
+      "at": 1792044877.4554589
+    },
+    {
+      "role": "CFO",
+      "model": "MiniMax-M3",
+      "input_tokens": 2652,
+      "output_tokens": 110,
+      "cost_credits": 0.009606,
+      "at": 1792044877.526762
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 5789,
+      "output_tokens": 507,
+      "cost_credits": 0.024972,
+      "at": 1792044880.2340682
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 5789,
+      "output_tokens": 281,
+      "cost_credits": 0.021582,
+      "at": 1792044883.593546
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 355,
+      "cost_credits": 0.012654,
+      "at": 1792044887.4318252
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 5789,
+      "output_tokens": 443,
+      "cost_credits": 0.024012,
+      "at": 1792044887.5134046
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 7753,
+      "output_tokens": 38,
+      "cost_credits": 0.023829,
+      "at": 1792044890.0841782
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 352,
+      "cost_credits": 0.012609,
+      "at": 1792044891.253217
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 498,
+      "cost_credits": 0.014799,
+      "at": 1792044896.82625
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 7323,
+      "output_tokens": 658,
+      "cost_credits": 0.031839,
+      "at": 1792044899.6132312
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 6932,
+      "output_tokens": 48,
+      "cost_credits": 0.021516,
+      "at": 1792044901.1415803
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 6872,
+      "output_tokens": 859,
+      "cost_credits": 0.033501,
+      "at": 1792044910.706267
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 6872,
+      "output_tokens": 28,
+      "cost_credits": 0.021036,
+      "at": 1792044911.9880292
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 611,
+      "cost_credits": 0.016494,
+      "at": 1792044913.3970044
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 7430,
+      "output_tokens": 279,
+      "cost_credits": 0.026475,
+      "at": 1792044915.0270274
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 347,
+      "cost_credits": 0.012534,
+      "at": 1792044917.3652594
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 7752,
+      "output_tokens": 354,
+      "cost_credits": 0.028566,
+      "at": 1792044918.260496
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 637,
+      "cost_credits": 0.016884,
+      "at": 1792044928.475728
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 8191,
+      "output_tokens": 998,
+      "cost_credits": 0.039543,
+      "at": 1792044934.4571311
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 8191,
+      "output_tokens": 471,
+      "cost_credits": 0.031638,
+      "at": 1792044940.5364742
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 586,
+      "cost_credits": 0.016119,
+      "at": 1792044942.5732021
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 8191,
+      "output_tokens": 496,
+      "cost_credits": 0.032013,
+      "at": 1792044946.314038
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 389,
+      "cost_credits": 0.013164,
+      "at": 1792044948.8197873
+    },
+    {
+      "role": "COO",
+      "model": "MiniMax-M3",
+      "input_tokens": 4760,
+      "output_tokens": 1636,
+      "cost_credits": 0.03882,
+      "at": 1792044951.7804534
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 306,
+      "cost_credits": 0.011919,
+      "at": 1792044952.4612389
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 324,
+      "cost_credits": 0.012189,
+      "at": 1792044969.8657286
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 8191,
+      "output_tokens": 2801,
+      "cost_credits": 0.066588,
+      "at": 1792044973.8652163
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 8191,
+      "output_tokens": 221,
+      "cost_credits": 0.027888,
+      "at": 1792044976.8093376
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 622,
+      "cost_credits": 0.016659,
+      "at": 1792044983.7320607
+    },
+    {
+      "role": "CEO",
+      "model": "MiniMax-M3",
+      "input_tokens": 11991,
+      "output_tokens": 341,
+      "cost_credits": 0.041088,
+      "at": 1792045000.5335248
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 720,
+      "cost_credits": 0.018129,
+      "at": 1792045001.5642831
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 572,
+      "cost_credits": 0.015909,
+      "at": 1792045017.7450907
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 417,
+      "cost_credits": 0.013584,
+      "at": 1792045022.5572748
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 428,
+      "cost_credits": 0.013749,
+      "at": 1792045027.2261045
+    },
+    {
+      "role": "COO",
+      "model": "MiniMax-M3",
+      "input_tokens": 4760,
+      "output_tokens": 2574,
+      "cost_credits": 0.05289,
+      "at": 1792045028.3736403
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 619,
+      "cost_credits": 0.016614,
+      "at": 1792045042.5277197
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 466,
+      "cost_credits": 0.014319,
+      "at": 1792045055.2674084
+    },
+    {
+      "role": "COO",
+      "model": "MiniMax-M3",
+      "input_tokens": 4760,
+      "output_tokens": 3702,
+      "cost_credits": 0.06981,
+      "at": 1792045058.7652826
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 344,
+      "cost_credits": 0.012489,
+      "at": 1792045058.9776545
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 365,
+      "cost_credits": 0.012804,
+      "at": 1792045065.8338008
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 714,
+      "cost_credits": 0.018039,
+      "at": 1792045074.611393
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 378,
+      "cost_credits": 0.012999,
+      "at": 1792045078.69051
+    },
+    {
+      "role": "Sales",
+      "model": "MiniMax-M3",
+      "input_tokens": 2443,
+      "output_tokens": 633,
+      "cost_credits": 0.016824,
+      "at": 1792045090.7996008
+    },
+    {
+      "role": "Copywriter",
+      "model": "MiniMax-M3",
+      "input_tokens": 6157,
+      "output_tokens": 4017,
+      "cost_credits": 0.078726,
+      "at": 1792045114.5347662
+    }
+  ]
+}

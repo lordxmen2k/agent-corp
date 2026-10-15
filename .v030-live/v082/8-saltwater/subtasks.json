@@ -1,0 +1,47 @@
+{
+  "subtasks": [
+    {
+      "id": "b9edf4bc-c08f-42f6-a0fe-49e9897466e0",
+      "parent_id": "7cc57963-f7c1-4ddc-9b84-dc1b3375060a",
+      "assigned_to": "Copywriter",
+      "title": "Write 3 blog titles for a coastal-focused creative agency",
+      "spec": {
+        "brief": "Deliver 3 ready-to-ship blog titles for a coastal-focused creative agency. Audience is the Skeptical SMB owner persona. Titles should feel on-brand for a coastal creative shop and compelling enough for a skeptical owner to actually want to click.",
+        "shared_brief": "Audience: Skeptical SMB owner (the kind who is pitched constantly and ignores 95% of it). Brand: a coastal-focused creative agency (think ocean, craftsmanship, local roots, creative work that stands out). Voice/tone: confident, plain-spoken, evocative but not precious — no \"synergy\", \"unleash\", \"elevate your brand\", or generic agency-speak. Each title must work as-is with no qualifiers like \"(draft)\" or \"[option]\". Avoid overused coastal clichés (\"seas the day\", \"making waves\", \"tide of innovation\", \"ocean of possibilities\"). Things to avoid: clickbait (\"You won't believe...\"), vague hype, placeholder copy, TODOs. Brand guardrails: keep it credible to a small-business audience; the title should promise a real idea, not a gimmick. Key facts the SMB owner cares about: practical value, ROI of creative work, standing out locally, working with a boutique agency. Output must be ready-to-ship md with zero placeholders.",
+        "assignment": "Produce exactly 3 ready-to-ship blog post titles for a coastal-focused creative agency's blog. Each title should be a plausible blog post the agency could actually publish. After each title, include a one-sentence rationale explaining the angle and who it is for. No drafts, no options, no placeholders — pick the 3 best and ship them. Output is a markdown document with a short header line (\"3 ready-to-ship blog titles\") and the 3 titled entries.",
+        "requirements": "Format: md. Exactly 3 titles. Each title is a single line of prose (no all-caps, no clickbait). After each title, a one-sentence rationale (1-2 lines max). No placeholder text, no \"TBD\", no \"(draft)\". Tone: confident, plain-spoken, coastal-flavored without resorting to worn-out puns. Ready-to-ship: the agency could publish these directly.",
+        "risks": "",
+        "inputs": "",
+        "output_path": "jobs/7cc57963-f7c1-4ddc-9b84-dc1b3375060a/blog-titles.md",
+        "revision_of": null,
+        "qc_feedback": null
+      },
+      "state": "running",
+      "created_at": 1792046273.051729,
+      "updated_at": 1792046273.0569532,
+      "final": true,
+      "depends_on": [],
+      "supersedes": null,
+      "revision_count": 0,
+      "last_verdict": "",
+      "last_notes": "",
+      "deliverable_path": "",
+      "history": [
+        {
+          "at": 1792046273.0524411,
+          "from": "ready",
+          "to": "ready",
+          "by": "harness",
+          "note": "plan ready"
+        },
+        {
+          "at": 1792046273.0569532,
+          "from": "ready",
+          "to": "running",
+          "by": "harness",
+          "note": "dispatched from plan"
+        }
+      ]
+    }
+  ]
+}

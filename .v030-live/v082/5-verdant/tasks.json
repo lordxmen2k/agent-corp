@@ -1,0 +1,34 @@
+{
+  "tasks": [
+    {
+      "id": "d776e221-f186-4133-951b-4f23edc8cec0",
+      "title": "Verdant Health — initial job",
+      "spec": {
+        "brief": "Write 4 Instagram captions for a mindfulness app launch",
+        "brief_path": "briefs/verdant-health-initial-job.md",
+        "instructions": "Follow the workflow in your system prompt. Pass the top-level task_id on every send_message and update_task call."
+      },
+      "state": "delivered",
+      "created_at": 1792044776.4589548,
+      "updated_at": 1792045115.7598884,
+      "created_by": "OWNER",
+      "assigned_to": null,
+      "parent_id": null,
+      "artifacts": [],
+      "cost_virtual": 0.0,
+      "cost_real": 0.0,
+      "revisions": 0,
+      "notes": [],
+      "history": [
+        {
+          "at": 1792045115.7598884,
+          "from": "submitted",
+          "to": "delivered",
+          "by": "kernel",
+          "note": "auto-delivered: all subtask files on disk"
+        }
+      ],
+      "deadline_at": 1792046576.4589968
+    }
+  ]
+}

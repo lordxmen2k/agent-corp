@@ -1,0 +1,47 @@
+{
+  "subtasks": [
+    {
+      "id": "f09974d7-0800-4610-aaa5-a0a9dc3439cd",
+      "parent_id": "7ab7fe09-9231-4fa6-b0e0-d17faa640ca3",
+      "assigned_to": "Copywriter",
+      "title": "Write ~200-word plain-language NDA explainer for founders",
+      "spec": {
+        "brief": "Write a ready-to-ship, ~200-word plain-language explainer on NDAs (Non-Disclosure Agreements) aimed at non-lawyer founders / SMB owners. The piece must educate, not advise, and include a short \"educational, not legal advice\" disclaimer.",
+        "shared_brief": "Audience: founders / SMB owners (our Skeptical SMB owner persona) — busy, practical, non-lawyers who need to understand NDAs quickly when dealing with hires, contractors, investors, or vendors. Voice & tone: plain, calm, practical, friendly. No legal jargon; define any necessary terms in everyday words. Terminology rules: prefer \"non-disclosure agreement / NDA\" with a one-line plain definition; if terms like \"mutual,\" \"one-way,\" \"residual knowledge,\" or \"indemnification\" are used, define them inline in plain English. Key facts/claims to cover: (1) what an NDA does and why founders sign one, (2) the difference between a one-way and a mutual NDA in plain words, (3) two or three common gotchas worth flagging (e.g., scope that is too broad, duration that is too long/indefinite, missing carve-outs so the founder can't talk about their own work). Things to avoid: any language that reads as legal advice; \"you must,\" \"you should sue,\" or firm prescriptions; fearmongering; filler/padding; long caveats that crowd out the useful content; placeholders or TODOs. Brand guardrails: must NOT sound like legal advice; include a short, clearly worded \"educational, not legal advice\" disclaimer. Keep the piece tightly around 200 words (180–220 acceptable).",
+        "assignment": "Produce a single, ready-to-ship Markdown file containing the ~200-word NDA explainer described in the brief. The deliverable is the article itself, no outline and no draft markers. Structure it as a short intro (what an NDA is, in plain words), a brief section on the difference between one-way and mutual NDAs, a short list of common gotchas founders should watch for, and a one-line \"educational, not legal advice\" disclaimer at the end.",
+        "requirements": "Format: Markdown (.md). Length: ~200 words total for the article body (180–220 acceptable); brief title is fine and is not counted toward the word budget. Tone: plain-language, practical, friendly, non-lawyer-facing. Must include: an explicit \"educational, not legal advice\" disclaimer (one short line is enough). Must avoid: legal advice framing, prescriptions like \"you must,\" placeholders/TODOs, sales-y language. Output the finished article as the file's content, ready to hand to the owner.",
+        "risks": "Sales risk pass-through: the brief sits in legal-adjacent territory — the final piece MUST carry a short \"educational, not legal advice\" disclaimer so we stay clear of the legal-advice guardrail. Minor scope risk: 200 words is tight — confirm the writer does not over-pad with caveats or under-explain the three key elements (what an NDA does, mutual vs. one-way, common gotchas).",
+        "inputs": "[]",
+        "output_path": "jobs/7ab7fe09-9231-4fa6-b0e0-d17faa640ca3/nda-explainer.md",
+        "revision_of": "null",
+        "qc_feedback": "null"
+      },
+      "state": "running",
+      "created_at": 1792035187.080024,
+      "updated_at": 1792035187.0814042,
+      "final": true,
+      "depends_on": [],
+      "supersedes": null,
+      "revision_count": 0,
+      "last_verdict": "",
+      "last_notes": "",
+      "deliverable_path": "",
+      "history": [
+        {
+          "at": 1792035187.0806696,
+          "from": "ready",
+          "to": "ready",
+          "by": "harness",
+          "note": "plan ready"
+        },
+        {
+          "at": 1792035187.0814042,
+          "from": "ready",
+          "to": "running",
+          "by": "harness",
+          "note": "dispatched from plan"
+        }
+      ]
+    }
+  ]
+}

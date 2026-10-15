@@ -1,0 +1,22 @@
+{
+  "id": "137469e4d991",
+  "name": "Lumen Analytics",
+  "tagline": "Data viz for executive teams",
+  "type": "consulting",
+  "personas": [
+    {
+      "name": "CFO",
+      "description": "Wants the bottom line first."
+    }
+  ],
+  "guardrails": [
+    "no misleading axes",
+    "always include data source"
+  ],
+  "roster": [],
+  "capabilities": {
+    "reasoning": [
+      "MiniMax-M3"
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+
+========== company 5/10: Ironclad Copy ==========
+  type: content_agency
+  job:  Write a 600-word blog intro on churn reduction for B2B SaaS
+    [batch] auto-delivered task 41a6cedc (1 subtasks, all files on disk)
+
+  RESULT: Ironclad Copy
+    duration:   156s
+    delivered:  True
+    messages:   236
+    tokens:     269835
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'Sales']
+    errors:     0
+    saved:     /workspace/.v030-live/company-05-Ironclad_Copy.json

@@ -1,0 +1,47 @@
+{
+  "subtasks": [
+    {
+      "id": "4669e591-1c76-41fe-8c3d-ca443a16940a",
+      "parent_id": "088be414-703c-40cc-adf6-d7350d963b2e",
+      "assigned_to": "Designer",
+      "title": "Design 3 chart type recommendations for Lumen Analytics' quarterly revenue dashboard",
+      "spec": {
+        "brief": "Recommend 3 chart types for Lumen Analytics' quarterly revenue dashboard, targeted at skeptical SMB owners.",
+        "shared_brief": "Audience: skeptical SMB owner evaluating a quarterly revenue dashboard and deciding which chart types best surface the numbers they care about. Voice/tone: pragmatic, direct, plain language, no marketing fluff. Avoid: data jargon, hype, or complex statistical visualizations that an SMB owner would not be able to read at a glance. Always tie each chart recommendation to a specific question an SMB owner would actually ask about their quarterly revenue. Brand: clear, evidence-based, respectful of the reader's time and intelligence.",
+        "assignment": "Produce a complete asset specification document recommending exactly 3 chart types for a quarterly revenue dashboard. For EACH of the 3 chart types, deliver all of the following: (1) chart type name, (2) what it shows and the specific question it answers for a quarterly revenue review, (3) when to use it and when NOT to use it, (4) exact dimensions and format (e.g., 800x500 px, responsive behavior), (5) layout and composition (orientation, axes, grouping, series count), (6) color palette with hex codes (3-5 colors, accessible contrast), (7) typography (title, axis labels, legend, data labels — font family and sizes), (8) exact on-asset text (chart title, axis labels, legend entries, data labels, source line), and (9) a one-sentence justification tied to the skeptical SMB owner persona. Order the 3 charts by importance to a quarterly revenue review (most important first). End the document with a short 'How to read this dashboard' note (2-3 sentences) so the SMB owner can use all three together.",
+        "requirements": "Output format: markdown (.md). Length: enough to fully specify each chart (roughly 150-250 words per chart, plus the closing note). No placeholders, TODOs, or 'TBD' values anywhere — every spec must be implementable by a dashboard builder without follow-up questions. Exactly 3 chart recommendations — do not exceed 3, do not deliver fewer than 3. Do not recommend any chart that a typical SMB owner would need a data analyst to interpret (e.g., avoid complex statistical plots). No marketing copy, no tagline writing — this is a spec, not an ad. Do not include tax, legal, or financial advice.",
+        "risks": "",
+        "inputs": "",
+        "output_path": "jobs/088be414-703c-40cc-adf6-d7350d963b2e/chart-type-recommendations.md",
+        "revision_of": "null",
+        "qc_feedback": "null"
+      },
+      "state": "running",
+      "created_at": 1792045363.560289,
+      "updated_at": 1792045363.5624194,
+      "final": true,
+      "depends_on": [],
+      "supersedes": null,
+      "revision_count": 0,
+      "last_verdict": "",
+      "last_notes": "",
+      "deliverable_path": "",
+      "history": [
+        {
+          "at": 1792045363.5612433,
+          "from": "ready",
+          "to": "ready",
+          "by": "harness",
+          "note": "plan ready"
+        },
+        {
+          "at": 1792045363.5624194,
+          "from": "ready",
+          "to": "running",
+          "by": "harness",
+          "note": "dispatched from plan"
+        }
+      ]
+    }
+  ]
+}

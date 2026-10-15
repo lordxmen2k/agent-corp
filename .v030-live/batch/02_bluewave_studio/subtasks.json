@@ -1,0 +1,47 @@
+{
+  "subtasks": [
+    {
+      "id": "c42ef551-b8aa-4eeb-a434-5d72884943b3",
+      "parent_id": "5fa40942-adbd-4b99-94a2-145c8c8d68a4",
+      "assigned_to": "Copywriter",
+      "title": "Write 3 hero copy lines for climate nonprofit",
+      "spec": {
+        "brief": "Write 3 short hero copy lines for a small climate nonprofit's website. Hero copy is the headline + sub-headline + CTA-style lines that sit above the fold on the homepage.",
+        "shared_brief": "Client: small climate nonprofit (off-persona vs. our default Skeptical SMB owner, but treated as a small org that values clear, no-fluff copy). Deliverable: 3 hero copy lines for the website homepage hero section. Audience: concerned site visitors — likely existing supporters, prospective donors, and people landing from search/news who care about climate. Tone: hopeful, clear, urgent but not preachy or doom-laden. Action-oriented. Voice: warm and direct, not corporate-green or activist-shouty. Avoid: greenwashing or unverifiable superlatives (e.g., 'save the planet', 'biggest impact ever'), jargon, doom, guilt-tripping, vague claims. Lines must be concrete, specific to a climate nonprofit's work, and ready to ship. Brand guardrails: no claims that require unverifiable data; no superlatives that need evidence; plain language.",
+        "assignment": "Produce exactly 3 distinct, ready-to-ship hero copy lines. Each line should serve a different structural role in the hero: (1) a Headline (approximately 5–9 words), (2) a Sub-headline / supporting line that expands the headline (approximately 8–40 words), and (3) a CTA-style line that invites the visitor to act (approximately 3–8 words). Deliver as a markdown file with each line clearly labeled (Headline, Sub-headline, CTA) and a one-line rationale per line. No placeholders, no TODOs, no 'lorem ipsum', no draft language — every line must be ship-ready.",
+        "requirements": "Format: md. Length: exactly 3 lines (one Headline, one Sub-headline, one CTA). Each line labeled with its role. One-line rationale per line. Tone: hopeful + urgent + clear; no preachy/doom/guilt. No claims requiring unverifiable data. Avoid: 'save the planet', 'biggest impact', greenwashing, jargon, empty activist rhetoric. Ready-to-ship — no draft language, no placeholders.",
+        "risks": "Persona mismatch (climate nonprofit vs. our usual Skeptical SMB owner). Brief is thin on mission/audience details — assume a generic but plausible small climate nonprofit and write accordingly. Greenwashing risk on climate claims — keep language concrete, verifiable, and free of superlatives that need evidence.",
+        "inputs": "",
+        "output_path": "jobs/5fa40942-adbd-4b99-94a2-145c8c8d68a4/hero-copy.md",
+        "revision_of": null,
+        "qc_feedback": null
+      },
+      "state": "running",
+      "created_at": 1792030363.2251313,
+      "updated_at": 1792030363.2288415,
+      "final": true,
+      "depends_on": [],
+      "supersedes": null,
+      "revision_count": 0,
+      "last_verdict": "",
+      "last_notes": "",
+      "deliverable_path": "",
+      "history": [
+        {
+          "at": 1792030363.225973,
+          "from": "ready",
+          "to": "ready",
+          "by": "harness",
+          "note": "plan ready"
+        },
+        {
+          "at": 1792030363.2288415,
+          "from": "ready",
+          "to": "running",
+          "by": "harness",
+          "note": "dispatched from plan"
+        }
+      ]
+    }
+  ]
+}

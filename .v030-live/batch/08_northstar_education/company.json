@@ -1,0 +1,22 @@
+{
+  "id": "13a222065c3e",
+  "name": "Northstar Education",
+  "tagline": "Online courses for adult learners",
+  "type": "education",
+  "personas": [
+    {
+      "name": "Career switcher",
+      "description": "Time-poor, budget-conscious."
+    }
+  ],
+  "guardrails": [
+    "no get-rich-quick framing",
+    "no false job guarantees"
+  ],
+  "roster": [],
+  "capabilities": {
+    "reasoning": [
+      "MiniMax-M3"
+    ]
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "tasks": [
+    {
+      "id": "381a285f-1811-4ae4-b508-88af23aaddaf",
+      "title": "Sunlit Media — initial job",
+      "spec": {
+        "brief": "Draft a 5-post TikTok script series for a new skincare line",
+        "brief_path": "briefs/sunlit-media-initial-job.md",
+        "instructions": "Follow the workflow in your system prompt. Pass the top-level task_id on every send_message and update_task call."
+      },
+      "state": "delivered",
+      "created_at": 1792030741.7475193,
+      "updated_at": 1792031119.031131,
+      "created_by": "OWNER",
+      "assigned_to": null,
+      "parent_id": null,
+      "artifacts": [],
+      "cost_virtual": 0.0,
+      "cost_real": 0.0,
+      "revisions": 0,
+      "notes": [],
+      "history": [
+        {
+          "at": 1792031119.031131,
+          "from": "submitted",
+          "to": "delivered",
+          "by": "kernel",
+          "note": "auto-delivered: all subtask files on disk"
+        }
+      ],
+      "deadline_at": 1792032541.747558
+    }
+  ]
+}

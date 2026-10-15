@@ -1,0 +1,34 @@
+{
+  "tasks": [
+    {
+      "id": "088be414-703c-40cc-adf6-d7350d963b2e",
+      "title": "Lumen Analytics — initial job",
+      "spec": {
+        "brief": "Suggest 3 chart types for a quarterly revenue dashboard",
+        "brief_path": "briefs/lumen-analytics-initial-job.md",
+        "instructions": "Follow the workflow in your system prompt. Pass the top-level task_id on every send_message and update_task call."
+      },
+      "state": "delivered",
+      "created_at": 1792045269.619385,
+      "updated_at": 1792045424.9128754,
+      "created_by": "OWNER",
+      "assigned_to": null,
+      "parent_id": null,
+      "artifacts": [],
+      "cost_virtual": 0.0,
+      "cost_real": 0.0,
+      "revisions": 0,
+      "notes": [],
+      "history": [
+        {
+          "at": 1792045424.9128754,
+          "from": "submitted",
+          "to": "delivered",
+          "by": "kernel",
+          "note": "auto-delivered: all subtask files on disk"
+        }
+      ],
+      "deadline_at": 1792047069.6194274
+    }
+  ]
+}

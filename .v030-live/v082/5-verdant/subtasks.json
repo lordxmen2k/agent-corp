@@ -1,0 +1,47 @@
+{
+  "subtasks": [
+    {
+      "id": "c86be236-dd2e-4e9e-9740-0aea7904d67e",
+      "parent_id": "d776e221-f186-4133-951b-4f23edc8cec0",
+      "assigned_to": "Copywriter",
+      "title": "Write 4 launch Instagram captions for Verdant Health mindfulness app",
+      "spec": {
+        "brief": "Verdant Health is launching a new mindfulness app and needs 4 Instagram captions to support the launch.",
+        "shared_brief": "Client: Verdant Health (wellness/mindfulness app startup). Product: new mindfulness app, launch phase. Platform: Instagram. Target audience for the captions: wellness-curious millennials/Gen-Z who are open to mindfulness but skeptical of overhyped, preachy wellness marketing. Voice and tone: calm, grounded, modern, approachable — NOT preachy and NOT 'woo-woo'. Compliance guardrails (critical): NO medical or therapeutic claims — no 'cures anxiety', 'treats depression', 'clinically proven', 'doctor-recommended', or any language implying the app diagnoses/treats/heals any condition. Stick strictly to lifestyle framing to avoid FTC scrutiny. Avoid wellness clichés: no 'namaste', 'raise your vibration', 'manifest your best self', 'align your chakras', etc. Each caption must end with a clear call-to-action. Each caption must include a relevant set of hashtags. Body copy under 150 words per caption. Ready-to-ship — no placeholders, no TODOs, no 'insert X here' markup. Brand guardrails: consistent voice across all four captions.",
+        "assignment": "Produce 4 ready-to-publish Instagram captions for Verdant Health's mindfulness app launch. Each caption should take a distinct angle so they work as a launch-week series, e.g.: (1) Awareness / brand introduction, (2) Feature or benefit highlight, (3) Relatable everyday-moment story, (4) Strong launch-week CTA. For every caption, deliver: body copy (under 150 words), a clear call-to-action, and a set of 5-8 relevant hashtags.",
+        "requirements": "Format: a single .md file. Exactly 4 captions, each clearly labeled (e.g., 'Caption 1 — [angle]'). Each caption block must contain: body copy, CTA, hashtag block. Body copy under 150 words per caption. Hashtags 5-8 per caption, relevant to mindfulness/wellness (no banned cliché hashtags). No medical/clinical/therapeutic claims anywhere. No wellness clichés. No placeholders, no TODOs, no bracket markup — every caption must be copy-paste ready into Instagram. Tone consistent across all four captions.",
+        "risks": "Health-adjacent regulatory exposure: wellness copy that veers into clinical/medical claims (anxiety relief, sleep cure, etc.) can draw FTC scrutiny — captions must stick to lifestyle framing. Scope boundary: deliverable is exactly 4 captions with body copy + CTA + hashtag block. No revision rounds, no separate hashtag-research document, no carousel or reel scripts.",
+        "inputs": "",
+        "output_path": "jobs/d776e221-f186-4133-951b-4f23edc8cec0/instagram-captions.md",
+        "revision_of": "null",
+        "qc_feedback": "null"
+      },
+      "state": "running",
+      "created_at": 1792045058.768785,
+      "updated_at": 1792045058.77021,
+      "final": true,
+      "depends_on": [],
+      "supersedes": null,
+      "revision_count": 0,
+      "last_verdict": "",
+      "last_notes": "",
+      "deliverable_path": "",
+      "history": [
+        {
+          "at": 1792045058.769501,
+          "from": "ready",
+          "to": "ready",
+          "by": "harness",
+          "note": "plan ready"
+        },
+        {
+          "at": 1792045058.77021,
+          "from": "ready",
+          "to": "running",
+          "by": "harness",
+          "note": "dispatched from plan"
+        }
+      ]
+    }
+  ]
+}

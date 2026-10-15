@@ -1,0 +1,14 @@
+
+========== company 9/10: Saltwater Creative ==========
+  type: marketing_agency
+  job:  Write 3 blog titles about hidden gems in coastal Florida
+    [batch] auto-delivered task 6ba86d62 (1 subtasks, all files on disk)
+
+  RESULT: Saltwater Creative
+    duration:   118s
+    delivered:  True
+    messages:   247
+    tokens:     291467
+    roles:      ['CEO', 'CFO', 'COO', 'Copywriter', 'HARNESS', 'OWNER', 'QC', 'Sales']
+    errors:     0
+    saved:     /workspace/.v030-live/company-09-Saltwater_Creative.json

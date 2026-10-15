@@ -1,0 +1,22 @@
+{
+  "id": "58d0aac532c1",
+  "name": "Ironclad Copy",
+  "tagline": "Long-form content for B2B SaaS",
+  "type": "content_agency",
+  "personas": [
+    {
+      "name": "VP Marketing",
+      "description": "Demands ROI proof."
+    }
+  ],
+  "guardrails": [
+    "no superlatives without data",
+    "cite sources for all stats"
+  ],
+  "roster": [],
+  "capabilities": {
+    "reasoning": [
+      "MiniMax-M3"
+    ]
+  }
+}

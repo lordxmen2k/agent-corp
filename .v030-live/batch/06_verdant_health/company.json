@@ -1,0 +1,23 @@
+{
+  "id": "1cd1e7425920",
+  "name": "Verdant Health",
+  "tagline": "Wellness content that doesn't shame",
+  "type": "content_agency",
+  "personas": [
+    {
+      "name": "Health-conscious millennial",
+      "description": "Skeptical of marketing."
+    }
+  ],
+  "guardrails": [
+    "no medical claims",
+    "no body-shaming language",
+    "no fad-diet framing"
+  ],
+  "roster": [],
+  "capabilities": {
+    "reasoning": [
+      "MiniMax-M3"
+    ]
+  }
+}

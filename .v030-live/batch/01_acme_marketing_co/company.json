@@ -1,0 +1,27 @@
+{
+  "id": "7dc3c7228a7c",
+  "name": "Acme Marketing Co",
+  "tagline": "Conversion-focused campaigns for SMBs",
+  "type": "marketing_agency",
+  "personas": [
+    {
+      "name": "Skeptical SMB owner",
+      "description": "Watches every dollar."
+    },
+    {
+      "name": "First-time founder",
+      "description": "Excited but anxious about budget."
+    }
+  ],
+  "guardrails": [
+    "no competitor logos",
+    "no AI watermarks",
+    "factual claims sourced"
+  ],
+  "roster": [],
+  "capabilities": {
+    "reasoning": [
+      "MiniMax-M3"
+    ]
+  }
+}

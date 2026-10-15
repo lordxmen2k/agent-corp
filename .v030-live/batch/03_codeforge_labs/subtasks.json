@@ -1,0 +1,47 @@
+{
+  "subtasks": [
+    {
+      "id": "eb1e7191-24f3-4ccb-9385-55148811a7e3",
+      "parent_id": "49038f0f-5a2a-48d0-b056-6f32070c69eb",
+      "assigned_to": "Report Writer",
+      "title": "Write 2-week MVP plan outline for URL shortener with analytics",
+      "spec": {
+        "brief": "The client (a Skeptical SMB owner) requested a 2-week MVP plan outline for a URL shortener with analytics. This is a planning outline only, not the build itself. Sales verdict was yellow: the deliverable format was underspecified, the product space is commoditized (Bitly, Rebrandly, Short.io, etc.), the 2-week frame is tight, and the SMB persona will need concrete stack/scale/differentiation answers before approving scope. The CFO timed out so there is no formal quote — the outline must justify the scope on its own merits.",
+        "shared_brief": "Audience: Skeptical SMB owner (non-technical or semi-technical business owner deciding whether to fund the build). Voice: plain language, direct, no marketing fluff, honest about tradeoffs. Scope: a planning outline document only — NOT the build itself. Terminology: keep technical terms minimal; when used, define them in one line. Key facts to use: URL shorteners with analytics are a commoditized SaaS category; the SMB owner needs to see concrete scope, stack, scale, and a deferral list before approving a 2-week build. Things to avoid: marketing puffery, vague timelines, scope creep into a full product spec, unstated assumptions. Brand guardrails: no tax or legal advice; flag anything that needs a human (developer, accountant, lawyer) to review rather than answering it. Every figure and scope claim must trace to a stated assumption, with the assumption made explicit in-line.",
+        "assignment": "Produce a complete 2-week MVP plan outline for a URL shortener with analytics, as a single markdown document ready to hand to the client. The document must: (1) open with a 'what this is / what this is not' scope statement to lock the format; (2) include a short 'build vs. buy' note acknowledging off-the-shelf alternatives and what would justify building; (3) define what is IN the MVP and what is DEFERRED; (4) give a concrete day-by-day or milestone-by-milestone breakdown across the 2 weeks; (5) recommend a specific tech stack with one-line justifications per choice; (6) state scale targets (e.g., links/day, redirects/sec, storage) with the assumption behind each; (7) list success metrics the SMB owner can measure after launch; (8) end with a short list of open questions the SMB owner (or their developer) must answer before the build starts.",
+        "requirements": "Format: markdown (.md), one file. Tone: plain, direct, honest; no jargon without a one-line definition. Length: comprehensive enough to be evaluable by a skeptical buyer (roughly 600–1200 words) but not a full product spec. Must-haves: scope statement, in/out scope list, 2-week milestone breakdown, tech stack with justifications, scale targets with assumptions, success metrics, open-questions list. Constraints: no TODOs or placeholders in the shipped text; no tax or legal advice; flag any item that needs a human reviewer rather than answering it; every numeric or scope claim must have its assumption stated in-line. Ready-to-ship: the document should be presentable to the SMB owner as-is.",
+        "risks": "Sales flagged: (1) deliverable format was undefined — the doc must open with a clear 'what this is / what this is not' statement to prevent scope creep into a full product spec; (2) commoditized product space — the doc must include a 'build vs. buy' note acknowledging off-the-shelf options and what would justify building; (3) 2-week framing is tight — the milestone breakdown must show what realistically fits in 2 weeks for a small team and what is explicitly cut; (4) no stack/scale/differentiation mentioned — the doc must include all three with concrete choices, not options menus.",
+        "inputs": "",
+        "output_path": "jobs/49038f0f-5a2a-48d0-b056-6f32070c69eb/mvp-plan-outline.md",
+        "revision_of": "null",
+        "qc_feedback": "null"
+      },
+      "state": "running",
+      "created_at": 1792030495.4199805,
+      "updated_at": 1792030495.4212983,
+      "final": true,
+      "depends_on": [],
+      "supersedes": null,
+      "revision_count": 0,
+      "last_verdict": "",
+      "last_notes": "",
+      "deliverable_path": "",
+      "history": [
+        {
+          "at": 1792030495.4207003,
+          "from": "ready",
+          "to": "ready",
+          "by": "harness",
+          "note": "plan ready"
+        },
+        {
+          "at": 1792030495.4212983,
+          "from": "ready",
+          "to": "running",
+          "by": "harness",
+          "note": "dispatched from plan"
+        }
+      ]
+    }
+  ]
+}

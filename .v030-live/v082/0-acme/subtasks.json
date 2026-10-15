@@ -1,0 +1,47 @@
+{
+  "subtasks": [
+    {
+      "id": "1da2dcc6-2d20-4aa2-88f0-97f3ba1e98dc",
+      "parent_id": "79a67e3b-0b96-4f85-9103-2c26d0edb041",
+      "assigned_to": "Copywriter",
+      "title": "Write 3 SaaS free-trial email subject lines",
+      "spec": {
+        "brief": "Write exactly 3 email subject lines for a SaaS free-trial promotion email. The audience is a skeptical SMB owner who is wary of marketing hype and wants to evaluate a product on its merits. Lines must feel credible, direct, and low-hype — like a recommendation from a trusted peer, not a sales pitch. Target length 30–60 characters each. No placeholders, no TODOs, no draft language. Output ready-to-ship markdown.",
+        "shared_brief": "Audience: Skeptical SMB owner — busy, cost-conscious, allergic to marketing fluff. Values clarity, control, and no hidden catches. Voice/tone: Credible, direct, low-hype, conversational-professional. Reads like a peer recommending a tool, not a marketer selling one. Key facts to use: this is a SaaS free-trial promotion (the offer is to try the product). Terminology: plain business English — 'free trial,' 'try,' 'see if it's a fit.' Things to avoid: hype words (revolutionary, amazing, game-changing, unlock, unleash), excessive punctuation (no !!!), ALL CAPS, clickbait patterns (e.g., 'You won't believe...'), vague promises, urgency tricks. Length target: 30–60 characters per subject line. Output format: 3 numbered subject lines in markdown, each on its own line, with a short rationale (1 sentence each) underneath. Brand guardrails: no claims of specific ROI, no guarantees, no tax/legal implications — just an invitation to try.",
+        "assignment": "Produce exactly 3 distinct, ready-to-ship SaaS free-trial email subject lines for a skeptical SMB owner audience. Each line must stand alone (no series or A/B variants of the same idea). Beneath each line, include one short sentence explaining the angle it takes (e.g., transparency, no-risk try, peer-language). Deliver in markdown.",
+        "requirements": "Exactly 3 subject lines. Each 30–60 characters. No placeholders, no TODOs, no draft language. No ALL CAPS, no clickbait, no hype words. Each line numbered, on its own line. One-sentence rationale under each. Markdown output.",
+        "risks": "",
+        "inputs": "",
+        "output_path": "jobs/79a67e3b-0b96-4f85-9103-2c26d0edb041/saas-free-trial-subject-lines.md",
+        "revision_of": "",
+        "qc_feedback": ""
+      },
+      "state": "running",
+      "created_at": 1792042423.2020218,
+      "updated_at": 1792042423.2033997,
+      "final": true,
+      "depends_on": [],
+      "supersedes": null,
+      "revision_count": 0,
+      "last_verdict": "",
+      "last_notes": "",
+      "deliverable_path": "",
+      "history": [
+        {
+          "at": 1792042423.202682,
+          "from": "ready",
+          "to": "ready",
+          "by": "harness",
+          "note": "plan ready"
+        },
+        {
+          "at": 1792042423.2033997,
+          "from": "ready",
+          "to": "running",
+          "by": "harness",
+          "note": "dispatched from plan"
+        }
+      ]
+    }
+  ]
+}

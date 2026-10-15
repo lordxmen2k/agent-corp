@@ -1,0 +1,87 @@
+{
+  "subtasks": [
+    {
+      "id": "09058941-1ba2-4562-9f59-489b707952e7",
+      "parent_id": "cb66de6a-a4fb-4db0-8f2f-ead86a50113e",
+      "assigned_to": "Copywriter",
+      "title": "Draft 600-word blog intro on churn reduction for B2B SaaS",
+      "spec": {
+        "brief": "Write a 600-word blog intro on churn reduction for B2B SaaS. Editorial, not promotional. Intro only, sets up a longer piece. Target skeptical SMB owner. Sharp hook/angle required. No fabricated stats.",
+        "shared_brief": "Topic: churn reduction in B2B SaaS. Format: blog intro (sets up a longer article; not a full guide). Target reader: a skeptical SMB owner — the default persona — who is allergic to buzzwords and wants concrete, honest signal. Voice & tone: direct, plainspoken, concrete. No hype, no corporate SaaS-speak (avoid \"synergy\", \"best-in-class\", \"leverage\", \"unlock\", \"10x\"). Lead with concrete pain a real SMB owner feels, not abstractions. Editorial/educational, never promotional — do not pitch any product, vendor, or company. Terminology: use \"churn\", \"retention\", \"customer success\", \"NRR\" only if defined plainly. Key claims: if a number is used, frame it as a ballpark / industry range, e.g. \"most SaaS companies we talk to see…\", \"industry benchmarks suggest…\", \"a rough rule of thumb is…\". Do NOT cite precise percentages as if from a study. Hook/angle: the intro must commit to ONE specific angle (e.g. \"the cost of reacting after customers leave\", \"why retention starts before month three\", \"the three quiet leaks in your retention funnel\") rather than surveying the topic. Things to avoid: generic \"5 tips\" lists, fabricated statistics, any mention of a specific product or company, AI-thought-leadership tone, motivational closing, clickbait. Brand guardrails: none custom; treat the piece as neutral editorial. Word count: ~600 words (target; +/-5% acceptable, so 570-630). Single deliverable, prose, English, ready to ship.",
+        "assignment": "Produce a 600-word blog intro (Markdown) on churn reduction for B2B SaaS, editorial in tone, ready to ship. Commit to one specific angle or hook in the lede. Open with a concrete, recognizable pain point a skeptical SMB owner has already felt. Set up (do not exhaust) a longer follow-up piece — end with a forward-looking turn, not a wrap-up. Use ballpark / industry-range language for any numbers; do not invent or cite precise statistics. No product, vendor, or company name. Avoid buzzwords and SaaS-speak. Output a single .md file, prose only (no headings required, but you may use one or two if they serve the intro; the piece must read as an intro, not a guide).",
+        "requirements": "Format: Markdown (.md). Length: ~600 words (570-630 acceptable). Structure: blog intro — hook, pain, angle, forward turn. Tone: direct, plainspoken, concrete, editorial. No product/company mentions. No fabricated statistics; any numbers must be framed as ballpark / industry range. No buzzwords (synergy, best-in-class, leverage, unlock, 10x, etc.). English. Ready to ship — no placeholders, no TODOs, no \"[insert CTA]\".",
+        "risks": "1. Positioning too vague — must commit to a sharp angle in the lede. 2. No fabricated stats — frame any numbers as ballpark/industry range. 3. Voice risk — must suit a skeptical SMB owner; avoid hype and buzzwords. 4. Editorial, not promotional — do not pitch any product. 5. Must be an INTRO, not a full guide — set up a longer piece, do not exhaust the topic.",
+        "inputs": "",
+        "output_path": "jobs/cb66de6a-a4fb-4db0-8f2f-ead86a50113e/churn-intro-draft.md",
+        "revision_of": "null",
+        "qc_feedback": "null"
+      },
+      "state": "running",
+      "created_at": 1792042790.6050382,
+      "updated_at": 1792042835.309846,
+      "final": false,
+      "depends_on": [],
+      "supersedes": null,
+      "revision_count": 0,
+      "last_verdict": "",
+      "last_notes": "",
+      "deliverable_path": "",
+      "history": [
+        {
+          "at": 1792042835.3083422,
+          "from": "ready",
+          "to": "ready",
+          "by": "harness",
+          "note": "plan ready"
+        },
+        {
+          "at": 1792042835.309846,
+          "from": "ready",
+          "to": "running",
+          "by": "harness",
+          "note": "dispatched from plan"
+        }
+      ]
+    },
+    {
+      "id": "44203289-6faf-4958-973a-2f664a561fae",
+      "parent_id": "cb66de6a-a4fb-4db0-8f2f-ead86a50113e",
+      "assigned_to": "Copywriter",
+      "title": "QC review of churn-reduction blog intro",
+      "spec": {
+        "brief": "QC review of a 600-word blog intro on churn reduction for B2B SaaS. Verify word count, hook sharpness, no fabricated stats, voice for skeptical SMB owner, editorial-not-promotional, intro-not-guide.",
+        "shared_brief": "Topic: churn reduction in B2B SaaS. Format: blog intro (sets up a longer article; not a full guide). Target reader: a skeptical SMB owner — the default persona — who is allergic to buzzwords and wants concrete, honest signal. Voice & tone: direct, plainspoken, concrete. No hype, no corporate SaaS-speak (avoid \"synergy\", \"best-in-class\", \"leverage\", \"unlock\", \"10x\"). Lead with concrete pain a real SMB owner feels, not abstractions. Editorial/educational, never promotional — do not pitch any product, vendor, or company. Terminology: \"churn\", \"retention\", \"customer success\", \"NRR\" only if defined plainly. Key claims: any number used should be framed as a ballpark / industry range, not a precise statistic. Hook/angle: the intro must commit to ONE specific angle rather than surveying the topic. Things to avoid: generic \"5 tips\" lists, fabricated statistics, product/company mentions, AI-thought-leadership tone, motivational closing, clickbait. Word count: ~600 words (target; +/-5% acceptable, so 570-630).",
+        "assignment": "Review the Copywriter's draft at jobs/cb66de6a-a4fb-4db0-8f2f-ead86a50113e/churn-intro-draft.md against the brief and the five Sales risks. Produce a QC verdict file (jobs/cb66de6a-a4fb-4db0-8f2f-ead86a50113e/churn-intro-qc.md) that explicitly checks, with PASS/FAIL notes: (1) word count is 570-630, (2) lede commits to a single sharp angle, (3) no fabricated or unsourced precise statistics — any numbers are ballpark/industry-range, (4) voice suits a skeptical SMB owner — no buzzwords, no hype, leads with concrete pain, (5) editorial not promotional — no product/vendor/company mention, (6) reads as an INTRO, not a full guide — opens a longer piece, does not exhaust the topic, (7) no placeholders/TODOs, ready to ship. End with a single line: VERDICT: PASS or VERDICT: FAIL, and if FAIL, list the specific edits required.",
+        "requirements": "Format: Markdown (.md). Must include a per-criterion PASS/FAIL line for the seven checks above. Must end with a single VERDICT: PASS or VERDICT: FAIL line. If FAIL, list concrete, specific edits the Copywriter must make. Do not rewrite the piece — just review and report. Do not give tax, legal, or product advice.",
+        "risks": "1. Positioning too vague — flag if lede is generic. 2. No fabricated stats — flag any precise percentage presented as fact. 3. Voice risk — flag buzzwords/hype/SaaS-speak. 4. Editorial, not promotional — flag any product/vendor mention. 5. Must be an INTRO — flag if it tries to be a full guide or ends with a wrap-up instead of a forward turn.",
+        "inputs": {
+          "item": "jobs/cb66de6a-a4fb-4db0-8f2f-ead86a50113e/churn-intro-draft.md"
+        },
+        "output_path": "jobs/cb66de6a-a4fb-4db0-8f2f-ead86a50113e/churn-intro-qc.md",
+        "revision_of": "null",
+        "qc_feedback": "null"
+      },
+      "state": "failed",
+      "created_at": 1792042790.605414,
+      "updated_at": 1792042790.6063926,
+      "final": true,
+      "depends_on": [
+        "st-1"
+      ],
+      "supersedes": null,
+      "revision_count": 0,
+      "last_verdict": "",
+      "last_notes": "",
+      "deliverable_path": "",
+      "history": [
+        {
+          "at": 1792042790.6063926,
+          "from": "blocked",
+          "to": "failed",
+          "by": "harness",
+          "note": "unknown dependency: st-1"
+        }
+      ]
+    }
+  ]
+}

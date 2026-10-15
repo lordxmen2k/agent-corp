@@ -1,0 +1,32 @@
+{
+  "id": "bb290c71a8c3",
+  "name": "Ledgerline Bookkeeping",
+  "tagline": "Clean books without the monthly scramble.",
+  "type": "bookkeeping",
+  "personas": [
+    {
+      "name": "Small-business owner",
+      "description": "Runs a 5-30 person business, hates bookkeeping."
+    },
+    {
+      "name": "Office manager",
+      "description": "Handles finances part-time."
+    }
+  ],
+  "guardrails": [
+    "Never give tax or legal advice",
+    "Never invent figures",
+    "Every client-facing document is reviewed by a human before it leaves"
+  ],
+  "roster": [
+    "Categorizer",
+    "Reconciler",
+    "Report Writer",
+    "Integrator"
+  ],
+  "capabilities": {
+    "reasoning": [
+      "MiniMax-M3"
+    ]
+  }
+}

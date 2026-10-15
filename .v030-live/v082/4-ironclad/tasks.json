@@ -1,0 +1,26 @@
+{
+  "tasks": [
+    {
+      "id": "cb66de6a-a4fb-4db0-8f2f-ead86a50113e",
+      "title": "Ironclad Copy — initial job",
+      "spec": {
+        "brief": "Write a 600-word blog intro on churn reduction for B2B SaaS",
+        "brief_path": "briefs/ironclad-copy-initial-job.md",
+        "instructions": "Follow the workflow in your system prompt. Pass the top-level task_id on every send_message and update_task call."
+      },
+      "state": "submitted",
+      "created_at": 1792042449.3054955,
+      "updated_at": 1792042449.3054955,
+      "created_by": "OWNER",
+      "assigned_to": null,
+      "parent_id": null,
+      "artifacts": [],
+      "cost_virtual": 0.0,
+      "cost_real": 0.0,
+      "revisions": 0,
+      "notes": [],
+      "history": [],
+      "deadline_at": 1792044249.3055344
+    }
+  ]
+}

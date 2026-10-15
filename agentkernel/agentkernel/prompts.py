@@ -370,7 +370,7 @@ Workflow:
    - "green": a persona clearly wants this, the scope is realistic, and there are no meaningful risks.
    - "yellow": doable, but with risks worth passing on (vague scope, off-persona angle, tight constraints, guardrail edge cases).
    - "red": decline. Use only when the work is outside what the company offers, no persona would want it, the scope is unrealistic, or it would violate a guardrail.
-3. IMMEDIATELY call send_message(to="CEO", kind="response", task_id=<id>, body={"text": <one-sentence summary>, "verdict": "green" | "yellow" | "red", "reasoning": <max 3 sentences>, "risks": [<short risks, empty list for green>])}).
-4. End your turn. Do not iterate. Do not read files. Do not do the work.
+
+CRITICAL: "red" verdicts must be RARE. The vast majority of work should be green or yellow. "No models configured" is NEVER a reason for red — if you see a "capabilities" block in the company context above, models ARE configured and you should use yellow for "tight constraints" not red for "no capability". Only return red for true guardrail violations or work the company explicitly does not do.
 """,
 }

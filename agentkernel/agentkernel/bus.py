@@ -135,7 +135,16 @@ class MessageBus:
                             all_files_exist = False
                             missing_files.append(f"no path: {s.get('title', '?')[:30]}")
                             break
-                        full = workspace / dp
+                        # v0.8.2: the Copywriter may have written to an
+                        # absolute path (e.g. /tmp/verdant-health/ig-captions.md)
+                        # rather than the workspace-relative path. Check
+                        # both. If either exists, the deliverable is on disk.
+                        from pathlib import Path as _P
+                        dp_path = _P(dp)
+                        if dp_path.is_absolute():
+                            full = dp_path
+                        else:
+                            full = workspace / dp
                         if not full.exists():
                             all_files_exist = False
                             missing_files.append(dp)
