@@ -571,9 +571,18 @@ def run_one_company(ctrl_port: int, profile: dict, api_key: str | None, job_time
                                 if s.get("parent_id") == task_id]
                         if subs:
                             workspace = volume_root / "workspace"
+                            from pathlib import Path as _P
+                            def _sub_file_exists(sub):
+                                dp = (sub.get("deliverable_path")
+                                      or sub.get("spec", {}).get("output_path", ""))
+                                if not dp:
+                                    return False
+                                dp_p = _P(dp)
+                                if dp_p.is_absolute():
+                                    return dp_p.exists()
+                                return (workspace / dp).exists()
                             all_files = all(
-                                (workspace / (sub.get("deliverable_path")
-                                              or sub.get("spec", {}).get("output_path", ""))).exists()
+                                _sub_file_exists(sub)
                                 for sub in subs
                                 if sub.get("deliverable_path") or sub.get("spec", {}).get("output_path", "")
                             )
