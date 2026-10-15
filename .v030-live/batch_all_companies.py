@@ -51,7 +51,7 @@ async def main():
             print(f"\n========== {idx+1}/10: {p['name']} ==========", flush=True)
             t0 = time.time()
             try:
-                r = run_one_company(port, p, os.environ['MINIMAX_API_KEY'], job_timeout_s=900)
+                r = run_one_company(port, p, os.environ['MINIMAX_API_KEY'], job_timeout_s=1500)
             except Exception as e:
                 print(f"  EXCEPTION: {type(e).__name__}: {e}", flush=True)
                 r = {"name": p['name'], "errors": [str(e)]}

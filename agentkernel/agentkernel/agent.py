@@ -42,8 +42,8 @@ class AgentConfig:
     outbox_targets: list[str] = field(default_factory=list)   # other agents it talks to
     preferred_model: str = "minimax-MiniMax-M3"
     capabilities: dict[str, list[str]] = field(default_factory=dict)
-    max_iterations: int = 30   # max think-act-respond cycles per wakeup.
-    max_tool_calls_per_turn: int = 8  # hard cap on tool calls per turn.
+    max_iterations: int = 40   # max think-act-respond cycles per wakeup.
+    max_tool_calls_per_turn: int = 12  # hard cap on tool calls per turn.
     # Stops the model from looping on create_subtask / send_message
     # when the tool is idempotent but the model keeps trying. After
     # this many tool calls, the turn is forcibly ended.
@@ -342,6 +342,7 @@ class Agent:
         self._run_input_tokens = 0
         self._run_output_tokens = 0
         self._recent_tool_calls = []
+        self._recent_idempotent_returns = []
         # v3: track fan-out requests the CEO is making this turn. When
         # the turn ends with >1 outstanding request, we open a barrier.
         self._fan_out_reqs: list[tuple[str, str, str]] = []  # (barrier_id, recipient, task_id)
@@ -516,12 +517,54 @@ class Agent:
                         self.bus.crutch_counters["max_tool_calls_cap"] += 1
                         self._turn_stopped = True
                         self._turn_stop_reason = f"tool cap hit ({max_tc})"
+                    # v3.8: stall detection. If the same tool + same
+                    # idempotent return fires 2x in a row, the model is
+                    # in a "I don't know what to do" loop. Force turn
+                    # stop.
+                    if (isinstance(out, dict)
+                            and (out.get("already_submitted")
+                                 or out.get("already_exists"))):
+                        recent = getattr(self, "_recent_idempotent_returns", None)
+                        if recent is None:
+                            recent = []
+                            self._recent_idempotent_returns = recent
+                        recent.append((tc.name, json.dumps(out, sort_keys=True)[:200]))
+                        if len(recent) >= 2 and recent[-1] == recent[-2]:
+                            log.warning(
+                                "stall detection: %s got the same idempotent "
+                                "result from %s twice in a row; forcing turn stop.",
+                                self.config.role, tc.name,
+                            )
+                            self.bus.crutch_counters["stall_detection_force_stop"] = (
+                                self.bus.crutch_counters.get(
+                                    "stall_detection_force_stop", 0
+                                ) + 1
+                            )
+                            self._turn_stopped = True
+                            self._turn_stop_reason = (
+                                f"stall: same idempotent {tc.name} return 2x"
+                            )
                     # v3.6: after submit_plan succeeds, the turn must
                     # end. The model may not call more tools.
                     if tc.name == "submit_plan" and isinstance(out, dict) and out.get("submitted"):
                         self.bus.crutch_counters["turn_stopped_forced"] += 1
                         self._turn_stopped = True
                         self._turn_stop_reason = "submit_plan succeeded"
+                    # v3.8: idempotent tool returns MUST end the turn.
+                    # If submit_plan / create_subtask returned
+                    # `already_submitted` or `already_exists`, the model
+                    # should NOT keep calling the tool. Force turn stop
+                    # and counter the crutch.
+                    if (isinstance(out, dict)
+                            and (out.get("already_submitted")
+                                 or out.get("already_exists"))):
+                        self.bus.crutch_counters["turn_stopped_forced"] += 1
+                        self._turn_stopped = True
+                        self._turn_stop_reason = (
+                            f"idempotent return from {tc.name} "
+                            f"({'already_submitted' if out.get('already_submitted') else 'already_exists'}); "
+                            f"turn ended to prevent re-call loop"
+                        )
                     # v3.6: after the COO sends its reply to the CEO
                     # (send_message(CEO, kind=response)), the turn
                     # must end. The COO is done.
