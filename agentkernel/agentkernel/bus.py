@@ -95,6 +95,8 @@ class MessageBus:
             try:
                 tasks_path = Path(agc) / "companies" / (self._company_id or "") / "tasks.json"
                 subtasks_path = Path(agc) / "companies" / (self._company_id or "") / "subtasks.json"
+                log.debug("auto-deliver watchdog tick: tasks_path=%s exists=%s",
+                          tasks_path, tasks_path.exists())
                 if not tasks_path.exists() or not subtasks_path.exists():
                     continue
                 tasks = json.loads(tasks_path.read_text()).get("tasks", [])
@@ -126,16 +128,21 @@ class MessageBus:
                     # `final` because the model sometimes doesn't mark
                     # subtasks as final even when they're the only ones.
                     all_files_exist = True
+                    missing_files = []
                     for s in parent_subs:
                         dp = s.get("deliverable_path") or s.get("spec", {}).get("output_path", "")
                         if not dp:
                             all_files_exist = False
+                            missing_files.append(f"no path: {s.get('title', '?')[:30]}")
                             break
                         full = workspace / dp
                         if not full.exists():
                             all_files_exist = False
+                            missing_files.append(dp)
                             break
                     if not all_files_exist:
+                        log.debug("auto-deliver watchdog: task %s missing files: %s",
+                                  t["id"][:8], missing_files)
                         continue
                     # Age check: task must be at least 60s old
                     import time as _time
