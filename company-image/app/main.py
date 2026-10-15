@@ -435,6 +435,30 @@ def list_tasks():
     }
 
 
+@app.post("/api/tasks/{task_id}/state")
+def set_task_state(task_id: str, body: dict):
+    """Update a task's state directly. Used by the batch auto-deliver
+    watchdog when the model produced all deliverable files but
+    didn't call update_task(delivered)."""
+    s = _state()
+    from agentkernel.task import TaskState
+    new_state_str = body.get("state")
+    note = body.get("note", "")
+    if not new_state_str:
+        raise HTTPException(400, "missing state")
+    try:
+        new_state = TaskState(new_state_str)
+    except ValueError:
+        raise HTTPException(400, f"invalid state: {new_state_str}")
+    t = s.tasks.get(task_id)
+    if t is None:
+        raise HTTPException(404, f"task {task_id} not found")
+    old = t.state
+    t.transition(new_state, by="kernel", note=note)
+    s.tasks.save(t)
+    return {"task_id": t.id, "from": old.value, "to": new_state.value, "by": "kernel"}
+
+
 @app.websocket("/api/stream")
 async def stream(ws: WebSocket):
     s = _state()
