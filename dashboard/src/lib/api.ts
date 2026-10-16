@@ -77,6 +77,10 @@ export const api = {
   recharge: (id: string, amount: number) => http<{ current_balance: number }>(`/api/companies/${id}/recharge`, { method: 'POST', body: JSON.stringify({ amount }) }),
   submitJob: (id: string, body: { title: string; spec: any; deadline_seconds?: number }) => http<{ task_id: string; state: string; deadline_at: number }>(`/api/companies/${id}/jobs`, { method: 'POST', body: JSON.stringify(body) }),
   retireJob: (id: string, jobId: string) => http<any>(`/api/companies/${id}/jobs/${jobId}/retire`, { method: 'POST' }),
+  // v0.8.8: replace a dead or legacy company with a fresh one that
+  // carries over persona, guardrails, models, API keys, credit balance,
+  // and conversation log. Returns the new company's id.
+  recreateCompany: (id: string) => http<{ old_id: string; new_id: string; new_company: Company; carried_over: { personas: boolean; guardrails: boolean; models: number; credit_balance: number; log_lines: number } }>(`/api/companies/${id}/recreate`, { method: 'POST' }),
   extendDeadline: (id: string, jobId: string, addSeconds: number) => http<{ task_id: string; deadline_at: number }>(`/api/companies/${id}/jobs/${jobId}/deadline`, { method: 'POST', body: JSON.stringify({ add_seconds: addSeconds }) }),
   getDeadline: (id: string, jobId: string) => http<{ task_id: string; deadline_at: number; remaining_s: number; state: string }>(`/api/companies/${id}/jobs/${jobId}/deadline`),
   // logs + meter

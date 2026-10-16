@@ -75,8 +75,17 @@ case "$cmd" in
         echo "3. /api/catalog/quickstart"
         curl -sS http://localhost:8080/api/catalog/quickstart | head -c 300 || echo "  FAILED"
         echo
-        echo "4. v0.8.5 migration status (look for 'added company.base_url column')"
-        $DOCKER_COMPOSE logs --no-color control-plane 2>/dev/null | grep -E "v0\.8\.5|base_url" | tail -3 || echo "  (no migration line found — control plane may not be running)"
+        echo "4. v0.8.5/v0.8.7/v0.8.8 migration status (look for base_url backfill + replaced_by column)"
+        $DOCKER_COMPOSE logs --no-color control-plane 2>/dev/null | grep -E "v0\.8\.[578]" | tail -5 || echo "  (no migration line found — control plane may not be running)"
+        echo
+        echo "5. legacy_pre_v084 + superseded companies (use /recreate on these)"
+        curl -sS http://localhost:8080/api/companies 2>/dev/null | python3 -c "
+import json,sys
+data=json.loads(sys.stdin.read())
+for c in data.get('companies', []):
+    if c.get('legacy_pre_v084') or c.get('status') == 'superseded':
+        print(f\"  {c['id']:>14}  {c['name']:<30}  status={c['status']}  base_url={c.get('base_url','(empty)')[:50]}  replaced_by={c.get('replaced_by') or '-'}\")
+" 2>/dev/null || echo "  (none)"
         echo
         ;;
     v084-test)

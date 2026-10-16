@@ -57,6 +57,11 @@ class Company(Base):
     # (and the control plane itself) never have to guess how to reach
     # the company from the host or from inside a container.
     base_url: Mapped[str] = mapped_column(String(256), default="")
+    # v0.8.8: when this company has been replaced by a recreated
+    # one (status='superseded'), this points to the new company's
+    # id. The dashboard uses it to show "Replaced by <new>" instead
+    # of a broken empty panel.
+    replaced_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     personas: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     guardrails: Mapped[list[str]] = mapped_column(JSON, default=list)
     created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
@@ -173,6 +178,18 @@ def _run_light_migrations(_engine) -> None:
             )
             migrate_log.info(
                 "migration v0.8.5: added company.base_url column"
+            )
+
+        # v0.8.8: company.replaced_by (nullable). Points to a new
+        # company id when this one was superseded via /recreate.
+        if "replaced_by" not in cols:
+            conn.execute(
+                __import__("sqlalchemy").text(
+                    "ALTER TABLE company ADD COLUMN replaced_by VARCHAR(64) DEFAULT NULL"
+                )
+            )
+            migrate_log.info(
+                "migration v0.8.8: added company.replaced_by column"
             )
 
         # v0.8.7: row-level backfill of base_url for legacy rows.

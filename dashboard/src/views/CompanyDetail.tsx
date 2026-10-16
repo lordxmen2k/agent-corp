@@ -142,6 +142,31 @@ export function CompanyDetail() {
     }
   }
 
+  async function recreate() {
+    const oldCount = (tasks || []).length
+    if (!confirm(
+      `Recreate this company? A new company is spawned with the same persona, ` +
+      `guardrails, model roster, API keys, credit balance, and conversation ` +
+      `log. This company becomes a "Replaced by <new>" tombstone. Continue?`
+    )) return
+    try {
+      const r = await api.recreateCompany(id)
+      const carried = r.carried_over
+      alert(
+        `Recreated. New company id: ${r.new_id}\n\n` +
+        `Carried over: ${carried.personas ? 'persona' : 'no persona'}, ` +
+        `${carried.guardrails ? 'guardrails' : 'no guardrails'}, ` +
+        `${carried.models} model(s), ` +
+        `${Math.floor(carried.credit_balance).toLocaleString()} credits, ` +
+        `${carried.log_lines} log line(s).`
+      )
+      // Navigate to the new company so the user lands on a working page.
+      window.location.href = `/companies/${r.new_id}`
+    } catch (e: any) {
+      alert(`Recreate failed: ${e.message}`)
+    }
+  }
+
   if (!company) {
     return <div className="p-6 text-slate-400">Loading company…</div>
   }
@@ -168,6 +193,11 @@ export function CompanyDetail() {
             onClick={recharge}
             className="text-xs px-2 py-1 border border-border rounded text-slate-300 hover:border-accent"
           >+ Credits</button>
+          <button
+            onClick={recreate}
+            className="text-xs px-2 py-1 border border-amber-700 rounded text-amber-300 hover:border-amber-500"
+            title="Spawn a fresh container with the same persona, guardrails, models, API keys, credits, and conversation log"
+          >Recreate</button>
           <label className="flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
             <input
               type="checkbox"
@@ -179,6 +209,25 @@ export function CompanyDetail() {
           </label>
         </div>
       </div>
+
+      {/* v0.8.8: warning banner for legacy / superseded companies */}
+      {company.status === 'superseded' && company.replaced_by && (
+        <div className="bg-amber-900/30 border-b border-amber-700 px-6 py-2 text-sm text-amber-200 flex items-center justify-between">
+          <span>
+            This company was replaced. The fresh copy is
+            {' '}<a className="underline" href={`/companies/${company.replaced_by}`}>{company.replaced_by}</a>.
+          </span>
+          <a className="underline" href={`/companies/${company.replaced_by}`}>Go to new →</a>
+        </div>
+      )}
+      {company.legacy_pre_v084 && company.status !== 'superseded' && (
+        <div className="bg-amber-900/30 border-b border-amber-700 px-6 py-2 text-sm text-amber-200 flex items-center justify-between">
+          <span>
+            This company was created before v0.8.4 and the original container is no longer reachable.
+            Click <strong>Recreate</strong> in the header to spawn a fresh copy with everything carried over.
+          </span>
+        </div>
+      )}
 
       {/* main split: office on left, panel on right */}
       <div className="flex-1 grid grid-cols-1 md:grid-cols-[1fr_400px] overflow-hidden">

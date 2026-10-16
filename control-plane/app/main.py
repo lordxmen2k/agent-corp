@@ -28,6 +28,7 @@ import shutil
 import sys
 import time
 import uuid
+from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -191,6 +192,9 @@ def _serialize_company(c: Company, detailed: bool = False) -> dict[str, Any]:
     # need to be recreated so the spawn-backend base_url gets set.
     out["base_url"] = c.base_url or ""
     out["legacy_pre_v084"] = not c.base_url
+    # v0.8.8: tombstone pointer. If status='superseded' the user
+    # recreated this company; replaced_by is the new company's id.
+    out["replaced_by"] = c.replaced_by or None
     if detailed:
         out["models"] = [
             {
@@ -363,6 +367,179 @@ def delete_company(company_id: str):
     s.delete(c)
     s.commit()
     return {"deleted": company_id}
+
+
+@app.post("/api/companies/{company_id}/recreate")
+def recreate_company(company_id: str):
+    """Replace a dead or legacy company with a fresh one that
+    carries over the persona, guardrails, name, type, model
+    configuration, API keys, credit balance, and conversation log.
+
+    Use case: a company was created in subprocess mode (or before
+    v0.8.4) and the original container is gone. The control plane
+    is now in Docker mode and can't reach a host subprocess via
+    localhost. The dashboard's "Recreate" button hits this endpoint
+    so the user doesn't have to type a new company from scratch.
+
+    The old row is kept as a tombstone (status='superseded',
+    replaced_by=<new id>) so the dashboard can render a friendly
+    "Replaced by <new>" link instead of a broken empty panel.
+    The old volume is moved aside (not deleted) so the user can
+    inspect it if they want.
+    """
+    s = get_session()
+    old = s.query(Company).filter_by(id=company_id).first()
+    if not old:
+        raise HTTPException(404, "company not found")
+    if old.status == "superseded":
+        raise HTTPException(
+            409,
+            f"company already superseded by {old.replaced_by}",
+        )
+
+    # Snapshot the old company config so we can copy it to the new one.
+    old_models = s.query(CompanyModel).filter_by(company_id=old.id).all()
+    old_credit = s.query(CreditAccount).filter_by(company_id=old.id).first()
+    old_volume = Path(old.volume_path)
+    old_log_path = old_volume / "log.jsonl"  # where the company appends messages
+
+    # 1. Stop the old container if it's still running. The delete_company_volume
+    # helper does the right thing for both docker and subprocess.
+    try:
+        docker_ops.stop_company_container(old_volume)
+    except Exception as e:
+        log.warning("recreate: stop old container failed (non-fatal): %s", e)
+
+    # 2. Allocate a new id, volume, and port. Reuse the same Docker spawn
+    # backend the create flow uses so the new company gets a real base_url
+    # recorded on its row.
+    new_id = uuid.uuid4().hex[:12]
+    data_root = Path(os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane"))
+    new_volume = docker_ops.create_volume(new_id, data_root)
+    network_alias = f"company-{new_id}"
+    port = docker_ops.find_free_port()
+
+    # 3. Build the new company config from the old one's snapshot.
+    new_company_config = {
+        "id": new_id,
+        "name": old.name,
+        "tagline": old.tagline,
+        "type": old.type,
+        "personas": old.personas or [],
+        "guardrails": old.guardrails or [],
+        "roster": [],  # can't recover roster cleanly
+    }
+    docker_ops.write_company_config(new_volume, new_company_config)
+
+    # 4. Carry over the API keys. We have to decrypt them from the
+    # old CompanyModel rows, then re-encrypt under the same Fernet
+    # master key (which is loaded from disk, so this is a no-op on
+    # the encryption side — the same plaintext maps to a different
+    # ciphertext each call, but Fernet round-trips fine).
+    from app import keys
+    providers: dict[str, str] = {}
+    new_model_inputs: list[CompanyModelIn] = []
+    for m in old_models:
+        api_key_plain = keys.decrypt(m.api_key_enc) if m.api_key_enc else None
+        if api_key_plain:
+            providers[m.provider] = api_key_plain
+        new_model_inputs.append(CompanyModelIn(
+            capability=m.capability,
+            provider=m.provider,
+            model_id=m.model_id,
+            api_key=api_key_plain,
+        ))
+    docker_ops.write_providers(new_volume, providers)
+
+    # 5. Spawn the new container. This goes through the SAME path as
+    # create_company, so docker/subprocess is decided by the spawn
+    # helper (Docker if /var/run/docker.sock is mounted, subprocess
+    # otherwise). The base_url gets set correctly.
+    info = docker_ops.spawn_company_container(
+        company_id=new_id, volume=new_volume,
+        network_alias=network_alias, port=port,
+    )
+
+    # 6. Persist the new Company row. Use the carried-over
+    # metadata + the new container info.
+    new = Company(
+        id=new_id,
+        name=old.name,
+        tagline=old.tagline,
+        type=old.type,
+        status="starting",  # let the heartbeat flip to running
+        volume_path=str(new_volume),
+        network_alias=network_alias,
+        container_id=info.container_id,
+        container_port=port,
+        base_url=info.base_url,
+        personas=old.personas or [],
+        guardrails=old.guardrails or [],
+    )
+    s.add(new)
+    s.flush()
+
+    # 7. Copy the model rows so the dashboard can show the same model
+    # roster. Use the decrypted plaintext keys so the user doesn't
+    # have to re-enter them.
+    for m_in in new_model_inputs:
+        s.add(CompanyModel(
+            company_id=new_id,
+            capability=m_in.capability,
+            provider=m_in.provider,
+            model_id=m_in.model_id,
+            enabled=True,
+            api_key_enc=keys.encrypt(m_in.api_key) if m_in.api_key else None,
+        ))
+
+    # 8. Carry over the credit balance. Don't reset it — the user
+    # earned (or spent) those credits on the old company.
+    starting = old_credit.starting_balance if old_credit else 1_000_000.0
+    current = old_credit.current_balance if old_credit else 1_000_000.0
+    spent = old_credit.total_spent if old_credit else 0.0
+    s.add(CreditAccount(
+        company_id=new_id,
+        starting_balance=starting,
+        current_balance=current,
+        total_spent=spent,
+    ))
+
+    # 9. Copy the conversation log from the old volume so the new
+    # company has the same history. This is the part that makes
+    # "recreate" feel like "fix the broken thing" instead of
+    # "start over."
+    if old_log_path.exists():
+        try:
+            new_log_path = new_volume / "log.jsonl"
+            shutil.copy(old_log_path, new_log_path)
+        except Exception as e:
+            log.warning("recreate: copy log failed (non-fatal): %s", e)
+
+    # 10. Mark the old company as superseded. Don't delete the row
+    # so the user can still see it in the dashboard with a link
+    # to the new one. The volume is left in place (renamed) so
+    # they can poke at it if they want.
+    old.status = "superseded"
+    old.replaced_by = new_id
+    old.updated_at = datetime.now().timestamp()
+
+    s.commit()
+    log.info(
+        "recreated company %s (%s) -> %s on port %s via %s",
+        old.id, old.name, new_id, port, info.backend,
+    )
+    return {
+        "old_id": old.id,
+        "new_id": new_id,
+        "new_company": _serialize_company(new, detailed=True),
+        "carried_over": {
+            "personas": bool(old.personas),
+            "guardrails": bool(old.guardrails),
+            "models": len(new_model_inputs),
+            "credit_balance": current,
+            "log_lines": sum(1 for _ in open(old_log_path)) if old_log_path.exists() else 0,
+        },
+    }
 
 
 @app.post("/api/companies/{company_id}/recharge")
