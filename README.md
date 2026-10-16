@@ -758,7 +758,9 @@ See `LIVE_TEST.md` for the 5-minute end-to-end smoke test you run after first de
 
 ### Docker Compose production
 
-Or use the Makefile (Windows MINGW64 / Linux / Mac — `make` is on every dev box):
+You have three options — pick whichever fits your box:
+
+**Option 1: Makefile (Linux / Mac / Windows with make installed)**
 
 ```bash
 make build      # build all 3 images
@@ -770,7 +772,27 @@ make down       # stop containers (keeps volumes)
 make down-v     # stop + wipe volumes
 ```
 
-Manual equivalent:
+If `make` is missing, install with `choco install make` / `scoop install make` / `apt install make`.
+
+**Option 2: bash wrapper (no install needed) — Windows MINGW64 / Linux / Mac**
+
+```bash
+./bin/agent-corp.sh up
+./bin/agent-corp.sh verify
+./bin/agent-corp.sh v084-proxy-test
+./bin/agent-corp.sh logs
+```
+
+**Option 3: PowerShell wrapper (no install needed) — Windows PS5+ / pwsh**
+
+```powershell
+.\bin\agent-corp.ps1 up
+.\bin\agent-corp.ps1 verify
+.\bin\agent-corp.ps1 v084-proxy-test
+.\bin\agent-corp.ps1 logs
+```
+
+**Option 4: raw docker compose (no wrappers at all)**
 
 ```bash
 # Build images

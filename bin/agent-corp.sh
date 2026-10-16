@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Agent Corp — no-make-required wrapper.
+#
+# If you don't have `make` installed on your MINGW64 / Linux / Mac,
+# run this directly:    ./bin/agent-corp.sh verify
+#
+# Same targets as the Makefile, just plain bash. Use this for the
+# first time you're setting up the stack. After you install `make`
+# you can use the Makefile targets directly.
+
+set -e
+
+DOCKER_COMPOSE="docker compose"
+GIT_SSL_NO_VERIFY="${GIT_SSL_NO_VERIFY:-1}"
+export GIT_SSL_NO_VERIFY
+
+# Load .env if present (so MINIMAX_API_KEY etc. are available)
+if [ -f .env ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . ./.env
+    set +a
+fi
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+    build)
+        echo "Building all images (this takes a few minutes the first time)..."
+        $DOCKER_COMPOSE build --no-cache control-plane dashboard company-image
+        ;;
+    up)
+        echo "Starting control-plane + dashboard..."
+        $DOCKER_COMPOSE up -d control-plane dashboard
+        echo "Stack is starting. Wait ~5s then run:  ./bin/agent-corp.sh verify"
+        ;;
+    down)
+        $DOCKER_COMPOSE down
+        ;;
+    down-v)
+        $DOCKER_COMPOSE down -v
+        ;;
+    restart)
+        $DOCKER_COMPOSE down
+        $DOCKER_COMPOSE up -d control-plane dashboard
+        ;;
+    logs)
+        $DOCKER_COMPOSE logs -f control-plane
+        ;;
+    logs-all)
+        $DOCKER_COMPOSE logs -f
+        ;;
+    status)
+        $DOCKER_COMPOSE ps
+        echo "---"
+        echo "Control plane env (API keys should appear below):"
+        $DOCKER_COMPOSE exec -T control-plane env 2>/dev/null | grep -E "API_KEY|AGENT_CORP_" || echo "  (control plane not running)"
+        ;;
+    verify)
+        echo "1. /api/health"
+        curl -sS http://localhost:8080/api/health || echo "  FAILED"
+        echo
+        echo "2. /api/companies (was 500 in v0.8.1)"
+        curl -sS http://localhost:8080/api/companies || echo "  FAILED"
+        echo
+        echo "3. /api/catalog/quickstart"
+        curl -sS http://localhost:8080/api/catalog/quickstart | head -c 300 || echo "  FAILED"
+        echo
+        ;;
+    v084-test)
+        CID="$($DOCKER_COMPOSE ps --filter "name=agent-corp-company-" -q | head -1 || true)"
+        if [ -z "$CID" ]; then
+            echo "  (none — create a company in the dashboard first)"
+            exit 1
+        fi
+        echo "Company container: $CID"
+        echo "Env (looking for *_API_KEY):"
+        docker exec "$CID" env 2>/dev/null | grep -E "API_KEY|COMPANY_ID|COMPANY_PORT" || echo "  (no API keys found)"
+        ;;
+    v084-proxy-test)
+        echo "Creating test company via Quick Start..."
+        RESP=$(curl -sS -X POST http://localhost:8080/api/companies \
+            -H "Content-Type: application/json" \
+            -d '{"name":"agent-corp-sh-test","quickstart":true}')
+        CID=$(echo "$RESP" | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['id'])")
+        echo "  company id: $CID"
+        echo "  base_url:   $(echo "$RESP" | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['base_url'])")"
+        echo
+        for ep in agents tasks pings; do
+            printf "  /api/companies/%s/%-7s -> " "$CID" "$ep"
+            curl -sS -o /dev/null -w "HTTP %{http_code}\n" "http://localhost:8080/api/companies/$CID/$ep"
+        done
+        echo
+        echo "Cleaning up..."
+        curl -sS -X DELETE "http://localhost:8080/api/companies/$CID" > /dev/null
+        echo "  done"
+        ;;
+    test)
+        echo "Running offline unit tests..."
+        (cd control-plane && python3 -m unittest discover -s tests -v 2>&1 | tail -30)
+        ;;
+    test-live)
+        echo "Running e2e control plane boot test..."
+        (cd control-plane && python3 -m unittest tests.test_control_plane_boot -v 2>&1 | tail -40)
+        ;;
+    help|--help|-h|"")
+        cat <<'EOF'
+agent-corp.sh — Agent Corp no-make wrapper
+
+Usage: ./bin/agent-corp.sh <command>
+
+Commands:
+  build              Build all docker images
+  up                 Start control-plane + dashboard (detached)
+  down               Stop containers (keeps volumes)
+  down-v             Stop + wipe volumes
+  restart            down + up
+  logs               Tail control-plane logs (Ctrl-C to exit)
+  logs-all           Tail logs for all services
+  status             Show running containers + control plane env
+  verify             Hit /api/health, /api/companies, /api/catalog/quickstart
+  v084-test          Confirm a spawned company has MINIMAX_API_KEY in its env
+  v084-proxy-test    End-to-end: create company, hit proxy endpoints, cleanup
+  test               Run offline unit tests
+  test-live          Run e2e control plane boot test (needs fastapi)
+  help               This message
+
+If you DO have `make` installed, prefer the Makefile targets:
+  make <command>     Same command names as above
+EOF
+        ;;
+    *)
+        echo "Unknown command: $cmd"
+        echo "Run './bin/agent-corp.sh help' for the list."
+        exit 1
+        ;;
+esac

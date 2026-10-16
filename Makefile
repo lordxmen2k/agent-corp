@@ -1,6 +1,11 @@
 # Agent Corp Makefile
 # All commands work from the repo root. On Windows MINGW64 they
-# also work as long as `make` is on PATH (Git for Windows ships it).
+# work too — but you need `make` installed (Git for Windows does
+# NOT ship it; see the "Installing make" section below).
+#
+# If you don't have make, the "Manual equivalent" code blocks in
+# the README (and below in this file) work as plain bash. The
+# Makefile is just a thin wrapper.
 #
 # The user has GIT_SSL_NO_VERIFY=1 set in their shell — same here.
 
@@ -14,6 +19,16 @@ DOCKER_COMPOSE := GIT_SSL_NO_VERIFY=1 docker compose
 ENV_FILE := .env
 -include $(ENV_FILE)
 export
+
+# ---- installing make (Windows) ----
+# If `make` is missing, run one of these once:
+#   choco install make                       (if you have Chocolatey)
+#   scoop install make                       (if you have Scoop)
+#   winget install GnuWin32.Make            (if you have winget)
+# Or download a single binary from ezwinports / GnuWin and put
+# make.exe on PATH (e.g. C:\Program Files\Git\mingw64\bin\).
+# On Linux/Mac: `apt install make` / `brew install make` (usually
+# already installed).
 
 # ---- help ----
 
@@ -30,10 +45,14 @@ help:
 	@echo "  make status       Show running containers + ports"
 	@echo "  make verify       Hit /api/health and /api/companies to confirm the stack is up"
 	@echo "  make v084-test    Confirm a spawned company has MINIMAX_API_KEY in its env"
+	@echo "  make v084-proxy-test  End-to-end: create company, hit proxy, cleanup"
 	@echo "  make test         Run the offline unit tests (skips without fastapi)"
 	@echo "  make test-live    Run the e2e control plane boot test (requires fastapi)"
 	@echo "  make release TAG=v0.X.Y    Tag + push + publish GitHub release with source zip"
 	@echo "  make clean        Remove build artifacts and orphaned images"
+	@echo ""
+	@echo "If 'make' is missing, see the 'Installing make' section at the"
+	@echo "top of this Makefile. The README has the manual bash equivalents."
 
 # ---- docker stack ----
 
