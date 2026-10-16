@@ -19,7 +19,8 @@ COPY company-image /app-company-image
 RUN ln -s /app-company-image /company-image
 
 RUN pip install --no-cache-dir /app/agentkernel && \
-    pip install --no-cache-dir -e /app
+    pip install --no-cache-dir -e /app && \
+    pip install --no-cache-dir docker httpx fastapi uvicorn pydantic
 
 # We need the docker CLI to spawn company containers
 RUN apt-get update && \

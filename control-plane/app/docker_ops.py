@@ -61,11 +61,23 @@ def _docker_available() -> bool:
         c = docker.from_env()
         c.ping()
         return True
-    except Exception:
+    except Exception as e:
+        # v0.8.11: log the reason so a silent fallback to subprocess
+        # mode (which gives every company an unreachable localhost
+        # base_url) is visible in the boot log.
+        import logging
+        logging.getLogger("agent-corp.docker").warning(
+            "docker mode unavailable, falling back to subprocess: %s",
+            e,
+        )
         return False
 
 
 USE_DOCKER = _docker_available()
+import logging
+logging.getLogger("agent-corp.docker").info(
+    "spawn backend: %s", "docker" if USE_DOCKER else "subprocess"
+)
 
 
 def find_free_port(preferred: int = 7000) -> int:
