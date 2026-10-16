@@ -55,15 +55,23 @@ switch ($Command) {
         & $Compose build --no-cache control-plane dashboard company-image
     }
     "up" {
+        Write-Host "Building images from current source (this is what picks up v0.8.5)..."
+        & $Compose build control-plane dashboard company-image
         Write-Host "Starting control-plane + dashboard..."
         & $Compose up -d control-plane dashboard
         Write-Host "Stack is starting. Wait ~5s then run:  .\bin\agent-corp.ps1 verify"
+        Write-Host "(If a 500 mentions 'no such column: company.base_url', the image"
+        Write-Host " wasn't rebuilt — re-run '.\bin\agent-corp.ps1 up' and check"
+        Write-Host " the boot log for the 'migration v0.8.5' line.)"
     }
     "down"  { & $Compose down }
     "down-v" { & $Compose down -v }
     "restart" {
         & $Compose down
+        Write-Host "Building images from current source (--no-cache)..."
+        & $Compose build --no-cache control-plane dashboard company-image
         & $Compose up -d control-plane dashboard
+        Write-Host "Stack restarted. Wait ~5s then run:  .\bin\agent-corp.ps1 verify"
     }
     "logs"     { & $Compose logs -f control-plane }
     "logs-all" { & $Compose logs -f }

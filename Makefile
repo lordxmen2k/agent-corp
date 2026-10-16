@@ -61,8 +61,12 @@ build:
 	$(DOCKER_COMPOSE) build --no-cache control-plane dashboard company-image
 
 .PHONY: up
-up:
+up: build
 	$(DOCKER_COMPOSE) up -d control-plane dashboard
+	@echo ""
+	@echo "Stack is starting. Wait ~5s then 'make verify'."
+	@echo "(If you see 'no such column: company.base_url', the image"
+	@echo " wasn't rebuilt — re-run 'make up'.)"
 
 .PHONY: down
 down:
@@ -73,7 +77,8 @@ down-v:
 	$(DOCKER_COMPOSE) down -v
 
 .PHONY: restart
-restart: down up
+restart: down
+	$(MAKE) up
 	@echo "Stack restarted. Wait ~5s then 'make verify'."
 
 .PHONY: logs
@@ -106,6 +111,8 @@ verify:
 	@echo "3. /api/catalog/quickstart"
 	@curl -sS http://localhost:8080/api/catalog/quickstart | head -c 300 || echo "  FAILED"
 	@echo ""
+	@echo "4. v0.8.5 migration status (look for 'added company.base_url column')"
+	@$(DOCKER_COMPOSE) logs --no-color control-plane 2>/dev/null | grep -E "v0\.8\.5|base_url" | tail -3 || echo "  (no migration line found)"
 
 # v0.8.3 verify: confirm the spawned company container has the
 # API key. This catches the bug where the control plane didn't

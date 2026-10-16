@@ -31,9 +31,14 @@ case "$cmd" in
         $DOCKER_COMPOSE build --no-cache control-plane dashboard company-image
         ;;
     up)
+        echo "Building images from current source (--no-cache so v0.8.5 code is baked in)..."
+        $DOCKER_COMPOSE build --no-cache control-plane dashboard company-image
         echo "Starting control-plane + dashboard..."
         $DOCKER_COMPOSE up -d control-plane dashboard
         echo "Stack is starting. Wait ~5s then run:  ./bin/agent-corp.sh verify"
+        echo "(If a 500 mentions 'no such column: company.base_url', the image"
+        echo " wasn't rebuilt — run './bin/agent-corp.sh up' again and check"
+        echo " 'docker compose logs control-plane | grep v0.8' for the migration line.)"
         ;;
     down)
         $DOCKER_COMPOSE down
@@ -43,7 +48,10 @@ case "$cmd" in
         ;;
     restart)
         $DOCKER_COMPOSE down
+        echo "Building images from current source (--no-cache)..."
+        $DOCKER_COMPOSE build --no-cache control-plane dashboard company-image
         $DOCKER_COMPOSE up -d control-plane dashboard
+        echo "Stack is restarting. Wait ~5s then run:  ./bin/agent-corp.sh verify"
         ;;
     logs)
         $DOCKER_COMPOSE logs -f control-plane
@@ -66,6 +74,9 @@ case "$cmd" in
         echo
         echo "3. /api/catalog/quickstart"
         curl -sS http://localhost:8080/api/catalog/quickstart | head -c 300 || echo "  FAILED"
+        echo
+        echo "4. v0.8.5 migration status (look for 'added company.base_url column')"
+        $DOCKER_COMPOSE logs --no-color control-plane 2>/dev/null | grep -E "v0\.8\.5|base_url" | tail -3 || echo "  (no migration line found — control plane may not be running)"
         echo
         ;;
     v084-test)
