@@ -134,14 +134,19 @@ export function CompaniesList() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {companies.map(c => (
-            <div key={c.id} className="border border-border bg-surface rounded-lg p-4 hover:border-accent/50 transition">
+            <Link
+              key={c.id}
+              to={`/c/${c.id}`}
+              className="block border border-border bg-surface rounded-lg p-4 hover:border-accent/50 transition"
+            >
               <div className="flex items-start justify-between mb-2">
-                <Link to={`/c/${c.id}`} className="font-semibold text-lg hover:text-accent">
+                <span className="font-semibold text-lg hover:text-accent">
                   {c.name}
-                </Link>
+                </span>
                 <span className={`text-xs px-2 py-0.5 rounded ${
                   c.status === 'running' ? 'bg-emerald-900/40 text-emerald-300' :
                   c.status === 'starting' ? 'bg-amber-900/40 text-amber-300' :
+                  c.status === 'superseded' ? 'bg-slate-800 text-slate-500' :
                   'bg-slate-800 text-slate-400'
                 }`}>{c.status}</span>
               </div>
@@ -165,6 +170,7 @@ export function CompaniesList() {
                     <button
                       onClick={async (e) => {
                         e.preventDefault()
+                        e.stopPropagation()
                         if (!confirm(`Recreate "${c.name}"?`)) return
                         try {
                           const r = await api.recreateCompany(c.id)
@@ -181,14 +187,18 @@ export function CompaniesList() {
                     </button>
                   )}
                   <button
-                    onClick={() => handleDelete(c.id, c.name)}
+                    onClick={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      handleDelete(c.id, c.name)
+                    }}
                     className="text-slate-500 hover:text-red-400"
                   >
                     Delete
                   </button>
                 </div>
               </div>
-            </div>
+            </Link>
           ))}
         </div>
       </div>

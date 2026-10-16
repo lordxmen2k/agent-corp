@@ -244,13 +244,17 @@ export function CompanyDetail() {
 
         {/* right: tabbed panel */}
         <div className="flex flex-col overflow-hidden">
-          <div className="flex border-b border-border bg-surface text-sm">
+          <div className="flex border-b border-border bg-surface text-sm" role="tablist">
             {(['jobs', 'log', 'team', 'catalog', 'pings'] as const).map(t => (
               <button
                 key={t}
+                role="tab"
+                aria-selected={tab === t}
                 onClick={() => setTab(t)}
-                className={`px-4 py-2 capitalize ${
-                  tab === t ? 'border-b-2 border-accent text-slate-200' : 'text-slate-500 hover:text-slate-300'
+                className={`px-5 py-3 capitalize font-medium transition ${
+                  tab === t
+                    ? 'border-b-2 border-accent text-slate-100 bg-bg/40'
+                    : 'text-slate-500 hover:text-slate-300'
                 }`}
               >
                 {t}
@@ -433,16 +437,37 @@ function JobsView({ tasks, onRetire, onSubmit, onExtend }: {
 }
 
 function LogView({ log }: { log: LogMessage[] }) {
+  // v0.8.12: render log body as a multi-line block, NOT truncated.
+  // The previous version used 'truncate flex-1' + slice(0, 200) which
+  // cut every entry to '{"' because the right panel is only 400px wide.
+  // Now the body wraps onto its own lines and we color-code by kind.
+  const kindColor: Record<string, string> = {
+    status: 'text-slate-400',
+    tool_call: 'text-cyan-300',
+    tool_result: 'text-emerald-300',
+    request: 'text-amber-300',
+    response: 'text-violet-300',
+    pings: 'text-pink-300',
+    message: 'text-slate-300',
+    error: 'text-red-400',
+  }
   return (
-    <div className="space-y-1 font-mono text-xs">
+    <div className="space-y-2 font-mono text-xs">
       {log.length === 0 && <div className="text-slate-500 italic">No messages yet.</div>}
       {[...log].reverse().map(m => (
-        <div key={m.id} className="flex gap-2 hover:bg-slate-800/40 px-2 py-1 rounded">
-          <div className="text-slate-600 w-20 flex-shrink-0">{new Date(m.timestamp * 1000).toLocaleTimeString()}</div>
-          <div className="text-slate-400 w-20 flex-shrink-0">{m.from_role}</div>
-          <div className="text-slate-500 w-12 flex-shrink-0">→ {m.to_role}</div>
-          <div className="text-slate-500 w-24 flex-shrink-0">{m.kind}</div>
-          <div className="text-slate-300 truncate flex-1">{JSON.stringify(m.body).slice(0, 200)}</div>
+        <div key={m.id} className="border border-border/40 bg-bg/40 rounded px-3 py-2 hover:border-accent/40 transition">
+          <div className="flex gap-3 items-baseline text-slate-500">
+            <span className="w-20 flex-shrink-0 text-slate-600">{new Date(m.timestamp * 1000).toLocaleTimeString()}</span>
+            <span className="w-16 flex-shrink-0 text-slate-400">{m.from_role}</span>
+            <span className="text-slate-600">→</span>
+            <span className="w-16 flex-shrink-0 text-slate-400">{m.to_role}</span>
+            <span className={`w-24 flex-shrink-0 capitalize ${kindColor[m.kind] || 'text-slate-400'}`}>{m.kind}</span>
+          </div>
+          {m.body && Object.keys(m.body).length > 0 && (
+            <pre className="mt-1 text-slate-300 whitespace-pre-wrap break-words text-[11px] leading-relaxed">
+{JSON.stringify(m.body, null, 2)}
+            </pre>
+          )}
         </div>
       ))}
     </div>
