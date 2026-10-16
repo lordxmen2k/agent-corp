@@ -122,6 +122,51 @@ _SessionLocal: sessionmaker | None = None
 _ScopedSession: scoped_session | None = None
 
 
+def _sqlite_columns(conn, table_name: str) -> set[str]:
+    """Return the set of column names for `table_name` in the
+    connected SQLite database. Used by _run_light_migrations to
+    detect schema drift and add missing columns without
+    requiring the user to drop their data."""
+    cur = conn.execute(
+        __import__("sqlalchemy").text(f"PRAGMA table_info({table_name})")
+    )
+    return {row[1] for row in cur.fetchall()}
+
+
+def _run_light_migrations(_engine) -> None:
+    """Idempotent in-place column adds for SQLite. Only handles
+    additive schema changes (new columns with defaults). Anything
+    more complex (renames, type changes) is out of scope — for
+    those, do a manual migration.
+
+    This runs after `Base.metadata.create_all` so the table exists
+    but BEFORE the first request hits the DB. It logs what it
+    changes so the user can see the migration in the boot logs.
+
+    v0.8.4 → v0.8.5: add `company.base_url` (was added to the
+    SQLAlchemy model in v0.8.4 but create_all doesn't add columns
+    to existing tables, so users with v0.8.2 databases hit
+    "no such column: company.base_url" on every request).
+    """
+    with _engine.begin() as conn:
+        # company.base_url
+        try:
+            cols = _sqlite_columns(conn, "company")
+        except Exception:
+            # Table doesn't exist yet — create_all will handle it
+            return
+        if "base_url" not in cols:
+            conn.execute(
+                __import__("sqlalchemy").text(
+                    "ALTER TABLE company ADD COLUMN base_url VARCHAR(256) DEFAULT ''"
+                )
+            )
+            import logging as _log
+            _log.getLogger("agent-corp.migrate").info(
+                "migration v0.8.5: added company.base_url column"
+            )
+
+
 def get_engine(data_dir: Path | None = None):
     global _engine, _SessionLocal, _ScopedSession
     if _engine is None:
@@ -143,6 +188,13 @@ def get_engine(data_dir: Path | None = None):
             cur.execute("PRAGMA foreign_keys=ON")
             cur.close()
         Base.metadata.create_all(_engine)
+        # v0.8.5: additive migrations. create_all is idempotent for
+        # TABLES but not for new COLUMNS on existing tables. This is
+        # the second time the user has hit a missing column bug
+        # (v0.8.4: base_url on existing data; future: anything new
+        # we add to a Company column). Run the migration step here
+        # so the user doesn't have to drop their data.
+        _run_light_migrations(_engine)
         _SessionLocal = sessionmaker(bind=_engine, expire_on_commit=False)
         # scoped_session: one session per thread. FastAPI runs sync endpoints
         # in a thread pool, so this naturally limits the number of sessions
