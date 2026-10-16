@@ -184,6 +184,13 @@ def _serialize_company(c: Company, detailed: bool = False) -> dict[str, Any]:
             "current": c.credit.current_balance,
             "spent": c.credit.total_spent,
         }
+    # v0.8.4+: base_url is the URL the control plane uses to reach
+    # this company. Legacy rows (created before v0.8.4) have base_url=""
+    # which means the control plane falls back to localhost:{port} —
+    # only valid in subprocess mode. In Docker mode those companies
+    # need to be recreated so the spawn-backend base_url gets set.
+    out["base_url"] = c.base_url or ""
+    out["legacy_pre_v084"] = not c.base_url
     if detailed:
         out["models"] = [
             {
@@ -389,6 +396,17 @@ async def submit_job(company_id: str, body: JobSubmit):
         async with httpx.AsyncClient(timeout=10.0) as client:
             r = await client.post(url, json=payload)
     except Exception as e:
+        # Legacy pre-v0.8.4 companies: base_url is "" so we fall
+        # back to localhost:{port}, which is wrong in Docker mode.
+        # Surface a clear hint instead of a raw 502.
+        if not c.base_url:
+            raise HTTPException(
+                502,
+                "company container unreachable: this company was created "
+                "before v0.8.4 and has no base_url recorded. Delete it "
+                "and create a new company in the dashboard — the new "
+                "one will have the correct base_url.",
+            )
         raise HTTPException(502, f"company container unreachable: {e}")
     if r.status_code >= 400:
         raise HTTPException(r.status_code, r.text)

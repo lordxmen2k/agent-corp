@@ -147,7 +147,17 @@ def _run_light_migrations(_engine) -> None:
     SQLAlchemy model in v0.8.4 but create_all doesn't add columns
     to existing tables, so users with v0.8.2 databases hit
     "no such column: company.base_url" on every request).
+    v0.8.6 → v0.8.7: row-level backfill of company.base_url for
+    legacy rows. Pre-v0.8.4 companies were spawned in Docker mode
+    but their `base_url` was never recorded (the field didn't
+    exist). They fall back to localhost:{container_port} which
+    only works in subprocess mode — silently breaks in Docker mode
+    with "connection refused" on every proxy request. The backfill
+    detects the spawn backend from container_id and sets the
+    correct URL.
     """
+    import logging as _log
+    migrate_log = _log.getLogger("agent-corp.migrate")
     with _engine.begin() as conn:
         # company.base_url
         try:
@@ -161,9 +171,42 @@ def _run_light_migrations(_engine) -> None:
                     "ALTER TABLE company ADD COLUMN base_url VARCHAR(256) DEFAULT ''"
                 )
             )
-            import logging as _log
-            _log.getLogger("agent-corp.migrate").info(
+            migrate_log.info(
                 "migration v0.8.5: added company.base_url column"
+            )
+
+        # v0.8.7: row-level backfill of base_url for legacy rows.
+        # Skip if base_url is already populated. If base_url is ""
+        # and the spawn backend was Docker (container_id doesn't
+        # start with "subprocess-"), reconstruct the network alias
+        # URL: http://agent-corp-company-{id}:{container_port}.
+        # If the spawn backend was subprocess, keep base_url=""
+        # because the localhost fallback in _company_base_url is
+        # correct for that case.
+        rows = conn.execute(
+            __import__("sqlalchemy").text(
+                "SELECT id, container_port, container_id, base_url "
+                "FROM company WHERE base_url = '' OR base_url IS NULL"
+            )
+        ).fetchall()
+        for row in rows:
+            cid, cport, ccid, _ = row
+            if not cport or not ccid:
+                continue
+            if str(ccid).startswith("subprocess-"):
+                # Subprocess mode: localhost fallback is correct.
+                continue
+            # Docker mode: set the network alias URL.
+            new_url = f"http://agent-corp-company-{cid}:{cport}"
+            conn.execute(
+                __import__("sqlalchemy").text(
+                    "UPDATE company SET base_url = :u WHERE id = :i"
+                ),
+                {"u": new_url, "i": cid},
+            )
+            migrate_log.info(
+                "migration v0.8.7: backfilled base_url for company %s -> %s",
+                cid, new_url,
             )
 
 

@@ -246,7 +246,9 @@ export function CompanyDetail() {
               />
             </label>
             <label className="block mb-4">
-              <div className="text-sm text-slate-400 mb-1">Spec (JSON or plain text)</div>
+              <div className="text-sm text-slate-400 mb-1">
+                Spec <span className="text-slate-600">(optional, JSON or plain text)</span>
+              </div>
               <textarea
                 value={jobSpec}
                 onChange={e => setJobSpec(e.target.value)}
