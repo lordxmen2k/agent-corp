@@ -25,6 +25,43 @@ export function CompaniesList() {
     }
   }
 
+  // v0.8.10: legacy / superseded companies get a top-of-page banner
+  // with a one-click Recreate button. This is the "impossible to
+  // miss" recovery path for companies whose original container is
+  // gone or whose base_url is empty.
+  const legacy = (companies || []).filter(c =>
+    c.legacy_pre_v084 && c.status !== 'superseded'
+  )
+
+  async function handleRecreateAll() {
+    if (legacy.length === 0) return
+    if (!confirm(
+      `Recreate ${legacy.length} legacy company(ies)? Each one is spawned fresh ` +
+      `in the current Docker backend with persona, guardrails, models, API keys, ` +
+      `credits, and conversation log carried over. The old companies become ` +
+      `tombstones linked to the new ones.`
+    )) return
+    const results: { old: string; new_id?: string; error?: string }[] = []
+    for (const c of legacy) {
+      try {
+        const r = await api.recreateCompany(c.id)
+        results.push({ old: c.id, new_id: r.new_id })
+        // Remove the legacy row from the visible list
+        setCompanies(prev => prev.filter(x => x.id !== c.id))
+      } catch (e: any) {
+        results.push({ old: c.id, error: e.message })
+      }
+    }
+    const ok = results.filter(r => r.new_id).length
+    const failed = results.filter(r => r.error)
+    let msg = `Recreated ${ok}/${results.length} company(ies).\n\n`
+    if (failed.length) {
+      msg += `Failures:\n${failed.map(f => `  ${f.old}: ${f.error}`).join('\n')}\n\n`
+    }
+    msg += `You can find each new company in the list.`
+    alert(msg)
+  }
+
   return (
     <div className="h-full p-6 overflow-y-auto">
       <div className="max-w-6xl mx-auto">
@@ -47,6 +84,39 @@ export function CompaniesList() {
         {error && (
           <div className="bg-red-900/30 border border-red-700 text-red-200 px-4 py-3 rounded">
             Couldn't reach the control plane: {error}
+          </div>
+        )}
+
+        {/* v0.8.10: top-of-page recovery banner for legacy companies */}
+        {!loading && legacy.length > 0 && (
+          <div className="mb-6 bg-red-900/40 border-2 border-red-600 rounded-lg p-5 flex items-start justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-semibold text-red-200 mb-1">
+                ⚠ {legacy.length} legacy company{legacy.length === 1 ? '' : 'ies'} need{legacy.length === 1 ? 's' : ''} recreating
+              </h2>
+              <p className="text-sm text-red-300/80 mb-2">
+                These companies were created before v0.8.4 and their original containers are
+                no longer reachable. You won't be able to submit jobs to them as-is.
+              </p>
+              <ul className="text-xs text-red-300/70 space-y-0.5 mb-3">
+                {legacy.map(c => (
+                  <li key={c.id}>
+                    • <span className="font-mono">{c.id}</span> — {c.name}
+                    {' '}<span className="text-red-400/60">({c.credits ? Math.floor(c.credits.current).toLocaleString() : 0} credits)</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs text-red-300/70">
+                Recreating carries over persona, guardrails, models, API keys, credits, and
+                conversation log. The old company becomes a "Replaced by" tombstone.
+              </p>
+            </div>
+            <button
+              onClick={handleRecreateAll}
+              className="shrink-0 bg-red-600 hover:bg-red-500 text-white font-semibold px-5 py-3 rounded-lg transition shadow-lg"
+            >
+              Recreate all
+            </button>
           </div>
         )}
 
@@ -90,12 +160,33 @@ export function CompaniesList() {
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-500 font-mono">{c.id}</span>
-                <button
-                  onClick={() => handleDelete(c.id, c.name)}
-                  className="text-slate-500 hover:text-red-400"
-                >
-                  Delete
-                </button>
+                <div className="flex items-center gap-3">
+                  {c.legacy_pre_v084 && c.status !== 'superseded' && (
+                    <button
+                      onClick={async (e) => {
+                        e.preventDefault()
+                        if (!confirm(`Recreate "${c.name}"?`)) return
+                        try {
+                          const r = await api.recreateCompany(c.id)
+                          alert(`Recreated as ${r.new_id}`)
+                          setCompanies(prev => prev.filter(x => x.id !== c.id))
+                          nav(`/c/${r.new_id}`)
+                        } catch (err: any) {
+                          alert(`Recreate failed: ${err.message}`)
+                        }
+                      }}
+                      className="text-amber-400 hover:text-amber-300 font-medium"
+                    >
+                      Recreate
+                    </button>
+                  )}
+                  <button
+                    onClick={() => handleDelete(c.id, c.name)}
+                    className="text-slate-500 hover:text-red-400"
+                  >
+                    Delete
+                  </button>
+                </div>
               </div>
             </div>
           ))}

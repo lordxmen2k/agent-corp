@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
-import { useParams } from 'react-router-dom'
+import { useParams, Link } from 'react-router-dom'
 import { api, Company, CompanyAgent, LogMessage, wsUrl } from '../lib/api'
 import { OfficeScene } from '../components/OfficeScene'
 import { AgentRoster } from '../components/AgentRoster'
@@ -143,7 +143,6 @@ export function CompanyDetail() {
   }
 
   async function recreate() {
-    const oldCount = (tasks || []).length
     if (!confirm(
       `Recreate this company? A new company is spawned with the same persona, ` +
       `guardrails, model roster, API keys, credit balance, and conversation ` +
@@ -215,9 +214,9 @@ export function CompanyDetail() {
         <div className="bg-amber-900/30 border-b border-amber-700 px-6 py-2 text-sm text-amber-200 flex items-center justify-between">
           <span>
             This company was replaced. The fresh copy is
-            {' '}<a className="underline" href={`/companies/${company.replaced_by}`}>{company.replaced_by}</a>.
+            {' '}<Link className="underline" to={`/c/${company.replaced_by}`}>{company.replaced_by}</Link>.
           </span>
-          <a className="underline" href={`/companies/${company.replaced_by}`}>Go to new →</a>
+          <Link className="underline" to={`/c/${company.replaced_by}`}>Go to new →</Link>
         </div>
       )}
       {company.legacy_pre_v084 && company.status !== 'superseded' && (

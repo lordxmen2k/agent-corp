@@ -128,6 +128,26 @@ for c in data.get('companies', []):
         curl -sS -X POST "http://localhost:8080/api/companies/$LEGACY/recreate" | \
             python3 -c "import json,sys; r=json.loads(sys.stdin.read()); print('  new_id:', r.get('new_id')); print('  carried:', r.get('carried_over'))"
         ;;
+    recreate-all)
+        # Find every legacy_pre_v084 company and recreate it via the API.
+        # This is the no-UI fallback for the dashboard Recreate button.
+        echo "Finding legacy companies..."
+        IDS=$(curl -sS http://localhost:8080/api/companies 2>/dev/null | \
+            python3 -c "import json,sys; d=json.loads(sys.stdin.read()); print('\n'.join(c['id'] for c in d.get('companies',[]) if c.get('legacy_pre_v084') and c.get('status')!='superseded'))")
+        if [ -z "$IDS" ]; then
+            echo "  (no legacy companies to recreate)"
+            exit 0
+        fi
+        echo "Recreating:"
+        for id in $IDS; do
+            echo "  $id ..."
+            RESP=$(curl -sS -X POST "http://localhost:8080/api/companies/$id/recreate")
+            NEW=$(echo "$RESP" | python3 -c "import json,sys; r=json.loads(sys.stdin.read()); print(r.get('new_id') or r.get('detail','?'))" 2>/dev/null || echo "?")
+            echo "    -> $NEW"
+        done
+        echo
+        echo "Done. Refresh the dashboard to see the new companies."
+        ;;
     test)
         echo "Running offline unit tests..."
         (cd control-plane && python3 -m unittest discover -s tests -v 2>&1 | tail -30)
@@ -154,6 +174,8 @@ Commands:
   verify             Hit /api/health, /api/companies, /api/catalog/quickstart
   v084-test          Confirm a spawned company has MINIMAX_API_KEY in its env
   v084-proxy-test    End-to-end: create company, hit proxy endpoints, cleanup
+  v088-recreate-test Pick the first legacy company and recreate it (1-shot)
+  recreate-all       Recreate every legacy_pre_v084 company via the API
   test               Run offline unit tests
   test-live          Run e2e control plane boot test (needs fastapi)
   help               This message

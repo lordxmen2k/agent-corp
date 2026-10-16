@@ -14,6 +14,14 @@ export interface Company {
   container_id: string | null
   container_port: number
   network_alias: string
+  // v0.8.4: URL the control plane uses to reach this company.
+  // Empty string for legacy pre-v0.8.4 rows (fallback to localhost).
+  base_url?: string
+  // v0.8.7: true when base_url is empty (legacy pre-v0.8.4 row).
+  legacy_pre_v084?: boolean
+  // v0.8.8: when this company has been superseded via /recreate,
+  // this is the new company's id. Status will also be 'superseded'.
+  replaced_by?: string | null
   credits?: { starting: number; current: number; spent: number }
   models?: { provider: string; model_id: string; capability: string; enabled: boolean; has_key: boolean }[]
   viability?: any
