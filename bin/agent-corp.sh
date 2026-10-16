@@ -116,6 +116,18 @@ for c in data.get('companies', []):
         curl -sS -X DELETE "http://localhost:8080/api/companies/$CID" > /dev/null
         echo "  done"
         ;;
+    v088-recreate-test)
+        # Pick the first legacy_pre_v084 company and try to recreate it.
+        LEGACY=$(curl -sS http://localhost:8080/api/companies 2>/dev/null | \
+            python3 -c "import json,sys; d=json.loads(sys.stdin.read()); c=[x for x in d.get('companies',[]) if x.get('legacy_pre_v084') and x.get('status')!='superseded']; print(c[0]['id'] if c else '')")
+        if [ -z "$LEGACY" ]; then
+            echo "  (no legacy_pre_v084 company found — nothing to recreate)"
+            exit 1
+        fi
+        echo "Recreating $LEGACY ..."
+        curl -sS -X POST "http://localhost:8080/api/companies/$LEGACY/recreate" | \
+            python3 -c "import json,sys; r=json.loads(sys.stdin.read()); print('  new_id:', r.get('new_id')); print('  carried:', r.get('carried_over'))"
+        ;;
     test)
         echo "Running offline unit tests..."
         (cd control-plane && python3 -m unittest discover -s tests -v 2>&1 | tail -30)

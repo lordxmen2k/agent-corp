@@ -575,14 +575,21 @@ async def submit_job(company_id: str, body: JobSubmit):
     except Exception as e:
         # Legacy pre-v0.8.4 companies: base_url is "" so we fall
         # back to localhost:{port}, which is wrong in Docker mode.
-        # Surface a clear hint instead of a raw 502.
+        # Surface a clear hint instead of a raw 502. v0.8.8 added
+        # the /recreate endpoint which carries over the persona +
+        # guardrails + models + API keys + credits + log, so the
+        # user can keep the same company identity instead of
+        # starting from scratch.
         if not c.base_url:
             raise HTTPException(
                 502,
                 "company container unreachable: this company was created "
-                "before v0.8.4 and has no base_url recorded. Delete it "
-                "and create a new company in the dashboard — the new "
-                "one will have the correct base_url.",
+                "before v0.8.4 and has no base_url recorded. Click "
+                "**Recreate** in the dashboard header (or POST "
+                "/api/companies/{id}/recreate) to spawn a fresh "
+                "container that carries over persona, guardrails, "
+                "models, API keys, credits, and conversation log. "
+                "The old company becomes a tombstone linked to the new one.",
             )
         raise HTTPException(502, f"company container unreachable: {e}")
     if r.status_code >= 400:
