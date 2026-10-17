@@ -108,6 +108,23 @@ class Agent:
                 event = await self._wait_for_event()
                 if event is None:
                     continue
+                # v0.8.17: drop events on terminal-state tasks. The
+                # task has reached delivered/failed/retired/declined
+                # so any further work for it is no-op. This stops the
+                # agent from processing post-delivery chatter (billing
+                # reconciliation, log traffic routed via task_id, etc.)
+                # and matches what the user sees in the dashboard: a
+                # delivered job should not have agents still running.
+                # System-wide events (no task_id) always pass through.
+                if event.task_id and self.tasks:
+                    t = self.tasks.get(event.task_id)
+                    if t and t.state in TaskState.terminal():
+                        log.info(
+                            "run[%s]: dropping event for terminal task %s (state=%s)",
+                            self.config.role, event.task_id, t.state.value,
+                        )
+                        self._set_state("idle", f"task {event.task_id[:8]} {t.state.value}")
+                        continue
                 self._set_state("thinking", "received event")
                 result = await self.think_and_act(event)
                 if result.new_messages:
