@@ -459,8 +459,88 @@ def set_task_state(task_id: str, body: dict):
     return {"task_id": t.id, "from": old.value, "to": new_state.value, "by": "kernel"}
 
 
+@app.get("/api/deliverables")
+def list_deliverables(path: str = ""):
+    """List files in this company's workspace.
+
+    The agents write their final outputs to
+    `$AGENT_CORP_DATA/companies/{company_id}/workspace/`. This endpoint
+    walks that tree and returns a JSON listing of every file with
+    metadata: relative path, size, last modified. The dashboard
+    uses this to render the "Deliverables" tab.
+
+    Optional `?path=<subdir>` query param scopes the listing to a
+    subdirectory (e.g. ?path=deliverables/).
+    """
+    from datetime import datetime
+    s = _state()
+    company_id = s.config.get("id") or os.environ.get("COMPANY_ID", "unknown")
+    workspace = DATA_ROOT / "companies" / company_id / "workspace"
+    target = workspace / path if path else workspace
+    target = target.resolve()
+    # Reject path traversal — only allow paths under workspace.
+    if not str(target).startswith(str(workspace.resolve())):
+        raise HTTPException(400, "path escapes workspace")
+    if not target.exists():
+        return {"files": [], "path": path, "workspace": str(workspace)}
+    if target.is_file():
+        # Single-file request via ?path=foo.md
+        stat = target.stat()
+        return {
+            "files": [{
+                "path": path,
+                "size": stat.st_size,
+                "mtime": stat.st_mtime,
+                "mtime_iso": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+            }],
+            "path": path,
+            "workspace": str(workspace),
+        }
+    files = []
+    for p in sorted(target.rglob("*")):
+        if p.is_file():
+            try:
+                rel = p.relative_to(workspace).as_posix()
+            except ValueError:
+                continue
+            stat = p.stat()
+            files.append({
+                "path": rel,
+                "size": stat.st_size,
+                "mtime": stat.st_mtime,
+                "mtime_iso": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+            })
+    return {
+        "files": files,
+        "path": path,
+        "workspace": str(workspace),
+        "count": len(files),
+    }
+
+
+@app.get("/api/deliverables/raw")
+def read_deliverable_raw(path: str):
+    """Return the raw bytes of a workspace file. The control plane
+    proxy uses this to stream the file back to the dashboard for
+    download. The `path` param must be a relative path under the
+    company's workspace (no traversal)."""
+    s = _state()
+    company_id = s.config.get("id") or os.environ.get("COMPANY_ID", "unknown")
+    workspace = DATA_ROOT / "companies" / company_id / "workspace"
+    target = (workspace / path).resolve()
+    if not str(target).startswith(str(workspace.resolve())):
+        raise HTTPException(400, "path escapes workspace")
+    if not target.exists() or not target.is_file():
+        raise HTTPException(404, f"file not found: {path}")
+    from fastapi.responses import FileResponse
+    return FileResponse(
+        path=str(target),
+        filename=Path(path).name,
+        media_type="application/octet-stream",
+    )
+
+
 @app.websocket("/api/stream")
-async def stream(ws: WebSocket):
     s = _state()
     await ws.accept()
     s.dashboard_clients.add(ws)

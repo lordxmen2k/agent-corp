@@ -787,7 +787,37 @@ async def company_stream(websocket: WebSocket, company_id: str):
 
 import httpx
 
-_COMPANY_PROXY_PATHS = ("agents", "tasks", "pings", "config", "quickstart", "meter", "stream-state")
+_COMPANY_PROXY_PATHS = ("agents", "tasks", "pings", "config", "quickstart", "meter", "stream-state", "deliverables")
+
+
+@app.get("/api/companies/{company_id}/deliverables/raw")
+async def proxy_company_deliverable_raw(company_id: str, request: Request):
+    """Stream a deliverable file from the company container to the
+    browser as a download. The control plane doesn't see the bytes
+    until the company returns them — the company container is the
+    source of truth for its workspace."""
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        raise HTTPException(404, "company not found")
+    import httpx
+    base = _company_base_url(c)
+    target = f"{base}/api/deliverables/raw"
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            r = await client.get(target, params=request.query_params)
+    except httpx.ConnectError as e:
+        raise HTTPException(503, f"company container unreachable: {e}")
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, r.text)
+    # Pass through the file bytes with the company container's filename.
+    from fastapi.responses import Response
+    fname = request.query_params.get("path", "deliverable").rsplit("/", 1)[-1]
+    return Response(
+        content=r.content,
+        media_type=r.headers.get("content-type", "application/octet-stream"),
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @app.get("/api/companies/{company_id}/{path:path}")
@@ -813,6 +843,8 @@ async def proxy_company_get(company_id: str, path: str, request: Request):
             return JSONResponse(content={"agents": [], "tasks": [], "pings": []}, status_code=200)
         if path == "stream-state":
             return JSONResponse(content={"state": "unknown"}, status_code=200)
+        if path == "deliverables":
+            return JSONResponse(content={"files": [], "count": 0, "path": "", "workspace": ""}, status_code=200)
         return JSONResponse(
             content={"error": "company_not_ready", "detail": str(e)},
             status_code=503,

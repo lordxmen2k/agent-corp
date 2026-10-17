@@ -94,6 +94,12 @@ export const api = {
   // logs + meter
   getLog: (id: string, limit = 200) => http<{ messages: LogMessage[] }>(`/api/companies/${id}/log?limit=${limit}`),
   getMeter: (id: string) => http<any>(`/api/companies/${id}/meter`),
+  // v0.8.15: deliverables (workspace files) the agents produced.
+  // Returns { files: [{ path, size, mtime, mtime_iso }], count, workspace, path }
+  // Download uses /api/companies/{id}/deliverables/raw?path=foo.md which
+  // streams the bytes as a file attachment.
+  listDeliverables: (id: string) => http<{ files: { path: string; size: number; mtime: number; mtime_iso: string }[]; count: number; workspace: string; path: string }>(`/api/companies/${id}/deliverables`),
+  deliverableUrl: (id: string, filePath: string) => `/api/companies/${id}/deliverables/raw?path=${encodeURIComponent(filePath)}`,
 }
 
 export function wsUrl(companyId: string): string {

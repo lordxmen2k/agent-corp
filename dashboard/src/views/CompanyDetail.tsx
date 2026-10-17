@@ -4,7 +4,7 @@ import { api, Company, CompanyAgent, LogMessage, wsUrl } from '../lib/api'
 import { OfficeScene } from '../components/OfficeScene'
 import { AgentRoster } from '../components/AgentRoster'
 
-type Tab = 'jobs' | 'log' | 'team' | 'catalog' | 'pings'
+type Tab = 'jobs' | 'log' | 'team' | 'catalog' | 'pings' | 'deliverables'
 
 export function CompanyDetail() {
   const { id = '' } = useParams<{ id: string }>()
@@ -22,6 +22,8 @@ export function CompanyDetail() {
   const [meter, setMeter] = useState<any>(null)
   const [tasks, setTasks] = useState<any[]>([])
   const [pings, setPings] = useState<any[]>([])
+  // v0.8.15: deliverables (workspace files) the agents produced
+  const [deliverables, setDeliverables] = useState<{ path: string; size: number; mtime: number; mtime_iso: string }[]>([])
   const wsRef = useRef<WebSocket | null>(null)
 
   const refresh = useCallback(async () => {
@@ -54,6 +56,14 @@ export function CompanyDetail() {
         if (pr.ok) {
           const pj = await pr.json()
           setPings(pj.pings || [])
+        }
+      } catch {}
+      // v0.8.15: deliverables
+      try {
+        const dr = await fetch(`/api/companies/${id}/deliverables`)
+        if (dr.ok) {
+          const dj = await dr.json()
+          setDeliverables(dj.files || [])
         }
       } catch {}
     } catch (e) {
@@ -245,7 +255,7 @@ export function CompanyDetail() {
         {/* right: tabbed panel */}
         <div className="flex flex-col overflow-hidden">
           <div className="flex border-b border-border bg-surface text-sm" role="tablist">
-            {(['jobs', 'log', 'team', 'catalog', 'pings'] as const).map(t => (
+            {(['jobs', 'log', 'team', 'catalog', 'pings', 'deliverables'] as const).map(t => (
               <button
                 key={t}
                 role="tab"
@@ -258,6 +268,9 @@ export function CompanyDetail() {
                 }`}
               >
                 {t}
+                {t === 'deliverables' && deliverables.length > 0 && (
+                  <span className="ml-1 text-xs text-accent">({deliverables.length})</span>
+                )}
                 {t === 'pings' && pings.length > 0 && (
                   <span className="ml-1 text-xs text-amber-400">({pings.length})</span>
                 )}
@@ -278,6 +291,7 @@ export function CompanyDetail() {
             {tab === 'team' && <TeamView agents={agents} personas={company.personas} guardrails={company.guardrails} />}
             {tab === 'catalog' && <CatalogView company={company} meter={meter} />}
             {tab === 'pings' && <PingsView pings={pings} />}
+            {tab === 'deliverables' && <DeliverablesView files={deliverables} companyId={id} />}
           </div>
         </div>
       </div>
@@ -560,6 +574,41 @@ function PingsView({ pings }: { pings: any[] }) {
           </div>
         ))}
       </div>
+    </div>
+  )
+}
+
+function DeliverablesView({ files, companyId }: { files: { path: string; size: number; mtime: number; mtime_iso: string }[]; companyId: string }) {
+  if (files.length === 0) {
+    return (
+      <div className="text-slate-500 text-sm">
+        No deliverables yet. Agents write outputs to the workspace as the job runs.
+      </div>
+    )
+  }
+  const fmtSize = (n: number): string => {
+    if (n < 1024) return `${n} B`
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+    return `${(n / 1024 / 1024).toFixed(2)} MB`
+  }
+  return (
+    <div className="space-y-1">
+      <p className="text-xs text-slate-500 mb-3">{files.length} file(s) in the company's workspace. Click a filename to download.</p>
+      {files.map(f => (
+        <div key={f.path} className="border border-border bg-bg rounded px-3 py-2 flex items-center gap-3 hover:border-accent/40 transition">
+          <a
+            href={`/api/companies/${companyId}/deliverables/raw?path=${encodeURIComponent(f.path)}`}
+            target="_blank"
+            rel="noreferrer"
+            className="text-accent hover:underline font-mono text-sm flex-1 truncate"
+            download
+          >
+            {f.path}
+          </a>
+          <span className="text-xs text-slate-500 font-mono w-20 text-right">{fmtSize(f.size)}</span>
+          <span className="text-xs text-slate-600 w-32 text-right">{f.mtime_iso}</span>
+        </div>
+      ))}
     </div>
   )
 }
