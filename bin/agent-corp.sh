@@ -143,13 +143,30 @@ for c in data.get('companies', []):
             $PYTHON -c "import json,sys; r=json.loads(sys.stdin.read()); print('  new_id:', r.get('new_id')); print('  carried:', r.get('carried_over'))"
         ;;
     recreate-all)
-        # Find every legacy_pre_v084 company and recreate it via the API.
-        # This is the no-UI fallback for the dashboard Recreate button.
-        echo "Finding legacy companies..."
+        # Find every company that needs recreating and recreate it via
+        # the API. A company needs recreating if:
+        #   - legacy_pre_v084=true (old base_url fallback won't work)
+        #   - OR container_id starts with 'subprocess-' (subprocess
+        #     mode is fragile — the subprocess dies on every control-
+        #     plane container restart)
+        # Both cases get a fresh Docker-spawned company with the
+        # right base_url. The old company becomes a tombstone.
+        echo "Finding companies that need recreating..."
         IDS=$(curl -sS http://localhost:8080/api/companies 2>/dev/null | \
-            $PYTHON -c "import json,sys; d=json.loads(sys.stdin.read()); print('\n'.join(c['id'] for c in d.get('companies',[]) if c.get('legacy_pre_v084') and c.get('status')!='superseded'))")
+            $PYTHON -c "
+import json,sys
+d=json.loads(sys.stdin.read())
+for c in d.get('companies',[]):
+    if c.get('status') == 'superseded':
+        continue
+    ccid = c.get('container_id') or ''
+    is_subprocess = ccid.startswith('subprocess-')
+    is_legacy = c.get('legacy_pre_v084', False)
+    if is_subprocess or is_legacy:
+        print(c['id'])
+")
         if [ -z "$IDS" ]; then
-            echo "  (no legacy companies to recreate)"
+            echo "  (no companies to recreate)"
             exit 0
         fi
         echo "Recreating:"

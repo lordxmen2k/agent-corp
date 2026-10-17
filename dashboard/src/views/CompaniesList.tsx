@@ -29,9 +29,17 @@ export function CompaniesList() {
   // with a one-click Recreate button. This is the "impossible to
   // miss" recovery path for companies whose original container is
   // gone or whose base_url is empty.
-  const legacy = (companies || []).filter(c =>
-    c.legacy_pre_v084 && c.status !== 'superseded'
-  )
+  // v0.8.14: also include subprocess-spawned companies (their
+  // container_id starts with 'subprocess-'). Those die on every
+  // control-plane restart, so they're always stale by the time
+  // the user comes back to them.
+  const legacy = (companies || []).filter(c => {
+    if (c.status === 'superseded') return false
+    if (c.legacy_pre_v084) return true
+    const ccid = (c as any).container_id || ''
+    if (ccid.startsWith('subprocess-')) return true
+    return false
+  })
 
   async function handleRecreateAll() {
     if (legacy.length === 0) return
@@ -166,7 +174,7 @@ export function CompaniesList() {
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-500 font-mono">{c.id}</span>
                 <div className="flex items-center gap-3">
-                  {c.legacy_pre_v084 && c.status !== 'superseded' && (
+                  {(c.legacy_pre_v084 || ((c as any).container_id || '').startsWith('subprocess-')) && c.status !== 'superseded' && (
                     <button
                       onClick={async (e) => {
                         e.preventDefault()
