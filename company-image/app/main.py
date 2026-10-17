@@ -467,10 +467,14 @@ def list_deliverables(path: str = ""):
     `$AGENT_CORP_DATA/companies/{company_id}/workspace/`. This endpoint
     walks that tree and returns a JSON listing of every file with
     metadata: relative path, size, last modified. The dashboard
-    uses this to render the "Deliverables" tab.
+    uses this to render files-per-task under the Jobs tab.
 
     Optional `?path=<subdir>` query param scopes the listing to a
     subdirectory (e.g. ?path=deliverables/).
+
+    Also returns `by_task: {task_id: {title, files: [...]}}` so the
+    dashboard can group files under their parent job without a
+    second round-trip.
     """
     from datetime import datetime
     s = _state()
@@ -482,7 +486,7 @@ def list_deliverables(path: str = ""):
     if not str(target).startswith(str(workspace.resolve())):
         raise HTTPException(400, "path escapes workspace")
     if not target.exists():
-        return {"files": [], "path": path, "workspace": str(workspace)}
+        return {"files": [], "path": path, "workspace": str(workspace), "by_task": {}}
     if target.is_file():
         # Single-file request via ?path=foo.md
         stat = target.stat()
@@ -495,26 +499,55 @@ def list_deliverables(path: str = ""):
             }],
             "path": path,
             "workspace": str(workspace),
+            "by_task": {},
         }
+
+    def _file_info(p: Path) -> dict:
+        stat = p.stat()
+        return {
+            "path": p.relative_to(workspace).as_posix(),
+            "size": stat.st_size,
+            "mtime": stat.st_mtime,
+            "mtime_iso": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+        }
+
+    # Build a path -> task_id map from subtasks. Each subtask that
+    # produced a deliverable records the workspace-relative path;
+    # we bucket files by their subtask's parent task so the
+    # dashboard can show "files for THIS job" under the job row.
+    path_to_task: dict[str, str] = {}
+    task_titles: dict[str, str] = {}
+    for t in s.tasks.all():
+        task_titles[t.id] = t.title
+    for sub in s.tasks.all_subtasks():
+        if sub.deliverable_path and sub.parent_id:
+            # Subtask paths are usually relative to workspace already
+            # (e.g. "deliverables/foo.md"). Normalize.
+            p = sub.deliverable_path.lstrip("/")
+            path_to_task[p] = sub.parent_id
+
     files = []
+    by_task: dict[str, dict] = {}
     for p in sorted(target.rglob("*")):
-        if p.is_file():
-            try:
-                rel = p.relative_to(workspace).as_posix()
-            except ValueError:
-                continue
-            stat = p.stat()
-            files.append({
-                "path": rel,
-                "size": stat.st_size,
-                "mtime": stat.st_mtime,
-                "mtime_iso": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
-            })
+        if not p.is_file():
+            continue
+        try:
+            rel = p.relative_to(workspace).as_posix()
+        except ValueError:
+            continue
+        info = _file_info(p)
+        files.append(info)
+        task_id = path_to_task.get(rel)
+        if task_id:
+            bucket = by_task.setdefault(task_id, {"title": task_titles.get(task_id, ""), "files": []})
+            bucket["files"].append(info)
+
     return {
         "files": files,
         "path": path,
         "workspace": str(workspace),
         "count": len(files),
+        "by_task": by_task,
     }
 
 

@@ -4,7 +4,7 @@ import { api, Company, CompanyAgent, LogMessage, wsUrl } from '../lib/api'
 import { OfficeScene } from '../components/OfficeScene'
 import { AgentRoster } from '../components/AgentRoster'
 
-type Tab = 'jobs' | 'log' | 'team' | 'catalog' | 'pings' | 'deliverables'
+type Tab = 'jobs' | 'log' | 'team' | 'catalog' | 'pings'
 
 export function CompanyDetail() {
   const { id = '' } = useParams<{ id: string }>()
@@ -22,8 +22,9 @@ export function CompanyDetail() {
   const [meter, setMeter] = useState<any>(null)
   const [tasks, setTasks] = useState<any[]>([])
   const [pings, setPings] = useState<any[]>([])
-  // v0.8.15: deliverables (workspace files) the agents produced
-  const [deliverables, setDeliverables] = useState<{ path: string; size: number; mtime: number; mtime_iso: string }[]>([])
+  // v0.8.16: deliverables grouped by task. by_task is keyed by task id;
+  // each entry has { title, files: [{ path, size, mtime_iso, ... }] }
+  const [deliverablesByTask, setDeliverablesByTask] = useState<Record<string, { title: string; files: { path: string; size: number; mtime: number; mtime_iso: string }[] }>>({})
   const wsRef = useRef<WebSocket | null>(null)
 
   const refresh = useCallback(async () => {
@@ -58,12 +59,12 @@ export function CompanyDetail() {
           setPings(pj.pings || [])
         }
       } catch {}
-      // v0.8.15: deliverables
+      // v0.8.16: deliverables grouped by task (backend returns by_task)
       try {
         const dr = await fetch(`/api/companies/${id}/deliverables`)
         if (dr.ok) {
           const dj = await dr.json()
-          setDeliverables(dj.files || [])
+          setDeliverablesByTask(dj.by_task || {})
         }
       } catch {}
     } catch (e) {
@@ -255,7 +256,7 @@ export function CompanyDetail() {
         {/* right: tabbed panel */}
         <div className="flex flex-col overflow-hidden">
           <div className="flex border-b border-border bg-surface text-sm" role="tablist">
-            {(['jobs', 'log', 'team', 'catalog', 'pings', 'deliverables'] as const).map(t => (
+            {(['jobs', 'log', 'team', 'catalog', 'pings'] as const).map(t => (
               <button
                 key={t}
                 role="tab"
@@ -268,9 +269,6 @@ export function CompanyDetail() {
                 }`}
               >
                 {t}
-                {t === 'deliverables' && deliverables.length > 0 && (
-                  <span className="ml-1 text-xs text-accent">({deliverables.length})</span>
-                )}
                 {t === 'pings' && pings.length > 0 && (
                   <span className="ml-1 text-xs text-amber-400">({pings.length})</span>
                 )}
@@ -282,6 +280,8 @@ export function CompanyDetail() {
             {tab === 'jobs' && (
               <JobsView
                 tasks={tasks}
+                deliverablesByTask={deliverablesByTask}
+                companyId={id}
                 onRetire={retireJob}
                 onSubmit={() => setShowJobInput(true)}
                 onExtend={extendDeadline}
@@ -291,7 +291,6 @@ export function CompanyDetail() {
             {tab === 'team' && <TeamView agents={agents} personas={company.personas} guardrails={company.guardrails} />}
             {tab === 'catalog' && <CatalogView company={company} meter={meter} />}
             {tab === 'pings' && <PingsView pings={pings} />}
-            {tab === 'deliverables' && <DeliverablesView files={deliverables} companyId={id} />}
           </div>
         </div>
       </div>
@@ -359,10 +358,17 @@ export function CompanyDetail() {
   )
 }
 
-function JobsView({ tasks, onRetire, onSubmit, onExtend }: {
-  tasks: any[]; onRetire: (id: string) => void; onSubmit: () => void;
-  onExtend: (id: string, addSeconds: number) => void;
+function JobsView({ tasks, deliverablesByTask, companyId, onRetire, onSubmit, onExtend }: {
+  tasks: any[]
+  deliverablesByTask: Record<string, { title: string; files: { path: string; size: number; mtime: number; mtime_iso: string }[] }>
+  companyId: string
+  onRetire: (id: string) => void
+  onSubmit: () => void
+  onExtend: (id: string, addSeconds: number) => void
 }) {
+  // v0.8.16: track which job rows are expanded to show files.
+  // Default: expand any job that has files in deliverablesByTask.
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   // v3.1: format the remaining time as a human-readable string.
   function fmtRemaining(secs: number): string {
     if (secs <= 0) return "overdue"
@@ -370,6 +376,11 @@ function JobsView({ tasks, onRetire, onSubmit, onExtend }: {
     if (secs < 3600) return `${Math.round(secs / 60)}m left`
     if (secs < 86400) return `${(secs / 3600).toFixed(1)}h left`
     return `${(secs / 86400).toFixed(1)}d left`
+  }
+  const fmtSize = (n: number): string => {
+    if (n < 1024) return `${n} B`
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+    return `${(n / 1024 / 1024).toFixed(2)} MB`
   }
   return (
     <div>
@@ -380,14 +391,12 @@ function JobsView({ tasks, onRetire, onSubmit, onExtend }: {
       {tasks.length === 0 && <div className="text-xs text-slate-500 italic">No jobs yet.</div>}
       <div className="space-y-2">
         {tasks.map(t => {
-          // v3.1: deadline display. Compute remaining from
-          // `t.deadline_at` (set by /api/jobs) and the current time.
-          // The dashboard refreshes tasks every poll, so this stays
-          // roughly accurate.
           const now = Date.now() / 1000
           const hasDeadline = t.deadline_at && t.deadline_at > 0
           const remaining = hasDeadline ? Math.round(t.deadline_at - now) : null
           const isRunning = !["delivered", "failed", "retired", "declined"].includes(t.state)
+          const taskFiles = deliverablesByTask[t.id]?.files || []
+          const isOpen = expanded[t.id] ?? taskFiles.length > 0  // auto-expand if files exist
           return (
             <div key={t.id} className="border border-border bg-bg rounded p-3">
               <div className="flex items-start justify-between mb-1">
@@ -437,6 +446,36 @@ function JobsView({ tasks, onRetire, onSubmit, onExtend }: {
                     className="text-xs px-2 py-0.5 border border-border bg-surface hover:border-accent rounded text-slate-300"
                     title="Add 1 day"
                   >+1d</button>
+                </div>
+              )}
+              {/* v0.8.16: files for this job (always-visible if any, expandable otherwise) */}
+              {taskFiles.length > 0 && (
+                <div className="mt-3">
+                  <button
+                    onClick={() => setExpanded(e => ({ ...e, [t.id]: !isOpen }))}
+                    className="text-xs text-slate-400 hover:text-slate-200 flex items-center gap-1"
+                  >
+                    <span>{isOpen ? '▼' : '▶'}</span>
+                    <span>{taskFiles.length} file{taskFiles.length === 1 ? '' : 's'}</span>
+                  </button>
+                  {isOpen && (
+                    <div className="mt-2 space-y-1">
+                      {taskFiles.map(f => (
+                        <div key={f.path} className="flex items-center gap-2 px-2 py-1 hover:bg-slate-800/40 rounded text-xs">
+                          <a
+                            href={`/api/companies/${companyId}/deliverables/raw?path=${encodeURIComponent(f.path)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-accent hover:underline font-mono flex-1 truncate"
+                            download
+                          >
+                            {f.path}
+                          </a>
+                          <span className="text-slate-500 font-mono w-16 text-right">{fmtSize(f.size)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
               {t.state === 'delivered' && (
@@ -593,20 +632,18 @@ function DeliverablesView({ files, companyId }: { files: { path: string; size: n
   }
   return (
     <div className="space-y-1">
-      <p className="text-xs text-slate-500 mb-3">{files.length} file(s) in the company's workspace. Click a filename to download.</p>
       {files.map(f => (
-        <div key={f.path} className="border border-border bg-bg rounded px-3 py-2 flex items-center gap-3 hover:border-accent/40 transition">
+        <div key={f.path} className="flex items-center gap-2 px-2 py-1 hover:bg-slate-800/40 rounded text-xs">
           <a
             href={`/api/companies/${companyId}/deliverables/raw?path=${encodeURIComponent(f.path)}`}
             target="_blank"
             rel="noreferrer"
-            className="text-accent hover:underline font-mono text-sm flex-1 truncate"
+            className="text-accent hover:underline font-mono flex-1 truncate"
             download
           >
             {f.path}
           </a>
-          <span className="text-xs text-slate-500 font-mono w-20 text-right">{fmtSize(f.size)}</span>
-          <span className="text-xs text-slate-600 w-32 text-right">{f.mtime_iso}</span>
+          <span className="text-slate-500 font-mono w-16 text-right">{fmtSize(f.size)}</span>
         </div>
       ))}
     </div>
