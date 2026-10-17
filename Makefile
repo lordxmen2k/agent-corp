@@ -15,6 +15,12 @@ export GIT_SSL_NO_VERIFY := 1
 # Compose command (v1 syntax; works on all Docker installs)
 DOCKER_COMPOSE := GIT_SSL_NO_VERIFY=1 docker compose
 
+# Python interpreter. On MINGW64 it's `python`; on Linux/Mac it's
+# `python3`. Default to python3 (the common case) and let the user
+# override with `make PYTHON=python ...` if their system lacks it.
+PYTHON ?= python3
+export PYTHON
+
 # Where the API keys live. Copy .env.example to .env and fill in.
 ENV_FILE := .env
 -include $(ENV_FILE)
@@ -138,9 +144,9 @@ v084-proxy-test:
 	@RESP=$$(curl -sS -X POST http://localhost:8080/api/companies \
 		-H "Content-Type: application/json" \
 		-d '{"name":"makefile-v084-test","quickstart":true}'); \
-	CID=$$(echo "$$RESP" | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['id'])"); \
+	CID=$$(echo "$$RESP" | $PYTHON -c "import json,sys; print(json.loads(sys.stdin.read())['id'])"); \
 	echo "  company id: $$CID"; \
-	echo "  base_url:   $$(echo "$$RESP" | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['base_url'])")"; \
+	echo "  base_url:   $$(echo "$$RESP" | $PYTHON -c "import json,sys; print(json.loads(sys.stdin.read())['base_url'])")"; \
 	echo ""; \
 	for ep in agents tasks pings; do \
 		echo "/api/companies/$$CID/$$ep:"; \
@@ -155,11 +161,11 @@ v084-proxy-test:
 
 .PHONY: test
 test:
-	@cd control-plane && python3 -m unittest discover -s tests -v 2>&1 | tail -30
+	@cd control-plane && $PYTHON -m unittest discover -s tests -v 2>&1 | tail -30
 
 .PHONY: test-live
 test-live:
-	@cd control-plane && python3 -m unittest tests.test_control_plane_boot -v 2>&1 | tail -40
+	@cd control-plane && $PYTHON -m unittest tests.test_control_plane_boot -v 2>&1 | tail -40
 
 # ---- release ----
 # make release TAG=v0.8.5
@@ -188,21 +194,21 @@ release:
 	@RELEASE_JSON=$$(curl -sS -X POST \
 		-H "Authorization: token $$GITHUB_TOKEN" \
 		-H "Accept: application/vnd.github+json" \
-		-d "$$(python3 -c "import json,sys; print(json.dumps({'tag_name':'$(TAG)','name':'$(TAG)','draft':False,'prerelease':False,'target_commitish':'main'}))")" \
+		-d "$$($PYTHON -c "import json,sys; print(json.dumps({'tag_name':'$(TAG)','name':'$(TAG)','draft':False,'prerelease':False,'target_commitish':'main'}))")" \
 		https://api.github.com/repos/lordxmen2k/agent-corp/releases"); \
-	RELEASE_ID=$$(echo "$$RELEASE_JSON" | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['id'])" 2>/dev/null || echo ""); \
+	RELEASE_ID=$$(echo "$$RELEASE_JSON" | $PYTHON -c "import json,sys; print(json.loads(sys.stdin.read())['id'])" 2>/dev/null || echo ""); \
 	if [ -z "$$RELEASE_ID" ]; then \
 		echo "  Release create failed:"; echo "$$RELEASE_JSON"; \
 		echo "  Maybe the tag already has a release. Reusing existing upload URL."; \
 		UPLOAD_URL=$$(curl -sS -H "Authorization: token $$GITHUB_TOKEN" \
-			https://api.github.com/repos/lordxmen2k/agent-corp/releases/tags/$(TAG) | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['upload_url'].replace('{?name,label}',''))"); \
+			https://api.github.com/repos/lordxmen2k/agent-corp/releases/tags/$(TAG) | $PYTHON -c "import json,sys; print(json.loads(sys.stdin.read())['upload_url'].replace('{?name,label}',''))"); \
 	else \
 		echo "  release id: $$RELEASE_ID"; \
 		UPLOAD_URL="https://uploads.github.com/repos/lordxmen2k/agent-corp/releases/$$RELEASE_ID/assets"; \
 		curl -sS -X PATCH \
 			-H "Authorization: token $$GITHUB_TOKEN" \
 			-H "Content-Type: application/json" \
-			-d "$$(python3 -c "import json; print(json.dumps({'body':open('/tmp/release_body_$$$$.md').read()}))")" \
+			-d "$$($PYTHON -c "import json; print(json.dumps({'body':open('/tmp/release_body_$$$$.md').read()}))")" \
 			https://api.github.com/repos/lordxmen2k/agent-corp/releases/$$RELEASE_ID > /dev/null; \
 	fi
 	@echo "Uploading source zip..."
@@ -210,7 +216,7 @@ release:
 		-H "Authorization: token $$GITHUB_TOKEN" \
 		-H "Content-Type: application/zip" \
 		--data-binary "@agent-corp-$(TAG).source.zip" \
-		"$$UPLOAD_URL?name=agent-corp-$(TAG).source.zip" | python3 -c "import json,sys; r=json.loads(sys.stdin.read()); print('  uploaded:', r.get('name','?'), '(', r.get('size','?'), 'bytes )')"
+		"$$UPLOAD_URL?name=agent-corp-$(TAG).source.zip" | $PYTHON -c "import json,sys; r=json.loads(sys.stdin.read()); print('  uploaded:', r.get('name','?'), '(', r.get('size','?'), 'bytes )')"
 	@rm -f /tmp/release_body_$$$$.md
 	@echo "Done. https://github.com/lordxmen2k/agent-corp/releases/tag/$(TAG)"
 

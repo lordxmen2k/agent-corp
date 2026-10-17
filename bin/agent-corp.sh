@@ -14,6 +14,20 @@ DOCKER_COMPOSE="docker compose"
 GIT_SSL_NO_VERIFY="${GIT_SSL_NO_VERIFY:-1}"
 export GIT_SSL_NO_VERIFY
 
+# Python interpreter. On MINGW64 the system Python is `python`
+# (not `python3`); on Linux/Mac it's usually `python3`. Pick
+# whichever exists. Used by the verify / recreate wrappers that
+# need to parse JSON.
+if command -v python3 >/dev/null 2>&1; then
+    PYTHON=python3
+elif command -v python >/dev/null 2>&1; then
+    PYTHON=python
+else
+    echo "ERROR: no python on PATH. Install Python 3 or use WSL." >&2
+    exit 1
+fi
+export PYTHON
+
 # Load .env if present (so MINIMAX_API_KEY etc. are available)
 if [ -f .env ]; then
     set -a
@@ -79,7 +93,7 @@ case "$cmd" in
         $DOCKER_COMPOSE logs --no-color control-plane 2>/dev/null | grep -E "v0\.8\.[578]" | tail -5 || echo "  (no migration line found — control plane may not be running)"
         echo
         echo "5. legacy_pre_v084 + superseded companies (use /recreate on these)"
-        curl -sS http://localhost:8080/api/companies 2>/dev/null | python3 -c "
+        curl -sS http://localhost:8080/api/companies 2>/dev/null | $PYTHON -c "
 import json,sys
 data=json.loads(sys.stdin.read())
 for c in data.get('companies', []):
@@ -103,9 +117,9 @@ for c in data.get('companies', []):
         RESP=$(curl -sS -X POST http://localhost:8080/api/companies \
             -H "Content-Type: application/json" \
             -d '{"name":"agent-corp-sh-test","quickstart":true}')
-        CID=$(echo "$RESP" | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['id'])")
+        CID=$(echo "$RESP" | $PYTHON -c "import json,sys; print(json.loads(sys.stdin.read())['id'])")
         echo "  company id: $CID"
-        echo "  base_url:   $(echo "$RESP" | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['base_url'])")"
+        echo "  base_url:   $(echo "$RESP" | $PYTHON -c "import json,sys; print(json.loads(sys.stdin.read())['base_url'])")"
         echo
         for ep in agents tasks pings; do
             printf "  /api/companies/%s/%-7s -> " "$CID" "$ep"
@@ -119,21 +133,21 @@ for c in data.get('companies', []):
     v088-recreate-test)
         # Pick the first legacy_pre_v084 company and try to recreate it.
         LEGACY=$(curl -sS http://localhost:8080/api/companies 2>/dev/null | \
-            python3 -c "import json,sys; d=json.loads(sys.stdin.read()); c=[x for x in d.get('companies',[]) if x.get('legacy_pre_v084') and x.get('status')!='superseded']; print(c[0]['id'] if c else '')")
+            $PYTHON -c "import json,sys; d=json.loads(sys.stdin.read()); c=[x for x in d.get('companies',[]) if x.get('legacy_pre_v084') and x.get('status')!='superseded']; print(c[0]['id'] if c else '')")
         if [ -z "$LEGACY" ]; then
             echo "  (no legacy_pre_v084 company found — nothing to recreate)"
             exit 1
         fi
         echo "Recreating $LEGACY ..."
         curl -sS -X POST "http://localhost:8080/api/companies/$LEGACY/recreate" | \
-            python3 -c "import json,sys; r=json.loads(sys.stdin.read()); print('  new_id:', r.get('new_id')); print('  carried:', r.get('carried_over'))"
+            $PYTHON -c "import json,sys; r=json.loads(sys.stdin.read()); print('  new_id:', r.get('new_id')); print('  carried:', r.get('carried_over'))"
         ;;
     recreate-all)
         # Find every legacy_pre_v084 company and recreate it via the API.
         # This is the no-UI fallback for the dashboard Recreate button.
         echo "Finding legacy companies..."
         IDS=$(curl -sS http://localhost:8080/api/companies 2>/dev/null | \
-            python3 -c "import json,sys; d=json.loads(sys.stdin.read()); print('\n'.join(c['id'] for c in d.get('companies',[]) if c.get('legacy_pre_v084') and c.get('status')!='superseded'))")
+            $PYTHON -c "import json,sys; d=json.loads(sys.stdin.read()); print('\n'.join(c['id'] for c in d.get('companies',[]) if c.get('legacy_pre_v084') and c.get('status')!='superseded'))")
         if [ -z "$IDS" ]; then
             echo "  (no legacy companies to recreate)"
             exit 0
@@ -142,7 +156,7 @@ for c in data.get('companies', []):
         for id in $IDS; do
             echo "  $id ..."
             RESP=$(curl -sS -X POST "http://localhost:8080/api/companies/$id/recreate")
-            NEW=$(echo "$RESP" | python3 -c "import json,sys; r=json.loads(sys.stdin.read()); print(r.get('new_id') or r.get('detail','?'))" 2>/dev/null || echo "?")
+            NEW=$(echo "$RESP" | $PYTHON -c "import json,sys; r=json.loads(sys.stdin.read()); print(r.get('new_id') or r.get('detail','?'))" 2>/dev/null || echo "?")
             echo "    -> $NEW"
         done
         echo
@@ -150,11 +164,11 @@ for c in data.get('companies', []):
         ;;
     test)
         echo "Running offline unit tests..."
-        (cd control-plane && python3 -m unittest discover -s tests -v 2>&1 | tail -30)
+        (cd control-plane && $PYTHON -m unittest discover -s tests -v 2>&1 | tail -30)
         ;;
     test-live)
         echo "Running e2e control plane boot test..."
-        (cd control-plane && python3 -m unittest tests.test_control_plane_boot -v 2>&1 | tail -40)
+        (cd control-plane && $PYTHON -m unittest tests.test_control_plane_boot -v 2>&1 | tail -40)
         ;;
     help|--help|-h|"")
         cat <<'EOF'
