@@ -1,0 +1,278 @@
+/** Stylized SVG portrait per Bot role — flat-color character icons.
+ * Each portrait is 56x56, shows a figure with one signature accessory
+ * matching the role's domain. Pure inline SVG, no external assets.
+ */
+import React from "react";
+
+type Props = { role: string; size?: number };
+
+// Shared palette so portraits feel like a team
+const COLOR = {
+  bg: "#0E1212",
+  skin: "#E5C7A8",
+  skinHi: "#F1D9BC",
+  hair: "#2A2A2A",
+  suit: "#1E293B",
+  shirt: "#FFFFFF",
+  accent: "#4ADE80",
+  accent2: "#67E8F9",
+  violet: "#A78BFA",
+  amber: "#FBBF24",
+  outline: "#0A0D0D",
+};
+
+const SHIRT_ROLES = new Set([
+  "Chief of Staff", "Writer", "Marketer",
+  "Finance", "QA", "Integrator", "Ops"
+]);
+
+function Wrap({ children, size }: { children: React.ReactNode; size: number }) {
+  return (
+    <svg viewBox="0 0 56 56" width={size} height={size} xmlns="http://www.w3.org/2000/svg" aria-hidden>
+      <defs>
+        <clipPath id="frame"><circle cx="28" cy="28" r="27" /></clipPath>
+      </defs>
+      <clipPath id="frame2"><circle cx="28" cy="28" r="27" /></clipPath>
+      <g clipPath="url(#frame2)">
+        <rect width="56" height="56" fill={COLOR.bg} />
+        {/* soft halo */}
+        <circle cx="28" cy="28" r="22" fill="#FFFFFF" fillOpacity="0.025" />
+        {children}
+      </g>
+      <circle cx="28" cy="28" r="27" fill="none" stroke="rgba(255,255,255,0.06)" />
+    </svg>
+  );
+}
+
+function Body({ suit = true, color = COLOR.suit }: { suit?: boolean; color?: string }) {
+  return (
+    <g>
+      {/* shoulders / torso */}
+      <path d={`M8 56 L8 44 C8 38 12 34 18 32 L18 56 Z`} fill={suit ? color : COLOR.shirt} />
+      <path d={`M48 56 L48 44 C48 38 44 34 38 32 L38 56 Z`} fill={suit ? color : COLOR.shirt} />
+      <path d="M18 32 L18 56 L38 56 L38 32 Z" fill={suit ? COLOR.shirt : COLOR.shirt} />
+      {suit && (
+        <>
+          {/* lapels */}
+          <path d="M22 32 L28 38 L34 32" stroke={COLOR.suit} strokeWidth="1" fill="none" opacity=".5" />
+          {/* tie / center seam */}
+          <rect x="27" y="36" width="2" height="20" fill={COLOR.accent} />
+        </>
+      )}
+    </g>
+  );
+}
+
+function Head({ hair = "short", hat = false }: { hair?: "short" | "long" | "bald" | "ponytail"; hat?: boolean }) {
+  const neck = <rect x="24" y="30" width="8" height="6" fill={COLOR.skin} />;
+  const head = (
+    <ellipse cx="28" cy="22" rx="10" ry="11" fill={COLOR.skin} />
+  );
+  const nose = <circle cx="28" cy="24" r="0.8" fill={COLOR.outline} fillOpacity="0.4" />;
+  const eyes = (
+    <>
+      <circle cx="24" cy="22" r="1.1" fill={COLOR.outline} />
+      <circle cx="32" cy="22" r="1.1" fill={COLOR.outline} />
+    </>
+  );
+  const mouth = <path d="M25 27 Q28 28.5 31 27" stroke={COLOR.outline} strokeWidth="0.7" fill="none" />;
+  let hairEl = null;
+  if (hair === "short") {
+    hairEl = <path d="M18 18 Q20 12 28 12 Q36 12 38 18 L38 19 Q34 17 28 17 Q22 17 18 19 Z" fill={COLOR.hair} />;
+  } else if (hair === "long") {
+    hairEl = (
+      <g>
+        <path d="M17 22 Q17 11 28 11 Q39 11 39 22 L39 30 L35 30 L35 22 Q35 17 28 17 Q21 17 21 22 L21 30 L17 30 Z" fill={COLOR.hair} />
+      </g>
+    );
+  } else if (hair === "bald") {
+    hairEl = <ellipse cx="28" cy="14" rx="9" ry="2" fill={COLOR.hair} fillOpacity="0.4" />;
+  } else if (hair === "ponytail") {
+    hairEl = (
+      <g>
+        <path d="M18 19 Q20 12 28 12 Q36 12 38 19 L38 19 Q34 17 28 17 Q22 17 18 19 Z" fill={COLOR.hair} />
+        <rect x="36" y="18" width="2" height="10" rx="1" fill={COLOR.hair} />
+      </g>
+    );
+  }
+  return (
+    <>
+      {hairEl}
+      {hat || null}
+      {head}
+      {neck}
+      {eyes}
+      {nose}
+      {mouth}
+    </>
+  );
+}
+
+function Accessory({ children }: { children: React.ReactNode }) {
+  return <g>{children}</g>;
+}
+
+export function BotPortrait({ role, size = 56 }: Props) {
+  switch (role) {
+    case "Chief of Staff":
+      return (
+        <Wrap size={size}>
+          <Body />
+          <Head hair="short" />
+          <Accessory>
+            {/* clipboard */}
+            <rect x="34" y="38" width="12" height="14" rx="1.5" fill="#FFFFFF" />
+            <rect x="36" y="35" width="8" height="3" rx="1" fill={COLOR.shirt} />
+            <rect x="36" y="42" width="8" height="0.6" fill="#94A3B8" />
+            <rect x="36" y="44" width="6" height="0.6" fill="#94A3B8" />
+            <rect x="36" y="46" width="7" height="0.6" fill="#94A3B8" />
+          </Accessory>
+        </Wrap>
+      );
+    case "Writer":
+      return (
+        <Wrap size={size}>
+          <Body suit={false} />
+          <Head hair="long" />
+          <Accessory>
+            {/* rolled paper */}
+            <rect x="36" y="40" width="12" height="9" rx="0.5" fill="#FFFFFF" />
+            <rect x="38" y="38" width="9" height="3" rx="1" fill={COLOR.accent} />
+            <line x1="48" y1="40" x2="48" y2="49" stroke={COLOR.accent} strokeWidth="0.7" />
+          </Accessory>
+        </Wrap>
+      );
+    case "Designer":
+      return (
+        <Wrap size={size}>
+          <Body color={COLOR.violet} />
+          <Head hair="short" />
+          <Accessory>
+            {/* paintbrush */}
+            <rect x="40" y="38" width="3" height="14" rx="1" fill="#F4D35E" transform="rotate(20 41 45)" />
+            <rect x="44" y="34" width="2" height="6" rx="1" fill={COLOR.accent2} transform="rotate(20 45 37)" />
+            {/* color swatches */}
+            <circle cx="14" cy="46" r="2" fill={COLOR.violet} />
+            <circle cx="18" cy="50" r="1.5" fill={COLOR.accent} />
+            <circle cx="22" cy="44" r="1.5" fill={COLOR.accent2} />
+          </Accessory>
+        </Wrap>
+      );
+    case "Engineer":
+      return (
+        <Wrap size={size}>
+          <Body />
+          <Head hair="short" />
+          <Accessory>
+            {/* code brackets on chest + wrench */}
+            <rect x="20" y="40" width="14" height="10" rx="1.5" fill="#0F172A" />
+            <text x="22" y="48" fontFamily="monospace" fontSize="6" fill={COLOR.accent2}>{`{}`}</text>
+            {/* wrench */}
+            <circle cx="40" cy="40" r="3" fill="#94A3B8" />
+            <rect x="38" y="42" width="6" height="3" rx="1.5" fill="#94A3B8" />
+          </Accessory>
+        </Wrap>
+      );
+    case "Researcher":
+      return (
+        <Wrap size={size}>
+          <Body />
+          <Head hair="bald" />
+          <Accessory>
+            {/* monocle + magnifier */}
+            <circle cx="32" cy="22" r="3" fill="none" stroke={COLOR.amber} strokeWidth="1.2" />
+            <line x1="32" y1="25" x2="34" y2="27" stroke={COLOR.amber} strokeWidth="1.2" />
+            {/* floating data */}
+            <circle cx="14" cy="20" r="1.2" fill={COLOR.accent2} />
+            <circle cx="11" cy="26" r="1" fill={COLOR.violet} />
+            <circle cx="14" cy="32" r="0.8" fill={COLOR.amber} />
+          </Accessory>
+        </Wrap>
+      );
+    case "Finance":
+      return (
+        <Wrap size={size}>
+          <Body color={COLOR.shirt} />
+          <Head hair="short" />
+          {/* glasses + chart */}
+          <circle cx="24" cy="22" r="1.6" fill="none" stroke={COLOR.outline} strokeWidth="0.7" />
+          <circle cx="32" cy="22" r="1.6" fill="none" stroke={COLOR.outline} strokeWidth="0.7" />
+          <line x1="25.6" y1="22" x2="30.4" y2="22" stroke={COLOR.outline} strokeWidth="0.7" />
+          <Accessory>
+            <rect x="32" y="36" width="14" height="10" rx="1" fill="#0F172A" />
+            <polyline points="33,44 37,40 41,42 45,38" stroke={COLOR.accent} strokeWidth="0.8" fill="none" />
+          </Accessory>
+        </Wrap>
+      );
+    case "Marketer":
+      return (
+        <Wrap size={size}>
+          <Body color={COLOR.shirt} />
+          <Head hair="ponytail" />
+          <Accessory>
+            {/* megaphone */}
+            <path d="M30 40 L40 36 L40 50 L30 46 Z" fill={COLOR.accent} />
+            <rect x="28" y="40" width="3" height="6" rx="1" fill="#94A3B8" />
+            <circle cx="42" cy="42" r="1" fill="#FFFFFF" />
+            <circle cx="44" cy="44" r="1" fill="#FFFFFF" />
+            <circle cx="42" cy="46" r="1" fill="#FFFFFF" />
+          </Accessory>
+        </Wrap>
+      );
+    case "Integrator":
+      return (
+        <Wrap size={size}>
+          <Body />
+          <Head hair="short" />
+          <Accessory>
+            {/* puzzle pieces */}
+            <rect x="32" y="38" width="8" height="8" rx="1" fill={COLOR.violet} />
+            <rect x="40" y="38" width="8" height="8" rx="1" fill={COLOR.accent2} />
+            <rect x="32" y="46" width="8" height="8" rx="1" fill={COLOR.amber} />
+            <rect x="40" y="46" width="8" height="8" rx="1" fill={COLOR.accent} />
+          </Accessory>
+        </Wrap>
+      );
+    case "QA":
+      return (
+        <Wrap size={size}>
+          <Body suit={false} />
+          <Head hair="short" />
+          <Accessory>
+            {/* checklist */}
+            <rect x="34" y="36" width="14" height="16" rx="1.5" fill="#FFFFFF" />
+            <polyline points="36,42 38,44 41,40" stroke={COLOR.accent} strokeWidth="0.7" fill="none" />
+            <line x1="42" y1="42" x2="46" y2="42" stroke="#94A3B8" strokeWidth="0.6" />
+            <polyline points="36,48 38,50 41,46" stroke={COLOR.accent} strokeWidth="0.7" fill="none" />
+            <line x1="42" y1="48" x2="46" y2="48" stroke="#94A3B8" strokeWidth="0.6" />
+          </Accessory>
+        </Wrap>
+      );
+    case "Ops":
+      return (
+        <Wrap size={size}>
+          <Body color={COLOR.shirt} />
+          <Head hair="bald" />
+          <Accessory>
+            {/* gear */}
+            <g transform="translate(40 43)">
+              <g fill="#94A3B8">
+                {[0, 45, 90, 135, 180, 225, 270, 315].map((a, i) => (
+                  <rect key={i} x="-1.5" y="-7" width="3" height="3" rx="0.5" transform={`rotate(${a})`} />
+                ))}
+              </g>
+              <circle r="4.5" fill="#94A3B8" />
+              <circle r="2" fill={COLOR.bg} />
+            </g>
+          </Accessory>
+        </Wrap>
+      );
+    default:
+      return (
+        <Wrap size={size}>
+          <Body />
+          <Head hair="short" />
+        </Wrap>
+      );
+  }
+}

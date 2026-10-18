@@ -1,0 +1,237 @@
+/* Agent Corp v2 — Geist dark theme
+   Inspired by x.ai/spacexsi visual language: dark, subtle borders,
+   generous whitespace, soft hover transitions, monospaced data readouts.
+   Scoped under `.v2-scope` so the legacy v0.8.x views aren't affected.
+*/
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+.v2-scope {
+  --bg: #0A0D0D;
+  --bg-elev: #0E1212;
+  --card: #131819;
+  --card-hover: #181E20;
+  --border: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --text: #ECECEE;
+  --text-muted: rgba(236, 236, 238, 0.55);
+  --text-dim: rgba(236, 236, 238, 0.35);
+  --accent: #4ADE80;       /* x.ai green */
+  --accent-soft: rgba(74, 222, 128, 0.12);
+  --violet: #A78BFA;
+  --violet-soft: rgba(167, 139, 250, 0.12);
+  --cyan: #67E8F9;
+  --cyan-soft: rgba(103, 232, 249, 0.12);
+  --amber: #FBBF24;
+  --amber-soft: rgba(251, 191, 36, 0.12);
+  --danger: #F87171;
+  --danger-soft: rgba(248, 113, 113, 0.12);
+  --radius-lg: 24px;
+  --radius-md: 14px;
+  --radius-sm: 8px;
+  --mono: 'IBM Plex Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  letter-spacing: -0.01em;
+}
+
+.v2-scope * { box-sizing: border-box; }
+
+/* Header */
+.v2-scope .hdr {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: rgba(10, 13, 13, 0.85);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--border);
+}
+
+/* Cards */
+.v2-scope .card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+.v2-scope .card:hover {
+  background: var(--card-hover);
+  border-color: var(--border-strong);
+}
+.v2-scope .card-flat {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+/* Tab nav */
+.v2-scope .tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 10px 16px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.v2-scope .tab:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+.v2-scope .tab.active {
+  color: var(--text);
+  background: rgba(255,255,255,0.06);
+  font-weight: 600;
+}
+
+/* Bot card */
+.v2-scope .bot-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 18px 18px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  cursor: pointer;
+  transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.v2-scope .bot-card:hover {
+  background: var(--card-hover);
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+.v2-scope .bot-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 22px -4px var(--accent-soft);
+}
+
+/* Pulsing activity dot */
+@keyframes pulse-active {
+  0%, 100% { box-shadow: 0 0 0 0 var(--accent-soft); transform: scale(1); }
+  50% { box-shadow: 0 0 0 8px transparent; transform: scale(1.08); }
+}
+.v2-scope .dot-active {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse-active 1.6s ease-in-out infinite;
+}
+.v2-scope .dot-idle {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+
+/* Avatar frames */
+.v2-scope .avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+/* Buttons */
+.v2-scope .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.v2-scope .btn:hover { background: var(--card-hover); border-color: var(--border-strong); }
+.v2-scope .btn-primary {
+  background: var(--text);
+  color: #0A0D0D;
+  font-weight: 600;
+}
+.v2-scope .btn-primary:hover { background: #FFFFFF; }
+.v2-scope .btn-danger { color: var(--danger); }
+
+/* Pills */
+.v2-scope .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  background: rgba(255,255,255,0.05);
+  color: var(--text-muted);
+}
+.v2-scope .pill-success { background: var(--accent-soft); color: var(--accent); }
+.v2-scope .pill-violet  { background: var(--violet-soft); color: var(--violet); }
+.v2-scope .pill-cyan    { background: var(--cyan-soft); color: var(--cyan); }
+.v2-scope .pill-amber   { background: var(--amber-soft); color: var(--amber); }
+.v2-scope .pill-danger  { background: var(--danger-soft); color: var(--danger); }
+
+/* Code, log lines */
+.v2-scope .mono { font-family: var(--mono); font-size: 12px; color: var(--text-muted); }
+
+/* Inputs */
+.v2-scope .input, .v2-scope textarea.input {
+  width: 100%;
+  background: var(--bg-elev);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-family: var(--sans);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+.v2-scope .input:focus, .v2-scope textarea.input:focus { border-color: var(--accent); }
+
+/* Layout containers */
+.v2-scope .container {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+.v2-scope .scrollarea {
+  height: calc(100vh - 64px - 56px);
+  overflow-y: auto;
+  padding-bottom: 64px;
+}
+
+/* Soft glow on hovered active card */
+.v2-scope .active-glow {
+  position: relative;
+}
+.v2-scope .active-glow::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(120deg, transparent, var(--accent-soft), transparent);
+  z-index: -1;
+  filter: blur(8px);
+}
+
+/* Subtle scrollbar (only inside v2-scope) */
+.v2-scope ::-webkit-scrollbar { width: 10px; height: 10px; }
+.v2-scope ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.05); border-radius: 999px; }
+.v2-scope ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.1); }
+.v2-scope ::-webkit-scrollbar-track { background: transparent; }

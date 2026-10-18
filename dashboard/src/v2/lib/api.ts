@@ -1,0 +1,197 @@
+// API client for the v2 Bot-first surface (v2.0).
+// Endpoints mounted by the control plane under /api/v2/.
+
+export type ThinkingMode = "auto" | "always" | "off";
+export type BotKind = "chief_of_staff" | "worker";
+export type BotStatus = "starting" | "running" | "paused" | "error" | "superseded";
+export type ThreadKind = "user_prompt" | "routine_run" | "webhook";
+export type ThreadState = "open" | "awaiting_user" | "awaiting_bot" | "done" | "abandoned";
+export type RoutineSchedule = "cron" | "interval";
+export type PluginKind = "internal" | "mcp";
+export type Capability = "reasoning" | "image" | "video" | "tts" | "asr" | "music" | "voice" | "tool";
+
+export interface Bot {
+  id: string;
+  owner_user_id: string;
+  kind: BotKind;
+  name: string;
+  tagline: string;
+  sector: string;
+  status: BotStatus;
+  enabled: boolean;
+  activated_at: number | null;
+  base_url: string;
+  container_id: string | null;
+  container_port: number;
+  last_heartbeat_at: number | null;
+  system_prompt: string | null;
+  model_chain: { model_id: string; prefer?: ThinkingMode; max_thinking_tokens?: number }[];
+  thinking_mode_override: ThinkingMode;
+  capabilities: string[];
+  guardrails: string[];
+  persona: string;
+  max_cost_usd_per_run: number | null;
+  credit?: { starting_balance: number; current_balance: number; total_spent: number; thinking_tokens_used: number };
+  created_at: number;
+  updated_at: number;
+}
+
+export interface Thread {
+  id: string;
+  owner_user_id: string;
+  parent_thread_id: string | null;
+  title: string;
+  kind: ThreadKind;
+  routine_id: string | null;
+  assigned_bots: string[];
+  state: ThreadState;
+  workspace_path: string;
+  thinking_mode_override: ThinkingMode | "inherit_from_bot";
+  created_at: number;
+  updated_at: number;
+  // Live status (when fetched via /live)
+  live?: {
+    legacy_job_id?: string | null;
+    state?: string;
+    latest_message?: any;
+    events?: any[];
+  };
+}
+
+export interface Routine {
+  id: string;
+  owner_user_id: string;
+  name: string;
+  schedule_kind: RoutineSchedule;
+  schedule_expr: string;
+  instruction: string;
+  assigned_bots: string[];
+  enabled: boolean;
+  last_run_at: number | null;
+  last_run_thread_id: string | null;
+  last_n_runs: { at: number; thread_id: string | null; ok: boolean; note?: string }[];
+  next_run_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface Plugin {
+  id: string;
+  kind: PluginKind;
+  name: string;
+  version: string;
+  manifest: any;
+  required_env: string[];
+  env_enc: Record<string, never>; // never returned raw
+  enabled_by_bot: Record<string, boolean>;
+  installed_at: number;
+  enabled: boolean;
+}
+
+export interface UserAccount {
+  id: string;
+  display_name: string;
+  thinking_tokens_budget_per_hour: number | null;
+  force_thinking_everywhere: boolean;
+  master_api_key_set: boolean;
+  accent_color: "cyan" | "violet" | "amber" | "rose";
+  created_at: number;
+  updated_at: number;
+}
+
+export interface BotEvent {
+  id: number;
+  bot_id: string;
+  event: "thinking" | "calling_tool" | "talking" | "idle" | "error";
+  task_id: string | null;
+  note: string;
+  created_at: number;
+}
+
+export interface CatalogModel {
+  provider: string;
+  model_id: string;
+  capability: Capability;
+  display: string;
+  input_per_1m?: number;
+  output_per_1m?: number;
+  cache_read_per_1m?: number;
+  per_image?: number;
+  per_second?: number;
+  per_1m_chars?: number;
+  per_hour?: number;
+  per_request?: number;
+  reasoning_supported?: boolean;
+  reasoning_default?: boolean;
+  default?: boolean;
+  deprecated?: boolean;
+  notes?: string;
+  context_window?: number;
+  service_tier?: "priority" | "standard";
+  resolution?: string;
+}
+
+async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  const r = await fetch(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+  });
+  if (!r.ok) {
+    const text = await r.text();
+    throw new Error(`${r.status} ${r.statusText}: ${text}`);
+  }
+  return r.json() as Promise<T>;
+}
+
+export const api = {
+  // user
+  me: () => http<UserAccount>("/api/v2/users/me"),
+  patchMe: (patch: Partial<UserAccount>) =>
+    http<UserAccount>("/api/v2/users/me", { method: "PATCH", body: JSON.stringify(patch) }),
+
+  // bots
+  listBots: () => http<{ bots: Bot[] }>("/api/v2/bots"),
+  activeBots: () => http<{ bots: Bot[] }>("/api/v2/bots/active"),
+  getBot: (id: string) => http<Bot>(`/api/v2/bots/${id}`),
+  createBot: (body: Partial<Bot>) => http<Bot>("/api/v2/bots", { method: "POST", body: JSON.stringify(body) }),
+  patchBot: (id: string, patch: Partial<Bot>) =>
+    http<Bot>(`/api/v2/bots/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteBot: (id: string) => http<{ deleted: string }>(`/api/v2/bots/${id}`, { method: "DELETE" }),
+  toggleBot: (id: string) => http<Bot>(`/api/v2/bots/${id}/toggle`, { method: "POST" }),
+
+  // threads
+  listThreads: () => http<{ threads: Thread[] }>("/api/v2/threads"),
+  getThread: (id: string) => http<Thread>(`/api/v2/threads/${id}`),
+  openThread: (body: { title: string; assigned_bots?: string[]; thinking_mode_override?: ThinkingMode | "inherit_from_bot" }) =>
+    http<{ id: string; title: string; assigned_bots: string[] }>("/api/v2/threads", { method: "POST", body: JSON.stringify(body) }),
+  dispatchThread: (id: string) => http<{ legacy_job_id: string; thread_id: string }>(`/api/v2/threads/${id}/dispatch`, { method: "POST" }),
+  threadLive: (id: string) => http<any>(`/api/v2/threads/${id}/live`),
+
+  // routines
+  listRoutines: () => http<{ routines: Routine[] }>("/api/v2/routines"),
+  createRoutine: (body: Partial<Routine>) => http<Routine>("/api/v2/routines", { method: "POST", body: JSON.stringify(body) }),
+  patchRoutine: (id: string, patch: Partial<Routine>) =>
+    http<Routine>(`/api/v2/routines/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteRoutine: (id: string) => http<{ deleted: string }>(`/api/v2/routines/${id}`, { method: "DELETE" }),
+  runRoutineNow: (id: string) => http<{ routine_id: string; thread_id: string }>(`/api/v2/routines/${id}/run-now`, { method: "POST" }),
+
+  // plugins
+  listPlugins: () => http<{ plugins: Plugin[] }>("/api/v2/plugins"),
+  installPlugin: (body: { manifest_url?: string; inline?: any }) =>
+    http<Plugin>("/api/v2/plugins/install", { method: "POST", body: JSON.stringify(body) }),
+  deletePlugin: (id: string) => http<{ deleted: string }>(`/api/v2/plugins/${id}`, { method: "DELETE" }),
+
+  // events (telemetry)
+  postEvent: (e: { bot_id: string; event: BotEvent["event"]; task_id?: string; note?: string }) =>
+    http<{ ok: true }>("/api/v2/events", { method: "POST", body: JSON.stringify(e) }),
+
+  // catalog (reuse the v0 surface; reasoning/notes are new in v2)
+  catalog: () => http<{ models: CatalogModel[] }>("/api/catalog"),
+  catalogByCapability: (cap: string) => http<{ models: CatalogModel[] }>(`/api/catalog?capability=${cap}`),
+};
+
+export function streamUrl(): string {
+  // Server-Sent Events for active Bot indicators (future).
+  const proto = location.protocol === "https:" ? "https" : "http";
+  return `${proto}://${location.host}/api/v2/stream`;
+}
