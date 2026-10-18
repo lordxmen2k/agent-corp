@@ -48,7 +48,7 @@ from app import docker_ops
 from app import keys
 from app.db import (
     Company, CompanyModel, CreditAccount, RetiredJob, User, ViabilityReport,
-    get_engine, get_session, session_scope,
+    get_engine, get_session, make_session, session_scope,
 )
 
 log = logging.getLogger("agent-corp.control")
@@ -91,15 +91,84 @@ class RechargeIn(BaseModel):
 
 # ---- app lifecycle ----
 
+_SUPERVISOR_INTERVAL_SECONDS = 30
+
+
+async def _supervisor_loop() -> None:
+    """v0.8.18: periodic subprocess health check.
+
+    The boot-time respawn in ``lifespan`` already handled the
+    cold-start case (control-plane container just came up). After
+    that, every 30 seconds we walk the company table and respawn
+    any subprocess that died mid-flight (e.g. the company app
+    crashed). Without this, the dashboard would silently break
+    minutes after the last ``up`` and the user would have to
+    restart the stack to recover.
+
+    The loop is cancelled on lifespan shutdown. It logs but never
+    raises — a single broken company must not bring down the whole
+    control plane.
+    """
+    await asyncio.sleep(_SUPERVISOR_INTERVAL_SECONDS)
+    while True:
+        try:
+            summary = await asyncio.to_thread(
+                docker_ops.respawn_all_dead, make_session
+            )
+            if summary["respawned"]:
+                log.warning(
+                    "supervisor: respawned %d dead subprocess(es): %s",
+                    len(summary["respawned"]), summary["respawned"],
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.warning("supervisor loop error: %s", e)
+        await asyncio.sleep(_SUPERVISOR_INTERVAL_SECONDS)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     get_engine()
     log.info("control plane started")
-    yield
-    # Final cleanup: remove all scoped sessions
-    from app.db import _ScopedSession
-    if _ScopedSession is not None:
-        _ScopedSession.remove()
+    # v0.8.18: bring every dead company subprocess back. This is the
+    # fix for "every company dies on the next up" — the subprocesses
+    # are children of the control-plane container and were reaped when
+    # it exited; without this loop they would stay dead forever.
+    try:
+        boot_summary = await asyncio.to_thread(
+            docker_ops.respawn_all_dead, make_session
+        )
+        log.info(
+            "supervisor boot: respawned=%d already_running=%d skipped=%d",
+            len(boot_summary["respawned"]),
+            len(boot_summary["already_running"]),
+            len(boot_summary["skipped"]),
+        )
+        if boot_summary["skipped"]:
+            log.warning(
+                "supervisor boot: skipped companies: %s", boot_summary["skipped"]
+            )
+    except Exception as e:
+        # Never let the supervisor block startup — log and proceed.
+        log.error("supervisor boot failed: %s", e)
+
+    supervisor_task = asyncio.create_task(_supervisor_loop())
+    try:
+        yield
+    finally:
+        # Stop the periodic check first so it can't race with shutdown.
+        supervisor_task.cancel()
+        try:
+            await supervisor_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            log.warning("supervisor shutdown error: %s", e)
+        # Final cleanup: remove all scoped sessions
+        from app.db import _ScopedSession
+        if _ScopedSession is not None:
+            _ScopedSession.remove()
 
 
 app = FastAPI(title="Agent Corp Control Plane", version="0.1.0", lifespan=lifespan)

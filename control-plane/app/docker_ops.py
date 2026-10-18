@@ -5,6 +5,15 @@ operations fall back to a "subprocess" mode that runs the company
 container in-process. This lets the system boot end-to-end in
 environments without Docker (CI, local dev on macOS without Docker
 Desktop, etc.) while keeping the production path identical.
+
+v0.8.18: subprocess mode is now backed by a process supervisor
+(in-memory registry keyed by company_id). On control-plane boot
+and every 30 seconds thereafter, the supervisor walks the company
+table and respawns any subprocess that died — which is what was
+happening on every ``up`` cycle before, because the subprocesses
+are children of the control-plane container and get reaped when
+it exits. See respawn_all_dead() for the entry point and
+control-plane/app/main.py:supervisor_loop for the caller.
 """
 from __future__ import annotations
 
@@ -15,11 +24,13 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 log = logging.getLogger("agent-corp.docker")
 
@@ -37,6 +48,27 @@ class ContainerInfo:
     # - Subprocess mode: f"http://localhost:{port}" (subprocess is
     #   on the control plane's host loopback).
     base_url: str = ""
+
+
+# v0.8.18: registry of live subprocesses. Keyed by company_id.
+# Populated by _spawn_subprocess; consulted by respawn_all_dead and
+# the periodic supervisor loop in main.py. The registry is the
+# source of truth for "is this company alive right now?" — the
+# container.pid file on the volume is just a hint that can go stale
+# (e.g. when the control plane exits and a different process later
+# inherits the PID by chance).
+@dataclass
+class _SubprocessRecord:
+    proc: subprocess.Popen
+    company_id: str
+    volume: Path
+    port: int
+    network_alias: str
+    base_url: str
+
+
+_subprocess_registry: dict[str, _SubprocessRecord] = {}
+_registry_lock = threading.Lock()
 
 
 def _company_url(network_alias: str, port: int, backend: str) -> str:
@@ -110,6 +142,68 @@ def write_providers(volume: Path, providers: dict[str, str]) -> None:
         pass
 
 
+# ---- subprocess registry helpers (v0.8.18) ----
+
+def _register_subprocess(rec: _SubprocessRecord) -> None:
+    """Add (or replace) the registry entry for rec.company_id.
+
+    If an old entry exists for the same company, this terminates
+    its process — we never want two live subprocesses for the same
+    company (port conflict + duplicate agent loops)."""
+    with _registry_lock:
+        old = _subprocess_registry.get(rec.company_id)
+        if old is not None and old.proc is not rec.proc:
+            try:
+                if old.proc.poll() is None:
+                    old.proc.terminate()
+            except Exception:
+                pass
+        _subprocess_registry[rec.company_id] = rec
+
+
+def _unregister_subprocess(company_id: str) -> None:
+    with _registry_lock:
+        _subprocess_registry.pop(company_id, None)
+
+
+def get_subprocess_record(company_id: str) -> _SubprocessRecord | None:
+    """Return the live subprocess record for a company, or None.
+
+    A record is "live" iff its proc.poll() is None (the process
+    hasn't exited). Dead records are pruned as a side effect so
+    the supervisor sees a clean view of the world."""
+    with _registry_lock:
+        rec = _subprocess_registry.get(company_id)
+        if rec is None:
+            return None
+        if rec.proc.poll() is not None:
+            _subprocess_registry.pop(company_id, None)
+            return None
+        return rec
+
+
+def list_managed_subprocesses() -> list[str]:
+    """Return the company_ids of all currently-live subprocesses."""
+    with _registry_lock:
+        live: list[str] = []
+        for cid, rec in list(_subprocess_registry.items()):
+            if rec.proc.poll() is None:
+                live.append(cid)
+            else:
+                _subprocess_registry.pop(cid, None)
+        return live
+
+
+def reset_registry_for_tests() -> None:
+    """Clear the in-memory registry. Tests only — never call from
+    production code. Subprocesses are NOT terminated; callers that
+    want to clean up should call stop_company_container first."""
+    with _registry_lock:
+        _subprocess_registry.clear()
+
+
+# ---- spawn ----
+
 def spawn_company_container(
     company_id: str,
     volume: Path,
@@ -174,6 +268,10 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
     The subprocess is `python -m app.main` with the company ID + port
     in the env. It will listen on 0.0.0.0:port and serve the company
     HTTP API + WebSocket.
+
+    v0.8.18: registers the spawned process in _subprocess_registry
+    so the supervisor can find it again on the next control-plane
+    boot / mid-flight crash.
     """
     # look for the company image in the workspace
     project_root = Path(__file__).resolve().parents[2]
@@ -227,6 +325,20 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
     )
     # write the PID so we can kill later
     (volume / "container.pid").write_text(str(proc.pid), encoding="utf-8")
+    # v0.8.18: register with the in-memory registry so the supervisor
+    # can find this subprocess again on the next control-plane boot
+    # (or mid-flight crash detection). The registry is the source
+    # of truth for "is this company alive right now?" — the PID file
+    # is just a hint that can go stale.
+    base_url = _company_url(network_alias, port, "subprocess")
+    _register_subprocess(_SubprocessRecord(
+        proc=proc,
+        company_id=company_id,
+        volume=volume,
+        port=port,
+        network_alias=network_alias,
+        base_url=base_url,
+    ))
     return ContainerInfo(
         container_id=f"subprocess-{proc.pid}",
         network_alias=network_alias,
@@ -240,6 +352,9 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
 def stop_company_container(volume: Path) -> bool:
     pid_file = volume / "container.pid"
     if not pid_file.exists():
+        # v0.8.18: still clear any registry entry for this company —
+        # the volume path encodes the company_id.
+        _unregister_subprocess(volume.name)
         return False
     try:
         pid = int(pid_file.read_text(encoding="utf-8").strip())
@@ -250,6 +365,7 @@ def stop_company_container(volume: Path) -> bool:
                 os.kill(pid, 0)
             except ProcessLookupError:
                 pid_file.unlink(missing_ok=True)
+                _unregister_subprocess(volume.name)
                 return True
             time.sleep(0.1)
         # SIGKILL
@@ -258,6 +374,7 @@ def stop_company_container(volume: Path) -> bool:
         except ProcessLookupError:
             pass
         pid_file.unlink(missing_ok=True)
+        _unregister_subprocess(volume.name)
         return True
     except Exception as e:
         log.warning("stop failed: %s", e)
@@ -265,6 +382,13 @@ def stop_company_container(volume: Path) -> bool:
 
 
 def is_container_running(volume: Path) -> bool:
+    """v0.8.18: prefer the in-memory registry (authoritative) over
+    the PID file (a stale hint). Falls back to the PID file for
+    subprocesses that were spawned in a previous control-plane
+    process whose registry is empty (i.e. just after a restart)."""
+    rec = get_subprocess_record(volume.name)
+    if rec is not None:
+        return True
     pid_file = volume / "container.pid"
     if not pid_file.exists():
         return False
@@ -282,3 +406,156 @@ def delete_company_volume(volume: Path) -> None:
     import shutil
     if volume.exists():
         shutil.rmtree(volume, ignore_errors=True)
+
+
+# ---- supervisor (v0.8.18) ----
+
+def respawn_subprocess(
+    company_id: str,
+    volume: Path,
+    network_alias: str,
+    port: int | None = None,
+) -> ContainerInfo | None:
+    """Spawn (or re-spawn) the subprocess for a company.
+
+    Idempotent: if a live subprocess is already registered for
+    ``company_id``, returns its ContainerInfo without spawning a
+    new one. Otherwise kills any stale registry entry, picks a
+    fresh free port (or uses the supplied ``port``), spawns a new
+    ``python -m app.main`` child, and returns the new ContainerInfo.
+
+    Returns ``None`` if the company app's source is missing on disk
+    (the same precondition that made the original create-company
+    call fail — we don't fabricate a different one for the respawn).
+    """
+    existing = get_subprocess_record(company_id)
+    if existing is not None:
+        return ContainerInfo(
+            container_id=f"subprocess-{existing.proc.pid}",
+            network_alias=existing.network_alias,
+            port=existing.port,
+            backend="subprocess",
+            base_url=existing.base_url,
+        )
+    if port is None:
+        port = find_free_port()
+    info = _spawn_subprocess(company_id, volume, network_alias, port)
+    # _spawn_subprocess leaves base_url="" for the caller to fill in
+    # (mirrors the existing spawn_company_container contract); fill it
+    # here so respawn_subprocess returns a fully-populated ContainerInfo.
+    info.base_url = _company_url(network_alias, port, info.backend)
+    return info
+
+
+def respawn_all_dead(
+    session_factory: Callable[[], Any],
+) -> dict[str, list[str]]:
+    """Walk the company table and respawn every dead subprocess.
+
+    This is the entry point the control-plane lifespan calls on boot,
+    and the supervisor loop calls every 30 seconds. It guarantees that
+    companies survive control-plane container restarts: even though
+    the subprocesses are children of the control-plane container and
+    get reaped when it exits, the next boot walks the company table
+    and re-spawns them on fresh ports, patching base_url as it goes.
+
+    ``session_factory`` is a callable that returns a SQLAlchemy
+    Session (e.g. ``session_scope`` from app.db). The supervisor
+    doesn't import app.db directly so this module stays decoupled
+    from the FastAPI request lifecycle.
+
+    Returns a summary dict::
+
+        {
+          "respawned":      [<company_id>, ...],   # newly spawned this call
+          "already_running":[<company_id>, ...],   # found alive in registry
+          "skipped":        [<company_id>, ...],   # superseded / no volume / spawn error
+        }
+
+    Side effects:
+      * patches the matching Company row's ``base_url``, ``container_id``,
+        ``container_port``, and ``status`` (to 'running')
+      * logs a single INFO line per respawn (so the user can grep
+        ``agent-corp.docker`` in the control-plane logs)
+    """
+    # Imported here (not at module top) so this module is still
+    # importable in test environments where app.db isn't on sys.path.
+    from app.db import Company
+
+    respawned: list[str] = []
+    already_running: list[str] = []
+    skipped: list[str] = []
+
+    s = session_factory()
+    try:
+        rows = s.query(Company).all()
+        # Snapshot the ids so we don't keep the session open while
+        # spawning subprocesses (which can take a few seconds each).
+        snapshot = [(r.id, r.status, r.volume_path, r.network_alias) for r in rows]
+    finally:
+        s.close()
+
+    for cid, status, volume_path, network_alias in snapshot:
+        if status in ("superseded", "deleted"):
+            skipped.append(cid)
+            continue
+        volume = Path(volume_path)
+        if not volume.exists():
+            log.warning(
+                "supervisor: company %s has no volume at %s — skipping",
+                cid, volume,
+            )
+            skipped.append(cid)
+            continue
+
+        existing = get_subprocess_record(cid)
+        if existing is not None:
+            already_running.append(cid)
+            continue
+
+        # Pick a fresh free port. Reusing the old container_port
+        # would race with whatever the previous (now-dead) child
+        # was holding it on; the old child is gone in 99.9% of
+        # cases but we don't gamble.
+        try:
+            port = find_free_port()
+            info = respawn_subprocess(cid, volume, network_alias or f"company-{cid}", port)
+            if info is None:
+                skipped.append(cid)
+                continue
+            # Patch the DB row with the new URL/container_id/port
+            s2 = session_factory()
+            try:
+                row = s2.query(Company).filter_by(id=cid).first()
+                if row is not None:
+                    row.base_url = info.base_url
+                    row.container_id = info.container_id
+                    row.container_port = info.port
+                    row.status = "running"
+                    row.updated_at = datetime.now().timestamp()
+                    s2.commit()
+            finally:
+                s2.close()
+            respawned.append(cid)
+            log.info(
+                "supervisor: respawned company %s on port %s (base_url=%s)",
+                cid, info.port, info.base_url,
+            )
+        except FileNotFoundError as e:
+            # Company app source missing — same error create_company
+            # would have hit. Skip without crashing the supervisor.
+            log.warning("supervisor: cannot respawn %s: %s", cid, e)
+            skipped.append(cid)
+        except Exception as e:
+            log.warning("supervisor: failed to respawn %s: %s", cid, e)
+            skipped.append(cid)
+
+    log.info(
+        "supervisor: respawned=%d already_running=%d skipped=%d",
+        len(respawned), len(already_running), len(skipped),
+    )
+    return {
+        "respawned": respawned,
+        "already_running": already_running,
+        "skipped": skipped,
+    }

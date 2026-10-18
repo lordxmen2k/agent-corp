@@ -284,6 +284,23 @@ def get_session() -> Session:
     return _ScopedSession()
 
 
+def make_session() -> Session:
+    """Return a fresh, NON-thread-scoped Session.
+
+    v0.8.18: the subprocess supervisor calls this from a background
+    thread that has no scoped-session context, and it needs explicit
+    ``close()`` semantics (not "release back to the thread-local pool")
+    so connections don't accumulate while the supervisor walks the
+    company table. Endpoints that want the thread-scoped pattern should
+    keep using ``get_session()`` — this factory is only for background
+    work that outlives a single request.
+    """
+    if _SessionLocal is None:
+        get_engine()
+    assert _SessionLocal is not None
+    return _SessionLocal()
+
+
 from contextlib import contextmanager
 
 @contextmanager
