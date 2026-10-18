@@ -842,6 +842,7 @@ class Agent:
             meter=self.meter,
             model_client=self.model_client,
             on_ping_user=self._ping_user,
+            current_task_id=self.current_task_id,
         )
         available = self._available_tools()
         available_names = {t.name for t in available}

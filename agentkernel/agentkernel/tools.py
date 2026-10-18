@@ -51,6 +51,14 @@ class ToolContext:
     on_ping_user: Callable[[str, str], Awaitable[None]] | None = None
     on_request_credits: Callable[[float, str], Awaitable[None]] | None = None
     model_client: Any = None  # ModelClient (for capability tools)
+    # v0.8.18.2: the task the agent is currently planning for. Set by
+    # the Agent's _execute_tool from self.current_task_id. Tools that
+    # mutate per-task state (submit_plan, create_subtask, update_task)
+    # use this to refuse calls targeting a different task — the live
+    # v0.8.18 bug had the COO submit_plan targeting 6151f6b2 when the
+    # HARNESS had asked it to plan for 18e69e9b, silently redirecting
+    # all subsequent work to the wrong task.
+    current_task_id: str | None = None
 
 
 # ---- built-in tools (every agent gets these) ----
@@ -633,6 +641,28 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         return {"error": "submit_plan requires 'task_id'"}
     if not plan_items or not isinstance(plan_items, list):
         return {"error": "submit_plan requires non-empty 'subtasks' list"}
+    # v0.8.18.2: reject if the COO's submit_plan targets a different
+    # task than the one it's currently planning for. Without this,
+    # the model can hallucinate a task_id from earlier context and
+    # silently redirect the dispatch (root cause of the live v0.8.18
+    # bug where the COO submitted a plan for task A when the
+    # HARNESS had asked it to plan for task B — A got worked, B
+    # got abandoned and sat past its deadline).
+    if ctx.current_task_id and ctx.current_task_id != task_id:
+        cur_top = ctx.tasks.get(ctx.current_task_id)
+        cur_top_id = cur_top.id if cur_top else ctx.current_task_id
+        if cur_top_id != task_id:
+            return {
+                "error": (
+                    f"submit_plan task_id mismatch: you are planning for "
+                    f"task {ctx.current_task_id[:8]!r}, but submit_plan was "
+                    f"called with task_id={task_id[:8]!r}. Refusing to "
+                    f"redirect the plan to a different task. End your turn "
+                    f"so the HARNESS can route you to the correct task."
+                ),
+                "current_task_id": ctx.current_task_id,
+                "submitted_task_id": task_id,
+            }
     # v3.8: same parent_id fix as _create_subtask — coerce subtask-id
     # to top-level task-id.
     if (ctx.tasks.get(task_id) is None

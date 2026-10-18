@@ -187,6 +187,69 @@ class MessageBus:
                 log.debug("auto_deliver_watchdog: %s", e)
                 continue
 
+    async def _deadline_watchdog(self) -> None:
+        """v0.8.18.2: periodic deadline watcher.
+
+        The CEO's per-task deadline check only fires when the CEO is
+        woken up to process that task. If the CEO is idle (no events),
+        tasks past their deadline sit in `submitted` forever. The live
+        v0.8.18 bug had task 18e69e9b sitting at submitted for hours
+        past its deadline because the CEO never woke up.
+
+        This loop ticks every 60s and auto-declines any task whose
+        deadline_at is in the past AND state isn't already terminal.
+        Same constraint as the CEO's deadline watchdog: only operates
+        on tasks in non-terminal states.
+        """
+        import os
+        import time as _time
+        import asyncio
+        import logging
+        from .task import TaskState
+        log = logging.getLogger("agentkernel")
+        agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+        while True:
+            try:
+                await asyncio.sleep(60)
+            except Exception:
+                return
+            try:
+                tasks_path = Path(agc) / "companies" / (self._company_id or "") / "tasks.json"
+                if not tasks_path.exists():
+                    continue
+                tasks_data = json.loads(tasks_path.read_text())
+                tasks = tasks_data.get("tasks", [])
+                terminal = {s.value for s in TaskState}
+                declined_count = 0
+                for t in tasks:
+                    if t.get("state") in terminal:
+                        continue
+                    dl = t.get("deadline_at")
+                    if not dl:
+                        continue
+                    if dl > _time.time():
+                        continue
+                    old = t.get("state")
+                    history = t.setdefault("history", [])
+                    history.append({
+                        "from_state": old, "to_state": TaskState.DECLINED.value,
+                        "by": "deadline-watchdog-periodic",
+                        "at": _time.time(),
+                        "note": f"deadline reached at {dl:.0f}; CEO idle, periodic watchdog declined",
+                    })
+                    t["state"] = TaskState.DECLINED.value
+                    t["updated_at"] = _time.time()
+                    declined_count += 1
+                    log.warning(
+                        "deadline watchdog (periodic): declining task %s — deadline %s passed",
+                        t["id"][:8], _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(dl)),
+                    )
+                if declined_count:
+                    tasks_path.write_text(json.dumps(tasks_data, indent=2, default=str))
+            except Exception as e:
+                log.debug("deadline_watchdog: %s", e)
+                continue
+
     def start_watchdog(self, company_id: str) -> None:
         """Start the auto-deliver watchdog. Call once at company startup."""
         import asyncio
@@ -210,6 +273,12 @@ class MessageBus:
         try:
             task = loop.create_task(self._auto_deliver_watchdog())
             log.info("start_watchdog: started auto-deliver watchdog (company=%s)", company_id[:8])
+            # v0.8.18.2: also start the periodic deadline watchdog. Runs
+            # alongside auto-deliver but on a different tick (60s vs 15s).
+            # Without this, tasks sit past their deadline forever if
+            # the CEO never wakes up to notice.
+            loop.create_task(self._deadline_watchdog())
+            log.info("start_watchdog: started deadline watchdog (company=%s)", company_id[:8])
         except Exception as e:
             log.warning("start_watchdog: failed to create task: %s", e)
 
