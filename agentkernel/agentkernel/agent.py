@@ -786,15 +786,27 @@ class Agent:
         agent can see other agents' messages, but the history list is
         what carries the model's own previous reasoning chain.
         """
-        # Auto-set current_task_id from the event if not already known —
-        # the watchdog needs it to know which task to close. This way the
-        # CEO's first think_and_act (where it receives the OWNER message
-        # with task_id) automatically picks up the task.
+        # Auto-set current_task_id from the event. Two cases:
+        #   1) first turn after restart: ``current_task_id`` is None,
+        #      so we adopt the new event's task_id.
+        #   2) subsequent turns: if the new event's task_id is different
+        #      from the one we were working on, SWITCH to the new task.
+        #      This stops the CEO from re-declining a stale task whose
+        #      deadline has expired while it was processing other work.
+        #      Wake-up barriers (task_id matches the current task) keep
+        #      the same task_id so the model can resume the workflow.
+        new_tid = event.task_id or (event.body.get("task_id") if isinstance(event.body, dict) else None)
         if not self.current_task_id:
-            tid = event.task_id or (event.body.get("task_id") if isinstance(event.body, dict) else None)
-            if tid:
-                self.current_task_id = tid
+            if new_tid:
+                self.current_task_id = new_tid
+        elif new_tid and new_tid != self.current_task_id:
+            log.info(
+                "agent %s: switching current_task_id %s -> %s (new event)",
+                self.config.role, self.current_task_id, new_tid,
+            )
+            self.current_task_id = new_tid
         sys = build_system_prompt(self.config.role, _company_from_agent(self))
+        log.warning("DEBUG _build_context step 1 done role=%s sys_len=%d", self.config.role, len(sys))
         # CEO: inject a one-line "state" reminder so the model can resume
         # the workflow on a long run. Cheap, no model call.
         if self.config.role == "CEO" and self.current_task_id:

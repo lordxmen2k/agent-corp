@@ -212,8 +212,7 @@ def _parse_list(lines: list[str], start: int, indent: int) -> tuple[list, int]:
             return items, i
         content = line.lstrip()[2:]
         if ":" in content and not content.startswith("["):
-            # Dict item
-            # First key
+            # Dict item — first key
             m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", content)
             if m:
                 key = m.group(1)
@@ -242,6 +241,31 @@ def _parse_list(lines: list[str], start: int, indent: int) -> tuple[list, int]:
                                 item[sk] = ""
                         j += 1
                     i = j
+                    items.append(item)
+                    continue
+                # rest was non-empty: still need to scan for additional
+                # sub-keys at indent + 2 (e.g. '- shipped: "..."' on a
+                # wrapped brief). Without this, i never advances and the
+                # outer while loops forever.
+                j = i + 1
+                while j < len(lines):
+                    l = lines[j]
+                    if not l or l.lstrip().startswith("#"):
+                        j += 1
+                        continue
+                    l_indent = len(l) - len(l.lstrip())
+                    if l_indent <= indent:
+                        break
+                    sub_m = re.match(r"^\s+([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", l)
+                    if sub_m:
+                        sk = sub_m.group(1)
+                        sv = sub_m.group(2).strip()
+                        if sv:
+                            item[sk] = sv
+                        else:
+                            item[sk] = ""
+                    j += 1
+                i = j
                 items.append(item)
                 continue
         items.append(_coerce_scalar(content))
