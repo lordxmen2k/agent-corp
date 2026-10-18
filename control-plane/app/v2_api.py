@@ -6,6 +6,7 @@ endpoints continue to return v0.8.x shapes for older clients.
 
 Routes:
 - GET  /api/v2/bots                  list all Bots
+- GET  /api/v2/bots/active           Bots with recent activity (active indicator)
 - POST /api/v2/bots                  create a Bot
 - GET  /api/v2/bots/{bot_id}         fetch a Bot
 - PATCH /api/v2/bots/{bot_id}        edit prompt / model chain / thinking override
@@ -27,12 +28,12 @@ Routes:
 - DELETE /api/v2/plugins/{id}        uninstall
 
 - GET  /api/v2/users/me              fetch the (singleton) user prefs
-- PATCH /api/v2/users/me              update prefs (force_thinking_everywhere, accent_color, ...)
+- PATCH /api/v2/users/me              update prefs
+
+- POST /api/v2/events                record a Bot action tick (for active indicator)
 """
 from __future__ import annotations
 
-import json
-import os
 import uuid
 from datetime import datetime
 from typing import Any
@@ -40,10 +41,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from app.bot_models import (
-    Bot, BotBase, BotCreditAccount, BotModel, BotEvent,
+    Bot, BotCreditAccount, BotModel, BotEvent,
     Routine, Thread, Plugin, UserAccount,
-    get_bot_session, make_bot_session, get_bot_engine,
-    default_data_dir,
+    get_bot_session, make_bot_session,
 )
 
 router = APIRouter(prefix="/api/v2", tags=["v2"])
@@ -62,6 +62,38 @@ def list_bots():
     with get_bot_session() as s:
         bots = s.query(Bot).order_by(Bot.kind.desc(), Bot.name).all()
         return {"bots": [_bot_to_dict(b) for b in bots]}
+
+
+@router.get("/bots/active")
+def active_bots(within_seconds: int = 8):
+    """Bots whose last event is within N seconds. Used by the
+    dashboard's 'pulsate when active' indicator.
+
+    Registered BEFORE /bots/{bot_id} so 'active' isn't matched as bot_id.
+    """
+    cutoff = datetime.now().timestamp() - within_seconds
+    with get_bot_session() as s:
+        bots = s.query(Bot).filter_by(enabled=True).all()
+        last_event_by_bot = {}
+        for ev in s.query(BotEvent).order_by(BotEvent.created_at.desc()).limit(500).all():
+            if ev.bot_id not in last_event_by_bot:
+                last_event_by_bot[ev.bot_id] = (ev.event, ev.created_at)
+        out = []
+        for b in bots:
+            event, when = last_event_by_bot.get(b.id, (None, 0))
+            active = bool(when and when >= cutoff)
+            out.append({
+                "id": b.id,
+                "name": b.name,
+                "kind": b.kind,
+                "enabled": b.enabled,
+                "status": b.status,
+                "active": active,
+                "last_event": event,
+                "last_event_at": when,
+                "last_heartbeat_at": b.last_heartbeat_at,
+            })
+        return {"bots": out}
 
 
 @router.get("/bots/{bot_id}")
@@ -147,7 +179,6 @@ def delete_bot(bot_id: str):
         b = s.query(Bot).filter_by(id=bot_id).first()
         if not b:
             raise HTTPException(404, "bot not found")
-        # Mark deleted; preserve row for audit/history
         b.status = "deleted"
         b.enabled = False
         b.updated_at = datetime.now().timestamp()
@@ -216,7 +247,6 @@ def open_thread(body: dict[str, Any]):
         raise HTTPException(400, "title is required")
     assigned_bots = body.get("assigned_bots") or []
     if not assigned_bots:
-        # default to chief of staff
         with get_bot_session() as s:
             chief = s.query(Bot).filter_by(kind="chief_of_staff", enabled=True).first()
             if chief:
@@ -332,7 +362,7 @@ def delete_routine(routine_id: str):
         r = s.query(Routine).filter_by(id=routine_id).first()
         if not r:
             raise HTTPException(404, "routine not found")
-        r.enabled = False  # soft-delete so retries see "deleted"
+        r.enabled = False
         r.updated_at = datetime.now().timestamp()
         s.commit()
         return {"id": routine_id, "deleted": True}
@@ -357,27 +387,22 @@ def _routine_to_dict(r: Routine) -> dict[str, Any]:
 
 
 def _compute_next_run(kind: str, expr: str) -> float | None:
-    """Return epoch seconds for next run time. For cron, requires croniter
-    (optional dep). For interval, parses `Nd / Nh / Nm` etc."""
     if not expr:
         return None
     try:
         if kind == "interval":
             n = _parse_interval_seconds(expr)
             return datetime.now().timestamp() + n if n else None
-        # cron
         try:
             from croniter import croniter
         except ImportError:
             return None
-        itr = croniter(expr, datetime.now())
-        return itr.get_next(datetime).timestamp()
+        return croniter(expr, datetime.now()).get_next(datetime).timestamp()
     except Exception:
         return None
 
 
 def _parse_interval_seconds(expr: str) -> int:
-    """Accept '30m', '2h', '1d', '60', '60s' → int seconds."""
     s = expr.strip().lower()
     if s.endswith("s"): return int(s[:-1] or "0")
     if s.endswith("m"): return int(s[:-1] or "0") * 60
@@ -486,13 +511,13 @@ def _user_to_dict(u: UserAccount) -> dict[str, Any]:
 
 
 # ============================================================
-# Active-indicator events (the dashboard uses this for "is working?")
+# Bot events (used by the dashboard's active indicator)
 # ============================================================
 
 @router.post("/events")
 def post_event(body: dict[str, Any]):
-    """A Bot calls this on every action. If the bot hasn't pinged in 60s,
-    the dashboard marks it as idle."""
+    """A Bot calls this on every action. The dashboard uses last_event_at
+    to drive the active-inactive state."""
     bot_id = body.get("bot_id")
     if not bot_id:
         raise HTTPException(400, "bot_id required")
@@ -504,39 +529,8 @@ def post_event(body: dict[str, Any]):
             note=body.get("note", ""),
             created_at=datetime.now().timestamp(),
         ))
-        # Also touch the bot's last_heartbeat_at so the supervisor
-        # knows it's alive.
         b = s.query(Bot).filter_by(id=bot_id).first()
         if b:
             b.last_heartbeat_at = datetime.now().timestamp()
         s.commit()
     return {"ok": True}
-
-
-@router.get("/bots/active")
-def active_bots(within_seconds: int = 8):
-    """Return Bots whose last event is within N seconds. Used by the
-    dashboard to drive the 'pulsate when active' indicator."""
-    cutoff = datetime.now().timestamp() - within_seconds
-    with get_bot_session() as s:
-        bots = s.query(Bot).filter_by(enabled=True).all()
-        last_event_by_bot = {}
-        for ev in s.query(BotEvent).order_by(BotEvent.created_at.desc()).limit(500).all():
-            if ev.bot_id not in last_event_by_bot:
-                last_event_by_bot[ev.bot_id] = (ev.event, ev.created_at)
-        out = []
-        for b in bots:
-            event, when = last_event_by_bot.get(b.id, (None, 0))
-            active = when and when >= cutoff
-            out.append({
-                "id": b.id,
-                "name": b.name,
-                "kind": b.kind,
-                "enabled": b.enabled,
-                "status": b.status,
-                "active": bool(active),
-                "last_event": event,
-                "last_event_at": when,
-                "last_heartbeat_at": b.last_heartbeat_at,
-            })
-        return {"bots": out}
