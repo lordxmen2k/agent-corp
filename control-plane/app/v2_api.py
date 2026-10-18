@@ -271,6 +271,22 @@ def open_thread(body: dict[str, Any]):
     return {"id": thread_id, "title": title, "assigned_bots": assigned_bots}
 
 
+@router.post("/threads/{thread_id}/dispatch")
+def dispatch_thread(thread_id: str):
+    """Route a v2 thread to a running legacy company runtime and
+    forward the spec to its /api/jobs. The legacy_job_id is recorded
+    on the thread via the assigned_bots: ['legacy:<company_id>'] marker."""
+    from app.thread_dispatch import dispatch_thread_via_bot
+    return dispatch_thread_via_bot(thread_id)
+
+
+@router.get("/threads/{thread_id}/live")
+def thread_live_status(thread_id: str):
+    """Return the live state of the legacy job a thread is bound to."""
+    from app.thread_dispatch import poll_thread
+    return poll_thread(thread_id)
+
+
 def _thread_to_dict(t: Thread, full: bool = False) -> dict[str, Any]:
     out = {
         "id": t.id,
