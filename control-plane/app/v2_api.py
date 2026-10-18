@@ -245,6 +245,7 @@ def open_thread(body: dict[str, Any]):
     title = (body.get("title") or "").strip()
     if not title:
         raise HTTPException(400, "title is required")
+    brief = (body.get("brief") or "").strip()
     assigned_bots = body.get("assigned_bots") or []
     if not assigned_bots:
         with get_bot_session() as s:
@@ -258,6 +259,7 @@ def open_thread(body: dict[str, Any]):
             owner_user_id=body.get("owner_user_id", "local"),
             parent_thread_id=body.get("parent_thread_id"),
             title=title,
+            brief=brief,
             kind=body.get("kind", "user_prompt"),
             routine_id=body.get("routine_id"),
             assigned_bots=assigned_bots,
@@ -268,7 +270,12 @@ def open_thread(body: dict[str, Any]):
             updated_at=datetime.now().timestamp(),
         ))
         s.commit()
-    return {"id": thread_id, "title": title, "assigned_bots": assigned_bots}
+    return {
+        "id": thread_id,
+        "title": title,
+        "brief": brief,
+        "assigned_bots": assigned_bots,
+    }
 
 
 @router.post("/threads/{thread_id}/dispatch")

@@ -137,6 +137,10 @@ class Thread(BotBase):
     assigned_bots: Mapped[list[str]] = mapped_column(JSON, default=list)
     state: Mapped[str] = mapped_column(String(32), default="open")  # open | awaiting_user | awaiting_bot | done | abandoned
     workspace_path: Mapped[str] = mapped_column(String(512), default="")
+    # The actual brief / prompt body. Optional — when empty, the dispatcher
+    # uses the title as the spec. The brief is the long-form description
+    # of what the user wants done (markdown, attachments references, etc).
+    brief: Mapped[str] = mapped_column(Text, default="")
     thinking_mode_override: Mapped[str] = mapped_column(String(32), default="inherit_from_bot")
     created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
     updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())

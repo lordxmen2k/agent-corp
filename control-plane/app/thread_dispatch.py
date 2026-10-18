@@ -92,8 +92,15 @@ def dispatch_thread_via_bot(thread_id: str) -> dict:
             "spec": {"text": t.title + "\n\n" + (t.title if not t.parent_thread_id else "")},
             "submitted_by": "v2-bridge",
         }
-        # Inject a more useful spec from the thread if available.
-        spec = (t.title + " — please proceed and report a final deliverable").strip()
+        # Use the thread's brief if present, otherwise fall back to the title.
+        # The brief is the long-form description of the job; the title is
+        # the short label. Either way, the legacy /api/jobs gets a single
+        # `spec.text` string.
+        brief = (getattr(t, "brief", "") or "").strip()
+        if brief:
+            spec = brief
+        else:
+            spec = (t.title + " — please proceed and report a final deliverable").strip()
         body["spec"] = {"text": spec}
 
         url = f"{base}/api/jobs"

@@ -21,7 +21,7 @@ export default function App() {
           {!onV2 && loc.pathname !== '/' && (
             <Link to="/" className="hover:text-slate-200">← All companies</Link>
           )}
-          <Link to="/v2/bots" className="hover:text-slate-200 text-accent/80">v2 Dashboard →</Link>
+          <Link to="/v2" className="hover:text-slate-200 text-accent/80">v2 Dashboard →</Link>
         </nav>
       </header>
       <main className="flex-1 overflow-hidden">

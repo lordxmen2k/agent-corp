@@ -41,6 +41,7 @@ export interface Thread {
   owner_user_id: string;
   parent_thread_id: string | null;
   title: string;
+  brief: string;
   kind: ThreadKind;
   routine_id: string | null;
   assigned_bots: string[];
@@ -162,8 +163,8 @@ export const api = {
   // threads
   listThreads: () => http<{ threads: Thread[] }>("/api/v2/threads"),
   getThread: (id: string) => http<Thread>(`/api/v2/threads/${id}`),
-  openThread: (body: { title: string; assigned_bots?: string[]; thinking_mode_override?: ThinkingMode | "inherit_from_bot" }) =>
-    http<{ id: string; title: string; assigned_bots: string[] }>("/api/v2/threads", { method: "POST", body: JSON.stringify(body) }),
+  openThread: (body: { title: string; brief?: string; assigned_bots?: string[]; thinking_mode_override?: ThinkingMode | "inherit_from_bot" }) =>
+    http<{ id: string; title: string; brief: string; assigned_bots: string[] }>("/api/v2/threads", { method: "POST", body: JSON.stringify(body) }),
   dispatchThread: (id: string) => http<{ legacy_job_id: string; thread_id: string }>(`/api/v2/threads/${id}/dispatch`, { method: "POST" }),
   threadLive: (id: string) => http<any>(`/api/v2/threads/${id}/live`),
 

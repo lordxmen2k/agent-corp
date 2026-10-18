@@ -2,10 +2,11 @@ import React from "react";
 import { NavLink, Outlet } from "react-router-dom";
 
 const NAV = [
-  { to: "/v2/bots", label: "Bots", icon: "◆" },
-  { to: "/v2/threads", label: "Threads", icon: "✦" },
-  { to: "/v2/routines", label: "Routines", icon: "↻" },
-  { to: "/v2/plugins", label: "Plugins", icon: "◈" },
+  { to: "/v2/home", label: "Home", icon: "◇" },
+  { to: "/v2/team", label: "Team", icon: "◆" },
+  { to: "/v2/work", label: "Work", icon: "✦" },
+  { to: "/v2/schedules", label: "Schedules", icon: "↻" },
+  { to: "/v2/connections", label: "Connections", icon: "◈" },
   { to: "/v2/settings", label: "Settings", icon: "○" },
 ];
 
