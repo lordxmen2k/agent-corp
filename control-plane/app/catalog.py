@@ -90,10 +90,21 @@ CATALOG: list[dict[str, Any]] = [
     {"provider": "perplexity", "model_id": "sonar-reasoning-pro", "capability": "reasoning", "display": "Sonar Reasoning Pro", "input_per_1m": 3.0, "output_per_1m": 15.0},
     {"provider": "perplexity", "model_id": "sonar-reasoning", "capability": "reasoning", "display": "Sonar Reasoning", "input_per_1m": 1.0, "output_per_1m": 5.0},
     {"provider": "perplexity", "model_id": "sonar-deep-research", "capability": "reasoning", "display": "Sonar Deep Research", "input_per_1m": 2.0, "output_per_1m": 8.0},
-    # MiniMax (the default for Quick Start)
-    {"provider": "minimax", "model_id": "MiniMax-M3", "capability": "reasoning", "display": "MiniMax-M3", "input_per_1m": 0.30, "output_per_1m": 1.20, "default": True},
-    {"provider": "minimax", "model_id": "MiniMax-M1", "capability": "reasoning", "display": "MiniMax M1", "input_per_1m": 0.20, "output_per_1m": 0.80},
-    {"provider": "minimax", "model_id": "MiniMax-speech-01", "capability": "reasoning", "display": "MiniMax Speech 01 (text)", "input_per_1m": 0.10, "output_per_1m": 0.40},
+    # ---- MiniMax (the default provider; primary model for this project) ----
+    # Source: https://platform.minimax.io/docs/pricing/overview (Oct 2026).
+    # M3 is the frontier reasoning model with adaptive thinking; M2.x are
+    # legacy workhorses. All support prompt caching (read cheaper than input).
+    # Service tiers: "standard" (default), "priority" = 1.5x standard for
+    # faster admission + higher reliability.
+    {"provider": "minimax", "model_id": "MiniMax-M3", "capability": "reasoning", "display": "MiniMax-M3 (≤512k)", "input_per_1m": 0.30, "output_per_1m": 1.20, "cache_read_per_1m": 0.06, "reasoning_supported": True, "reasoning_default": True, "default": True, "context_window": 512000, "notes": "Frontier reasoning; adaptive thinking on. 50% permanent discount."},
+    {"provider": "minimax", "model_id": "MiniMax-M3-long", "capability": "reasoning", "display": "MiniMax-M3 (>512k)", "input_per_1m": 0.60, "output_per_1m": 2.40, "cache_read_per_1m": 0.12, "reasoning_supported": True, "reasoning_default": True, "context_window": 1048576, "notes": "Same model, longer context tier (>512k tokens)."},
+    {"provider": "minimax", "model_id": "MiniMax-M3-priority", "capability": "reasoning", "display": "MiniMax-M3 (priority, ≤512k)", "input_per_1m": 0.45, "output_per_1m": 1.80, "cache_read_per_1m": 0.09, "reasoning_supported": True, "reasoning_default": True, "service_tier": "priority", "notes": "1.5x standard; set service_tier=priority."},
+    {"provider": "minimax", "model_id": "MiniMax-M2.7", "capability": "reasoning", "display": "MiniMax-M2.7", "input_per_1m": 0.30, "output_per_1m": 1.20, "cache_read_per_1m": 0.06, "reasoning_supported": False, "reasoning_default": False, "notes": "Cheap non-reasoning workhorse."},
+    {"provider": "minimax", "model_id": "MiniMax-M2.7-highspeed", "capability": "reasoning", "display": "MiniMax-M2.7 Highspeed", "input_per_1m": 0.60, "output_per_1m": 2.40, "cache_read_per_1m": 0.06, "reasoning_supported": False, "reasoning_default": False, "notes": "Faster M2.7, 2x cost."},
+    {"provider": "minimax", "model_id": "MiniMax-M2.5", "capability": "reasoning", "display": "MiniMax-M2.5 (legacy)", "input_per_1m": 0.30, "output_per_1m": 1.20, "cache_read_per_1m": 0.03, "reasoning_supported": False, "reasoning_default": False, "deprecated": True, "notes": "Legacy; prefer M2.7."},
+    {"provider": "minimax", "model_id": "MiniMax-M2.5-highspeed", "capability": "reasoning", "display": "MiniMax-M2.5 Highspeed (legacy)", "input_per_1m": 0.60, "output_per_1m": 2.40, "cache_read_per_1m": 0.03, "reasoning_supported": False, "reasoning_default": False, "deprecated": True, "notes": "Legacy fast."},
+    {"provider": "minimax", "model_id": "MiniMax-M2.1", "capability": "reasoning", "display": "MiniMax-M2.1 (legacy)", "input_per_1m": 0.30, "output_per_1m": 1.20, "cache_read_per_1m": 0.03, "reasoning_supported": False, "reasoning_default": False, "deprecated": True},
+    {"provider": "minimax", "model_id": "MiniMax-M2", "capability": "reasoning", "display": "MiniMax-M2 (legacy)", "input_per_1m": 0.30, "output_per_1m": 1.20, "cache_read_per_1m": 0.03, "reasoning_supported": False, "reasoning_default": False, "deprecated": True},
 
     # ---- IMAGE ----
     # OpenAI
@@ -197,11 +208,20 @@ CATALOG: list[dict[str, Any]] = [
     # Alibaba
     {"provider": "alibaba", "model_id": "wan-2-6", "capability": "video", "display": "Wan 2.6 Video", "per_second": 0.15},
     {"provider": "alibaba", "model_id": "wan-2-5", "capability": "video", "display": "Wan 2.5 Video", "per_second": 0.10},
-    # MiniMax
-    {"provider": "minimax", "model_id": "minimax-video", "capability": "video", "display": "Minimax Video", "per_second": 0.20},
-    {"provider": "minimax", "model_id": "minimax-video-hd", "capability": "video", "display": "Minimax Video HD", "per_second": 0.30},
-    {"provider": "minimax", "model_id": "minimax-video-turbo", "capability": "video", "display": "Minimax Video Turbo", "per_second": 0.12},
-    {"provider": "minimax", "model_id": "hailuo-02", "capability": "video", "display": "Hailuo 02", "per_second": 0.25},
+    # MiniMax (current video gen)
+    # Source: https://platform.minimax.io/docs/pricing/overview (Oct 2026).
+    # H3/H3-Max are billed per-second of output by resolution.
+    # Hailuo-x.x are legacy per-clip rates (USD per fixed duration+resolution).
+    {"provider": "minimax", "model_id": "MiniMax-H3-768P", "capability": "video", "display": "MiniMax-H3 (768P)", "per_second": 0.08, "resolution": "768P", "notes": "Current frontier video gen; 768P per-sec."},
+    {"provider": "minimax", "model_id": "MiniMax-H3-2K", "capability": "video", "display": "MiniMax-H3 (2K)", "per_second": 0.13, "resolution": "2K", "notes": "Current frontier video gen; 2K per-sec."},
+    {"provider": "minimax", "model_id": "MiniMax-H3-Max-480P", "capability": "video", "display": "MiniMax-H3-Max (480P)", "per_second": 0.05, "resolution": "480P", "notes": "Max tier, cheapest tier."},
+    {"provider": "minimax", "model_id": "MiniMax-H3-Max-768P", "capability": "video", "display": "MiniMax-H3-Max (768P)", "per_second": 0.08, "resolution": "768P"},
+    {"provider": "minimax", "model_id": "MiniMax-H3-Regeneration-2K", "capability": "video", "display": "MiniMax-H3 Regen (768P→2K)", "per_second": 0.05, "notes": "Regenerate 768P as 2K; input media billed separately."},
+    {"provider": "minimax", "model_id": "MiniMax-H3-Context-IR", "capability": "video", "display": "MiniMax-H3 Context IR", "input_per_1m": 0.90, "output_per_1m": 3.60, "notes": "Token-priced retrieval+context task."},
+    # Legacy Hailuo per-clip rates (these are USD per fixed-duration clip, not per-second)
+    {"provider": "minimax", "model_id": "MiniMax-Hailuo-2.3", "capability": "video", "display": "Hailuo 2.3", "per_clip_6s_768p": 0.28, "per_clip_6s_1080p": 0.49, "per_clip_10s_768p": 0.56, "deprecated": True, "notes": "Per-clip (not per-sec); 768P 6s=$0.28, 1080P 6s=$0.49."},
+    {"provider": "minimax", "model_id": "MiniMax-Hailuo-2.3-Fast", "capability": "video", "display": "Hailuo 2.3 Fast", "per_clip_6s_768p": 0.19, "per_clip_6s_1080p": 0.33, "per_clip_10s_768p": 0.32, "deprecated": True, "notes": "Cheaper Hailuo 2.3 fast variant."},
+    {"provider": "minimax", "model_id": "MiniMax-Hailuo-02", "capability": "video", "display": "Hailuo 02", "per_clip_6s_512p": 0.10, "per_clip_6s_768p": 0.28, "per_clip_6s_1080p": 0.49, "per_clip_10s_512p": 0.15, "per_clip_10s_768p": 0.56, "deprecated": True, "notes": "Original Hailuo; covers 512P/768P/1080P at 6s/10s."},
 
     # ---- TTS ----
     # ElevenLabs
@@ -231,11 +251,31 @@ CATALOG: list[dict[str, Any]] = [
     {"provider": "openai", "model_id": "gpt-4o-tts", "capability": "tts", "display": "GPT-4o TTS", "per_1m_chars": 30.0},
     {"provider": "openai", "model_id": "tts-1-hd", "capability": "tts", "display": "TTS-1 HD", "per_1m_chars": 30.0},
     {"provider": "openai", "model_id": "tts-1", "capability": "tts", "display": "TTS-1", "per_1m_chars": 15.0},
-    # MiniMax
-    {"provider": "minimax", "model_id": "speech-2-8-hd", "capability": "tts", "display": "Speech 2.8 HD", "per_1m_chars": 100.0},
-    {"provider": "minimax", "model_id": "speech-2-8-turbo", "capability": "tts", "display": "Speech 2.8 Turbo", "per_1m_chars": 60.0},
-    {"provider": "minimax", "model_id": "speech-2-6", "capability": "tts", "display": "Speech 2.6", "per_1m_chars": 50.0},
-    {"provider": "minimax", "model_id": "speech-02", "capability": "tts", "display": "Speech 02", "per_1m_chars": 40.0},
+    # MiniMax TTS (current + legacy)
+    # Source: https://platform.minimax.io/docs/pricing/overview (Oct 2026).
+    # hd=$100/M chars, turbo=$60/M chars. Legacy 2.6/02 mirror these rates.
+    {"provider": "minimax", "model_id": "speech-2.8-hd", "capability": "tts", "display": "Speech 2.8 HD", "per_1m_chars": 100.0, "notes": "Best quality; same price for sync + async T2A."},
+    {"provider": "minimax", "model_id": "speech-2.8-turbo", "capability": "tts", "display": "Speech 2.8 Turbo", "per_1m_chars": 60.0, "notes": "Speed-optimised; same price for sync + async T2A."},
+    {"provider": "minimax", "model_id": "speech-2.6-hd", "capability": "tts", "display": "Speech 2.6 HD (legacy)", "per_1m_chars": 100.0, "deprecated": True},
+    {"provider": "minimax", "model_id": "speech-2.6-turbo", "capability": "tts", "display": "Speech 2.6 Turbo (legacy)", "per_1m_chars": 60.0, "deprecated": True},
+    {"provider": "minimax", "model_id": "speech-02-hd", "capability": "tts", "display": "Speech 02 HD (legacy)", "per_1m_chars": 100.0, "deprecated": True},
+    {"provider": "minimax", "model_id": "speech-02-turbo", "capability": "tts", "display": "Speech 02 Turbo (legacy)", "per_1m_chars": 60.0, "deprecated": True},
+    # MiniMax ASR (speech recognition) — separate capability
+    {"provider": "minimax", "model_id": "speech-2.8-asr", "capability": "asr", "display": "Speech-to-Text (ASR)", "per_hour": 0.38, "notes": "Audio-to-text with speaker diarization + srt/vtt export."},
+    # MiniMax voice cloning/design
+    {"provider": "minimax", "model_id": "voice-design", "capability": "voice", "display": "Voice Design", "per_voice": 3.0, "notes": "Charged on first synthesis, not at generation."},
+    {"provider": "minimax", "model_id": "rapid-voice-clone", "capability": "voice", "display": "Rapid Voice Cloning", "per_voice": 1.5, "notes": "LLM-powered clone in seconds."},
+    # MiniMax image
+    {"provider": "minimax", "model_id": "image-01", "capability": "image", "display": "image-01", "per_image": 0.0035, "notes": "Single image generation model."},
+    # MiniMax music (paid APIs discontinued Aug 20 2026 for new users; legacy still listed)
+    {"provider": "minimax", "model_id": "music-3.0", "capability": "music", "display": "Music 3.0", "per_5min": 0.15, "deprecated": True, "notes": "Paid Music API discontinued for new users 2026-08-20; legacy paying users only."},
+    {"provider": "minimax", "model_id": "music-2.6", "capability": "music", "display": "Music 2.6", "per_5min": 0.15, "deprecated": True},
+    {"provider": "minimax", "model_id": "music-2.5", "capability": "music", "display": "Music 2.5", "per_5min": 0.15, "deprecated": True},
+    {"provider": "minimax", "model_id": "music-2.0", "capability": "music", "display": "Music 2.0", "per_5min": 0.03, "deprecated": True},
+    {"provider": "minimax", "model_id": "lyrics-gen", "capability": "music", "display": "Lyrics Generation", "per_song": 0.01, "deprecated": True},
+    # MiniMax MCP / Server Tools — tokenless, request-priced
+    {"provider": "minimax", "model_id": "api-vlm", "capability": "tool", "display": "API-vlm (MCP)", "per_request": 0.01, "notes": "Vision-language model call via MCP; flat $0.01/request."},
+    {"provider": "minimax", "model_id": "web-search", "capability": "tool", "display": "web_search (Server Tool)", "per_request": 0.01, "notes": "Server-side web search; flat $0.01/request."},
 ]
 
 
@@ -251,9 +291,88 @@ def by_id(model_id: str) -> dict[str, Any] | None:
 
 
 def quick_start_preset() -> list[dict[str, Any]]:
-    """One-click preset: MiniMax-M3 reasoning + GPT Image 2.5 Flare + Eleven v3."""
+    """One-click preset: MiniMax-M3 reasoning + image-01 + Speech 2.8 Turbo."""
     return [
         {"provider": "minimax", "model_id": "MiniMax-M3", "capability": "reasoning", "enabled": True},
-        {"provider": "openai", "model_id": "gpt-image-2-5-flare", "capability": "image", "enabled": True},
-        {"provider": "elevenlabs", "model_id": "eleven-v3", "capability": "tts", "enabled": True},
+        {"provider": "minimax", "model_id": "image-01", "capability": "image", "enabled": True},
+        {"provider": "minimax", "model_id": "speech-2.8-turbo", "capability": "tts", "enabled": True},
     ]
+
+
+# ---- cost helpers (used by billing/usage endpoints) ----
+
+def supports_reasoning(model_id: str) -> bool:
+    """Return True if the model natively supports a separate reasoning/thinking pass."""
+    m = by_id(model_id)
+    return bool(m and m.get("reasoning_supported"))
+
+
+def reasoning_default_on(model_id: str) -> bool:
+    """Return True if reasoning should be enabled by default for this model.
+
+    "auto" Bot/thread overrides still win — this is just the model's own
+    default if the user hasn't said otherwise.
+    """
+    m = by_id(model_id)
+    return bool(m and m.get("reasoning_default"))
+
+
+def estimate_cost_usd(
+    model_id: str,
+    *,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    images: int = 0,
+    seconds: float = 0.0,
+    chars: int = 0,
+    hours: float = 0.0,
+    requests: int = 0,
+    cache_read_tokens: int = 0,
+) -> float:
+    """Best-effort USD estimate. Each capability type only sums its own
+    inputs — pass zeros for the fields you don't use.
+
+    Reasoning/thinking token cost is captured in the output token count when
+    `reasoning_split=True` (vendor returns thinking as a separate stream).
+    Callers should pass the COMBINED output (thinking + final) when they
+    receive it via `usage.completion_tokens`.
+    """
+    m = by_id(model_id)
+    if not m:
+        return 0.0
+    cost = 0.0
+    if input_tokens:
+        cost += (input_tokens / 1_000_000.0) * float(m.get("input_per_1m") or 0.0)
+    if output_tokens:
+        cost += (output_tokens / 1_000_000.0) * float(m.get("output_per_1m") or 0.0)
+    if cache_read_tokens:
+        # cache read billed at the cache_read_per_1m rate if listed, else
+        # fall back to input rate as a conservative estimate.
+        rate = float(m.get("cache_read_per_1m") or m.get("input_per_1m") or 0.0)
+        cost += (cache_read_tokens / 1_000_000.0) * rate
+    if images:
+        cost += images * float(m.get("per_image") or 0.0)
+    if seconds:
+        cost += seconds * float(m.get("per_second") or 0.0)
+    if chars:
+        cost += (chars / 1_000_000.0) * float(m.get("per_1m_chars") or 0.0)
+    if hours:
+        cost += hours * float(m.get("per_hour") or 0.0)
+    if requests:
+        cost += requests * float(m.get("per_request") or 0.0)
+    return round(cost, 6)
+
+
+def all_providers() -> list[str]:
+    """Return the sorted set of unique providers in the catalog."""
+    return sorted({m["provider"] for m in CATALOG})
+
+
+def minimax_models() -> list[dict[str, Any]]:
+    """Return only MiniMax catalog entries (used for the project-default UI)."""
+    return [m for m in CATALOG if m["provider"] == "minimax"]
+
+
+def reasoning_models() -> list[dict[str, Any]]:
+    """Return only entries with a `reasoning` capability."""
+    return [m for m in CATALOG if m["capability"] == "reasoning"]
