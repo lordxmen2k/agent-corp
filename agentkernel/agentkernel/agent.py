@@ -806,7 +806,6 @@ class Agent:
             )
             self.current_task_id = new_tid
         sys = build_system_prompt(self.config.role, _company_from_agent(self))
-        log.warning("DEBUG _build_context step 1 done role=%s sys_len=%d", self.config.role, len(sys))
         # CEO: inject a one-line "state" reminder so the model can resume
         # the workflow on a long run. Cheap, no model call.
         if self.config.role == "CEO" and self.current_task_id:
