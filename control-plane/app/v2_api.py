@@ -39,7 +39,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from control_plane.app.bot_models import (
+from app.bot_models import (
     Bot, BotBase, BotCreditAccount, BotModel, BotEvent,
     Routine, Thread, Plugin, UserAccount,
     get_bot_session, make_bot_session, get_bot_engine,
@@ -303,7 +303,7 @@ def create_routine(body: dict[str, Any]):
 @router.post("/routines/{routine_id}/run-now")
 def run_now(routine_id: str):
     """Trigger a routine immediately, returning the spawned thread."""
-    from control_plane.app.routine_runner import run_routine_now
+    from app.routine_runner import run_routine_now
     return run_routine_now(routine_id)
 
 

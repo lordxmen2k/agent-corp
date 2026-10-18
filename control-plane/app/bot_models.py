@@ -199,7 +199,7 @@ def get_bot_engine(data_dir: Path | None = None):
     pool via different sessions."""
     global _bot_engine, _bot_SessionLocal
     if _bot_engine is None:
-        from control_plane.app.db import get_engine as _get_v08_engine
+        from app.db import get_engine as _get_v08_engine
         _get_v08_engine(data_dir)  # ensure base tables + light migrations are run
         d = data_dir or default_data_dir()
         d.mkdir(parents=True, exist_ok=True)

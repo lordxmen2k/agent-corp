@@ -177,7 +177,7 @@ app = FastAPI(title="Agent Corp Control Plane", version="0.1.0", lifespan=lifesp
 # --------------------------------------------------------------------------
 # v2.0 API: bot-first rewrite — threads, routines, plugins, per-Bot thinking
 # --------------------------------------------------------------------------
-from control_plane.app import v2_api, migrate_to_v2
+from app import v2_api, migrate_to_v2
 app.include_router(v2_api.router)
 
 # Run the v0.8.x → v2.0 one-shot migration on import. Idempotent.

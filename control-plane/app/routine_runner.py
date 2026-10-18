@@ -16,7 +16,7 @@ import logging
 import uuid
 from datetime import datetime
 
-from control_plane.app.bot_models import (
+from app.bot_models import (
     Routine, Thread, Bot,
     get_bot_session, make_bot_session,
 )
@@ -71,7 +71,7 @@ def run_routine_now(routine_id: str) -> dict:
 def tick_routine_scheduler() -> int:
     """Walk all enabled routines; if any are due, fire them.
     Called from the supervisor tick every 30 seconds."""
-    from control_plane.app.bot_models import get_bot_session
+    from app.bot_models import get_bot_session
     triggered = 0
     now = datetime.now().timestamp()
     with make_bot_session() as s:

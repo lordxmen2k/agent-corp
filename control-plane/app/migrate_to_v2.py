@@ -22,8 +22,8 @@ from datetime import datetime
 
 from sqlalchemy import inspect, text
 
-from control_plane.app import db as v08
-from control_plane.app import bot_models as v2
+from app import db as v08
+from app import bot_models as v2
 
 log = logging.getLogger("agent-corp.migrate-v2")
 
