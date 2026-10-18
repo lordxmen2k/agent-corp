@@ -174,6 +174,16 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Agent Corp Control Plane", version="0.1.0", lifespan=lifespan)
 
 
+# --------------------------------------------------------------------------
+# v2.0 API: bot-first rewrite — threads, routines, plugins, per-Bot thinking
+# --------------------------------------------------------------------------
+from control_plane.app import v2_api, migrate_to_v2
+app.include_router(v2_api.router)
+
+# Run the v0.8.x → v2.0 one-shot migration on import. Idempotent.
+migrate_to_v2.run()
+
+
 @app.exception_handler(Exception)
 async def _unhandled_exception_handler(request: Request, exc: Exception):
     """Log the full traceback so 500s are debuggable from the control-plane logs."""

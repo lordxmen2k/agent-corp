@@ -20,7 +20,7 @@ RUN ln -s /app-company-image /company-image
 
 RUN pip install --no-cache-dir /app/agentkernel && \
     pip install --no-cache-dir -e /app && \
-    pip install --no-cache-dir docker httpx fastapi uvicorn pydantic
+    pip install --no-cache-dir docker httpx fastapi uvicorn pydantic croniter
 
 # v0.8.19: copy the role_cards YAMLs into the installed package
 # AFTER pip install. Setuptools' `packages.find` only ships `*.py`

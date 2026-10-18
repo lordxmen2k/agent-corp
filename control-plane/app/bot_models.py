@@ -1,0 +1,236 @@
+"""v2.0 models for the bot-first rewrite.
+
+Coexists with v0.8.19 schema during migration. v2.0 tables:
+- bot (mirror + extension of v0.8.19 company)
+- bot_model (mirror of v0.8.19 company_model)
+- bot_capability (per-bot capability gates for plugins)
+- thread (mirror of v0.8.19 task/job; adds parent_thread_id, kind)
+- routine (new — cron + spawn-thread on trigger)
+- plugin (new — internal + mcp)
+- user_account (new — per-user prefs)
+- message (mirror of v0.8.19 messages rows; now threaded)
+- bot_event (lightweight event log; one row per activity tick,
+  used by the dashboard's "active" indicator)
+
+All v2.0 tables use prefix `bot_` or named with no prefix for the
+new concepts so they coexist cleanly with v0.8.x names.
+
+Boot-time population: on first launch, this module copies rows
+from `company` → `bot` and `company_model` → `bot_model` (one-shot).
+Subsequent reads/writes go to the v2.0 tables.
+
+Backward compatibility:
+- v0.8.19 endpoints (e.g. POST /api/companies) continue to work.
+- v2.0 endpoints (POST /api/bots) start working after this module
+  is loaded and the one-shot migration has run.
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import (
+    JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey,
+    Integer, LargeBinary, String, Text, create_engine,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, scoped_session, sessionmaker
+
+
+def default_data_dir() -> Path:
+    return Path(os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane"))
+
+
+class BotBase(DeclarativeBase):
+    pass
+
+
+# ---- User (singleton — God Mode, no auth) ----
+class UserAccount(BotBase):
+    __tablename__ = "user_account"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default="local")
+    display_name: Mapped[str] = mapped_column(String(128), default="owner")
+    # v2.0 user prefs
+    thinking_tokens_budget_per_hour: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    force_thinking_everywhere: Mapped[bool] = mapped_column(Boolean, default=False)
+    master_api_key_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    accent_color: Mapped[str] = mapped_column(String(16), default="cyan")  # cyan | violet | amber | rose
+    created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+    updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+
+
+# ---- Bot (renamed Company) ----
+class Bot(BotBase):
+    __tablename__ = "bot"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_user_id: Mapped[str] = mapped_column(String(64), default="local")
+    kind: Mapped[str] = mapped_column(String(32), default="worker")  # chief_of_staff | worker
+    name: Mapped[str] = mapped_column(String(128))
+    tagline: Mapped[str] = mapped_column(String(256), default="")
+    # sector kept for back-compat with v0.8.19 (was type: "marketing_agency" etc.)
+    sector: Mapped[str] = mapped_column(String(64), default="generalist")
+    status: Mapped[str] = mapped_column(String(32), default="starting")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    activated_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Runtime fields
+    volume_path: Mapped[str] = mapped_column(String(512), default="")
+    network_alias: Mapped[str] = mapped_column(String(128), default="")
+    container_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    container_port: Mapped[int] = mapped_column(Integer, default=7000)
+    base_url: Mapped[str] = mapped_column(String(256), default="")
+    process_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_heartbeat_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Configuration
+    system_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model_chain: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)  # [{"model_id","prefer","max_thinking_tokens"}]
+    thinking_mode_override: Mapped[str] = mapped_column(String(16), default="auto")  # auto|always|off
+    capabilities: Mapped[list[str]] = mapped_column(JSON, default=list)  # plugin ids
+    guardrails: Mapped[list[str]] = mapped_column(JSON, default=list)
+    persona: Mapped[str] = mapped_column(Text, default="")
+    max_cost_usd_per_run: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Spawn metadata
+    replaced_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Audit
+    created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+    updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+
+    models: Mapped[list["BotModel"]] = relationship(back_populates="bot", cascade="all, delete-orphan")
+    credit: Mapped["BotCreditAccount | None"] = relationship(back_populates="bot", uselist=False, cascade="all, delete-orphan")
+
+
+class BotModel(BotBase):
+    __tablename__ = "bot_model"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bot.id"))
+    capability: Mapped[str] = mapped_column(String(32))  # reasoning, image, video, tts, embedding
+    provider: Mapped[str] = mapped_column(String(64))
+    model_id: Mapped[str] = mapped_column(String(128))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    api_key_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    bot: Mapped[Bot] = relationship(back_populates="models")
+
+
+class BotCreditAccount(BotBase):
+    __tablename__ = "bot_credit_account"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bot.id"), unique=True)
+    starting_balance: Mapped[float] = mapped_column(Float, default=1_000_000.0)
+    current_balance: Mapped[float] = mapped_column(Float, default=1_000_000.0)
+    total_spent: Mapped[float] = mapped_column(Float, default=0.0)
+    low_balance_pinged: Mapped[bool] = mapped_column(Boolean, default=False)
+    # v2.0: track thinking-token spend separately for cost dashboards
+    thinking_tokens_used: Mapped[int] = mapped_column(BigInteger, default=0)
+    updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+    bot: Mapped[Bot] = relationship(back_populates="credit")
+
+
+# ---- Thread (renamed Job/Task) ----
+class Thread(BotBase):
+    __tablename__ = "thread"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_user_id: Mapped[str] = mapped_column(String(64), default="local")
+    parent_thread_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    title: Mapped[str] = mapped_column(String(256))
+    kind: Mapped[str] = mapped_column(String(32), default="user_prompt")  # user_prompt | routine_run | webhook
+    routine_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    assigned_bots: Mapped[list[str]] = mapped_column(JSON, default=list)
+    state: Mapped[str] = mapped_column(String(32), default="open")  # open | awaiting_user | awaiting_bot | done | abandoned
+    workspace_path: Mapped[str] = mapped_column(String(512), default="")
+    thinking_mode_override: Mapped[str] = mapped_column(String(32), default="inherit_from_bot")
+    created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+    updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+
+
+# ---- Routine ----
+class Routine(BotBase):
+    __tablename__ = "routine"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_user_id: Mapped[str] = mapped_column(String(64), default="local")
+    name: Mapped[str] = mapped_column(String(128))
+    schedule_kind: Mapped[str] = mapped_column(String(16), default="cron")  # cron | interval
+    schedule_expr: Mapped[str] = mapped_column(String(256), default="")
+    instruction: Mapped[str] = mapped_column(Text, default="")
+    assigned_bots: Mapped[list[str]] = mapped_column(JSON, default=list)
+    last_run_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_run_thread_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_n_runs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)  # ring of last 20
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    next_run_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+    updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+
+
+# ---- Plugin ----
+class Plugin(BotBase):
+    __tablename__ = "plugin"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), default="internal")  # internal | mcp
+    name: Mapped[str] = mapped_column(String(128))
+    version: Mapped[str] = mapped_column(String(32), default="0.1.0")
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    required_env: Mapped[list[str]] = mapped_column(JSON, default=list)
+    env_enc: Mapped[dict[str, bytes]] = mapped_column(JSON, default=dict)  # env_var_name → encrypted
+    enabled_by_bot: Mapped[dict[str, bool]] = mapped_column(JSON, default=dict)
+    installed_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+# ---- Bot event (lightweight activity tick for active indicators) ----
+class BotEvent(BotBase):
+    __tablename__ = "bot_event"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    bot_id: Mapped[str] = mapped_column(String(64))
+    event: Mapped[str] = mapped_column(String(32))  # action: thinking | calling_tool | talking | idle
+    task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+
+
+# ---- engine helpers ----
+_bot_engine = None
+_bot_SessionLocal: sessionmaker | None = None
+
+
+def get_bot_engine(data_dir: Path | None = None):
+    """Singleton SQLAlchemy engine for the v2.0 models. Uses the
+    same SQLite file as v0.8.19 (control-plane.sqlite) so data
+    sits in the same place; the two bases share a connection
+    pool via different sessions."""
+    global _bot_engine, _bot_SessionLocal
+    if _bot_engine is None:
+        from control_plane.app.db import get_engine as _get_v08_engine
+        _get_v08_engine(data_dir)  # ensure base tables + light migrations are run
+        d = data_dir or default_data_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        db_path = d / "control-plane.sqlite"
+        _bot_engine = create_engine(
+            f"sqlite:///{db_path}",
+            echo=False,
+            connect_args={"check_same_thread": False},
+            pool_size=20,
+            max_overflow=40,
+        )
+        from sqlalchemy import event
+        @event.listens_for(_bot_engine, "connect")
+        def _set_pragma(dbapi_conn, _):
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA foreign_keys=ON")
+            cur.close()
+        BotBase.metadata.create_all(_bot_engine)
+        _bot_SessionLocal = sessionmaker(bind=_bot_engine, expire_on_commit=False)
+    return _bot_engine
+
+
+def get_bot_session() -> Session:
+    if _bot_SessionLocal is None:
+        get_bot_engine()
+    return _bot_SessionLocal()
+
+
+def make_bot_session() -> Session:
+    """Non-scoped session factory for background jobs."""
+    if _bot_SessionLocal is None:
+        get_bot_engine()
+    return _bot_SessionLocal()
