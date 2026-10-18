@@ -120,6 +120,15 @@ async def _supervisor_loop() -> None:
                     "supervisor: respawned %d dead subprocess(es): %s",
                     len(summary["respawned"]), summary["respawned"],
                 )
+            # v2.0: routine scheduler tick. Walks enabled Routines; if
+            # any are due, spawns a Thread. Cheap when nothing is due.
+            try:
+                from app.routine_runner import tick_routine_scheduler
+                triggered = await asyncio.to_thread(tick_routine_scheduler)
+                if triggered:
+                    log.info("supervisor: triggered %d due routine(s)", triggered)
+            except Exception as e:
+                log.warning("supervisor: routine tick failed: %s", e)
         except asyncio.CancelledError:
             raise
         except Exception as e:
