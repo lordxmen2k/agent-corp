@@ -41,6 +41,13 @@ class AgentConfig:
     inbox: asyncio.Queue[Message]
     outbox_targets: list[str] = field(default_factory=list)   # other agents it talks to
     preferred_model: str = "minimax-MiniMax-M3"
+    # v2.0 Bot config: model chain (ordered list of {model_id, prefer,
+    # max_thinking_tokens}) and thinking_mode_override ("auto"|"always"|"off").
+    # The kernel tries preferred_model first, then iterates model_chain on
+    # transient/hard failures. ``thinking_mode_override`` is honored per-entry
+    # via the entry's ``prefer`` field.
+    model_chain: list[dict[str, Any]] = field(default_factory=list)
+    thinking_mode_override: str = "auto"
     capabilities: dict[str, list[str]] = field(default_factory=dict)
     max_iterations: int = 40   # max think-act-respond cycles per wakeup.
     max_tool_calls_per_turn: int = 12  # hard cap on tool calls per turn.
@@ -390,6 +397,8 @@ class Agent:
                             model=self.config.preferred_model,
                             messages=ctx,
                             tools=tools_schema if tools_schema else None,
+                            thinking_mode=self.config.thinking_mode_override,
+                            model_chain=self.config.model_chain or None,
                         ),
                         timeout=per_call_timeout,
                     )

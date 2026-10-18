@@ -165,6 +165,30 @@ def _default_model_for_role(role: str, capabilities: dict[str, list[str]]) -> st
     return "MiniMax-M3"
 
 
+def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
+    """If a v2 Bot with id == company_id exists, return its
+    (model_chain, thinking_mode_override). Otherwise empty chain + "auto".
+    Reads from the same SQLite DB the control plane uses so a Bot's per-Bot
+    settings are honored by the legacy runtime without a separate write path.
+    """
+    try:
+        from app.bot_models import get_bot_session, Bot  # type: ignore
+        from pathlib import Path as _P
+        # Lazy data_dir: the control plane uses AGENT_CORP_DATA or default.
+        data_dir = _P(__file__).resolve().parents[2] / "control-plane"  # best effort
+        # Actually the bot session resolves data_dir itself; just open it.
+        with get_bot_session() as sess:
+            bot = sess.get(Bot, COMPANY_ID or "")
+            if bot is None:
+                return [], "auto"
+            chain = list(bot.model_chain or [])
+            # If the bot's chain doesn't list this role's primary model,
+            # use the bot's preferred (single-model) field if it has one.
+            return chain, (bot.thinking_mode_override or "auto")
+    except Exception:
+        return [], "auto"
+
+
 async def _start_agents() -> None:
     s = _state()
     s.bus = MessageBus(VOLUME / "messages.jsonl")
@@ -174,6 +198,10 @@ async def _start_agents() -> None:
     # company_id on the COO delegation message the kernel creates
     # when the CEO's fan-out barrier completes.
     s.bus.set_company_id_resolver(lambda _tid: COMPANY_ID or "")
+    # v2.0 Bot config: prefer chain + thinking override from the Bot table
+    # when this company's id matches a Bot id. Falls back to empty chain
+    # and "auto" for legacy companies without a Bot twin.
+    model_chain, thinking_mode = _bot_chain_and_thinking("*")
     # v3.8.1: start the auto-deliver watchdog. If all final
     # subtasks have deliverable files on disk but the CEO is
     # too slow to call update_task(delivered), the watchdog
@@ -201,6 +229,14 @@ async def _start_agents() -> None:
             system_prompt="",   # kernel builds it from company context
             inbox=inbox,
             preferred_model=_default_model_for_role(role, caps),
+            # v2.0 Bot config: per-Bot model_chain + thinking override.
+            # The kernel tries preferred_model first then falls back through
+            # model_chain on transient failures. thinking_mode is applied
+            # per-entry via each entry's `prefer` field; the top-level
+            # thinking_mode_override is what the call site uses for the
+            # primary model when no entry-specific prefer is set.
+            model_chain=model_chain,
+            thinking_mode_override=thinking_mode,
             capabilities=({
                 "reasoning": caps.get("reasoning", []),
                 "image": caps.get("image", []),

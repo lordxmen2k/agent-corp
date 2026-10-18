@@ -171,7 +171,15 @@ class RealModelClient:
     OPENAI_PREFIXES = ("gpt-", "o1", "o3", "o4", "gpt-image", "sora", "dall-e")
     ANTHROPIC_PREFIXES = ("claude-",)
     GOOGLE_PREFIXES = ("gemini-", "imagen-", "veo-", "nano-")
-    MINIMAX_PREFIXES = ("minimax-", "hailuo", "speech-", "abab-")
+    # MiniMax model prefixes (case-insensitive). `minimax-` covers M-series text
+    # models; `MiniMax-H*` covers H3 video; `image-`, `music-`, `speech-`,
+    # `voice-`, `api-`, `web-` cover the rest of the catalog.
+    MINIMAX_PREFIXES = (
+        "minimax-", "hailuo", "speech-", "abab-",
+        "image-", "music-", "lyrics-",
+        "voice-", "rapid-",
+        "api-vlm", "web-search", "web_search",
+    )
     OPENAI_COMPAT_PREFIXES = ("custom:",)  # explicit OpenAI-compat endpoint
 
     def __init__(self) -> None:
@@ -207,6 +215,50 @@ class RealModelClient:
             return "custom"
         return "openai"  # default
 
+    def _model_supports_reasoning(self, model: str) -> bool:
+        """Return True if the named model has a separate reasoning pass.
+
+        Uses the control-plane catalog when available (it carries an
+        explicit `reasoning_supported` flag). Falls back to a small
+        allowlist for the M-series models we know about.
+        """
+        try:
+            from ._catalog_compat import supports_reasoning as _cat_supports  # type: ignore
+            if _cat_supports(model):
+                return True
+        except Exception:
+            pass
+        # Fallback: legacy hard-coded knowledge for MiniMax models.
+        m = model.lower()
+        if m.startswith("minimax-m3"):
+            return True
+        if m.startswith("minimax-m2"):
+            return False  # M2.x are non-reasoning workhorses
+        # Unknown provider / model — be safe and assume no thinking.
+        return False
+
+    def _resolve_thinking_mode(self, thinking_mode: str, model: str) -> str:
+        """Resolve "auto" against the model's reasoning_default_on flag.
+
+        Returns "always" / "off" / "adaptive" (caller maps adaptive/always
+        to the wire format). Pure "auto" is replaced by "always" or "off"
+        depending on whether the model's reasoning_default is on.
+        """
+        if thinking_mode in ("always", "off", "enabled", "disabled", "adaptive"):
+            return thinking_mode
+        # thinking_mode == "auto"
+        try:
+            from ._catalog_compat import reasoning_default_on as _cat_def  # type: ignore
+            if _cat_def(model):
+                return "always"
+        except Exception:
+            pass
+        # Default: M3 has reasoning on, M2.x has it off.
+        m = model.lower()
+        if m.startswith("minimax-m3"):
+            return "always"
+        return "off"
+
     async def call(
         self,
         model: str,
@@ -214,19 +266,63 @@ class RealModelClient:
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
         max_tokens: int = 16000,
+        *,
+        thinking_mode: str = "auto",
+        model_chain: list[dict[str, Any]] | None = None,
     ) -> ModelResponse:
+        """Call a model, with optional fallback to a model chain on failure.
+
+        ``thinking_mode`` is "auto" | "always" | "off". It is honored by the
+        MiniMax adapter today; other providers currently ignore it (they each
+        have their own reasoning conventions).
+
+        ``model_chain`` is an ordered list of {"model_id": str,
+        "prefer": "thinking"|"no_thinking"|"auto", "max_thinking_tokens":
+        int|None}. When the primary ``model`` fails with a transient or
+        HTTP error, the chain is tried in order. The chain's ``prefer`` field
+        overrides the top-level ``thinking_mode`` for that entry.
+        """
         provider = self._classify(model)
-        if provider == "openai":
-            return await self._call_openai(model, messages, tools, temperature, max_tokens)
-        if provider == "anthropic":
-            return await self._call_anthropic(model, messages, tools, temperature, max_tokens)
-        if provider == "google":
-            return await self._call_google(model, messages, tools, temperature, max_tokens)
-        if provider == "minimax":
-            return await self._call_minimax(model, messages, tools, temperature, max_tokens)
-        if provider == "custom":
-            return await self._call_custom(model, messages, tools, temperature, max_tokens)
-        raise RuntimeError(f"Unknown provider for model {model!r}")
+        chain = list(model_chain or [])
+        # If the primary model is also the first entry in the chain, dedupe.
+        if chain and chain[0].get("model_id") == model:
+            chain = chain[1:]
+        last_err_resp: ModelResponse | None = None
+        for entry in [{"model_id": model, "prefer": thinking_mode}] + chain:
+            m_id = entry.get("model_id") or model
+            m_think = entry.get("prefer") or thinking_mode
+            prov = self._classify(m_id)
+            try:
+                if prov == "openai":
+                    resp = await self._call_openai(m_id, messages, tools, temperature, max_tokens)
+                elif prov == "anthropic":
+                    resp = await self._call_anthropic(m_id, messages, tools, temperature, max_tokens)
+                elif prov == "google":
+                    resp = await self._call_google(m_id, messages, tools, temperature, max_tokens)
+                elif prov == "minimax":
+                    resp = await self._call_minimax(m_id, messages, tools, temperature, max_tokens, thinking_mode=m_think)
+                elif prov == "custom":
+                    resp = await self._call_custom(m_id, messages, tools, temperature, max_tokens)
+                else:
+                    raise RuntimeError(f"Unknown provider for model {m_id!r}")
+            except Exception as e:
+                # Don't swallow — surface via ModelResponse, but remember we tried.
+                resp = ModelResponse(
+                    text=f"model call exception: {e}",
+                    finish_reason="error",
+                    model=m_id,
+                )
+            # If the response is a hard failure, try the next chain entry.
+            if resp.finish_reason in ("error", "missing_key"):
+                last_err_resp = resp
+                continue
+            return resp
+        # All chain entries failed; return the last error so callers see it.
+        return last_err_resp or ModelResponse(
+            text=f"model chain exhausted for {model}",
+            finish_reason="error",
+            model=model,
+        )
 
     # ---- per-provider adapters ----
 
@@ -335,7 +431,7 @@ class RealModelClient:
         # HTTP fallback not implemented in v0; surface clean error
         return self._unauthorized("google (no SDK)", model)
 
-    async def _call_minimax(self, model, messages, tools, temperature, max_tokens) -> ModelResponse:
+    async def _call_minimax(self, model, messages, tools, temperature, max_tokens, *, thinking_mode: str = "auto") -> ModelResponse:
         """MiniMax uses an OpenAI-compatible API at https://api.minimax.io/v1.
 
         We use the OpenAI SDK with the MiniMax base URL so we get retries,
@@ -344,19 +440,32 @@ class RealModelClient:
         Per MiniMax vendor docs (Oct 2026):
           - temperature: 1.0 (API rejects 0.0)
           - top_p: 0.95
-          - thinking: {type: "adaptive"} keeps reasoning on (recommended
-            for agentic + multi-step tool use; non-thinking is for cheap
-            classification only)
+          - thinking: {type: "adaptive"|"enabled"|"disabled"} controls the
+            reasoning pass. Adaptive lets the model decide; enabled forces
+            it on; disabled forces it off. Per the vendor, models that don't
+            support thinking (M2.x) should NOT receive the field — sending
+            extra_body to those returns 400.
           - reasoning_split: True puts thinking into a separate
             reasoning_details field that the agent loop MUST preserve
             across turns so the reasoning chain stays intact
           - max_tokens: leave headroom for thinking + tool call output
             (vendor recommends 16k+ for agentic flows)
+
+        ``thinking_mode`` mapping:
+          - "always" → enabled (forces reasoning on every call)
+          - "off"    → disabled (cheap classifier-style calls)
+          - "auto"   → adaptive (default; recommended for agentic flows)
         """
         key = self._key("minimax")
         if not key:
             return self._unauthorized("minimax", model)
         base_url = os.environ.get("MINIMAX_BASE_URL", "https://api.minimax.io/v1")
+
+        # Decide whether this model supports thinking and whether we want
+        # to enable it. Models without reasoning_supported (e.g. M2.x)
+        # MUST NOT receive the extra_body — the vendor returns 400.
+        supports_thinking = self._model_supports_reasoning(model)
+        want_thinking = self._resolve_thinking_mode(thinking_mode, model)
 
         # Try the openai SDK first; fall back to a urllib-based path if
         # the SDK is not installed in this environment.
@@ -374,16 +483,14 @@ class RealModelClient:
             "temperature": temperature,
             "top_p": 0.95,
             "max_tokens": max_tokens,
-            # Adaptive thinking: keep reasoning on (recommended for
-            # agentic + tool use), let the model decide how much to
-            # spend per call. reasoning_split=True returns the
-            # thinking as a separate reasoning_details field that
-            # we must preserve across turns.
-            "extra_body": {
-                "thinking": {"type": "adaptive"},
-                "reasoning_split": True,
-            },
         }
+        if supports_thinking and want_thinking != "off":
+            # Map "always" → "enabled", "auto" → "adaptive".
+            t = "enabled" if want_thinking == "always" else "adaptive"
+            kwargs["extra_body"] = {
+                "thinking": {"type": t},
+                "reasoning_split": True,
+            }
         if tools:
             kwargs["tools"] = tools
 
