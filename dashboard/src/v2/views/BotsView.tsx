@@ -64,7 +64,7 @@ export function BotsView() {
             placeholder="Filter botsâ€¦"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            className="flex-1 bg-card border border-[var(--border)] rounded-md px-3 py-1.5 text-sm placeholder:text-text-dim focus:outline-none focus:border-accent/50"
+            className="flex-1  rounded-md px-3 py-1.5 text-sm  focus:outline-none focus:border-accent/50"
           />
           <button
             className="text-xs px-3 py-1.5 rounded-md border border-[var(--border)] text-text-muted hover:text-text hover:border-accent/40 transition-colors"
@@ -242,7 +242,7 @@ function BotDetail({ bot, catalog, onSaved, onDeleted }: { bot: Bot; catalog: Ca
                   next[i] = { ...next[i], model_id: e.target.value };
                   setDraft({ ...draft, model_chain: next });
                 }}
-                className="flex-1 bg-card border border-[var(--border)] rounded-md px-2 py-1.5 text-sm focus:outline-none focus:border-accent/40"
+                className="flex-1  rounded-md px-2 py-1.5 text-sm focus:outline-none focus:border-accent/40"
               >
                 {reasoningModels.map((m) => (
                   <option key={m.model_id} value={m.model_id}>
@@ -292,7 +292,7 @@ function BotDetail({ bot, catalog, onSaved, onDeleted }: { bot: Bot; catalog: Ca
           value={draft.system_prompt || ""}
           onChange={(e) => setDraft({ ...draft, system_prompt: e.target.value })}
           rows={6}
-          className="w-full bg-card border border-[var(--border)] rounded-md p-3 text-xs font-mono focus:outline-none focus:border-accent/40"
+          className="w-full  rounded-md p-3 text-xs font-mono focus:outline-none focus:border-accent/40"
         />
       </section>
 
@@ -307,7 +307,7 @@ function BotDetail({ bot, catalog, onSaved, onDeleted }: { bot: Bot; catalog: Ca
             setDraft({ ...draft, max_cost_usd_per_run: e.target.value ? Number(e.target.value) : null })
           }
           placeholder="no cap"
-          className="w-40 bg-card border border-[var(--border)] rounded-md px-3 py-1.5 text-sm focus:outline-none focus:border-accent/40"
+          className="w-40  rounded-md px-3 py-1.5 text-sm focus:outline-none focus:border-accent/40"
         />
       </section>
 

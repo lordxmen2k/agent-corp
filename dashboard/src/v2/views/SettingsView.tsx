@@ -64,7 +64,7 @@ export function SettingsView() {
         <input
           value={me.display_name}
           onChange={(e) => setMe({ ...me, display_name: e.target.value })}
-          className="w-full bg-card border border-[var(--border)] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent/40"
+          className="w-full  rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent/40"
         />
       </section>
 
@@ -77,7 +77,7 @@ export function SettingsView() {
           value={budget}
           onChange={(e) => setBudget(e.target.value)}
           placeholder="no cap"
-          className="w-48 bg-card border border-[var(--border)] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent/40"
+          className="w-48  rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent/40"
         />
         <div className="text-[11px] text-text-dim mt-1">Cap across all Bots. Per-Bot overrides via cost cap.</div>
       </section>

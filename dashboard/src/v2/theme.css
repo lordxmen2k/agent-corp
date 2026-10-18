@@ -189,20 +189,61 @@
 /* Code, log lines */
 .v2-scope .mono { font-family: var(--mono); font-size: 12px; color: var(--text-muted); }
 
-/* Inputs */
-.v2-scope .input, .v2-scope textarea.input {
+/* Inputs — light-on-dark form controls for readability.
+   Value text is solid black on white. Placeholders are a darker gray
+   so they're visible but clearly distinguishable from real values. */
+.v2-scope .input,
+.v2-scope textarea.input,
+.v2-scope input[type="text"],
+.v2-scope input[type="number"],
+.v2-scope input[type="email"],
+.v2-scope input[type="url"],
+.v2-scope input[type="search"],
+.v2-scope input[type="password"],
+.v2-scope input:not([type]),
+.v2-scope select,
+.v2-scope textarea {
   width: 100%;
-  background: var(--bg-elev);
-  color: var(--text);
-  border: 1px solid var(--border);
+  background: #FFFFFF;
+  color: #000000;
+  border: 1px solid #D1D5DB;
   border-radius: var(--radius-sm);
-  padding: 10px 12px;
+  padding: 8px 10px;
   font-family: var(--sans);
   font-size: 13px;
+  line-height: 1.4;
   outline: none;
-  transition: border-color 0.15s;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  -webkit-appearance: none;
+  appearance: none;
 }
-.v2-scope .input:focus, .v2-scope textarea.input:focus { border-color: var(--accent); }
+.v2-scope select {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23000'><path d='M4 6l4 4 4-4z'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 14px;
+  padding-right: 28px;
+}
+.v2-scope .input::placeholder,
+.v2-scope textarea::placeholder,
+.v2-scope input::placeholder {
+  color: #4B5563;
+  opacity: 1;
+}
+.v2-scope .input:focus,
+.v2-scope textarea.input:focus,
+.v2-scope input:focus,
+.v2-scope select:focus,
+.v2-scope textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.25);
+}
+/* Native dropdown option list — most modern browsers honor these
+   for the closed select text and the open dropdown panel alike. */
+.v2-scope select option {
+  background: #FFFFFF;
+  color: #000000;
+}
 
 /* Layout containers */
 .v2-scope .container {

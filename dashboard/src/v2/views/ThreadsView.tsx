@@ -137,7 +137,7 @@ function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: (
         value={title}
         onChange={(e) => setTitle(e.target.value)}
         placeholder="What should this thread be about?"
-        className="w-full bg-card border border-[var(--border)] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent/40 mb-4"
+        className="w-full  rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent/40 mb-4"
         autoFocus
       />
       <label className="block text-xs uppercase tracking-widest text-text-muted mb-1">Assigned bots</label>
@@ -240,7 +240,7 @@ function ThreadDetail({ thread }: { thread: Thread }) {
           <div className="text-xs uppercase tracking-widest text-text-muted mb-1">Assigned</div>
           <div className="flex flex-wrap gap-2">
             {thread.assigned_bots.map((b) => (
-              <span key={b} className="px-2 py-0.5 rounded-md bg-card border border-[var(--border)] text-xs font-mono">
+              <span key={b} className="px-2 py-0.5 rounded-md  text-xs font-mono">
                 {b}
               </span>
             ))}

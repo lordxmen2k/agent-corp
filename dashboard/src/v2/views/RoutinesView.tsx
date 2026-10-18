@@ -203,7 +203,7 @@ function NewRoutineDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: 
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Daily standup summary"
-            className="w-full bg-card border border-[var(--border)] rounded-md px-3 py-1.5 text-sm focus:outline-none focus:border-accent/40"
+            className="w-full  rounded-md px-3 py-1.5 text-sm focus:outline-none focus:border-accent/40"
           />
         </div>
         <div>
@@ -221,7 +221,7 @@ function NewRoutineDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: 
               value={expr}
               onChange={(e) => setExpr(e.target.value)}
               placeholder={kind === "interval" ? "every_5m" : "0 9 * * *"}
-              className="flex-1 bg-card border border-[var(--border)] rounded-md px-3 py-1.5 text-sm font-mono focus:outline-none focus:border-accent/40"
+              className="flex-1  rounded-md px-3 py-1.5 text-sm font-mono focus:outline-none focus:border-accent/40"
             />
           </div>
         </div>
@@ -232,7 +232,7 @@ function NewRoutineDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: 
         onChange={(e) => setInstruction(e.target.value)}
         rows={3}
         placeholder="Pull last 24h of messages, summarize, post to #general"
-        className="w-full bg-card border border-[var(--border)] rounded-md p-2 text-sm mb-3 focus:outline-none focus:border-accent/40"
+        className="w-full  rounded-md p-2 text-sm mb-3 focus:outline-none focus:border-accent/40"
       />
       <label className="block text-[10px] uppercase tracking-widest text-text-muted mb-1">Assigned bots</label>
       <div className="space-y-1 mb-4">
