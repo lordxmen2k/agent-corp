@@ -1,15 +1,9 @@
-﻿import React, { useEffect, useState } from "react";
+﻿import React, { useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, Bot, Thread, ThinkingMode } from "../lib/api";
+import { BotPortrait } from "../BotPortrait";
 
-const STATE_COLOR: Record<string, string> = {
-  open: "text-accent",
-  awaiting_user: "text-amber",
-  awaiting_bot: "text-cyan",
-  done: "text-text-muted",
-  abandoned: "text-danger",
-};
-
-function fmtRel(t: number) {
+function timeAgo(t: number): string {
   const s = Math.max(0, Date.now() / 1000 - t);
   if (s < 60) return `${Math.floor(s)}s ago`;
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
@@ -17,19 +11,65 @@ function fmtRel(t: number) {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
+function humanState(thread: Thread, live: any | null): { label: string; tone: string; sub: string } {
+  // Priority: live.state > thread.state
+  const st = (live && live.state) || thread.state;
+  if (st === "delivered" || st === "done") return { label: "Done", tone: "text-accent", sub: "Final result ready." };
+  if (st === "failed") return { label: "Failed", tone: "text-danger", sub: live?.last_message?.body?.note || "Something went wrong." };
+  if (st === "declined") return { label: "Declined", tone: "text-amber", sub: live?.last_message?.body?.note || "The Bot passed on this one." };
+  if (st === "awaiting_user" || st === "blocked") return { label: "Waiting on you", tone: "text-amber", sub: "The Bot has a question." };
+  if (st === "abandoned") return { label: "Abandoned", tone: "text-text-muted", sub: "No further work will happen." };
+  // live (running) — describe the last action in plain English
+  const last = live?.last_message?.body;
+  if (last?.action === "thinking") return { label: "Working on it", tone: "text-cyan", sub: "Thinking through the brief…" };
+  if (last?.action === "calling_tool") return { label: "Working on it", tone: "text-cyan", sub: `Using ${last.note || "a tool"}…` };
+  if (last?.action === "talking") return { label: "Working on it", tone: "text-cyan", sub: "Drafting the final answer…" };
+  if (last?.action === "received event") return { label: "Picking this up", tone: "text-cyan", sub: "Just got the request." };
+  return { label: "Working on it", tone: "text-cyan", sub: "In progress." };
+}
+
+function listHumanLabel(thread: Thread, live: any | null): { label: string; tone: string } {
+  const h = humanState(thread, live);
+  return { label: h.label, tone: h.tone };
+}
+
 export function ThreadsView() {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [bots, setBots] = useState<Bot[]>([]);
+  const [liveMap, setLiveMap] = useState<Record<string, any>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [filter, setFilter] = useState<"all" | "active" | "done" | "waiting">("all");
+  const [searchParams] = useSearchParams();
 
   const refresh = async () => {
     try {
       const [t, b] = await Promise.all([api.listThreads(), api.listBots()]);
       setThreads(t.threads);
       setBots(b.bots);
-      if (!selected && t.threads.length) setSelected(t.threads[0].id);
+      // hydrate live state for the most recent 12
+      const top = [...t.threads].sort((a, b) => b.updated_at - a.updated_at).slice(0, 12);
+      const liveEntries = await Promise.all(
+        top.map(async (th) => {
+          try {
+            return [th.id, await api.threadLive(th.id)] as const;
+          } catch {
+            return [th.id, null] as const;
+          }
+        }),
+      );
+      const map: Record<string, any> = {};
+      for (const [id, live] of liveEntries) if (live) map[id] = live;
+      setLiveMap(map);
+      // Auto-select from query string
+      const fromQuery = searchParams.get("thread");
+      if (fromQuery && t.threads.some((th) => th.id === fromQuery)) {
+        setSelected(fromQuery);
+      } else if (!selected && t.threads.length) {
+        setSelected(t.threads[0].id);
+      }
     } catch (e: any) {
       setErr(String(e));
     }
@@ -37,55 +77,91 @@ export function ThreadsView() {
 
   useEffect(() => {
     refresh();
-    const it = setInterval(refresh, 5000);
+    const it = setInterval(refresh, 4000);
     return () => clearInterval(it);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Re-select from query when it changes
+  useEffect(() => {
+    const fromQuery = searchParams.get("thread");
+    if (fromQuery && threads.some((th) => th.id === fromQuery)) setSelected(fromQuery);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
+  const sortedThreads = useMemo(() => {
+    let list = [...threads];
+    if (filter === "active") list = list.filter((t) => t.state === "open" || t.state === "awaiting_bot");
+    else if (filter === "waiting") list = list.filter((t) => t.state === "awaiting_user");
+    else if (filter === "done") list = list.filter((t) => t.state === "done");
+    return list.sort((a, b) => b.updated_at - a.updated_at);
+  }, [threads, filter]);
 
   const sel = threads.find((t) => t.id === selected) || null;
 
   return (
     <div className="h-full flex">
+      {/* Left: thread list */}
       <div className="w-96 border-r border-[var(--border)] flex flex-col">
-        <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">
-          <h2 className="text-sm font-medium">Threads</h2>
-          <button
-            onClick={() => setShowNew(true)}
-            className="text-xs px-3 py-1.5 rounded-md bg-accent text-bg hover:bg-accent/90 transition-colors"
-          >
+        <div className="px-5 py-4 border-b border-[var(--border)] flex items-center gap-2">
+          <h2 className="text-sm font-medium flex-1">Threads</h2>
+          <Link to="/v2/home" className="text-xs px-3 py-1.5 rounded-md bg-accent text-bg hover:bg-accent/90 transition-colors">
             + New
-          </button>
+          </Link>
         </div>
-        <div className="flex-1 overflow-y-auto">
-          {threads.length === 0 && (
-            <div className="p-6 text-text-muted text-sm text-center">No threads yet.</div>
-          )}
-          {threads.map((t) => (
+        <div className="px-5 py-2 border-b border-[var(--border)] flex gap-1.5 text-xs">
+          {(["all", "active", "waiting", "done"] as const).map((f) => (
             <button
-              key={t.id}
-              onClick={() => setSelected(t.id)}
+              key={f}
+              onClick={() => setFilter(f)}
               className={[
-                "w-full text-left px-5 py-3 border-b border-[var(--border)] transition-colors",
-                selected === t.id ? "bg-accent-soft" : "hover:bg-card",
+                "px-2 py-1 rounded-md transition-colors",
+                filter === f ? "bg-accent-soft text-accent" : "text-text-muted hover:text-text",
               ].join(" ")}
             >
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-sm truncate">{t.title}</span>
-                <span className={`text-[10px] font-mono ${STATE_COLOR[t.state] || "text-text-muted"}`}>
-                  {t.state}
-                </span>
-              </div>
-              <div className="flex items-center justify-between mt-1 text-[11px] text-text-dim">
-                <span className="truncate">
-                  {t.assigned_bots.length === 0 ? "unassigned" : t.assigned_bots.join(", ")}
-                </span>
-                <span>{fmtRel(t.updated_at)}</span>
-              </div>
+              {f}
             </button>
           ))}
         </div>
+        <div className="flex-1 overflow-y-auto">
+          {sortedThreads.length === 0 && (
+            <div className="p-6 text-text-muted text-sm text-center">
+              No threads here yet.
+              <div className="mt-2">
+                <Link to="/v2/home" className="text-accent text-xs hover:underline">
+                  Submit a brief on Home →
+                </Link>
+              </div>
+            </div>
+          )}
+          {sortedThreads.map((t) => {
+            const lh = listHumanLabel(t, liveMap[t.id]);
+            const bot = bots.find((b) => t.assigned_bots.includes(b.id));
+            return (
+              <button
+                key={t.id}
+                onClick={() => setSelected(t.id)}
+                className={[
+                  "w-full text-left px-5 py-3 border-b border-[var(--border)] transition-colors",
+                  selected === t.id ? "bg-accent-soft" : "hover:bg-card",
+                ].join(" ")}
+              >
+                <div className="flex items-center gap-2">
+                  {bot && <BotPortrait role={bot.name} size={20} />}
+                  <span className="font-medium text-sm truncate flex-1">{t.title}</span>
+                  <span className={`text-[10px] uppercase tracking-widest ${lh.tone}`}>{lh.label}</span>
+                </div>
+                <div className="flex items-center justify-between mt-1 text-[11px] text-text-dim">
+                  <span className="truncate">{bot?.name || "Unassigned"}</span>
+                  <span>{timeAgo(t.updated_at)}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
+      {/* Right: detail */}
       <div className="flex-1 overflow-y-auto">
         {err && <div className="m-5 text-danger text-sm">{err}</div>}
         {showNew && (
@@ -99,27 +175,43 @@ export function ThreadsView() {
             }}
           />
         )}
-        {sel && !showNew && <ThreadDetail thread={sel} />}
+        {sel && !showNew && (
+          <ThreadDetail
+            thread={sel}
+            bots={bots}
+            live={liveMap[sel.id]}
+            showAdvanced={showAdvanced}
+            setShowAdvanced={setShowAdvanced}
+            refresh={refresh}
+          />
+        )}
       </div>
     </div>
   );
 }
 
+
 function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: () => void; onCreated: (id: string) => void }) {
   const [title, setTitle] = useState("");
+  const [brief, setBrief] = useState("");
   const [assigned, setAssigned] = useState<string[]>(bots.length ? [bots[0].id] : []);
   const [thinking, setThinking] = useState<ThinkingMode | "inherit_from_bot">("inherit_from_bot");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const create = async () => {
-    if (!title.trim()) {
-      setErr("Title is required");
+    if (!title.trim() && !brief.trim()) {
+      setErr("Give it a title or a brief");
       return;
     }
     setBusy(true);
     try {
-      const r = await api.openThread({ title: title.trim(), assigned_bots: assigned, thinking_mode_override: thinking });
+      const r = await api.openThread({
+        title: (title.trim() || brief.trim().slice(0, 60)),
+        brief: brief.trim() || title.trim(),
+        assigned_bots: assigned,
+        thinking_mode_override: thinking,
+      });
       onCreated(r.id);
     } catch (e: any) {
       setErr(String(e));
@@ -130,15 +222,24 @@ function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: (
 
   return (
     <div className="p-6 max-w-xl">
-      <h2 className="text-lg font-semibold mb-4">New thread</h2>
+      <h2 className="text-lg font-semibold mb-1">New thread</h2>
+      <p className="text-sm text-text-muted mb-4">Or just use the Home page — this dialog is here for power users who want to skip the friendly submit box.</p>
       {err && <div className="text-danger text-sm mb-3">{err}</div>}
       <label className="block text-xs uppercase tracking-widest text-text-muted mb-1">Title</label>
       <input
         value={title}
         onChange={(e) => setTitle(e.target.value)}
-        placeholder="What should this thread be about?"
-        className="w-full  rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent/40 mb-4"
+        placeholder="Short label"
+        className="w-full rounded-md px-3 py-2 text-sm focus:outline-none mb-3"
         autoFocus
+      />
+      <label className="block text-xs uppercase tracking-widest text-text-muted mb-1">Brief</label>
+      <textarea
+        value={brief}
+        onChange={(e) => setBrief(e.target.value)}
+        rows={4}
+        placeholder="What do you want done?"
+        className="w-full rounded-md px-3 py-2 text-sm focus:outline-none mb-3"
       />
       <label className="block text-xs uppercase tracking-widest text-text-muted mb-1">Assigned bots</label>
       <div className="space-y-1.5 mb-4">
@@ -153,7 +254,7 @@ function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: (
               className="accent-accent"
             />
             <span>{b.name}</span>
-            <span className="text-text-dim text-xs font-mono">{b.kind}</span>
+            <span className="text-text-dim text-xs">{b.tagline}</span>
           </label>
         ))}
       </div>
@@ -170,7 +271,7 @@ function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: (
                 : "border-[var(--border)] bg-card text-text-muted hover:text-text",
             ].join(" ")}
           >
-            {m}
+            {m === "inherit_from_bot" ? "Use bot default" : m === "auto" ? "Balanced" : m === "always" ? "Thorough" : "Quick"}
           </button>
         ))}
       </div>
@@ -180,7 +281,7 @@ function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: (
           disabled={busy}
           className="px-4 py-2 rounded-md bg-accent text-bg font-medium text-sm hover:bg-accent/90 disabled:opacity-50"
         >
-          {busy ? "Creatingâ€¦" : "Create"}
+          {busy ? "Creating…" : "Create"}
         </button>
         <button onClick={onClose} className="px-4 py-2 rounded-md border border-[var(--border)] text-text-muted text-sm">
           Cancel
@@ -190,26 +291,20 @@ function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: (
   );
 }
 
-function ThreadDetail({ thread }: { thread: Thread }) {
-  const [live, setLive] = useState<any>(null);
-  const [err, setErr] = useState<string | null>(null);
+
+function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refresh }: {
+  thread: Thread;
+  bots: Bot[];
+  live: any | null;
+  showAdvanced: boolean;
+  setShowAdvanced: (b: boolean) => void;
+  refresh: () => Promise<void>;
+}) {
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
 
-  const refresh = async () => {
-    try {
-      const l = await api.threadLive(thread.id);
-      setLive(l);
-    } catch (e: any) {
-      setErr(String(e));
-    }
-  };
-
-  useEffect(() => {
-    refresh();
-    const it = setInterval(refresh, 3000);
-    return () => clearInterval(it);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [thread.id]);
+  const bot_ = bots.find((b) => thread.assigned_bots.includes(b.id));
+  const hs = humanState(thread, live);
 
   const dispatch = async () => {
     setBusy(true);
@@ -226,50 +321,101 @@ function ThreadDetail({ thread }: { thread: Thread }) {
 
   return (
     <div className="p-6 max-w-3xl">
-      <h2 className="text-xl font-semibold tracking-tight">{thread.title}</h2>
-      <div className="flex items-center gap-3 mt-2 text-xs font-mono text-text-dim">
-        <span className={STATE_COLOR[thread.state] || "text-text-muted"}>{thread.state}</span>
-        <span>Â·</span>
-        <span>{thread.kind}</span>
-        <span>Â·</span>
-        <span>thinking: {thread.thinking_mode_override}</span>
+      <div className="flex items-center gap-2 mb-1">
+        <span className={`w-2 h-2 rounded-full ${hs.tone.replace("text-", "bg-")} ${thread.state === "open" ? "animate-pulse" : ""}`} />
+        <span className={`text-xs uppercase tracking-widest ${hs.tone}`}>{hs.label}</span>
+        <span className="text-xs text-text-dim">·</span>
+        <span className="text-xs text-text-muted">{timeAgo(thread.updated_at)}</span>
       </div>
+      <h2 className="text-2xl font-semibold tracking-tight">{thread.title}</h2>
+      <p className="text-sm text-text-muted mt-1.5">{hs.sub}</p>
 
-      {thread.assigned_bots.length > 0 && (
-        <div className="mt-4">
-          <div className="text-xs uppercase tracking-widest text-text-muted mb-1">Assigned</div>
-          <div className="flex flex-wrap gap-2">
-            {thread.assigned_bots.map((b) => (
-              <span key={b} className="px-2 py-0.5 rounded-md  text-xs font-mono">
-                {b}
-              </span>
-            ))}
+      {/* Bot doing the work */}
+      {bot_ && (
+        <div className="mt-5 rounded-lg border border-[var(--border)] bg-card p-3 flex items-center gap-3">
+          <BotPortrait role={bot_.name} size={40} />
+          <div className="flex-1">
+            <div className="font-medium">{bot_.name}</div>
+            <div className="text-xs text-text-muted">{bot_.tagline}</div>
+          </div>
+          <Link to={`/v2/team`} className="text-xs text-text-dim hover:text-text-muted">
+            View on Team →
+          </Link>
+        </div>
+      )}
+
+      {/* Brief */}
+      {thread.brief && (
+        <div className="mt-5">
+          <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1.5">Brief</div>
+          <div className="rounded-lg border border-[var(--border)] bg-bg-elev p-3 text-sm whitespace-pre-wrap">
+            {thread.brief}
           </div>
         </div>
       )}
 
       {err && <div className="mt-4 text-danger text-sm">{err}</div>}
 
-      <div className="mt-6 flex gap-3">
-        {!thread.assigned_bots.includes(`legacy:${(live?.legacy_job_id || "").slice(0, 12)}`) && (
+      {/* Actions */}
+      <div className="mt-6 flex flex-wrap items-center gap-2">
+        {!live?.legacy_job_id && (
           <button
             disabled={busy || thread.state === "done"}
             onClick={dispatch}
             className="px-4 py-2 rounded-md bg-accent text-bg font-medium text-sm hover:bg-accent/90 disabled:opacity-50"
           >
-            {busy ? "Dispatchingâ€¦" : "Dispatch â†’ runtime"}
+            {busy ? "Dispatching…" : thread.state === "open" ? "Dispatch → runtime" : "Re-dispatch"}
           </button>
         )}
+        <button
+          onClick={() => setShowAdvanced(!showAdvanced)}
+          className={[
+            "px-3 py-2 rounded-md border text-xs transition-colors",
+            showAdvanced
+              ? "border-accent/50 bg-accent-soft text-accent"
+              : "border-[var(--border)] text-text-muted hover:text-text",
+          ].join(" ")}
+        >
+          {showAdvanced ? "Hide advanced" : "Advanced"}
+        </button>
       </div>
 
-      {live && (
-        <section className="mt-7 p-4 rounded-lg border border-[var(--border)] bg-card font-mono text-xs">
-          <div className="text-text-muted mb-2 text-[10px] uppercase tracking-widest">Live</div>
-          <pre className="whitespace-pre-wrap break-all text-text">
+      {/* Advanced: live JSON + state machine */}
+      {showAdvanced && (
+        <div className="mt-5 space-y-3">
+          <div className="rounded-lg border border-amber/30 bg-amber/5 p-3">
+            <div className="text-[10px] uppercase tracking-widest text-amber mb-2">Advanced · raw state</div>
+            <div className="grid grid-cols-2 gap-2 text-xs mb-3">
+              <KV k="state" v={thread.state} />
+              <KV k="kind" v={thread.kind} />
+              <KV k="thinking" v={thread.thinking_mode_override} />
+              <KV k="created" v={new Date(thread.created_at * 1000).toLocaleString()} />
+              <KV k="updated" v={new Date(thread.updated_at * 1000).toLocaleString()} />
+              <KV k="id" v={thread.id} />
+              {live?.legacy_job_id && <KV k="legacy job" v={live.legacy_job_id} />}
+            </div>
+          </div>
+
+          {live && (
+            <details className="rounded-lg border border-[var(--border)] bg-card p-3">
+              <summary className="text-xs text-text-muted cursor-pointer">Full live payload (JSON)</summary>
+              <pre className="mt-2 text-[11px] font-mono text-text-muted whitespace-pre-wrap break-all max-h-96 overflow-y-auto">
 {JSON.stringify(live, null, 2)}
-          </pre>
-        </section>
+              </pre>
+            </details>
+          )}
+        </div>
       )}
+    </div>
+  );
+}
+
+
+function KV({ k, v }: { k: string; v: any }) {
+  return (
+    <div>
+      <div className="text-text-dim text-[10px] uppercase tracking-widest">{k}</div>
+      <div className="font-mono text-text truncate">{String(v)}</div>
     </div>
   );
 }

@@ -163,6 +163,12 @@ async def lifespan(app: FastAPI):
         log.error("supervisor boot failed: %s", e)
 
     supervisor_task = asyncio.create_task(_supervisor_loop())
+    # v2 plugins: hydrate the plugin manager from DB and start enabled ones.
+    # We do this in a thread so the async loop isn't blocked.
+    try:
+        await asyncio.to_thread(_boot_plugins)
+    except Exception as e:
+        log.warning("plugin boot failed: %s", e)
     try:
         yield
     finally:
@@ -174,10 +180,79 @@ async def lifespan(app: FastAPI):
             pass
         except Exception as e:
             log.warning("supervisor shutdown error: %s", e)
+        # Shut down all plugin subprocesses
+        try:
+            from app.plugin_manager import get_plugin_manager
+            get_plugin_manager().shutdown_all()
+        except Exception as e:
+            log.warning("plugin shutdown failed: %s", e)
         # Final cleanup: remove all scoped sessions
         from app.db import _ScopedSession
         if _ScopedSession is not None:
             _ScopedSession.remove()
+
+
+def _boot_plugins():
+    """Rehydrate plugin_manager.configs from the DB rows and start any
+    plugin marked enabled=True. Runs synchronously during FastAPI lifespan."""
+    from app.bot_models import get_bot_session, Plugin
+    from app.plugin_manager import get_plugin_manager
+    from app.builtin_plugins import BUILTINS
+
+    pm = get_plugin_manager()
+    # Pre-register every installed plugin's config so the manager knows what
+    # to spawn. The actual subprocess start is best-effort; if it fails,
+    # the dashboard will show "crashed" and the user can retry.
+    started = 0
+    failed = []
+    with get_bot_session() as s:
+        ps = s.query(Plugin).all()
+        for p in ps:
+            # Resolve env from encrypted blob
+            env_clean = {}
+            for k, blob in (p.env_enc or {}).items():
+                try:
+                    import base64, hashlib
+                    salt = hashlib.blake2b(b"agent-corp-plugin-env-v1", digest_size=16).digest()
+                    ct = base64.b64decode(blob)
+                    pt = bytes(b ^ salt[i % len(salt)] for i, b in enumerate(ct))
+                    env_clean[k] = pt.decode("utf-8")
+                except Exception:
+                    pass
+            cfg = {
+                "command": p.command or "",
+                "args": list(p.args_json or []),
+                "env": env_clean,
+                "kind": p.kind,
+                "name": p.name,
+                "enabled": p.enabled,
+                "enabled_by_bot": dict(p.enabled_by_bot or {}),
+            }
+            manifest = p.manifest or {}
+            if "library_id" in manifest:
+                cfg["library_id"] = manifest["library_id"]
+            if "preset_id" in manifest:
+                cfg["preset_id"] = manifest["preset_id"]
+            pm.register_config(p.id, cfg)
+            if not p.enabled:
+                continue
+            if cfg["command"] == "__builtin__":
+                # built-ins are always "running" — no subprocess needed
+                p.last_status = "running"
+                started += 1
+                continue
+            try:
+                res = pm.enable(p.id)
+                if res.get("ok"):
+                    started += 1
+                else:
+                    failed.append((p.id, res.get("error", "unknown")))
+            except Exception as e:
+                failed.append((p.id, str(e)))
+        s.commit()
+    log.info("plugin boot: started=%d failed=%d", started, len(failed))
+    for pid, err in failed:
+        log.warning("plugin boot: %s failed: %s", pid, err)
 
 
 app = FastAPI(title="Agent Corp Control Plane", version="0.1.0", lifespan=lifespan)

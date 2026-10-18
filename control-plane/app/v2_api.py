@@ -34,6 +34,7 @@ Routes:
 """
 from __future__ import annotations
 
+import os
 import uuid
 from datetime import datetime
 from typing import Any
@@ -435,48 +436,393 @@ def _parse_interval_seconds(expr: str) -> int:
 
 
 # ============================================================
-# Plugins
+# Plugins / Connections — real MCP stdio JSON-RPC 2.0 + built-in library
 # ============================================================
+
+from pathlib import Path as _Path
+import base64
+import hashlib
+
+from app.plugin_manager import get_plugin_manager
+from app.builtin_plugins import BUILTINS, list_builtins, invoke_builtin
+from app.plugin_presets import list_presets, get_preset
+
+
+# Lightweight obfuscation for env values at rest. Not a security boundary —
+# the threat model is "casual disk inspection", not a determined attacker
+# with the DB file. If you need real secret storage, swap this for the OS
+# keychain or a KMS.
+_SECRET_SALT = b"agent-corp-plugin-env-v1"
+
+def _env_obfuscate(plain: str) -> bytes:
+    h = hashlib.blake2b(_SECRET_SALT, digest_size=16).digest()
+    pt = plain.encode("utf-8")
+    ct = bytes(b ^ h[i % len(h)] for i, b in enumerate(pt))
+    return base64.b64encode(ct)
+
+def _env_deobfuscate(blob: bytes) -> str:
+    try:
+        ct = base64.b64decode(blob)
+        h = hashlib.blake2b(_SECRET_SALT, digest_size=16).digest()
+        pt = bytes(b ^ h[i % len(h)] for i, b in enumerate(ct))
+        return pt.decode("utf-8")
+    except Exception:
+        return ""
+
+
+def _pm():
+    data_dir = _Path(os.environ.get("AGENT_CORP_DATA_DIR", "/data"))
+    return get_plugin_manager(data_dir=data_dir)
+
+
+@router.get("/plugins/presets")
+def get_plugin_presets():
+    """List available service presets (Notion, GitHub, Slack, ...)."""
+    return {"presets": list_presets()}
+
+
+@router.get("/plugins/library")
+def get_plugin_library():
+    """List built-in plugins (no subprocess, pure Python handlers)."""
+    return {"library": list_builtins()}
+
 
 @router.get("/plugins")
 def list_plugins():
+    """List installed plugins with live status."""
+    pm = _pm()
+    statuses = {s["plugin_id"]: s for s in pm.all_status()}
+    out = []
     with get_bot_session() as s:
         ps = s.query(Plugin).order_by(Plugin.installed_at.desc()).all()
-        return {"plugins": [_plugin_to_dict(p) for p in ps]}
+        for p in ps:
+            d = _plugin_to_dict(p)
+            # Built-in plugins are always "running" — no subprocess to check.
+            # They're identified by the "__builtin__" sentinel command set
+            # when installed via install-library. Legacy demo-* plugins with
+            # empty command are NOT built-ins — they were never wired up.
+            is_builtin = p.command == "__builtin__"
+            if is_builtin:
+                d["status"] = "running"
+                d["alive"] = True
+                d["initialized"] = True
+                d["tools_count"] = len(p.cached_tools or [])
+                d["tools"] = p.cached_tools or []
+                d["last_error"] = p.last_error or ""
+                d["last_ping_at"] = p.last_ping_at or 1.0
+                d["call_count"] = p.call_count or 0
+                d["avg_latency_ms"] = p.avg_latency_ms or 0.0
+            else:
+                live = statuses.get(p.id)
+                if live:
+                    d["status"] = live["status"]
+                    d["alive"] = live["alive"]
+                    d["initialized"] = live["initialized"]
+                    d["tools_count"] = live["tools_count"]
+                    d["tools"] = live.get("tools") or d.get("cached_tools") or []
+                    d["last_error"] = live["last_error"] or d.get("last_error", "")
+                    d["last_ping_at"] = live["last_ping_at"]
+                    d["call_count"] = live["call_count"]
+                    d["avg_latency_ms"] = live["avg_latency_ms"]
+                else:
+                    d["status"] = p.last_status or "disabled"
+                    d["alive"] = False
+                    d["initialized"] = False
+                    d["tools_count"] = len(p.cached_tools or [])
+                    d["tools"] = p.cached_tools or []
+                    d["last_error"] = p.last_error or ""
+                    d["last_ping_at"] = p.last_ping_at
+                    d["call_count"] = p.call_count
+                    d["avg_latency_ms"] = p.avg_latency_ms
+            out.append(d)
+    return {"plugins": out}
 
 
-@router.post("/plugins/install")
-def install_plugin(body: dict[str, Any]):
-    name = (body.get("name") or "").strip()
-    if not name:
-        raise HTTPException(400, "name is required")
+@router.post("/plugins/install-library")
+def install_library_plugin(body: dict[str, Any]):
+    """Install a built-in plugin (no subprocess, runs in-process)."""
+    lib_id = (body.get("library_id") or "").strip()
+    if lib_id not in BUILTINS:
+        raise HTTPException(404, f"unknown built-in: {lib_id}")
+    m = BUILTINS[lib_id]
     plugin_id = _gen_id()
+    pm = _pm()
+    pm.register_config(plugin_id, {
+        "command": "__builtin__",
+        "args": [],
+        "env": {},
+        "kind": "internal",
+        "name": m["name"],
+        "library_id": lib_id,
+        "enabled": True,
+        "enabled_by_bot": {},
+    })
     with get_bot_session() as s:
         s.add(Plugin(
             id=plugin_id,
-            kind=body.get("kind", "internal"),
-            name=name,
-            version=body.get("version", "0.1.0"),
-            manifest=body.get("manifest") or {},
-            required_env=body.get("required_env") or [],
+            kind="internal",
+            name=m["name"],
+            version=m["version"],
+            manifest={"library_id": lib_id, "description": m["description"], "icon": m.get("icon")},
+            required_env=m.get("required_env", []),
             env_enc={},
             enabled_by_bot={},
             installed_at=datetime.now().timestamp(),
             enabled=True,
+            command="__builtin__",
+            args_json=[],
+            cached_tools=m["tools"],
+            last_status="running",
         ))
         s.commit()
-    return {"id": plugin_id, "name": name}
+    return {"id": plugin_id, "name": m["name"], "kind": "internal"}
+
+
+@router.post("/plugins/install-preset")
+def install_preset_plugin(body: dict[str, Any]):
+    """Install a service preset. The user supplies env values via the modal."""
+    preset_id = (body.get("preset_id") or "").strip()
+    preset = get_preset(preset_id)
+    if not preset:
+        raise HTTPException(404, f"unknown preset: {preset_id}")
+    env_values = body.get("env") or {}
+    env_clean = {}
+    for spec in preset["env"]:
+        key = spec["key"]
+        val = (env_values.get(key) or "").strip()
+        if not val:
+            raise HTTPException(400, f"{key} is required for {preset['name']}")
+        env_clean[key] = val
+    plugin_id = _gen_id()
+    env_enc = {k: _env_obfuscate(v) for k, v in env_clean.items()}
+    pm = _pm()
+    pm.register_config(plugin_id, {
+        "command": preset["command"],
+        "args": list(preset["args"]),
+        "env": env_clean,
+        "kind": "mcp",
+        "name": preset["name"],
+        "preset_id": preset_id,
+        "enabled": True,
+        "enabled_by_bot": {},
+    })
+    with get_bot_session() as s:
+        s.add(Plugin(
+            id=plugin_id,
+            kind="mcp",
+            name=preset["name"],
+            version="0.1.0",
+            manifest={"preset_id": preset_id, "description": preset["summary"], "icon": preset.get("icon")},
+            required_env=[s["key"] for s in preset["env"]],
+            env_enc=env_enc,
+            enabled_by_bot={},
+            installed_at=datetime.now().timestamp(),
+            enabled=True,
+            command=preset["command"],
+            args_json=list(preset["args"]),
+            last_status="starting",
+        ))
+        s.commit()
+    return {"id": plugin_id, "name": preset["name"], "kind": "mcp"}
+
+
+@router.post("/plugins/install-custom")
+def install_custom_plugin(body: dict[str, Any]):
+    """Install a custom MCP server — command + args + optional env."""
+    name = (body.get("name") or "").strip()
+    command = (body.get("command") or "").strip()
+    if not name:
+        raise HTTPException(400, "name is required")
+    if not command:
+        raise HTTPException(400, "command is required")
+    args = body.get("args") or []
+    if not isinstance(args, list):
+        raise HTTPException(400, "args must be a list of strings")
+    env_in = body.get("env") or {}
+    env_clean = {str(k): str(v) for k, v in env_in.items() if v}
+    plugin_id = _gen_id()
+    env_enc = {k: _env_obfuscate(v) for k, v in env_clean.items()}
+    pm = _pm()
+    pm.register_config(plugin_id, {
+        "command": command,
+        "args": [str(a) for a in args],
+        "env": env_clean,
+        "kind": "mcp",
+        "name": name,
+        "enabled": True,
+        "enabled_by_bot": {},
+    })
+    with get_bot_session() as s:
+        s.add(Plugin(
+            id=plugin_id,
+            kind="mcp",
+            name=name,
+            version="0.1.0",
+            manifest={"description": body.get("description", ""), "icon": body.get("icon", "🧩")},
+            required_env=list(env_clean.keys()),
+            env_enc=env_enc,
+            enabled_by_bot={},
+            installed_at=datetime.now().timestamp(),
+            enabled=True,
+            command=command,
+            args_json=[str(a) for a in args],
+            cwd=(body.get("cwd") or ""),
+            last_status="starting",
+        ))
+        s.commit()
+    return {"id": plugin_id, "name": name, "kind": "mcp"}
+
+
+@router.patch("/plugins/{plugin_id}")
+def update_plugin(plugin_id: str, body: dict[str, Any]):
+    """Edit env values, enabled flag, or per-Bot enablement."""
+    pm = _pm()
+    cfg = pm.get_config(plugin_id)
+    if not cfg:
+        raise HTTPException(404, "plugin not found")
+    # Env
+    if "env" in body and isinstance(body["env"], dict):
+        for k, v in body["env"].items():
+            if v is None or v == "":
+                cfg["env"].pop(k, None)
+            else:
+                cfg["env"][k] = str(v)
+        pm.register_config(plugin_id, cfg)
+        with get_bot_session() as s:
+            p = s.query(Plugin).filter_by(id=plugin_id).first()
+            if p:
+                # re-obfuscate everything we still have
+                env_enc = {k: _env_obfuscate(v) for k, v in cfg["env"].items()}
+                p.env_enc = env_enc
+                p.required_env = list(cfg["env"].keys())
+                s.commit()
+    if "enabled_by_bot" in body and isinstance(body["enabled_by_bot"], dict):
+        cfg["enabled_by_bot"] = {str(k): bool(v) for k, v in body["enabled_by_bot"].items()}
+        pm.register_config(plugin_id, cfg)
+        with get_bot_session() as s:
+            p = s.query(Plugin).filter_by(id=plugin_id).first()
+            if p:
+                p.enabled_by_bot = cfg["enabled_by_bot"]
+                s.commit()
+    if "enabled" in body:
+        cfg["enabled"] = bool(body["enabled"])
+        pm.register_config(plugin_id, cfg)
+        with get_bot_session() as s:
+            p = s.query(Plugin).filter_by(id=plugin_id).first()
+            if p:
+                p.enabled = cfg["enabled"]
+                p.last_status = "disabled" if not cfg["enabled"] else p.last_status
+                s.commit()
+        if not cfg["enabled"]:
+            pm.disable(plugin_id)
+    return {"ok": True, "config": {k: v for k, v in cfg.items() if k != "env"}}
+
+
+@router.post("/plugins/{plugin_id}/enable")
+def enable_plugin(plugin_id: str):
+    pm = _pm()
+    res = pm.enable(plugin_id)
+    _mirror_status_to_db(plugin_id, pm)
+    return res
+
+
+@router.post("/plugins/{plugin_id}/disable")
+def disable_plugin(plugin_id: str):
+    pm = _pm()
+    res = pm.disable(plugin_id)
+    _mirror_status_to_db(plugin_id, pm)
+    return res
+
+
+@router.post("/plugins/{plugin_id}/test")
+def test_plugin(plugin_id: str):
+    """Spawn the plugin and run tools/list — verifies the command + handshake."""
+    pm = _pm()
+    res = pm.test(plugin_id)
+    _mirror_status_to_db(plugin_id, pm)
+    return res
+
+
+@router.get("/plugins/{plugin_id}/tools")
+def get_plugin_tools(plugin_id: str):
+    pm = _pm()
+    tools = pm.list_tools(plugin_id)
+    _mirror_status_to_db(plugin_id, pm)
+    return {"tools": tools}
+
+
+@router.post("/plugins/{plugin_id}/call")
+def call_plugin_tool(plugin_id: str, body: dict[str, Any]):
+    """Debug / dashboard: invoke a tool directly (admin use)."""
+    pm = _pm()
+    tool_name = (body.get("tool") or "").strip()
+    if not tool_name:
+        raise HTTPException(400, "tool is required")
+    # Route built-ins to the in-process dispatcher
+    cfg = pm.get_config(plugin_id)
+    if cfg and cfg.get("command") == "__builtin__":
+        lib_id = cfg.get("library_id")
+        if not lib_id:
+            raise HTTPException(400, "built-in plugin has no library_id")
+        result = invoke_builtin(lib_id, tool_name, body.get("arguments") or {})
+        return {"ok": True, "result": result}
+    res = pm.call_tool(plugin_id, tool_name, body.get("arguments") or {})
+    _mirror_status_to_db(plugin_id, pm)
+    return res
+
+
+@router.get("/plugins/{plugin_id}/logs")
+def get_plugin_logs(plugin_id: str):
+    pm = _pm()
+    proc = pm._processes.get(plugin_id)  # noqa: SLF001 — internal access for logs
+    if not proc:
+        # fall back to DB
+        with get_bot_session() as s:
+            p = s.query(Plugin).filter_by(id=plugin_id).first()
+            if not p:
+                raise HTTPException(404, "plugin not found")
+            return {"calls": p.recent_calls or [], "last_error": p.last_error, "status": p.last_status}
+    return {
+        "calls": proc.recent_calls,
+        "last_error": proc.last_error,
+        "status": proc.status_dict().get("status"),
+    }
 
 
 @router.delete("/plugins/{plugin_id}")
 def uninstall_plugin(plugin_id: str):
+    pm = _pm()
+    pm.disable(plugin_id)
+    pm.remove_config(plugin_id)
     with get_bot_session() as s:
         p = s.query(Plugin).filter_by(id=plugin_id).first()
         if not p:
             raise HTTPException(404, "plugin not found")
-        p.enabled = False
+        s.delete(p)
         s.commit()
-        return {"id": plugin_id, "deleted": True}
+    return {"id": plugin_id, "deleted": True}
+
+
+def _mirror_status_to_db(plugin_id: str, pm) -> None:
+    """Copy live plugin_manager status into the DB row so the dashboard
+    can read it back via /api/v2/plugins even if the process is down."""
+    try:
+        proc = pm._processes.get(plugin_id)  # noqa: SLF001
+        with get_bot_session() as s:
+            p = s.query(Plugin).filter_by(id=plugin_id).first()
+            if not p:
+                return
+            if proc:
+                p.last_status = proc.status_dict().get("status", p.last_status)
+                p.last_error = proc.last_error or ""
+                p.last_ping_at = proc.last_ping_at
+                p.call_count = proc.call_count
+                p.avg_latency_ms = proc.avg_latency_ms
+                p.cached_tools = proc._tools  # noqa: SLF001
+                p.recent_calls = proc.recent_calls
+            s.commit()
+    except Exception:
+        pass
 
 
 def _plugin_to_dict(p: Plugin) -> dict[str, Any]:
@@ -490,6 +836,13 @@ def _plugin_to_dict(p: Plugin) -> dict[str, Any]:
         "enabled_by_bot": p.enabled_by_bot or {},
         "installed_at": p.installed_at,
         "enabled": p.enabled,
+        "command": p.command or "",
+        "args": p.args_json or [],
+        "cached_tools": p.cached_tools or [],
+        "last_status": p.last_status,
+        "last_error": p.last_error,
+        "call_count": p.call_count,
+        "avg_latency_ms": p.avg_latency_ms,
     }
 
 

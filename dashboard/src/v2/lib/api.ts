@@ -62,15 +62,15 @@ export interface Thread {
 export interface Routine {
   id: string;
   owner_user_id: string;
-  name: string;
-  schedule_kind: RoutineSchedule;
-  schedule_expr: string;
-  instruction: string;
+  title: string;
+  brief: string;
+  schedule: { kind: RoutineSchedule; expr?: string; every_seconds?: number; at?: number };
+  instruction?: string;
   assigned_bots: string[];
   enabled: boolean;
   last_run_at: number | null;
   last_run_thread_id: string | null;
-  last_n_runs: { at: number; thread_id: string | null; ok: boolean; note?: string }[];
+  last_n_runs: { ts: number; thread_id?: string; ok: boolean; error?: string; duration_ms?: number; note?: string }[];
   next_run_at: number | null;
   created_at: number;
   updated_at: number;
@@ -87,6 +87,45 @@ export interface Plugin {
   enabled_by_bot: Record<string, boolean>;
   installed_at: number;
   enabled: boolean;
+  // live runtime state (mirrored from plugin_manager)
+  command?: string;
+  args?: string[];
+  cached_tools?: any[];
+  status?: "running" | "unhealthy" | "crashed" | "starting" | "disabled";
+  alive?: boolean;
+  initialized?: boolean;
+  tools_count?: number;
+  tools?: any[];
+  last_error?: string;
+  last_ping_at?: number;
+  call_count?: number;
+  avg_latency_ms?: number;
+}
+
+export interface PluginPreset {
+  id: string;
+  name: string;
+  icon: string;
+  category: string;
+  summary: string;
+  install_hint: string;
+  docs_url?: string;
+  command: string;
+  args: string[];
+  env: Array<{ key: string; label: string; help: string }>;
+  tags?: string[];
+}
+
+export interface PluginLibraryEntry {
+  id: string;
+  kind: string;
+  name: string;
+  version: string;
+  description: string;
+  icon: string;
+  category: string;
+  tools: any[];
+  required_env: string[];
 }
 
 export interface UserAccount {
@@ -110,12 +149,15 @@ export interface BotEvent {
 }
 
 export interface CatalogModel {
+  id?: string;
   provider: string;
   model_id: string;
   capability: Capability;
   display: string;
   input_per_1m?: number;
   output_per_1m?: number;
+  pricing_in_per_1k?: number;
+  pricing_out_per_1k?: number;
   cache_read_per_1m?: number;
   per_image?: number;
   per_second?: number;
@@ -176,10 +218,25 @@ export const api = {
   deleteRoutine: (id: string) => http<{ deleted: string }>(`/api/v2/routines/${id}`, { method: "DELETE" }),
   runRoutineNow: (id: string) => http<{ routine_id: string; thread_id: string }>(`/api/v2/routines/${id}/run-now`, { method: "POST" }),
 
-  // plugins
+  // plugins / connections
   listPlugins: () => http<{ plugins: Plugin[] }>("/api/v2/plugins"),
-  installPlugin: (body: { manifest_url?: string; inline?: any }) =>
-    http<Plugin>("/api/v2/plugins/install", { method: "POST", body: JSON.stringify(body) }),
+  pluginPresets: () => http<{ presets: PluginPreset[] }>("/api/v2/plugins/presets"),
+  pluginLibrary: () => http<{ library: PluginLibraryEntry[] }>("/api/v2/plugins/library"),
+  installFromPreset: (body: { preset_id: string; env: Record<string, string> }) =>
+    http<{ id: string; name: string; kind: string }>("/api/v2/plugins/install-preset", { method: "POST", body: JSON.stringify(body) }),
+  installFromLibrary: (body: { library_id: string }) =>
+    http<{ id: string; name: string; kind: string }>("/api/v2/plugins/install-library", { method: "POST", body: JSON.stringify(body) }),
+  installCustom: (body: { name: string; command: string; args: string[]; env?: Record<string, string>; cwd?: string; description?: string; icon?: string }) =>
+    http<{ id: string; name: string; kind: string }>("/api/v2/plugins/install-custom", { method: "POST", body: JSON.stringify(body) }),
+  patchPlugin: (id: string, patch: { env?: Record<string, string | null>; enabled?: boolean; enabled_by_bot?: Record<string, boolean> }) =>
+    http<{ ok: true }>(`/api/v2/plugins/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  enablePlugin: (id: string) => http<any>(`/api/v2/plugins/${id}/enable`, { method: "POST" }),
+  disablePlugin: (id: string) => http<any>(`/api/v2/plugins/${id}/disable`, { method: "POST" }),
+  testPlugin: (id: string) => http<any>(`/api/v2/plugins/${id}/test`, { method: "POST" }),
+  pluginTools: (id: string) => http<{ tools: any[] }>(`/api/v2/plugins/${id}/tools`),
+  callPluginTool: (id: string, body: { tool: string; arguments?: any }) =>
+    http<any>(`/api/v2/plugins/${id}/call`, { method: "POST", body: JSON.stringify(body) }),
+  pluginLogs: (id: string) => http<{ calls: any[]; last_error: string; status: string }>(`/api/v2/plugins/${id}/logs`),
   deletePlugin: (id: string) => http<{ deleted: string }>(`/api/v2/plugins/${id}`, { method: "DELETE" }),
 
   // events (telemetry)

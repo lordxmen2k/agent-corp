@@ -178,6 +178,18 @@ class Plugin(BotBase):
     enabled_by_bot: Mapped[dict[str, bool]] = mapped_column(JSON, default=dict)
     installed_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # --- live runtime state (mirrored from plugin_manager; used by the
+    #     dashboard when the live process is down so we still show history)
+    command: Mapped[str] = mapped_column(String(256), default="")  # what to spawn
+    args_json: Mapped[list[str]] = mapped_column(JSON, default=list)  # argv
+    cwd: Mapped[str] = mapped_column(String(256), default="")
+    last_status: Mapped[str] = mapped_column(String(16), default="disabled")  # running | unhealthy | crashed | starting | disabled
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    last_ping_at: Mapped[float] = mapped_column(Float, default=0.0)
+    call_count: Mapped[int] = mapped_column(Integer, default=0)
+    avg_latency_ms: Mapped[float] = mapped_column(Float, default=0.0)
+    recent_calls: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)  # last 50
+    cached_tools: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
 
 
 # ---- Bot event (lightweight activity tick for active indicators) ----
@@ -223,8 +235,49 @@ def get_bot_engine(data_dir: Path | None = None):
             cur.execute("PRAGMA foreign_keys=ON")
             cur.close()
         BotBase.metadata.create_all(_bot_engine)
+        _apply_lightweight_migrations(_bot_engine)
         _bot_SessionLocal = sessionmaker(bind=_bot_engine, expire_on_commit=False)
     return _bot_engine
+
+
+def _apply_lightweight_migrations(engine) -> None:
+    """Add columns to existing SQLite tables that were declared in code
+    after the table was created. SQLite ALTER TABLE is restricted to adding
+    nullable columns with no default — which is exactly what we want.
+
+    Each entry: (table_name, column_name, declared_sql_type).
+    Declared types are matched case-insensitively against PRAGMA table_info.
+    """
+    from sqlalchemy import text as _sql_text
+
+    migrations: list[tuple[str, str, str]] = [
+        # v2.0 plugin lifecycle columns
+        ("plugin", "command", "VARCHAR(256)"),
+        ("plugin", "args_json", "JSON"),
+        ("plugin", "cwd", "VARCHAR(256)"),
+        ("plugin", "last_status", "VARCHAR(16)"),
+        ("plugin", "last_error", "TEXT"),
+        ("plugin", "last_ping_at", "FLOAT"),
+        ("plugin", "call_count", "INTEGER"),
+        ("plugin", "avg_latency_ms", "FLOAT"),
+        ("plugin", "recent_calls", "JSON"),
+        ("plugin", "cached_tools", "JSON"),
+    ]
+    with engine.begin() as conn:
+        for table, col, sql_type in migrations:
+            try:
+                info = conn.execute(_sql_text(f"PRAGMA table_info({table})")).fetchall()
+            except Exception:
+                continue
+            existing = {row[1].lower() for row in info}
+            if col.lower() in existing:
+                continue
+            try:
+                conn.execute(_sql_text(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}"))
+            except Exception:
+                # column may have been added by another process, or the table
+                # doesn't exist yet — both are fine, ignore.
+                pass
 
 
 def get_bot_session() -> Session:
