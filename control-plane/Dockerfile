@@ -22,6 +22,18 @@ RUN pip install --no-cache-dir /app/agentkernel && \
     pip install --no-cache-dir -e /app && \
     pip install --no-cache-dir docker httpx fastapi uvicorn pydantic
 
+# v0.8.19: copy the role_cards YAMLs into the installed package
+# AFTER pip install. Setuptools' `packages.find` only ships `*.py`
+# by default and the catalog loader silently returns an empty worker
+# roster when YAMLs are missing — every COO dispatch then fails with
+# "empty ROSTER in my instructions". This RUN must come AFTER
+# `pip install /app/agentkernel` or pip wipes the YAMLs.
+RUN mkdir -p /usr/local/lib/python3.12/site-packages/agentkernel/role_cards && \
+    cp /app/agentkernel/agentkernel/role_cards/*.yaml \
+       /usr/local/lib/python3.12/site-packages/agentkernel/role_cards/ && \
+    ls -la /usr/local/lib/python3.12/site-packages/agentkernel/role_cards/ && \
+    echo "v0.8.19 fix: role_cards YAMLs shipped in control-plane image"
+
 # We need the docker CLI to spawn company containers
 RUN apt-get update && \
     apt-get install -y --no-install-recommends docker.io && \
