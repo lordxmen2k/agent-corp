@@ -385,9 +385,31 @@ def is_container_running(volume: Path) -> bool:
     """v0.8.18: prefer the in-memory registry (authoritative) over
     the PID file (a stale hint). Falls back to the PID file for
     subprocesses that were spawned in a previous control-plane
-    process whose registry is empty (i.e. just after a restart)."""
+    process whose registry is empty (i.e. just after a restart).
+
+    v0.8.20: even if the PID/file says alive, do a 1-second TCP probe
+    to the company's stored port. If the port refuses, treat the
+    subprocess as dead so the supervisor respawns it. This catches
+    the case where the OS pid got reused and the pid_file is stale
+    even though `os.kill(pid, 0)` succeeds.
+    """
     rec = get_subprocess_record(volume.name)
-    if rec is not None:
+    if rec is not None and rec.proc.poll() is None:
+        # Active record AND child still alive. Probe the port as a
+        # belt-and-suspenders check; if it refuses, kill the record.
+        from app.db import make_session  # local import avoids cycles
+        s = make_session()
+        try:
+            row = s.query(Company).filter_by(id=volume.name).first()
+        finally:
+            s.close()
+        if row and not _port_responsive(row.container_port):
+            _unregister_subprocess(volume.name)
+            try:
+                rec.proc.terminate()
+            except Exception:
+                pass
+            return False
         return True
     pid_file = volume / "container.pid"
     if not pid_file.exists():
@@ -395,8 +417,37 @@ def is_container_running(volume: Path) -> bool:
     try:
         pid = int(pid_file.read_text(encoding="utf-8").strip())
         os.kill(pid, 0)
-        return True
     except (ProcessLookupError, ValueError):
+        return False
+    # PID exists AND is alive — but maybe it was reused by an
+    # unrelated process. Probe the port too.
+    from app.db import make_session
+    s = make_session()
+    try:
+        row = s.query(Company).filter_by(id=volume.name).first()
+    finally:
+        s.close()
+    if row and not _port_responsive(row.container_port):
+        # Likely a stale pid file. Treat as dead so the supervisor
+        # respawns.
+        try:
+            pid_file.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
+    return True
+
+
+def _port_responsive(port: int, timeout: float = 1.0) -> bool:
+    """Quick TCP connect to localhost:port. Used to detect live
+    subprocesses whose PID file is lying."""
+    import socket as _socket
+    if not port:
+        return False
+    try:
+        with _socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
+            return True
+    except Exception:
         return False
 
 
@@ -510,8 +561,31 @@ def respawn_all_dead(
 
         existing = get_subprocess_record(cid)
         if existing is not None:
-            already_running.append(cid)
-            continue
+            # Belt-and-suspenders: even if the child is alive, check
+            # the HTTP port. If the port refuses, the child is a zombie
+            # (Python process alive but the HTTP server didn't open).
+            # Treat as dead so we respawn.
+            s2 = session_factory()
+            try:
+                row2 = s2.query(Company).filter_by(id=cid).first()
+                port = row2.container_port if row2 else 0
+            finally:
+                s2.close()
+            if not _port_responsive(port):
+                log.warning(
+                    "supervisor: company %s alive but port %s refuses; "
+                    "treating as dead and respawning",
+                    cid, port,
+                )
+                try:
+                    existing.proc.terminate()
+                except Exception:
+                    pass
+                _unregister_subprocess(cid)
+                # fall through to respawn
+            else:
+                already_running.append(cid)
+                continue
 
         # Pick a fresh free port. Reusing the old container_port
         # would race with whatever the previous (now-dead) child
