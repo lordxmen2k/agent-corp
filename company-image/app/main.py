@@ -574,6 +574,7 @@ def read_deliverable_raw(path: str):
 
 
 @app.websocket("/api/stream")
+async def websocket_stream(ws: WebSocket):
     s = _state()
     await ws.accept()
     s.dashboard_clients.add(ws)
