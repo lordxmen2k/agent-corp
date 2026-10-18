@@ -5,20 +5,22 @@ WORKDIR /app
 COPY agentkernel /app/agentkernel
 COPY company-image /app
 
+RUN pip install --no-cache-dir /app/agentkernel && \
+    pip install --no-cache-dir -e /app
+
 # v0.8.19: explicitly copy the role_cards YAMLs into the installed
-# package dir. Setuptools' `packages.find` only includes `*.py` by
-# default, so even with [tool.setuptools.package-data] declarations
-# pip installed the package without the YAMLs in the production
-# image (the catalog loader silently returned an empty worker roster,
-# which is what broke every COO dispatch downstream). This is the
-# belt-and-suspenders copy that always ships.
+# package dir AFTER pip install. Setuptools' `packages.find` only
+# includes `*.py` by default, so pip installed the package without
+# the YAMLs in the production image (the catalog loader silently
+# returned an empty worker roster, which is what broke every COO
+# dispatch downstream — including the "stuck CFO / empty worker
+# roster" failure cascade). This COPY must run AFTER pip install,
+# otherwise pip overwrites the YAMLs.
 ARG PKG_DIR=/usr/local/lib/python3.12/site-packages/agentkernel
 RUN mkdir -p $PKG_DIR/role_cards && \
     cp /app/agentkernel/agentkernel/role_cards/*.yaml $PKG_DIR/role_cards/ && \
-    ls -la $PKG_DIR/role_cards/
-
-RUN pip install --no-cache-dir /app/agentkernel && \
-    pip install --no-cache-dir -e /app
+    ls -la $PKG_DIR/role_cards/ && \
+    echo "v0.8.19 fix: role_cards YAMLs shipped"
 
 EXPOSE 7000
 
