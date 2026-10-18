@@ -906,6 +906,67 @@ A company has these files on disk:
 
 ---
 
+## v2.0 Bot-first surface (preview)
+
+The v2 surface replaces "Companies" with **Bots** — each Bot is its own runtime
+with its own model chain, thinking-mode override, capabilities, and credit
+balance. The legacy "company" runtime is still wired in as the dispatch bridge
+behind the v2 Chief of Staff Bot, so v0.8.x workflows keep working unchanged.
+
+**Dashboard at `/v2/*`** — Bots, Threads, Routines, Plugins, Settings.
+
+**REST surface at `/api/v2/*`**:
+
+```text
+GET    /api/v2/users/me                # whoami + per-user budget + accent
+PATCH  /api/v2/users/me                # change settings
+GET    /api/v2/bots                    # list all bots (10 default pack)
+GET    /api/v2/bots/active             # bots with running runtimes
+GET    /api/v2/bots/{bot_id}
+POST   /api/v2/bots
+PATCH  /api/v2/bots/{bot_id}           # update name / tagline / model_chain / thinking_mode_override
+POST   /api/v2/bots/{bot_id}/toggle    # pause / resume
+DELETE /api/v2/bots/{bot_id}
+GET    /api/v2/threads                 # all threads
+POST   /api/v2/threads                 # open new thread (title, assigned_bots, thinking_mode_override)
+GET    /api/v2/threads/{thread_id}
+POST   /api/v2/threads/{thread_id}/dispatch   # send to a legacy company runtime
+GET    /api/v2/threads/{thread_id}/live       # poll latest task event
+GET    /api/v2/routines                # list cron + interval routines
+POST   /api/v2/routines
+PATCH  /api/v2/routines/{routine_id}
+DELETE /api/v2/routines/{routine_id}
+POST   /api/v2/routines/{routine_id}/run-now
+GET    /api/v2/plugins                 # installed internal + MCP plugins
+POST   /api/v2/plugins/install
+DELETE /api/v2/plugins/{plugin_id}
+POST   /api/v2/events                  # telemetry: thinking / calling_tool / talking / idle / error
+```
+
+**Per-Bot model chain**: each Bot has an ordered list of `{model_id, prefer,
+max_thinking_tokens}` entries. The kernel tries `preferred_model` first, then
+falls back through the chain on transient or hard failures. `prefer=auto` defers
+to the model's `reasoning_default` flag (M3 → on, M2.x → off).
+
+**Thinking mode override** is a top-level `auto | always | off` per Bot and per
+Thread. The kernel maps these to the MiniMax wire format:
+`auto → thinking:{type:"adaptive"}`, `always → enabled`, `off → disabled`
+(skipped entirely for non-reasoning models so the vendor doesn't return 400).
+
+**Default Bot pack** (seeded by `migrate_to_v2.py`):
+Chief of Staff, Writer, Designer, Engineer, Researcher, Finance, Marketer,
+Integrator, QA, Ops.
+
+**Catalog**: real MiniMax pricing is applied in `control-plane/app/catalog.py`
+(35 entries: LLM M3/M2.7/M2.5/M2.1/M2, video H3/H3-Max/Hailuo, image-01, music
+3.0/2.6/2.5/2.0, speech 2.8/2.6/02 HD+turbo, ASR, voice design/clone, MCP
+api-vlm + web_search).
+
+**Full live test report**: [`docs/v2-live-test-2026-10-18.md`](docs/v2-live-test-2026-10-18.md)
+**Design spec**: [`docs/superpowers/specs/2026-10-18-agent-corp-v2-design.md`](docs/superpowers/specs/2026-10-18-agent-corp-v2-design.md)
+
+---
+
 ## Versions
 
 | Tag | Highlights |
@@ -923,6 +984,7 @@ A company has these files on disk:
 | v0.8.3 | Pass through `*_API_KEY` env vars to docker-spawned company containers (root-cause fix for 401 on first model call in docker mode) |
 | v0.8.4 | HTTP proxy in control plane + `base_url` on Company + dashboard routes through proxy. Root-cause fix for browser `localhost:{container_port}` ERR_CONNECTION_REFUSED in Docker mode (and subprocess-inside-docker mode). WebSocket proxy + 4 job endpoints also use `base_url` now |
 | **v0.8.5** | **Schema migration: `_run_light_migrations()` in app.db adds missing columns to existing SQLite DBs at boot. Fixes `no such column: company.base_url` 500s on every request for users with v0.8.2-era data. No data loss — legacy rows get `base_url=''` and the fallback helper takes over** |
+| **v2.0.0** | **Bot-first rewrite: Bot/Thread/Routine/Plugin/UserAccount schema, `/api/v2/*` surface, real MiniMax pricing + `reasoning_supported`/`reasoning_default` flags, per-Bot `model_chain` + `thinking_mode_override` honored by `_call_minimax`, v2 dashboard at `/v2/*` (Bots/Threads/Routines/Plugins/Settings), kernel YAML parser fix for multi-key dict items in lists, per-event `current_task_id` switching so a stale expired task no longer stalls the CEO** |
 
 See `V0.*_REPORT.md` in this repo for the per-version breakdown.
 
