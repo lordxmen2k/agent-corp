@@ -1,0 +1,28 @@
+Write complete API documentation (Google-style docstrings + a README.md) for the following Python function. This is a real snippet from an internal project — write documentation that a new engineer could use without ever asking a question.
+
+Code:
+```python
+def reconcile_wallet(
+    *,
+    db: sqlite3.Connection,
+    hold_id: str,
+    settle_amount_cents: int,
+    now: datetime | None = None,
+    on_partial: Literal["hold", "release", "ask"] = "hold",
+    fee_bps: int = 25,
+) -> ReconcileResult:
+    """Resolve a payment hold against an actual settlement.
+
+    Holds money in escrow; settle_amount_cents is what the upstream gateway
+    actually transferred. Returns the new ledger row, the resulting hold state,
+    and any fee the platform keeps.
+    """
+```
+
+Deliverable:
+1. Expanded docstring with these sections: Args (one bullet per param), Returns, Raises, Example (a copy-pasteable call with realistic numbers), Thread safety notes.
+2. A `wallet_bps` math note — explain what fee_bps actually means (basis points), and walk through an example: settle_amount_cents=10000, fee_bps=25 → platform keeps X cents.
+3. Three failure-mode test cases in pytest style. Each must include setup (a hold row), action, and expected ledger state.
+4. Save everything to code-docs.md. The docstring rewrite goes into a fenced python block; the rest as markdown.
+
+No filler sentences. If something is unclear from the brief, name it as "TBD: <question>" rather than inventing behavior.

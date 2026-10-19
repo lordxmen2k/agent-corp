@@ -1,0 +1,26 @@
+Translate the following English user-manual excerpt for "MiraTent" (a fictional lightweight backpacking tent) into neutral Latin American Spanish.
+
+Source text (verbatim, do NOT change the English):
+
+---
+Getting Started with Your MiraTent 1P
+
+Congratulations on your new shelter. The MiraTent 1P weighs 780 g and pitches in under three minutes, so it's designed for backpackers who want to cover distance, not fight with their tent.
+
+Step 1 — Unpack and check the contents. Inside the stuff sack you should find the tent body, the DAC NFL 8.7mm pole, and twelve MSR MiniGroundhog stakes. Lay everything out on a flat rock or your footprint before you start.
+
+Step 2 — Insert the pole. The pole has a single hub at the top; slide each end into the matching grommet on the tent body. The tent will self-support — you don't need to stake it first to check fit.
+
+Step 3 — Stake out. Drive each stake at a 45° angle, head pointing away from the tent, until the loop is snug but the fabric is not overstretched. If the ground is frozen, use the included snow stake instead.
+
+Step 4 — Attach the rain fly. The fly is color-coded: red clips mate with red anchors on the tent body. If you force a clip that doesn't match, you're putting it on wrong.
+
+Step 5 — Guy out the vestibule. Two short cords come pre-attached. Stake them out perpendicular to the door for a dry entry.
+
+Warnings: Never cook inside the tent — carbon monoxide is colorless and odorless. In high winds, orient the narrow end into the prevailing wind. If the pole snaps, return it to DAC for warranty replacement; do not attempt field repair with the included repair sleeve unless it is an emergency.
+---
+
+Deliverable:
+1. The Spanish translation, faithful to the source (no omissions, no additions).
+2. A "Translator's Notes" section at the bottom (max 6 bullets) flagging any word choices, units conversions (°F/°C if mentioned), or terminology that a reader might question.
+3. Output a single markdown file named translation.md.

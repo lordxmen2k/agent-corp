@@ -1,0 +1,17 @@
+Write a brand voice & messaging guide for "Bolt Bicycle Co." — a fictional direct-to-consumer bike maker based in Brooklyn, NY.
+
+Brand context:
+- They make two bikes: the Bolt One (steel commuter, $1,200) and the Bolt Long Haul (touring, $1,800).
+- Sold exclusively direct online, no dealers.
+- Founder came from finance, left to make bikes after years of commuting on a hand-me-down Peugeot.
+- Audience: 25–40 year-olds in dense US/Canadian cities who bike to work 3+ days/week, but who are tired of bike shop gatekeeping.
+- Brand promise: "The bike that just works. For ten years."
+
+Deliverable (in a single markdown file named brand-voice.md) — sections:
+1. Voice principles (3–5 bullets, each 1 sentence).
+2. Do / Don't word pairs (10 rows: e.g., "Say 'your daily ride' / Don't say 'your steed'").
+3. Tone spectrum — describe how the voice shifts between (a) product page, (b) email subject line, (c) Instagram caption, (d) customer service reply. 1–2 sentences per channel.
+4. Messaging hierarchy — list the 3 things we'd always want to say in that order.
+5. Sample paragraph — write one paragraph (60–80 words) of homepage hero copy that demonstrates the voice.
+
+No filler. No "synergy". No exclamation marks.

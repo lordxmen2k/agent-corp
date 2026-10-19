@@ -966,6 +966,15 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
     base = Path(agc) / "companies" / ctx.company_id / "workspace"
     base.mkdir(parents=True, exist_ok=True)
+    # v2.1.5: if a bare filename like "landing-page.md" was passed and we
+    # know which task the agent is working on, prepend jobs/<task_id>/ so
+    # the file lands at the path the COO/subtask plan specified. The auto-
+    # deliver watchdog keys off jobs/<task_id>/<filename>; without this
+    # rewrite the bot writes to workspace/landing-page.md and the watchdog
+    # never finds it. If the path already starts with "jobs/" we leave it
+    # alone (the agent is following the spec's output_path exactly).
+    if ctx.current_task_id and "/" not in path and not path.startswith("jobs/"):
+        path = f"jobs/{ctx.current_task_id}/{path}"
     p = base / path
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")

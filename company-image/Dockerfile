@@ -24,4 +24,11 @@ RUN mkdir -p $PKG_DIR/role_cards && \
 
 EXPOSE 7000
 
+# v2.1.5: bump the per-agent run budget from the 200k default to 500k.
+# The CFO/Sales/CEO loops for non-trivial tasks (5+ subtasks, repeated
+# revisions) blow past 200k and exit via stuck detection, which makes
+# the CEO mark the task failed/delivered with no actual work. 500k is
+# enough for ~5–8 LLM turns at the frontier reasoning model.
+ENV AGENT_RUN_TOKEN_BUDGET=500000
+
 CMD ["python", "-m", "app.main"]

@@ -49,3 +49,9 @@ package-lock.json
 # Release source zips (built at release time, served as GitHub release assets)
 agent-corp-*-source.zip
 
+
+# Test artifacts (kept in workspace during dev, never tracked)
+*.bak
+deliverable_*.md
+results_*.md
+

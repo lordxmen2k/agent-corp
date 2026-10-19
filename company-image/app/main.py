@@ -377,7 +377,25 @@ def pings():
 @app.post("/api/jobs")
 async def submit_job(body: JobIn):
     s = _state()
-    from agentkernel.task import Task
+    from agentkernel.task import Task, TaskState
+    # v2.1.5: dedupe re-submissions of the same title within the last
+    # 5 minutes. The v2 dispatch layer and the company subprocess both
+    # have a submit endpoint, and re-dispatching the same thread creates
+    # a second copy the orchestrator then has to process in serial. If
+    # there's already a non-terminal task with this title that was
+    # created in the last 5 minutes, return that task_id instead of
+    # creating a duplicate.
+    from time import time as _now
+    existing = None
+    for t in s.tasks.list():
+        if (t.title == body.title
+                and t.state.value not in ("delivered", "failed", "declined", "retired")
+                and (created := getattr(t, "created_at", 0)) and (_now() - created) < 300):
+            existing = t
+            break
+    if existing is not None:
+        return {"task_id": existing.id, "state": existing.state.value,
+                "deadline_at": existing.deadline_at, "deduped": True}
     task = Task.new(title=body.title, spec=body.spec, created_by=body.submitted_by)
     # v3.1: deadline. Default 1800s (30min). 0 means no deadline.
     deadline_s = body.deadline_seconds if body.deadline_seconds is not None else 1800

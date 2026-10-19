@@ -1,0 +1,16 @@
+Design a minimalist company logo for "Tico Coffee Roasters" — a fictional Costa Rican specialty coffee brand.
+
+Brand attributes:
+- Single-origin beans from Tarrazú region.
+- Roasts in small batches (5kg/week).
+- Audience: third-wave coffee drinkers in their 30s who care about origin and roast date.
+- Mood: honest, earthy, no marketing fluff — think Stumptown's restraint crossed with a Costa Rican mountain sunrise.
+
+Constraints:
+- Style: minimalist line mark or single-color wordmark, NOT a busy illustration.
+- Color: works in pure black on white AND in a single accent color (warm orange, hex #D97757).
+- Concept to explore: a coffee bean that doubles as a mountain peak, OR a coffee cup with steam forming a volcano silhouette.
+- Must be legible at 32px favicon size.
+- Show one primary version + one monochrome fallback.
+
+Deliverable: logo.svg file. The image generation tool you have access to can create raster (PNG) images — if SVG vector is not possible, generate a high-quality PNG (1024×1024) with the same brief. Either way, save to logo.svg (rename the PNG if necessary). Document any assumptions in a short note inside the file.

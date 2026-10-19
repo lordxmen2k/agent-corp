@@ -1,0 +1,22 @@
+Write a 3-email re-engagement sequence for "PawPal" — a fictional pet adoption app that matches first-time owners with rescue animals in their city.
+
+Audience: people who downloaded PawPal 14 days ago, completed the profile questionnaire, but have NOT yet adopted or favorited an animal.
+
+Goal of the sequence: drive a first adoption or favorite. NOT push notifications. NOT generic "we miss you" copy. Three emails only, with these send slots:
+- Email 1: Day 14 (right now)
+- Email 2: Day 17
+- Email 3: Day 21
+
+For EACH email, deliver:
+- A subject line (≤ 50 chars, no emoji, no ALL CAPS)
+- A preheader (≤ 90 chars)
+- A body of 80–150 words. Plain text only, no markdown formatting inside the body.
+- One clear CTA button (4 words max).
+- A short "why we sent this" footer (one sentence).
+
+Sequence arc:
+- Email 1 is a gentle nudge: surface ONE specific animal currently listed in their area (you can invent the animal's name, breed, age, and one quirk). Make it feel like a friend pointing something out, not a sales email.
+- Email 2 is social proof — feature one short story of a successful adoption (invent a name + 1-line quote from the adopter). Tie it back to the idea that the right match takes time.
+- Email 3 is a final honest nudge — "If now isn't the right time, that's fine. Here's how to pause notifications without losing your profile."
+
+Output everything to email-sequence.md as a single document. Subject + preheader + body + CTA + footer for each of the three emails, in order.

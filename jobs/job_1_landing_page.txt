@@ -1,0 +1,18 @@
+Write high-converting landing page copy for "FlowSync" — a project management SaaS for small agencies (5–25 people).
+
+Brief:
+- Target audience: agency owners juggling 5–10 client projects at once.
+- Pain they solve: scattered tools (Slack + Trello + Google Docs), missed handoffs, scope creep eating margin.
+- Product positioning: one calm workspace where every client project has its own thread, every status update is a single source of truth, and every Friday you get a one-page summary you can send to the client.
+- Differentiator vs Asana/Monday: no setup wizard, no per-seat upsell, opinionated for agencies specifically.
+- Pricing: $19/user/month, billed annually.
+- Tone: confident, plainspoken, zero hype. Audience is tired of marketing copy that overpromises.
+
+Deliverable (in markdown, sections in this order):
+1. Hero — headline + subhead + primary CTA button copy (5–10 words max for headline).
+2. Problem section — three short paragraphs naming the pain.
+3. Solution section — three paragraphs explaining how FlowSync fixes each.
+5. Features grid — 6 feature cards with 1-line title + 1-sentence description.
+6. CTA section — closing argument + secondary CTA button copy.
+
+Length: ~500 words total. Output a single markdown file named landing-page.md.
