@@ -61,9 +61,12 @@ def _gen_id() -> str:
 
 @router.get("/bots")
 def list_bots():
+    # full=True so the dashboard's Team view can render each Bot's
+    # system prompt, capabilities, guardrails, and credit balance
+    # without a second fetch per Bot.
     with get_bot_session() as s:
         bots = s.query(Bot).order_by(Bot.kind.desc(), Bot.name).all()
-        return {"bots": [_bot_to_dict(b) for b in bots]}
+        return {"bots": [_bot_to_dict(b, full=True) for b in bots]}
 
 
 @router.get("/bots/active")
@@ -982,9 +985,24 @@ def update_me(body: dict[str, Any]):
                   "force_thinking_everywhere", "accent_color"):
             if f in body:
                 setattr(u, f, body[f])
+        # Master API key — encrypt with the project's keyring. Pass
+        # {"master_api_key": "sk-..."} to set, {"master_api_key": null}
+        # or {"master_api_key": ""} to clear.
+        if "master_api_key" in body:
+            val = body["master_api_key"]
+            if val is None or val == "":
+                u.master_api_key_enc = None
+            else:
+                u.master_api_key_enc = _encrypt_secret(str(val))
         u.updated_at = datetime.now().timestamp()
         s.commit()
         return _user_to_dict(u)
+
+
+def _encrypt_secret(plain: str) -> bytes:
+    """Encrypt a secret using the project's keyring (Fernet)."""
+    from app import keys
+    return keys.encrypt(plain.encode("utf-8"))
 
 
 def _user_to_dict(u: UserAccount) -> dict[str, Any]:
@@ -994,6 +1012,7 @@ def _user_to_dict(u: UserAccount) -> dict[str, Any]:
         "thinking_tokens_budget_per_hour": u.thinking_tokens_budget_per_hour,
         "force_thinking_everywhere": u.force_thinking_everywhere,
         "accent_color": u.accent_color,
+        "master_api_key_set": bool(u.master_api_key_enc),
         "created_at": u.created_at,
         "updated_at": u.updated_at,
     }

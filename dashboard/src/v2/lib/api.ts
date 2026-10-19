@@ -235,7 +235,7 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   // user
   me: () => http<UserAccount>("/api/v2/users/me"),
-  patchMe: (patch: Partial<UserAccount>) =>
+  patchMe: (patch: Partial<UserAccount> & { master_api_key?: string | null }) =>
     http<UserAccount>("/api/v2/users/me", { method: "PATCH", body: JSON.stringify(patch) }),
 
   // bots
