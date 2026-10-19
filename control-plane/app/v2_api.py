@@ -165,11 +165,12 @@ def update_bot(bot_id: str, body: dict[str, Any]):
 
 
 @router.post("/bots/{bot_id}/toggle")
-def toggle_bot(bot_id: str, body: dict[str, Any]):
+def toggle_bot(bot_id: str, body: dict[str, Any] | None = None):
     with get_bot_session() as s:
         b = s.query(Bot).filter_by(id=bot_id).first()
         if not b:
             raise HTTPException(404, "bot not found")
+        body = body or {}
         b.enabled = bool(body.get("enabled", not b.enabled))
         b.updated_at = datetime.now().timestamp()
         if b.enabled and not b.activated_at:
