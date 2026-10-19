@@ -209,6 +209,35 @@ def dispatch_thread_via_bot(thread_id: str) -> dict:
     }
 
 
+def _resolve_legacy_file(legacy_id: str, name: str) -> str:
+    """Resolve the on-disk path of a legacy company's file. The
+    control-plane container has the data volume bind-mounted at
+    /data; depending on which AGENT_CORP_DATA the legacy subprocess
+    was started with, files may live at:
+
+        /data/{legacy_id}/{name}
+        /data/companies/{legacy_id}/{name}
+        /data/companies/companies/{legacy_id}/{name}
+
+    We pick the first one that actually exists. This replaces the
+    prior hard-coded `/data/companies/{id}/...` path which was
+    silently returning FileNotFoundError for nested layouts.
+    """
+    import os
+    base = os.environ.get("AGENT_CORP_DATA", "/data")
+    candidates = [
+        f"{base}/{legacy_id}/{name}",
+        f"{base}/companies/{legacy_id}/{name}",
+        f"{base}/companies/companies/{legacy_id}/{name}",
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    # Default to the most-likely path so the caller's FileNotFoundError
+    # message points at a real location.
+    return candidates[-1]
+
+
 def poll_thread(thread_id: str) -> dict:
     """Look up the live legacy job bound to this thread and return
     its current state.
@@ -241,8 +270,8 @@ def poll_thread(thread_id: str) -> dict:
         if not legacy:
             return {"thread_id": thread_id, "state": "lost", "live": False}
 
-    tasks_path = f"/data/companies/{legacy_id}/tasks.json"
-    msg_path = f"/data/companies/{legacy_id}/messages.jsonl"
+    tasks_path = _resolve_legacy_file(legacy_id, "tasks.json")
+    msg_path = _resolve_legacy_file(legacy_id, "messages.jsonl")
 
     # --- 1) Read tasks.json for actual terminal state. ---
     legacy_task_state = None
@@ -289,6 +318,7 @@ def poll_thread(thread_id: str) -> dict:
     # --- 2) Read messages.jsonl for last-message context. ---
     last_msg = None
     messages_count = 0
+    lines: list[str] = []
     try:
         with open(msg_path) as f:
             lines = f.readlines()
@@ -306,33 +336,22 @@ def poll_thread(thread_id: str) -> dict:
     # > most recent in-flight task_event > thread.state default.
     state = t.state
     derived_from = "thread.state"
-    if legacy_task_state in ("failed", "delivered", "declined", "retired"):
-        # Map legacy states into v2 lingo.
-        v2_map = {
-            "failed": "failed",
-            "delivered": "done",
-            "declined": "failed",
-            "retired": "done",
-        }
+    v2_map = {
+        "failed": "failed",
+        "delivered": "done",
+        "declined": "failed",
+        "retired": "done",
+    }
+    if legacy_task_state in v2_map:
         state = v2_map[legacy_task_state]
         derived_from = "legacy_task_state"
-        # v2.1: keep the v2 Thread row in sync. The dashboard reads
-        # `state` from the row, so we need to write the actual state
-        # back rather than relying on the transient /live response.
-    if t.state != state:
-        try:
-            with make_bot_session() as bs:
-                row = bs.query(Thread).filter_by(id=thread_id).first()
-                if row is not None:
-                    row.state = state
-                    bs.commit()
-                    t.state = state  # refresh in-memory row
-        except Exception as e:  # noqa: BLE001
-            log.warning("poll_thread: failed to update thread.state: %s", e)
     else:
         # In-flight: derive from the most recent task_event's `to`
         # field so the dashboard still shows "Working on it" with
-        # the right worker name.
+        # the right worker name. Only enter this branch when
+        # `legacy_task_state` is None (file missing) or non-terminal
+        # (submitted/sales_review/coo_assigned/...). When the legacy
+        # task is terminal we trust its state over the latest event.
         if lines:
             for line in reversed(lines):
                 try:
@@ -347,6 +366,20 @@ def poll_thread(thread_id: str) -> dict:
                             state = f"working:{recent_to}"
                             derived_from = "task_event"
                             break
+
+    # v2.1: keep the v2 Thread row in sync. The dashboard reads
+    # `state` from the row, so we need to write the actual state
+    # back rather than relying on the transient /live response.
+    if t.state != state:
+        try:
+            with make_bot_session() as bs:
+                row = bs.query(Thread).filter_by(id=thread_id).first()
+                if row is not None:
+                    row.state = state
+                    bs.commit()
+                    t.state = state  # refresh in-memory row
+        except Exception as e:  # noqa: BLE001
+            log.warning("poll_thread: failed to update thread.state: %s", e)
 
     return {
         "thread_id": thread_id,
