@@ -1065,7 +1065,7 @@ def update_me(body: dict[str, Any]):
 def _encrypt_secret(plain: str) -> bytes:
     """Encrypt a secret using the project's keyring (Fernet)."""
     from app import keys
-    return keys.encrypt(plain.encode("utf-8"))
+    return keys.encrypt(plain)
 
 
 def _user_to_dict(u: UserAccount) -> dict[str, Any]:
