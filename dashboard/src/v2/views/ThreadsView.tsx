@@ -131,7 +131,12 @@ export function ThreadsView() {
       // but the threads list hasn't loaded yet (initial mount race),
       // setting `selected` from the query is silently skipped. Re-run
       // when threads arrives so deep links actually open the panel.
-      if (threads.some((th) => th.id === fromQuery)) {
+      //
+      // v2.1.4 patch: only call setSelected if it actually changes
+      // the value. Otherwise React batches the no-op setSelected with
+      // the click's setSelected and one of the two gets clobbered
+      // depending on which renders last.
+      if (threads.some((th) => th.id === fromQuery) && selected !== fromQuery) {
         setSelected(fromQuery);
       }
     }
