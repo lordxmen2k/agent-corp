@@ -24,10 +24,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any
 import urllib.error
 import urllib.request
-from datetime import datetime
-from typing import Any
 
 from fastapi import HTTPException
 
@@ -50,11 +53,75 @@ SECTOR_LEGACY: dict[str, list[str]] = {
 }
 
 
+def _bootstrap_default_legacy_company(s: Any) -> Company | None:
+    """Create a default legacy company on demand so a fresh install can
+    dispatch its first v2 Thread without going through the legacy
+    onboarding flow first. Returns the new Company row (still starting) or
+    None if the bootstrap failed.
+    """
+    from app import docker_ops
+    company_id = uuid.uuid4().hex[:12]
+    # Default config: a generic Software Developer Corp. Roster is
+    # empty — the COO will pull the role-card YAMLs itself.
+    config = {
+        "id": company_id,
+        "name": "Software Developer Corp",
+        "tagline": "Auto-bootstrapped for v2 thread dispatch.",
+        "type": "generalist",
+        "personas": [],
+        "guardrails": [
+            "don't fabricate file paths or URLs",
+            "show your work — every claim cites a source or a step",
+        ],
+        "roster": [],
+    }
+    base_data = Path(os.environ.get("AGENT_CORP_DATA", "/data")) / "companies"
+    base_data.mkdir(parents=True, exist_ok=True)
+    volume = docker_ops.create_volume(company_id, base_data)
+    docker_ops.write_company_config(volume, config)
+    # Spawn the subprocess. respawn_subprocess picks a free port and
+    # patches the row.
+    try:
+        info = docker_ops.respawn_subprocess(company_id, volume, network_alias=company_id)
+    except Exception as e:
+        log.warning("auto-bootstrap legacy company failed at spawn: %s", e)
+        return None
+    if info is None:
+        log.warning("auto-bootstrap legacy company: respawn_subprocess returned None")
+        return None
+    new_row = Company(
+        id=company_id,
+        name=config["name"],
+        tagline=config["tagline"],
+        type=config["type"],
+        status="starting",
+        volume_path=str(volume),
+        network_alias=company_id,
+        container_id=info.container_id,
+        container_port=info.port,
+        base_url=info.base_url,
+        personas=config["personas"],
+        guardrails=config["guardrails"],
+    )
+    s.add(new_row)
+    s.commit()
+    s.refresh(new_row)
+    log.info("auto-bootstrapped legacy company %s (%s) at %s",
+             company_id, new_row.name, new_row.base_url)
+    return new_row
+
+
 def _stripped_pick_legacy_company(s: Any, sector: str | None) -> Company | None:
     """Find a healthy legacy company for a thread dispatch. Prefers
     running status, falls back to a sector match."""
     companies = s.query(Company).filter(Company.status == "running").all()
     if not companies:
+        # No legacy company exists yet — auto-bootstrap a default one.
+        # This handles the "fresh install, user clicks Submit" case
+        # without forcing them to onboard through the legacy UI first.
+        legacy = _bootstrap_default_legacy_company(s)
+        if legacy and legacy.status in ("running", "starting"):
+            return legacy
         return None
     preferred_names = SECTOR_LEGACY.get((sector or "generalist").lower(), [])
     for name in preferred_names:

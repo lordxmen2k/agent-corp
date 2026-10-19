@@ -12,7 +12,13 @@ chain, thinking-mode override, and credit balance. The legacy "company" runtime
 (CEO + 7 agents per company) is still wired in as the dispatch bridge behind
 the v2 Chief of Staff Bot, so v0.8.x workflows keep working unchanged.
 
-Open `http://localhost:8080/v2/bots` for the new dashboard. Open
+**v2.1 (current) adds the Grok-Bot-style features**: **Skills** (reusable
+one-click workflows), **Approvals** (the user gates destructive actions
+like send_email / post_publicly), and a real **MCP Connections** surface
+that lets every Bot call plugins (Notion, GitHub, Slack, etc.) through
+the same stdio JSON-RPC 2.0 protocol Cursor and Claude Desktop speak.
+
+Open `http://localhost:8080/v2` for the new dashboard. Open
 `http://localhost:8080/` for the legacy v0.8.x dashboard.
 
 ---
@@ -30,6 +36,10 @@ Open `http://localhost:8080/v2/bots` for the new dashboard. Open
   - [Per-Bot model chain + thinking mode](#per-bot-model-chain--thinking-mode)
   - [REST surface at `/api/v2/*`](#rest-surface-at-apiv2)
   - [v2 dashboard at `/v2/*`](#v2-dashboard-at-v2)
+- [v2.1 Skills — reusable one-click workflows](#v21-skills--reusable-one-click-workflows)
+- [v2.1 Approvals — the user gates destructive actions](#v21-approvals--the-user-gates-destructive-actions)
+- [v2.1 Connections — real MCP plugin manager](#v21-connections--real-mcp-plugin-manager)
+- [API keys — one config file, every Bot](#api-keys--one-config-file-every-bot)
 - [What you get](#what-you-get)
 - [The agent kernel — what actually runs](#the-agent-kernel--what-actually-runs)
 - [How a job flows through the kernel](#how-a-job-flows-through-the-kernel)
@@ -305,16 +315,241 @@ curl -s "http://localhost:8080/api/v2/threads/$THREAD/live" | jq .
 
 ### v2 dashboard at `/v2/*`
 
-| Route | What it shows |
-|---|---|
-| `/v2/bots` | Bot roster grid (2 columns) with portraits + status dot + last-heartbeat. Click any Bot to edit name, tagline, thinking mode, model chain, system prompt, cost cap. |
-| `/v2/threads` | Conversation list + thread detail with live status from the legacy runtime. **+ New** opens a thread modal with assigned-bot checkboxes and a per-thread thinking-mode override (4 options: `inherit_from_bot` / `auto` / `always` / `off`). **Dispatch → runtime** forwards to the legacy company. |
-| `/v2/routines` | Cron + interval scheduler. Each row shows next-run, last-run history, assigned bots. **+ New routine** modal. **Run now** triggers an immediate thread. |
-| `/v2/plugins` | Installed internal + MCP plugin cards with per-Bot enablement. |
-| `/v2/settings` | Display name, per-user thinking-tokens budget per hour, force-thinking-everywhere toggle, accent color, master API key indicator. |
+The v2 dashboard is the **cohesive product surface** — sidebar labels are
+human-readable, every page has a friendly default and an Advanced toggle,
+no raw JSON is shown unless you open Advanced.
+
+| Route | Sidebar label | What it shows |
+|---|---|---|
+| `/v2` or `/v2/home` | **Home** | Big "What would you like done?" submit box, quick-prompt chips, Balanced/Thorough/Quick thinking chips, **pending approvals banner** (one-click Approve/Deny), **Skills section** (one-click runs of any starter skill), active + recent work, ⌘+↵ to send. |
+| `/v2/team` | **Team** | Bot roster cards (left) + detail panel (right). Each Bot shows `What I do` chips (capabilities), `What I won't do` (guardrails), editable system prompt, thinking chips, Recent work (latest threads assigned to that Bot). **Advanced** reveals model chain with per-model catalog pricing, last heartbeat, container port, base URL. |
+| `/v2/work` | **Work** | Conversation list with **human state labels** ("Working on it" / "Waiting on you" / "Done" / "Failed" / "Declined") and filter tabs (all / active / waiting / done). Friendly detail panel hides log JSON by default; Advanced reveals raw state + full live payload. Click a thread from anywhere with `/v2/work?thread=<id>` to deep-link. |
+| `/v2/schedules` | **Schedules** | Routines with natural-language cadence ("Cron: 0 9 * * *" or "Every 30m"), next-run pill, success rate, Run now / Pause / Edit. New schedule dialog uses cadence buttons (hourly/daily/weekdays/weekly/monthly/custom cron) + at-hour picker — no raw cron until the user opts in. |
+| `/v2/connections` | **Connections** | Real MCP plugin manager with four tabs. **Connect**: friendly preset cards (Notion, GitHub, Slack, Google Calendar, Linear, Filesystem, Fetch, Postgres) — one-click install opens an env-var modal per preset. **Installed**: every plugin with status badge (Running/Starting/Unhealthy/Crashed), call count, avg latency, tool list, Test/Manage. **Library**: built-in plugins (web_search, datetime_now, safe_read_file, safe_run_python, echo) with one-click "Add to Library". **Create**: full form for custom MCP server (name, command, args, env, cwd, description, icon). Manage modal exposes enable/disable, tool list, **per-Bot enablement grid**, and an advanced tool-call debug panel. |
+| `/v2/settings` | **Settings** | Display name, per-user thinking-tokens budget per hour, force-thinking-everywhere toggle, accent color, master API key indicator. |
 
 The dashboard uses a Geist-inspired dark theme scoped under `.v2-scope` to
-avoid colliding with the legacy v0.8.x Tailwind tokens.
+avoid colliding with the legacy v0.8.x Tailwind tokens. Form controls
+(input/select/textarea) are light-on-dark — white background, black text,
+`#4B5563` placeholder — so they're easy to read against the dark canvas.
+
+Legacy URLs still work: `/v2/bots` → Team, `/v2/threads` → Work,
+`/v2/routines` → Schedules, `/v2/plugins` → Connections. New (2026) link
+from the legacy App goes straight to `/v2` (Home).
+
+---
+
+## v2.1 Skills — reusable one-click workflows
+
+A **Skill** is a named, reviewable workflow a Bot can run on demand. It
+differs from a Routine in three ways:
+
+1. **Skills are runnable on demand AND schedulable.** A Routine binds a
+   schedule to one or more Skills.
+2. **Skills have explicit verifications.** A Skill that produces output
+   without verification is half a Skill.
+3. **Skills can be shared across Bots.** Assign a Skill to one Bot, a
+   few, or leave it unassigned so any Bot can pick it up.
+
+Each Skill has:
+
+- `name`, `description`, `outcome` (one-sentence definition of done)
+- `steps` — ordered list of what the Bot does
+- `verifications` — predicates the Bot must satisfy before declaring done
+- `allowed_tools` — empty = inherit from Bot
+- `requires_approval_for` — tool names that gate on the user
+  (e.g. `send_email`, `post_publicly`, `run_shell`)
+- `assigned_bots` — list of Bot ids, or empty for any-Bot
+
+Running a Skill opens a Thread with the Skill's outcome + steps +
+verifications baked into the brief, then auto-dispatches to the assigned
+Bot(s). The Thread carries `skill_id` so the Work page can show
+"Run by skill: Morning brief" in the detail panel.
+
+### Starter Skills (auto-seeded)
+
+The first time you call `POST /api/v2/bots/reseed-defaults` (or boot a
+fresh install), five starter Skills are seeded for the local user:
+
+| Skill | Outcome |
+|---|---|
+| Morning brief | The user has a single-screen brief they can act on in under 60 seconds. |
+| Triage inbox | Every item has a category and a one-line reason. Nothing is dropped silently. |
+| Draft and send (approval) | A confirmed message is delivered to the recipient the user named. Requires user approval before `send_email`/`send_message`/`post_publicly`. |
+| Research and report | A one-page report with cited sources and a clear recommendation. |
+| Verify and ship | The deliverable passes every verification, or the gaps are listed explicitly. |
+
+On the Home page each Skill is a one-click card. Click → instant run.
+
+### Skill REST endpoints
+
+```
+GET    /api/v2/skills                  list all (or ?bot_id=X)
+GET    /api/v2/skills/{id}             full detail
+POST   /api/v2/skills                  create
+PATCH  /api/v2/skills/{id}             edit (steps/verifications/etc.)
+DELETE /api/v2/skills/{id}             remove
+POST   /api/v2/skills/{id}/run         open a Thread with the Skill's brief
+```
+
+---
+
+## v2.1 Approvals — the user gates destructive actions
+
+Bots don't run destructive actions without explicit user approval. When
+a Bot wants to do something in `requires_approval_for` (e.g. `send_email`,
+`post_publicly`, `run_shell`), it creates an `ApprovalRequest` and pauses.
+The dashboard surfaces pending requests on the Home page banner and the
+user clicks Approve / Deny.
+
+Each request has:
+
+- `action` — the tool name the Bot wants to invoke
+- `summary` — human-readable sentence: "send email to alice@..."
+- `payload` — the args Bot intended to send (for transparency)
+- `risk` — `low` / `medium` / `high`
+- `status` — `pending` / `approved` / `denied` / `expired`
+- `expires_at` — optional auto-deny deadline
+
+### Approval REST endpoints
+
+```
+GET    /api/v2/approvals?status=pending   list pending (default)
+GET    /api/v2/approvals?status=approved  history
+POST   /api/v2/approvals/{id}/approve     user says go
+POST   /api/v2/approvals/{id}/deny        user says no
+```
+
+In the Home page UI the banner shows up to four pending requests inline
+with Approve/Deny buttons; anything beyond is summarized. Clicking
+"open thread" deep-links to the Work page so you can see what the Bot
+was trying to do before deciding.
+
+---
+
+## v2.1 Connections — real MCP plugin manager
+
+Connections is a real **MCP** (Model Context Protocol) client + plugin
+manager. Every installed plugin speaks the stdio JSON-RPC 2.0 protocol
+Cursor and Claude Desktop use; the plugin manager handles subprocess
+lifecycle, the `initialize` handshake, `tools/list`, and `tools/call`.
+
+The dashboard exposes four tabs:
+
+### Connect — service presets
+
+8 presets ship in the box: **Notion, GitHub, Slack, Google Calendar,
+Linear, Filesystem (local), Fetch (HTTP), PostgreSQL**. Each preset card
+shows the icon, a one-line summary, a friendly install hint ("Provide a
+GitHub personal access token with repo + read:user scopes"), and a
+"Setup guide ↗" link to the official docs. Clicking Connect opens a
+modal with the right env-var fields per preset (with help text), so a
+non-technical user never sees raw JSON or `--transport stdio` flags.
+
+### Installed — what you've wired up
+
+Each installed plugin shows:
+
+- Status badge — Running (cyan dot, pulsing) / Starting / Unhealthy / Crashed / Off
+- Call count + avg latency
+- Tool list (cached from `tools/list` on first enable)
+- Test button — spawns the subprocess and runs the handshake
+- Manage — full status detail, enable/disable, per-Bot enablement grid,
+  advanced tool-call debug panel
+
+### Library — built-in plugins
+
+Five zero-setup tools that run in-process (no subprocess, no API key):
+
+| Tool | What it does |
+|---|---|
+| `web_search` | DuckDuckGo HTML search → returns `{title, url, snippet}[]` |
+| `datetime_now` | Returns ISO 8601 with timezone (IANA name) |
+| `safe_read_file` | Reads from `/data/workspaces` only (sandboxed) |
+| `safe_run_python` | Runs short Python snippets, blocks `os`/`sys`/`subprocess`/`shutil`/`pathlib`/`socket`/`ctypes`/`multiprocessing` imports, 30s timeout |
+| `echo` | Test plugin plumbing |
+
+Click **Add to Library** and they're immediately usable by any Bot.
+
+### Create — bring your own MCP server
+
+Full form for a custom MCP server:
+
+- Name + icon
+- Command (e.g. `npx`, `uvx`, `python`)
+- Arguments (space-separated; quoted strings OK)
+- Environment variables (`KEY=value` per line)
+- Working directory, description
+
+The manager spawns the subprocess on first enable, runs the
+`initialize` handshake, and surfaces the discovered tools back to the UI.
+
+### Per-Bot enablement
+
+Every plugin (built-in or external) has a per-Bot enablement grid in its
+Manage modal. Default: on for Chief of Staff, off for workers — flip the
+checkbox to override. The Bot's system prompt construction reads this
+table so a Bot only sees tools it actually has access to.
+
+### Plugin REST endpoints
+
+```
+GET    /api/v2/plugins                       list installed (with live status)
+GET    /api/v2/plugins/presets               list service presets
+GET    /api/v2/plugins/library               list built-in plugins
+POST   /api/v2/plugins/install-library       add a built-in plugin
+POST   /api/v2/plugins/install-preset        add from preset (with env)
+POST   /api/v2/plugins/install-custom        add custom MCP server
+PATCH  /api/v2/plugins/{id}                  edit env / enabled / per-Bot
+POST   /api/v2/plugins/{id}/enable           start subprocess
+POST   /api/v2/plugins/{id}/disable          stop subprocess
+POST   /api/v2/plugins/{id}/test             spawn + run handshake
+GET    /api/v2/plugins/{id}/tools            list discovered tools
+POST   /api/v2/plugins/{id}/call             invoke a tool (admin/debug)
+GET    /api/v2/plugins/{id}/logs             recent call ring buffer
+DELETE /api/v2/plugins/{id}                  uninstall
+```
+
+Per-plugin runtime state is mirrored to `/data/plugin_state.json` on
+every successful spawn/test/call so the dashboard can show real status
+even if the subprocess is currently down.
+
+---
+
+## API keys — one config file, every Bot
+
+Provider API keys live in **`config/secrets.env`**, a single file at the
+repo root that's bind-mounted into both the control-plane container AND
+every Bot container the control plane spawns. So adding or rotating a
+key in this one file reaches every Bot automatically — no per-Bot key
+tracking, no docker-compose env interpolation, no manual restarts.
+
+```bash
+# 1. Copy the template
+cp config/secrets.example.env config/secrets.env
+
+# 2. Fill in your real keys
+$EDITOR config/secrets.env
+#   MINIMAX_API_KEY=sk-cp-...
+#   ANTHROPIC_API_KEY=...
+#   OPENAI_API_KEY=...
+
+# 3. Restart so the control plane picks it up
+docker compose restart control-plane
+```
+
+`config/secrets.env` is gitignored; only `config/secrets.example.env`
+(the template) is committed.
+
+The control plane reads this file on startup via
+`agentkernel/agentkernel/secrets_loader.py`. Anything ending in `_API_KEY`
+is auto-forwarded to the Bot containers as both an inline env var AND a
+bind-mount of the file itself — so a Bot can also re-read the file
+later if it needs to.
+
+If you prefer to keep keys in your shell (or a secret manager), the
+inline env vars still win over the file. Either way works; both reach
+the same Bots.
 
 ---
 
@@ -1006,13 +1241,56 @@ See [`docs/v2-live-test-2026-10-18.md`](docs/v2-live-test-2026-10-18.md) for the
 The `migrate_to_v2.py` seed only runs if the `bot` table is empty. To re-seed:
 
 ```bash
-# From inside the control-plane container
+# Quick API call (works from anywhere on the host):
+curl -X POST http://localhost:8080/api/v2/bots/reseed-defaults
+
+# Or from inside the control-plane container:
 docker exec agent-corp-control-plane python3 -c "
 import sys; sys.path.insert(0, '/app')
-from app.migrate_to_v2 import run_v2_migration
-print(run_v2_migration())
+from app.migrate_to_v2 import run_reseed_defaults
+run_reseed_defaults()
 "
 ```
+
+The reseed endpoint also re-seeds the 5 starter Skills.
+
+### "TypeError: Failed to fetch" everywhere on the v2 dashboard
+
+The dashboard makes `fetch("/api/v2/...")` against the host it was loaded
+from. If the page loads but every fetch fails, one of these is true:
+
+1. **The Vite dev server died** — `npm run dev` (running on `:5173`) is
+   what proxies `/api` to `:8080` in dev mode. The dev server is
+   long-running and the harness kills it after an hour. Restart with
+   `cd dashboard && npm run dev`. Production users don't see this —
+   they hit `:8080` which is nginx serving the built `dist/` and
+   nginx already proxies `/api` to the control plane.
+2. **The page is loaded from a host that's not localhost** — for example
+   a remote machine's browser pointed at `http://your-host:8080/v2`
+   where the proxy can't reach `localhost:8080`. The dashboard auto-
+   resolves `/api/v2/...` against `window.location.origin`, so the
+   request always lands on the same host the page was loaded from. If
+   that host doesn't proxy to the control plane, you need to fix the
+   network path (or rebuild the dashboard with `VITE_API_BASE=http://
+   your-control-plane-host:8080`).
+3. **The control plane container is down** — verify with
+   `docker ps --filter name=agent-corp-control-plane`. If it shows
+   `Restarting`, check `docker logs agent-corp-control-plane --tail 30`
+   for a Python traceback and fix the underlying error (usually a bad
+   import or schema mismatch).
+
+### "control-plane restarts in a loop after a `git pull`"
+
+Usually a new import that the installed package doesn't have. After
+pulling new code you MUST rebuild the images, not just restart:
+
+```bash
+docker compose up -d --build control-plane
+```
+
+If you can't rebuild right now, the inline fallback in
+`control-plane/app/main.py` should keep the control plane booting even
+if a module is missing — log in to check with `docker logs`.
 
 ### Deliverable never produced (model looped)
 

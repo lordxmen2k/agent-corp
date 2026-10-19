@@ -256,6 +256,47 @@ def get_thread(thread_id: str):
         return _thread_to_dict(t, full=True)
 
 
+@router.patch("/threads/{thread_id}")
+def patch_thread(thread_id: str, body: dict[str, Any]):
+    """Edit a Thread's title, brief, assigned_bots, thinking_mode_override,
+    state, or workspace_path. Used by the Work page to update state from
+    the dashboard (e.g. "Done" button, edit brief, change assigned Bots)."""
+    with get_bot_session() as s:
+        t = s.query(Thread).filter_by(id=thread_id).first()
+        if not t:
+            raise HTTPException(404, "thread not found")
+        if "title" in body:
+            t.title = (body.get("title") or "").strip() or t.title
+        if "brief" in body:
+            t.brief = body.get("brief") or ""
+        if "assigned_bots" in body and isinstance(body["assigned_bots"], list):
+            t.assigned_bots = body["assigned_bots"]
+        if "thinking_mode_override" in body:
+            t.thinking_mode_override = body["thinking_mode_override"]
+        if "state" in body:
+            t.state = body["state"]
+        if "workspace_path" in body:
+            t.workspace_path = body["workspace_path"]
+        t.updated_at = datetime.now().timestamp()
+        s.commit()
+        return _thread_to_dict(t, full=True)
+
+
+@router.delete("/threads/{thread_id}")
+def delete_thread(thread_id: str):
+    """Soft-delete a Thread by marking it abandoned. The legacy job is
+    left running (the supervisor will mark it abandoned once it stops
+    heartbeating)."""
+    with get_bot_session() as s:
+        t = s.query(Thread).filter_by(id=thread_id).first()
+        if not t:
+            raise HTTPException(404, "thread not found")
+        t.state = "abandoned"
+        t.updated_at = datetime.now().timestamp()
+        s.commit()
+        return {"id": thread_id, "state": "abandoned"}
+
+
 @router.post("/threads")
 def open_thread(body: dict[str, Any]):
     title = (body.get("title") or "").strip()
@@ -337,38 +378,62 @@ def _thread_to_dict(t: Thread, full: bool = False) -> dict[str, Any]:
 @router.get("/routines")
 def list_routines():
     with get_bot_session() as s:
-        rs = s.query(Routine).order_by(Routine.name).all()
+        rs = s.query(Routine).order_by(Routine.updated_at.desc()).all()
         return {"routines": [_routine_to_dict(r) for r in rs]}
 
 
 @router.post("/routines")
 def create_routine(body: dict[str, Any]):
-    name = (body.get("name") or "").strip()
-    if not name:
-        raise HTTPException(400, "name is required")
-    schedule_expr = (body.get("schedule_expr") or "").strip()
-    if not schedule_expr:
-        raise HTTPException(400, "schedule_expr is required (cron expr or seconds)")
+    """Create a routine. Accepts the v2 schema (title, brief, schedule={...})."""
+    title = (body.get("title") or body.get("name") or "").strip()
+    if not title:
+        raise HTTPException(400, "title is required")
+    brief = (body.get("brief") or body.get("instruction") or "").strip()
+    schedule = body.get("schedule")
+    if not schedule or not isinstance(schedule, dict):
+        raise HTTPException(400, "schedule is required ({kind:'cron'|'interval', expr?, every_seconds?})")
+    schedule_kind = schedule.get("kind", "cron")
+    if schedule_kind not in ("cron", "interval"):
+        raise HTTPException(400, "schedule.kind must be 'cron' or 'interval'")
+    if schedule_kind == "cron" and not schedule.get("expr"):
+        raise HTTPException(400, "schedule.expr is required for cron schedules")
+    if schedule_kind == "interval" and not schedule.get("every_seconds"):
+        raise HTTPException(400, "schedule.every_seconds is required for interval schedules")
+    assigned_bots = body.get("assigned_bots") or []
+    if not assigned_bots:
+        raise HTTPException(400, "assigned_bots must include at least one Bot")
+    # Resolve the expression we feed to the scheduler. The old shape
+    # used a single string per kind; the new shape stores the full dict.
+    # _compute_next_run takes (kind, expr) where expr is a cron string for
+    # cron or the integer as a string for interval.
+    if schedule_kind == "cron":
+        scheduler_expr = schedule["expr"]
+    else:
+        scheduler_expr = str(int(schedule["every_seconds"]))
+    next_run = _compute_next_run(schedule_kind, scheduler_expr)
     routine_id = _gen_id()
-    schedule_kind = body.get("schedule_kind", "cron")
-    next_run = _compute_next_run(schedule_kind, schedule_expr)
+    now = datetime.now().timestamp()
     with get_bot_session() as s:
         s.add(Routine(
             id=routine_id,
             owner_user_id=body.get("owner_user_id", "local"),
-            name=name,
+            title=title,
+            brief=brief,
+            schedule=schedule,
+            # Legacy columns (kept so the routine_runner keeps working)
+            name=title,
             schedule_kind=schedule_kind,
-            schedule_expr=schedule_expr,
-            instruction=body.get("instruction", ""),
-            assigned_bots=body.get("assigned_bots") or [],
+            schedule_expr=scheduler_expr,
+            instruction=brief,
+            assigned_bots=assigned_bots,
             last_n_runs=[],
             enabled=body.get("enabled", True),
             next_run_at=next_run,
-            created_at=datetime.now().timestamp(),
-            updated_at=datetime.now().timestamp(),
+            created_at=now,
+            updated_at=now,
         ))
         s.commit()
-    return {"id": routine_id, "name": name, "next_run_at": next_run}
+    return {"id": routine_id, "title": title, "next_run_at": next_run}
 
 
 @router.post("/routines/{routine_id}/run-now")
@@ -384,14 +449,28 @@ def update_routine(routine_id: str, body: dict[str, Any]):
         r = s.query(Routine).filter_by(id=routine_id).first()
         if not r:
             raise HTTPException(404, "routine not found")
-        for f in ("name", "schedule_kind", "schedule_expr", "instruction"):
-            if f in body:
-                setattr(r, f, body[f])
+        # Map legacy aliases (name/instruction) onto the v2 shape (title/brief).
+        if "title" in body:
+            r.title = body["title"]
+        elif "name" in body:
+            r.title = body["name"]
+        if "brief" in body:
+            r.brief = body["brief"]
+        elif "instruction" in body:
+            r.brief = body["instruction"]
+        if "schedule" in body and isinstance(body["schedule"], dict):
+            r.schedule = body["schedule"]
         if "assigned_bots" in body:
             r.assigned_bots = body["assigned_bots"]
         if "enabled" in body:
             r.enabled = bool(body["enabled"])
-        r.next_run_at = _compute_next_run(r.schedule_kind, r.schedule_expr)
+        # Recompute next_run_at from the new schedule
+        sk = (r.schedule or {}).get("kind", "cron")
+        if sk == "cron":
+            expr = (r.schedule or {}).get("expr", "")
+        else:
+            expr = str(int((r.schedule or {}).get("every_seconds", 3600)))
+        r.next_run_at = _compute_next_run(sk, expr)
         r.updated_at = datetime.now().timestamp()
         s.commit()
         return _routine_to_dict(r)
@@ -410,12 +489,29 @@ def delete_routine(routine_id: str):
 
 
 def _routine_to_dict(r: Routine) -> dict[str, Any]:
+    # Build the schedule payload — prefer the v2.1 dict, fall back to
+    # the legacy columns so older rows still render correctly.
+    schedule = r.schedule or {}
+    if not schedule:
+        if r.schedule_kind == "cron":
+            schedule = {"kind": "cron", "expr": r.schedule_expr}
+        elif r.schedule_kind == "interval":
+            try:
+                schedule = {"kind": "interval", "every_seconds": int(r.schedule_expr)}
+            except Exception:
+                schedule = {"kind": "interval", "every_seconds": 3600}
     return {
         "id": r.id,
-        "name": r.name,
+        # v2.1 schema
+        "title": r.title or r.name or "",
+        "brief": r.brief or r.instruction or "",
+        "schedule": schedule,
+        # legacy fields (kept for back-compat)
+        "name": r.name or r.title or "",
         "schedule_kind": r.schedule_kind,
         "schedule_expr": r.schedule_expr,
-        "instruction": r.instruction,
+        "instruction": r.instruction or r.brief or "",
+        # shared
         "assigned_bots": r.assigned_bots or [],
         "last_run_at": r.last_run_at,
         "last_run_thread_id": r.last_run_thread_id,
@@ -1025,6 +1121,12 @@ def run_skill(skill_id: str, body: dict[str, Any] | None = None):
         if not sk:
             raise HTTPException(404, "skill not found")
         bots = body.get("assigned_bots") or sk.assigned_bots or []
+        if not bots:
+            # Fall back to the Chief of Staff so a freshly-defined skill
+            # (no explicit assignment) still runs.
+            cos = s.query(Bot).filter_by(kind="chief_of_staff", enabled=True).first()
+            if cos:
+                bots = [cos.id]
         if not bots:
             raise HTTPException(400, "no bots assigned to this skill")
         # Build a brief from the Skill's outcome + steps so the Bot knows

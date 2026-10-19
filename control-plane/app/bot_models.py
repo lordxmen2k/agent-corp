@@ -155,8 +155,15 @@ class Routine(BotBase):
     __tablename__ = "routine"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     owner_user_id: Mapped[str] = mapped_column(String(64), default="local")
-    name: Mapped[str] = mapped_column(String(128))
-    schedule_kind: Mapped[str] = mapped_column(String(16), default="cron")  # cron | interval
+    # v2.1 schema: friendly fields matching the dashboard view. Legacy
+    # `name`/`instruction` columns are still on the table as fallbacks
+    # so older code paths that read them keep working.
+    title: Mapped[str] = mapped_column(String(256), default="")
+    brief: Mapped[str] = mapped_column(Text, default="")
+    schedule: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # Legacy columns (kept for back-compat with the runner)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    schedule_kind: Mapped[str] = mapped_column(String(16), default="cron")
     schedule_expr: Mapped[str] = mapped_column(String(256), default="")
     instruction: Mapped[str] = mapped_column(Text, default="")
     assigned_bots: Mapped[list[str]] = mapped_column(JSON, default=list)
@@ -308,43 +315,70 @@ def _apply_lightweight_migrations(engine) -> None:
     after the table was created. SQLite ALTER TABLE is restricted to adding
     nullable columns with no default — which is exactly what we want.
 
-    Each entry: (table_name, column_name, declared_sql_type).
-    Declared types are matched case-insensitively against PRAGMA table_info.
+    As of v2.1 this auto-discovers every column on every ORM class
+    declared on BotBase and adds any missing one. We previously maintained
+    a hand-written list and forgot `thread.brief` once; auto-discovery
+    means we can never forget a column again.
     """
     from sqlalchemy import text as _sql_text
+    import logging as _logging
 
-    migrations: list[tuple[str, str, str]] = [
-        # v2.0 plugin lifecycle columns
-        ("plugin", "command", "VARCHAR(256)"),
-        ("plugin", "args_json", "JSON"),
-        ("plugin", "cwd", "VARCHAR(256)"),
-        ("plugin", "last_status", "VARCHAR(16)"),
-        ("plugin", "last_error", "TEXT"),
-        ("plugin", "last_ping_at", "FLOAT"),
-        ("plugin", "call_count", "INTEGER"),
-        ("plugin", "avg_latency_ms", "FLOAT"),
-        ("plugin", "recent_calls", "JSON"),
-        ("plugin", "cached_tools", "JSON"),
-        # v2.1 thread.skill_id
-        ("thread", "skill_id", "VARCHAR(64)"),
-        # v2.1 skill + approval tables are created by create_all() above
-        # because we declared them as new ORM classes.
-    ]
+    log = _logging.getLogger("agent-corp.migrate")
+    added: list[tuple[str, str]] = []
+
+    # Type map: SQLAlchemy Python type → SQLite-friendly ALTER ADD COLUMN
+    # type. We bias toward the SQLite dialect so ALTER TABLE accepts the
+    # statement. JSON columns store pickled dicts in this project, so
+    # TEXT is the safe choice for new JSON columns (SQLite has no native
+    # JSON type and SQLAlchemy's JSON type uses TEXT underneath anyway).
+    type_for = {
+            "VARCHAR": "VARCHAR(512)",
+            "STRING": "VARCHAR(512)",
+            "TEXT": "TEXT",
+            "INTEGER": "INTEGER",
+            "INT": "INTEGER",
+            "FLOAT": "FLOAT",
+            "BOOLEAN": "INTEGER",
+            "JSON": "TEXT",
+            "DATETIME": "TIMESTAMP",
+    }
+
     with engine.begin() as conn:
-        for table, col, sql_type in migrations:
+        # Walk every ORM table declared on BotBase
+        for table_name, table in BotBase.metadata.tables.items():
             try:
-                info = conn.execute(_sql_text(f"PRAGMA table_info({table})")).fetchall()
+                info = conn.execute(_sql_text(f"PRAGMA table_info({table_name})")).fetchall()
             except Exception:
                 continue
             existing = {row[1].lower() for row in info}
-            if col.lower() in existing:
-                continue
-            try:
-                conn.execute(_sql_text(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}"))
-            except Exception:
-                # column may have been added by another process, or the table
-                # doesn't exist yet — both are fine, ignore.
-                pass
+            for col in table.columns:
+                if col.name.lower() in existing:
+                    continue
+                # Skip columns that aren't nullable AND have no server
+                # default — SQLite ALTER TABLE cannot add them. The ORM
+                # classes in this project use `default=...` for new
+                # columns so they're always nullable-ish enough.
+                if not col.nullable and col.default is None and col.server_default is None:
+                    log.warning(
+                        "migrations: cannot add non-nullable %s.%s without default; skipping",
+                        table_name, col.name,
+                    )
+                    continue
+                # Resolve the SQL type
+                col_type = type(col.type).__name__.upper()
+                sql_type = type_for.get(col_type, "TEXT")
+                try:
+                    conn.execute(_sql_text(
+                        f"ALTER TABLE {table_name} ADD COLUMN {col.name} {sql_type}"
+                    ))
+                    added.append((table_name, col.name))
+                except Exception as e:
+                    log.warning(
+                        "migrations: failed to add %s.%s (%s): %s",
+                        table_name, col.name, sql_type, e,
+                    )
+        if added:
+            log.info("migrations: added columns: %s", added)
 
 
 def get_bot_session() -> Session:
