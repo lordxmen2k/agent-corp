@@ -74,6 +74,20 @@ export function ThreadsView() {
     setSearchParams(sp, { replace: true });
   };
 
+  // v2.1.4 bug fix: the polling `refresh` was defined inside the
+  // component body, so its closure captured `selected = null` from
+  // the initial render and never updated. Every 4s poll then ran
+  // `if (!selected && ...) selectThread(t.threads[0].id)`, which
+  // ALWAYS fired and overwrote whatever the user just clicked.
+  //
+  // Fix: read the latest `selected` from a ref so the polling logic
+  // sees the current selection and skips the auto-pick on subsequent
+  // polls (matching what the user actually wants).
+  const selectedRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
+
   const refresh = async () => {
     try {
       const [t, b] = await Promise.all([api.listThreads(), api.listBots()]);
@@ -84,9 +98,13 @@ export function ThreadsView() {
       // is what drives the right detail panel, so its live data
       // (deliverables, failure_reason, working state) must be fresh
       // every poll regardless of where it ranks in the list.
+      //
+      // v2.1.4: use selectedRef.current so the polling closure sees
+      // the current selected, not the stale one captured when refresh
+      // was first defined on mount.
       const top = [...t.threads].sort((a, b) => b.updated_at - a.updated_at).slice(0, 12);
       const ids = new Set(top.map((th) => th.id));
-      if (selected && t.threads.some((th) => th.id === selected)) ids.add(selected);
+      if (selectedRef.current && t.threads.some((th) => th.id === selectedRef.current)) ids.add(selectedRef.current);
       const liveEntries = await Promise.all(
         Array.from(ids).map(async (id) => {
           try {
@@ -106,9 +124,12 @@ export function ThreadsView() {
       // selected to ?thread=… even if the user just clicked a
       // different row.
       const fromQuery = searchParams.get("thread");
-      if (!selected && fromQuery && t.threads.some((th) => th.id === fromQuery)) {
+      if (!selectedRef.current && fromQuery && t.threads.some((th) => th.id === fromQuery)) {
         setSelected(fromQuery);
-      } else if (!selected && t.threads.length) {
+      } else if (!selectedRef.current && t.threads.length) {
+        // First mount: pick the first thread so the right panel has
+        // something to show. After this, the ref stays set and no
+        // future poll will ever auto-pick.
         selectThread(t.threads[0].id);
       }
     } catch (e: any) {
