@@ -81,11 +81,41 @@ class MessageBus:
         This is a kernel crutch for slow CEOs that produce the
         deliverable but never call update_task(delivered)."""
         import os
+        import json
         import asyncio
         import logging
         from .task import TaskState, SubtaskState
         log = logging.getLogger("agentkernel")
         agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+
+        def _resolve_company_paths(cid: str) -> tuple[Path, Path, Path] | None:
+            """v2.1.4: probe every plausible data layout for the
+            legacy runtime's task/subtask/workspace files. The
+            auto-deliver watchdog historically hard-coded one layout,
+            which silently no-oped on hosts that nest a `companies/`
+            layer the runtime wasn't aware of. Returns (tasks,
+            subtasks, workspace) or None if neither layout has any
+            data. Mirrors the same path resolution used by
+            thread_dispatch._resolve_legacy_file.
+            """
+            if not cid:
+                return None
+            candidates = [
+                # layout 1: $AGENT_CORP_DATA/companies/{id}
+                f"{agc}/companies/{cid}",
+                # layout 2: $AGENT_CORP_DATA/companies/companies/{id}
+                f"{agc}/companies/companies/{cid}",
+                # layout 3: $AGENT_CORP_DATA/{id}
+                f"{agc}/{cid}",
+            ]
+            for base in candidates:
+                tp = Path(base) / "tasks.json"
+                sp = Path(base) / "subtasks.json"
+                wp = Path(base) / "workspace"
+                if tp.exists() and sp.exists():
+                    log.info("auto-deliver: resolved paths under %s", base)
+                    return tp, sp, wp
+            return None
 
         while True:
             try:
@@ -93,8 +123,16 @@ class MessageBus:
             except Exception:
                 return
             try:
-                tasks_path = Path(agc) / "companies" / (self._company_id or "") / "tasks.json"
-                subtasks_path = Path(agc) / "companies" / (self._company_id or "") / "subtasks.json"
+                cid = self._company_id or ""
+                resolved = _resolve_company_paths(cid)
+                if resolved is None:
+                    log.info(
+                        "auto-deliver watchdog tick: company_id=%s no tasks/subtasks.json "
+                        "found under any candidate under %s",
+                        cid, agc,
+                    )
+                    continue
+                tasks_path, subtasks_path, workspace = resolved
                 log.info("auto-deliver watchdog tick: tasks_path=%s exists=%s company_id=%s",
                          tasks_path, tasks_path.exists(), self._company_id)
                 if not tasks_path.exists() or not subtasks_path.exists():
@@ -106,28 +144,60 @@ class MessageBus:
                 subs_by_parent: dict[str, list[dict]] = {}
                 for s in subs_list:
                     subs_by_parent.setdefault(s.get("parent_id", ""), []).append(s)
-                workspace = Path(agc) / "companies" / (self._company_id or "") / "workspace"
+                # `workspace` was resolved earlier from the same
+                # layout probe as tasks_path/subtasks_path.
                 now = asyncio.get_event_loop().time() if hasattr(asyncio, "get_event_loop") else 0
 
                 for t in tasks:
                     if t.get("state") == TaskState.DELIVERED.value:
                         continue
                     parent_subs = subs_by_parent.get(t["id"], [])
+                    # v2.1.4: tolerate tasks that have NO subtasks
+                    # yet (e.g. Sales Yellow verdict + COO produced a
+                    # final output as the parent task itself, not as a
+                    # subtask). Fall back to scanning the workspace
+                    # jobs/<task_id>/ directory.
+                    workspace_files_for_task: list[str] = []
                     if not parent_subs:
-                        continue
+                        jobs_dir = workspace / "jobs" / t["id"]
+                        if jobs_dir.is_dir():
+                            try:
+                                workspace_files_for_task = [
+                                    str(p) for p in jobs_dir.iterdir() if p.is_file()
+                                ]
+                            except Exception:
+                                workspace_files_for_task = []
+                        if not workspace_files_for_task:
+                            log.info(
+                                "auto-deliver: task %s (%s) — no subtasks and no workspace files; skipping",
+                                t["id"][:8], t.get("title", "")[:30],
+                            )
+                            continue
+                        log.info(
+                            "auto-deliver: task %s (%s) — no subtasks but %d workspace file(s) found",
+                            t["id"][:8], t.get("title", "")[:30], len(workspace_files_for_task),
+                        )
+                    else:
+                        log.info(
+                            "auto-deliver: task %s (%s) state=%s subtasks=%d",
+                            t["id"][:8], t.get("title", "")[:30],
+                            t.get("state"), len(parent_subs),
+                        )
                     # Check that no subtask is in FAILED state
                     if any(s.get("state") == SubtaskState.FAILED.value for s in parent_subs):
+                        log.info("auto-deliver: task %s has FAILED subtask; skipping", t["id"][:8])
                         continue
                     # Check that no subtask is in READY (unstarted) or BLOCKED
                     if any(s.get("state") in (SubtaskState.READY.value, SubtaskState.BLOCKED.value)
                            for s in parent_subs):
+                        log.info("auto-deliver: task %s has READY/BLOCKED subtask; skipping", t["id"][:8])
                         continue
                     # Check that every subtask has its deliverable file
                     # on disk. This is the strongest signal: the file
                     # exists, the model produced it. We don't gate on
                     # `final` because the model sometimes doesn't mark
                     # subtasks as final even when they're the only ones.
-                    all_files_exist = True
+                    all_files_exist = bool(workspace_files_for_task) if not parent_subs else True
                     missing_files = []
                     for s in parent_subs:
                         dp = s.get("deliverable_path") or s.get("spec", {}).get("output_path", "")
@@ -164,13 +234,21 @@ class MessageBus:
                     import time as _time
                     if _time.time() - created < 60:
                         continue
+                    # v2.1.4: when subtasks are empty but workspace
+                    # files exist for the task, count those too so
+                    # the log message is accurate.
+                    file_count = (
+                        len(workspace_files_for_task)
+                        if workspace_files_for_task
+                        else sum(1 for _ in parent_subs)
+                    )
                     # Auto-deliver!
                     self.crutch_counters["auto_delivered_slow_ceo"] += 1
                     log.warning(
-                        "auto-deliver: task %s has all %d final deliverable files on disk "
+                        "auto-deliver: task %s has all %d deliverable file(s) on disk "
                         "and is %ds old; CEO hasn't called update_task(delivered). "
                         "Auto-delivering (kernel crutch).",
-                        t["id"][:8], len(finals), int(_time.time() - created),
+                        t["id"][:8], file_count, int(_time.time() - created),
                     )
                     # Mutate the task on disk
                     new_state = TaskState.DELIVERED.value
@@ -184,7 +262,7 @@ class MessageBus:
                     t["updated_at"] = _time.time()
                     tasks_path.write_text(json.dumps({"tasks": tasks}, indent=2, default=str))
             except Exception as e:
-                log.debug("auto_deliver_watchdog: %s", e)
+                log.exception("auto_deliver_watchdog: %s", e)
                 continue
 
     async def _deadline_watchdog(self) -> None:
@@ -208,14 +286,34 @@ class MessageBus:
         from .task import TaskState
         log = logging.getLogger("agentkernel")
         agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+        # v2.1.4: make sure json is in scope here so the body doesn't
+        # crash on tasks_data = json.loads(...). Earlier revisions
+        # imported it lazily inside the loop body and that worked as
+        # long as nothing else got refactored; the auto-deliver
+        # watchdog crash taught us not to rely on that.
+        import json  # noqa: F401  (kept here so the body's json.loads works)
+        # auto-deliver watchdog does — historically the hard-coded
+        # path silently no-oped on hosts that nest companies/ inside
+        # AGENT_CORP_DATA/companies/.
+        def _resolve_tasks_path(cid: str) -> Path | None:
+            for base in (
+                f"{agc}/companies/{cid}",
+                f"{agc}/companies/companies/{cid}",
+                f"{agc}/{cid}",
+            ):
+                tp = Path(base) / "tasks.json"
+                if tp.exists():
+                    return tp
+            return None
+
         while True:
             try:
                 await asyncio.sleep(60)
             except Exception:
                 return
             try:
-                tasks_path = Path(agc) / "companies" / (self._company_id or "") / "tasks.json"
-                if not tasks_path.exists():
+                tasks_path = _resolve_tasks_path(self._company_id or "")
+                if tasks_path is None or not tasks_path.exists():
                     continue
                 tasks_data = json.loads(tasks_path.read_text())
                 tasks = tasks_data.get("tasks", [])

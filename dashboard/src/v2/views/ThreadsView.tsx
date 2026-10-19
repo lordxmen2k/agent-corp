@@ -60,33 +60,56 @@ export function ThreadsView() {
   const [showNew, setShowNew] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [filter, setFilter] = useState<"all" | "active" | "done" | "waiting">("all");
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  // v2.1.4: keep the URL `?thread=` in sync when the user clicks a
+  // row, so the polling refresh's auto-select-from-URL logic doesn't
+  // override the click. Without this, clicking Y while URL still says
+  // ?thread=X caused every 4s poll to reset selected back to X.
+  const selectThread = (id: string | null) => {
+    setSelected(id);
+    const sp = new URLSearchParams(searchParams);
+    if (id) sp.set("thread", id);
+    else sp.delete("thread");
+    setSearchParams(sp, { replace: true });
+  };
 
   const refresh = async () => {
     try {
       const [t, b] = await Promise.all([api.listThreads(), api.listBots()]);
       setThreads(t.threads);
       setBots(b.bots);
-      // hydrate live state for the most recent 12
+      // v2.1.4: hydrate live state for the most recent 12 AND for
+      // the currently selected thread (if any). The selected thread
+      // is what drives the right detail panel, so its live data
+      // (deliverables, failure_reason, working state) must be fresh
+      // every poll regardless of where it ranks in the list.
       const top = [...t.threads].sort((a, b) => b.updated_at - a.updated_at).slice(0, 12);
+      const ids = new Set(top.map((th) => th.id));
+      if (selected && t.threads.some((th) => th.id === selected)) ids.add(selected);
       const liveEntries = await Promise.all(
-        top.map(async (th) => {
+        Array.from(ids).map(async (id) => {
           try {
-            return [th.id, await api.threadLive(th.id)] as const;
+            return [id, await api.threadLive(id)] as const;
           } catch {
-            return [th.id, null] as const;
+            return [id, null] as const;
           }
         }),
       );
       const map: Record<string, any> = {};
       for (const [id, live] of liveEntries) if (live) map[id] = live;
       setLiveMap(map);
-      // Auto-select from query string
+      // Auto-select from query string ONLY on first load. After the
+      // user has selected a thread (with selectThread writing the URL),
+      // subsequent polls MUST NOT clobber the user's choice. Without
+      // this guard, every 4s poll would re-read the URL and reset
+      // selected to ?thread=… even if the user just clicked a
+      // different row.
       const fromQuery = searchParams.get("thread");
-      if (fromQuery && t.threads.some((th) => th.id === fromQuery)) {
+      if (!selected && fromQuery && t.threads.some((th) => th.id === fromQuery)) {
         setSelected(fromQuery);
       } else if (!selected && t.threads.length) {
-        setSelected(t.threads[0].id);
+        selectThread(t.threads[0].id);
       }
     } catch (e: any) {
       setErr(String(e));
@@ -124,6 +147,30 @@ export function ThreadsView() {
   }, [threads, filter]);
 
   const sel = threads.find((t) => t.id === selected) || null;
+  // v2.1.4: the list endpoint returns a slim thread (no brief); the
+  // detail view needs the full record. Fetch the full thread once
+  // when selected changes and merge into local state so the brief
+  // and failure_reason panels render.
+  const [selectedFull, setSelectedFull] = React.useState<Thread | null>(null);
+  React.useEffect(() => {
+    if (!selected) {
+      setSelectedFull(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const full = await api.getThread(selected);
+        if (!cancelled) setSelectedFull(full);
+      } catch {
+        if (!cancelled) setSelectedFull(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selected]);
+  const renderedThread = selectedFull ?? sel;
 
   return (
     <div className="h-full flex">
@@ -166,7 +213,7 @@ export function ThreadsView() {
             return (
               <button
                 key={t.id}
-                onClick={() => setSelected(t.id)}
+                onClick={() => selectThread(t.id)}
                 className={[
                   "w-full text-left px-5 py-3 border-b border-[var(--border)] transition-colors",
                   selected === t.id ? "bg-accent-soft" : "hover:bg-card",
@@ -196,16 +243,17 @@ export function ThreadsView() {
             onClose={() => setShowNew(false)}
             onCreated={(id) => {
               setShowNew(false);
-              setSelected(id);
+              selectThread(id);
               refresh();
             }}
           />
         )}
-        {sel && !showNew && (
+        {renderedThread && !showNew && (
           <ThreadDetail
-            thread={sel}
+            key={renderedThread.id}
+            thread={renderedThread}
             bots={bots}
-            live={liveMap[sel.id]}
+            live={liveMap[renderedThread.id]}
             showAdvanced={showAdvanced}
             setShowAdvanced={setShowAdvanced}
             refresh={refresh}
@@ -346,7 +394,7 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
   };
 
   return (
-    <div className="p-6 max-w-3xl">
+    <div className="p-6 max-w-3xl min-w-0 w-full">
       <div className="flex items-center gap-2 mb-1">
         <span className={`w-2 h-2 rounded-full ${hs.tone.replace("text-", "bg-")} ${thread.state === "open" ? "animate-pulse" : ""}`} />
         <span className={`text-xs uppercase tracking-widest ${hs.tone}`}>{hs.label}</span>
@@ -406,7 +454,7 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
                     {Math.ceil(f.bytes / 1024)} KB
                   </span>
                 </div>
-                <pre className="p-3 text-sm whitespace-pre-wrap font-mono leading-relaxed max-h-96 overflow-y-auto">
+                <pre className="p-3 text-sm whitespace-pre-wrap font-mono leading-relaxed max-h-96 overflow-y-auto overflow-x-auto break-words min-w-0">
                   {String(f.content || "").slice(0, 16000)}
                 </pre>
               </div>
