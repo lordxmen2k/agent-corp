@@ -151,12 +151,21 @@ export function ThreadsView() {
   // detail view needs the full record. Fetch the full thread once
   // when selected changes and merge into local state so the brief
   // and failure_reason panels render.
+  //
+  // v2.1.4 patch: reset selectedFull to null at the start of the
+  // effect so we never briefly render the PREVIOUS thread's full
+  // data while the new fetch is in flight (the `??` operator would
+  // otherwise keep the old record visible until the new fetch lands,
+  // which makes the right panel look stale for 100-300ms after every
+  // click). Falling through to `sel` (slim thread) for a moment is
+  // a much smaller visual hit than flashing the wrong thread.
   const [selectedFull, setSelectedFull] = React.useState<Thread | null>(null);
   React.useEffect(() => {
     if (!selected) {
       setSelectedFull(null);
       return;
     }
+    setSelectedFull(null);
     let cancelled = false;
     (async () => {
       try {
