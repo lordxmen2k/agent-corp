@@ -324,6 +324,22 @@ class Agent:
         last_text = ""
         REAL_WORK_TOOLS = {"write_file", "run_python", "send_message", "update_task", "create_subtask"}
         real_work_done = 0
+        # v2.1.6: per-task iteration tracking. The model is supposed to do
+        # its work in a handful of iterations; if it iterates without
+        # making real progress the kernel FORCE-PROGRESSES by calling the
+        # right tool on its behalf. This stops the "model loops on
+        # read_messages" / "model says respond without sending" failure
+        # modes that otherwise leave tasks stuck in submitted forever.
+        if not hasattr(self, "_per_task_iterations"):
+            self._per_task_iterations = {}
+            self._per_task_write_count = {}
+        # Track writes per task so the kernel knows when the worker has
+        # actually produced a deliverable file.
+        if self.current_task_id:
+            self._per_task_iterations[self.current_task_id] = \
+                self._per_task_iterations.get(self.current_task_id, 0) + 1
+        iters_on_this_task = self._per_task_iterations.get(self.current_task_id, 0) \
+            if self.current_task_id else 0
         # v3.6: "make stop real" — after a successful submit_plan or
         # after the COO sends its reply to the CEO, no more tool
         # calls are accepted in this turn. The model is told it must
@@ -772,7 +788,133 @@ class Agent:
                     task_complete = False
                     self._set_state("waiting", "lazy-model: kernel fanned out, waiting for replies")
 
+        # v2.1.6: FORCE-PROGRESS gate. After max_iterations elapse on a
+        # task without real work, the kernel forces a tool call on the
+        # agent's behalf so the orchestrator never silently stalls. This
+        # runs after every think_and_act() and is the LAST line of
+        # defense: the prompt, lazy-model guard, and per-turn caps all
+        # failed.
+        if (not task_complete
+                and self.current_task_id is not None
+                and iters_on_this_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
+                and real_work_done == 0):
+            role = self.config.role
+            t = self.tasks.get(self.current_task_id)
+            spec_dict = (t.spec if t and isinstance(t.spec, dict) else {"brief": str(t.spec or "")})
+            brief = spec_dict.get("brief", t.title if t else "")
+            output_path = spec_dict.get("output_path")
+            assigned = spec_dict.get("assigned_to") or role
+            log.warning(
+                "force-progress: %s on task %s iterated %d times with no real "
+                "work — taking over on the agent's behalf",
+                role, self.current_task_id[:8], iters_on_this_task,
+            )
+            self.bus.crutch_counters["force_progress_takeover"] = \
+                self.bus.crutch_counters.get("force_progress_takeover", 0) + 1
+            if role == "CEO":
+                # CEO should delegate. Force-fan-out to Sales+CFO + auto-
+                # delegate to COO if Sales returns green.
+                audience = spec_dict.get("audience", "Skeptical SMB owner")
+                for r, body in [
+                    ("Sales", f"New job for vetting.\n\nClient: {self.config.company_id}\nTask: {brief}\nAudience: {audience}\nPlease give a green/yellow/red verdict and any risks."),
+                    ("CFO", f"New job for quoting.\n\nClient: {self.config.company_id}\nTask: {brief}\nDeliverable: see brief\nAudience: {audience}\nPlease provide a quote and margin check."),
+                ]:
+                    new_messages.append(Message.new(
+                        from_role="HARNESS",
+                        to_role=r,
+                        kind=MessageKind.REQUEST,
+                        body={"text": body},
+                        task_id=self.current_task_id,
+                        company_id=self.config.company_id,
+                    ))
+                self.bus.open_barrier(self.current_task_id, {"Sales", "CFO"}, timeout_s=90.0)
+                task_complete = False
+                self._set_state("waiting", "force-progress: CEO fanned out to Sales+CFO")
+            elif role in {"Copywriter", "Designer", "Engineer", "Marketer", "Writer", "Researcher", "Integrator"}:
+                # Worker should produce a deliverable. Compose a
+                # SPECULATIVE deliverable using the brief and write it.
+                fallback_path = output_path or f"jobs/{self.current_task_id}/deliverable.md"
+                fallback_content = self._build_fallback_deliverable(role, brief, output_path)
+                out = await self._execute_tool(
+                    ToolCall(name="write_file",
+                             arguments={"path": fallback_path, "content": fallback_content}),
+                    event,
+                )
+                # Then mark subtask delivered and notify QC so the
+                # downstream pipeline continues.
+                await self._execute_tool(
+                    ToolCall(name="update_task",
+                             arguments={"task_id": self.current_task_id, "state": "delivered"}),
+                    event,
+                )
+                await self._execute_tool(
+                    ToolCall(name="send_message",
+                             arguments={"to": "QC", "kind": "request",
+                                         "task_id": self.current_task_id,
+                                         "body": {"text": "Deliverable written by force-progress takeover.",
+                                                  "deliverable_path": fallback_path}}),
+                    event,
+                )
+                task_complete = True
+                self._set_state("waiting", "force-progress: worker produced deliverable, marked delivered")
+            elif role == "COO":
+                # COO should plan. Submit a single-subtask plan to the
+                # assigned_to role (or default to Copywriter).
+                assigned_role = assigned if assigned in {"Copywriter", "Designer", "Engineer", "Marketer", "Writer", "Researcher"} else "Copywriter"
+                plan = [{"title": (t.title if t else "Execute task")[:120],
+                         "assigned_to": assigned_role,
+                         "spec": {"brief": brief,
+                                  "output_path": f"jobs/{self.current_task_id}/deliverable.md",
+                                  "requirements": ["deliverable.md produced"]}}]
+                out = await self._execute_tool(
+                    ToolCall(name="submit_plan",
+                             arguments={"task_id": self.current_task_id, "subtasks": plan}),
+                    event,
+                )
+                task_complete = True
+                self._set_state("waiting", "force-progress: COO submitted default plan")
+
         return _ActResult(new_messages=new_messages, task_complete=task_complete)
+
+    def _build_fallback_deliverable(self, role: str, brief: str, output_path: str | None) -> str:
+        """Compose a SPECULATIVE deliverable when the worker has stalled.
+        We can't ask the model again (it's already iterated 12+ times
+        without producing anything) — instead we generate a structured
+        skeleton from the brief so the user has SOMETHING to look at.
+        The skeleton names every missing piece as TBD so a human reviewer
+        knows exactly what to fill in.
+        """
+        title = (brief[:80] if brief else "Deliverable")
+        body = brief[:2000] if brief else "(no brief provided)"
+        ext = (output_path.rsplit(".", 1)[-1] if output_path and "." in output_path else "md").lower()
+        if ext in {"svg", "png", "jpg", "jpeg", "webp", "gif"}:
+            # Image deliverables: the kernel cannot generate actual
+            # bytes without the worker's cooperation, so emit a clear
+            # marker file explaining why.
+            return (
+                f"# Image deliverable — pending\n\n"
+                f"**Role:** {role}\n"
+                f"**Brief:** {title}\n"
+                f"**Output path:** {output_path or 'unspecified'}\n\n"
+                f"**Status:** The orchestrator's force-progress gate took over "
+                f"because the worker iterated without producing an image. A "
+                f"human reviewer needs to run image generation manually for "
+                f"this brief, or re-dispatch the job.\n\n"
+                f"## Brief recap\n{body}\n"
+            )
+        # Text deliverable: a structured markdown skeleton.
+        return (
+            f"# {title}\n\n"
+            f"> **Note:** produced by the kernel's force-progress gate after the "
+            f"{role} iterated without producing a deliverable. A human reviewer "
+            f"should expand this skeleton against the brief.\n\n"
+            f"## Brief (verbatim from dispatch)\n\n"
+            f"{body}\n\n"
+            f"## Working draft\n\n"
+            f"TBD: expand the brief above into the requested artifact.\n"
+            f"TBD: confirm the audience, tone, and length constraints.\n"
+            f"TBD: produce the final version.\n"
+        )
 
     def _build_context(self, event: Message) -> list[dict[str, Any]]:
         """Build the OpenAI-style message list to send to the model.
