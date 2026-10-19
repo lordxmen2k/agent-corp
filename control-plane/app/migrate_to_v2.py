@@ -24,6 +24,7 @@ because they often need image gen; everyone else is text-only.
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import datetime
 
 from app import db as v08
@@ -621,3 +622,125 @@ def run_reseed_defaults():
     v2.get_bot_engine()
     n = _wipe_and_reseed_defaults(v2._bot_engine)
     log.info("migration v0.8.x -> v2.0: reseeded %d default Bots", n)
+    _seed_starter_skills(v2._bot_engine)
+
+
+# ---- Starter skills (Grok-Bot-style reusable workflows) ------------------
+
+DEFAULT_SKILL_PACK: list[dict] = [
+    {
+        "name": "Morning brief",
+        "description": "Open the day with a quick recap and the 3 most important things to do.",
+        "outcome": "The user has a single-screen brief they can act on in under 60 seconds.",
+        "steps": [
+            "Look at the last 5 Threads on the Work page",
+            "Surface anything still in 'Waiting on you' state",
+            "Draft a 3-bullet Today board",
+        ],
+        "verifications": [
+            "Today board has exactly 3 bullets",
+            "Each bullet names a concrete next action, not a vague topic",
+            "The brief is under 200 words",
+        ],
+        "requires_approval_for": [],
+        "tags": ["daily", "summary"],
+    },
+    {
+        "name": "Triage inbox",
+        "description": "Sort incoming items into 'do now / do today / wait / drop' with a one-line reason.",
+        "outcome": "Every item has a category and a one-line reason. Nothing is dropped silently.",
+        "steps": [
+            "Pull the last 24 hours of incoming items",
+            "For each, pick one of: do_now, do_today, wait, drop",
+            "Write one sentence per item explaining the choice",
+        ],
+        "verifications": [
+            "Every item has a category",
+            "Every category has a one-sentence reason",
+        ],
+        "requires_approval_for": [],
+        "tags": ["inbox", "triage"],
+    },
+    {
+        "name": "Draft and send (approval)",
+        "description": "Write an email or message, show the user the draft, then send only after explicit approval.",
+        "outcome": "A confirmed message is delivered to the recipient the user named.",
+        "steps": [
+            "Draft the message to the named recipient",
+            "Show the draft to the user and wait for confirmation",
+            "After approval, send",
+        ],
+        "verifications": [
+            "Recipient is the user-named one (not a guess)",
+            "Body matches the user's brief word-for-word in tone",
+        ],
+        "requires_approval_for": ["send_email", "send_message", "post_publicly"],
+        "tags": ["communication", "approval-required"],
+    },
+    {
+        "name": "Research and report",
+        "description": "Investigate a topic the user names and produce a one-page report with sources.",
+        "outcome": "A one-page report with cited sources and a clear recommendation.",
+        "steps": [
+            "List 3-5 questions the report needs to answer",
+            "Search the web for each, capture URL + key quote per source",
+            "Synthesize into a 1-page report with the recommendation at top",
+        ],
+        "verifications": [
+            "Every factual claim cites a URL",
+            "The recommendation is at the top, not buried",
+            "The report fits on one screen",
+        ],
+        "requires_approval_for": [],
+        "tags": ["research"],
+    },
+    {
+        "name": "Verify and ship",
+        "description": "Run the pre-ship checklist before declaring work done.",
+        "outcome": "The deliverable passes every verification, or the gaps are listed explicitly.",
+        "steps": [
+            "List every verification the deliverable must pass",
+            "Walk each one and mark pass / fail / partial",
+            "If anything fails, surface the failure — do not paper over it",
+        ],
+        "verifications": [
+            "No verification is silently skipped",
+            "Failures are listed, not hidden",
+            "If everything passes, the report says 'ready to ship'",
+        ],
+        "requires_approval_for": [],
+        "tags": ["qa", "shipping"],
+    },
+]
+
+
+def _seed_starter_skills(engine):
+    """Idempotent: only creates a starter Skill if one with the same name
+    doesn't already exist for the local user."""
+    from app.bot_models import Skill
+    with v2._bot_SessionLocal() as s:
+        existing_names = {row[0] for row in s.query(Skill.name).all()}
+        added = 0
+        for spec in DEFAULT_SKILL_PACK:
+            if spec["name"] in existing_names:
+                continue
+            now = datetime.now().timestamp()
+            s.add(Skill(
+                id=str(uuid.uuid4())[:12],
+                name=spec["name"],
+                description=spec["description"],
+                outcome=spec["outcome"],
+                steps=spec["steps"],
+                verifications=spec["verifications"],
+                allowed_tools=[],
+                requires_approval_for=spec.get("requires_approval_for", []),
+                assigned_bots=[],
+                tags=spec.get("tags", []),
+                owner_user_id="local",
+                created_at=now,
+                updated_at=now,
+            ))
+            added += 1
+        if added:
+            s.commit()
+            log.info("migration v0.8.x -> v2.0: seeded %d starter Skills", added)

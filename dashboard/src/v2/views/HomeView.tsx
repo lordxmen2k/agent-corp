@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, Bot, Thread, ThinkingMode } from "../lib/api";
+import { api, Bot, Thread, ThinkingMode, Skill, Approval } from "../lib/api";
 import { BotPortrait } from "../BotPortrait";
 
 const QUICK_PROMPTS = [
@@ -60,11 +60,19 @@ export function HomeView() {
   const [thinking, setThinking] = useState<ThinkingMode | "auto">("auto");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
   const nav = useNavigate();
 
   const refresh = async () => {
     try {
-      const [t, b] = await Promise.all([api.listThreads(), api.listBots()]);
+      const [t, b, sk, ap] = await Promise.all([
+        api.listThreads(),
+        api.listBots(),
+        api.listSkills(),
+        api.listApprovals("pending"),
+      ]);
       // Sort threads by updated_at desc, take latest 12
       const sorted = [...t.threads].sort((a, b) => b.updated_at - a.updated_at).slice(0, 12);
       // Hydrate live state for the 6 most recent
@@ -80,6 +88,8 @@ export function HomeView() {
       );
       setThreads(hydrated.concat(sorted.slice(6)));
       setBots(b.bots);
+      setSkills(sk.skills);
+      setApprovals(ap.approvals);
     } catch (e: any) {
       setErr(String(e));
     }
@@ -90,6 +100,35 @@ export function HomeView() {
     const t = setInterval(refresh, 6000);
     return () => clearInterval(t);
   }, []);
+
+  const runSkillNow = async (skill: Skill) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await api.runSkill(skill.id, { title: `Run: ${skill.name}` });
+      try { await api.dispatchThread(r.thread_id); } catch {}
+      refresh();
+      nav("/v2/work?thread=" + r.thread_id);
+    } catch (e: any) {
+      setErr(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const decide = async (id: string, ok: boolean) => {
+    setApprovingId(id);
+    setErr(null);
+    try {
+      if (ok) await api.approveRequest(id);
+      else await api.denyRequest(id);
+      await refresh();
+    } catch (e: any) {
+      setErr(String(e));
+    } finally {
+      setApprovingId(null);
+    }
+  };
 
   const submit = async () => {
     const text = brief.trim();
@@ -137,6 +176,64 @@ export function HomeView() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="max-w-4xl mx-auto px-6 py-10">
+        {/* Pending approvals banner — surfaces at the very top so the
+            user sees it before anything else. Friendly copy. */}
+        {approvals.length > 0 && (
+          <div className="mb-5 rounded-xl border border-amber/40 bg-amber/10 p-3">
+            <div className="flex items-center gap-2 mb-2">
+              <span className="text-amber">⚠</span>
+              <span className="text-sm font-medium">
+                {approvals.length === 1
+                  ? "1 task needs your okay"
+                  : `${approvals.length} tasks need your okay`}
+              </span>
+            </div>
+            <div className="space-y-2">
+              {approvals.slice(0, 4).map((a) => (
+                <div key={a.id} className="rounded-lg border border-amber/30 bg-bg p-3 flex items-start gap-3">
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-medium">
+                      {a.summary || `Bot wants to: ${a.action}`}
+                    </div>
+                    <div className="text-xs text-text-muted mt-0.5">
+                      risk: {a.risk} · {timeAgo(a.created_at)}
+                      {a.thread_id && (
+                        <>
+                          {" · "}
+                          <Link to={`/v2/work?thread=${a.thread_id}`} className="underline hover:text-text">
+                            open thread
+                          </Link>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex gap-1.5 shrink-0">
+                    <button
+                      onClick={() => decide(a.id, true)}
+                      disabled={approvingId === a.id}
+                      className="px-3 py-1.5 rounded-md bg-accent text-bg text-xs font-medium hover:bg-accent/90 disabled:opacity-50"
+                    >
+                      {approvingId === a.id ? "…" : "Approve"}
+                    </button>
+                    <button
+                      onClick={() => decide(a.id, false)}
+                      disabled={approvingId === a.id}
+                      className="px-3 py-1.5 rounded-md border border-[var(--border)] text-text-muted hover:text-text text-xs disabled:opacity-50"
+                    >
+                      Deny
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {approvals.length > 4 && (
+                <div className="text-xs text-text-muted text-center">
+                  +{approvals.length - 4} more. View all on Work.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Hero / submit box */}
         <div className="mb-2 text-text-muted text-xs uppercase tracking-widest">New work</div>
         <h1 className="text-3xl font-semibold tracking-tight mb-6">What would you like done?</h1>
@@ -224,6 +321,34 @@ export function HomeView() {
             ))}
           </div>
         </div>
+
+        {/* Skills — reusable one-click workflows. */}
+        {skills.length > 0 && (
+          <div className="mb-10">
+            <div className="flex items-center justify-between mb-2">
+              <div>
+                <div className="text-[10px] uppercase tracking-widest text-text-muted">Skills</div>
+                <div className="text-xs text-text-muted mt-0.5">Reusable workflows. One click runs them.</div>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {skills.slice(0, 6).map((sk) => (
+                <button
+                  key={sk.id}
+                  onClick={() => runSkillNow(sk)}
+                  disabled={busy}
+                  className="text-left rounded-lg border border-[var(--border)] bg-card p-3 hover:border-accent/40 hover:bg-card-hover transition-colors disabled:opacity-50"
+                >
+                  <div className="text-sm font-medium leading-snug mb-1">{sk.name}</div>
+                  <div className="text-xs text-text-muted line-clamp-2">{sk.outcome || sk.description}</div>
+                  {sk.requires_approval_for.length > 0 && (
+                    <div className="text-[10px] text-amber mt-1">requires approval</div>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Active */}
         {active.length > 0 && (

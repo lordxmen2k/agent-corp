@@ -44,6 +44,7 @@ from fastapi import APIRouter, HTTPException
 from app.bot_models import (
     Bot, BotCreditAccount, BotModel, BotEvent,
     Routine, Thread, Plugin, UserAccount,
+    Skill, ApprovalRequest,
     get_bot_session, make_bot_session,
 )
 
@@ -180,11 +181,25 @@ def delete_bot(bot_id: str):
         b = s.query(Bot).filter_by(id=bot_id).first()
         if not b:
             raise HTTPException(404, "bot not found")
+        # Soft delete — keeps the history of credit accounts / events.
         b.status = "deleted"
         b.enabled = False
         b.updated_at = datetime.now().timestamp()
         s.commit()
         return {"id": bot_id, "deleted": True}
+
+
+@router.post("/bots/reseed-defaults")
+def reseed_default_bot_pack():
+    """Force-replace the 10 default Bots with the current DEFAULT_BOT_PACK.
+    Idempotent: existing bots whose names match the pack are wiped and
+    replaced. Other bots are untouched.
+    """
+    from app.migrate_to_v2 import run_reseed_defaults
+    run_reseed_defaults()
+    with get_bot_session() as s:
+        bots = s.query(Bot).order_by(Bot.kind.desc(), Bot.name).all()
+        return {"ok": True, "count": len(bots), "bots": [_bot_to_dict(b) for b in bots]}
 
 
 def _bot_to_dict(b: Bot, full: bool = False) -> dict[str, Any]:
@@ -304,12 +319,14 @@ def _thread_to_dict(t: Thread, full: bool = False) -> dict[str, Any]:
         "assigned_bots": t.assigned_bots or [],
         "parent_thread_id": t.parent_thread_id,
         "routine_id": t.routine_id,
+        "skill_id": getattr(t, "skill_id", None),
         "thinking_mode_override": t.thinking_mode_override,
         "created_at": t.created_at,
         "updated_at": t.updated_at,
     }
     if full:
         out["workspace_path"] = t.workspace_path
+        out["brief"] = t.brief or ""
     return out
 
 
@@ -910,3 +927,219 @@ def post_event(body: dict[str, Any]):
             b.last_heartbeat_at = datetime.now().timestamp()
         s.commit()
     return {"ok": True}
+
+
+# ============================================================
+# Skills — reusable multi-step workflows a Bot can run on demand
+# ============================================================
+
+@router.get("/skills")
+def list_skills(bot_id: str | None = None):
+    """List all Skills. Pass ?bot_id=X to filter to Skills assigned to that Bot."""
+    with get_bot_session() as s:
+        q = s.query(Skill).order_by(Skill.updated_at.desc())
+        if bot_id:
+            # Match either the assigned_bots JSON list OR no specific assignment
+            # (skills with empty assigned_bots are available to every Bot).
+            all_skills = q.all()
+            out = []
+            for sk in all_skills:
+                if not sk.assigned_bots or bot_id in sk.assigned_bots:
+                    out.append(_skill_to_dict(sk))
+            return {"skills": out}
+        return {"skills": [_skill_to_dict(sk) for sk in q.all()]}
+
+
+@router.post("/skills")
+def create_skill(body: dict[str, Any]):
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "name is required")
+    skill_id = _gen_id()
+    now = datetime.now().timestamp()
+    with get_bot_session() as s:
+        s.add(Skill(
+            id=skill_id,
+            name=name,
+            description=(body.get("description") or "").strip(),
+            outcome=(body.get("outcome") or "").strip(),
+            steps=body.get("steps") or [],
+            verifications=body.get("verifications") or [],
+            allowed_tools=body.get("allowed_tools") or [],
+            requires_approval_for=body.get("requires_approval_for") or [],
+            assigned_bots=body.get("assigned_bots") or [],
+            tags=body.get("tags") or [],
+            owner_user_id="local",
+            created_at=now,
+            updated_at=now,
+        ))
+        s.commit()
+    return {"id": skill_id, "name": name}
+
+
+@router.get("/skills/{skill_id}")
+def get_skill(skill_id: str):
+    with get_bot_session() as s:
+        sk = s.query(Skill).filter_by(id=skill_id).first()
+        if not sk:
+            raise HTTPException(404, "skill not found")
+        return _skill_to_dict(sk)
+
+
+@router.patch("/skills/{skill_id}")
+def patch_skill(skill_id: str, body: dict[str, Any]):
+    with get_bot_session() as s:
+        sk = s.query(Skill).filter_by(id=skill_id).first()
+        if not sk:
+            raise HTTPException(404, "skill not found")
+        for k in ("name", "description", "outcome"):
+            if k in body:
+                setattr(sk, k, (body.get(k) or "").strip())
+        for k in ("steps", "verifications", "allowed_tools",
+                  "requires_approval_for", "assigned_bots", "tags"):
+            if k in body and isinstance(body[k], list):
+                setattr(sk, k, body[k])
+        sk.updated_at = datetime.now().timestamp()
+        s.commit()
+    return {"ok": True}
+
+
+@router.delete("/skills/{skill_id}")
+def delete_skill(skill_id: str):
+    with get_bot_session() as s:
+        sk = s.query(Skill).filter_by(id=skill_id).first()
+        if not sk:
+            raise HTTPException(404, "skill not found")
+        s.delete(sk)
+        s.commit()
+    return {"deleted": skill_id}
+
+
+@router.post("/skills/{skill_id}/run")
+def run_skill(skill_id: str, body: dict[str, Any] | None = None):
+    """Execute a Skill: open a Thread with the Skill attached. The Bot will
+    walk the steps, hit verifications, and pause for any required approvals."""
+    body = body or {}
+    with get_bot_session() as s:
+        sk = s.query(Skill).filter_by(id=skill_id).first()
+        if not sk:
+            raise HTTPException(404, "skill not found")
+        bots = body.get("assigned_bots") or sk.assigned_bots or []
+        if not bots:
+            raise HTTPException(400, "no bots assigned to this skill")
+        # Build a brief from the Skill's outcome + steps so the Bot knows
+        # exactly what's being asked.
+        steps_text = "\n".join(f"{i+1}. {st}" for i, st in enumerate(sk.steps)) if sk.steps else "(no steps)"
+        verifications_text = "\n".join(f"  ✓ {v}" for v in sk.verifications) if sk.verifications else ""
+        brief = (
+            f"Run skill: {sk.name}\n\n"
+            f"Outcome: {sk.outcome or '(unspecified)'}\n\n"
+            f"Steps:\n{steps_text}\n\n"
+            + (f"Before declaring done, verify:\n{verifications_text}\n" if verifications_text else "")
+            + (f"\nThis skill requires explicit user approval for: {', '.join(sk.requires_approval_for)}"
+               if sk.requires_approval_for else "")
+        ).strip()
+        # Pick the title from the user override, the Skill name, or the brief
+        title = (body.get("title") or f"Run: {sk.name}").strip()
+        t = Thread(
+            id=_gen_id(),
+            title=title,
+            brief=brief,
+            kind="user_prompt",
+            state="open",
+            assigned_bots=list(bots),
+            thinking_mode_override="auto",
+            skill_id=skill_id,
+            owner_user_id="local",
+            created_at=datetime.now().timestamp(),
+            updated_at=datetime.now().timestamp(),
+        )
+        s.add(t)
+        s.commit()
+        thread_id = t.id
+    return {"thread_id": thread_id, "skill_id": skill_id}
+
+
+# ============================================================
+# Approvals — user gates destructive actions
+# ============================================================
+
+@router.get("/approvals")
+def list_approvals(status: str | None = "pending", thread_id: str | None = None):
+    with get_bot_session() as s:
+        q = s.query(ApprovalRequest).order_by(ApprovalRequest.created_at.desc())
+        if status:
+            q = q.filter(ApprovalRequest.status == status)
+        if thread_id:
+            q = q.filter(ApprovalRequest.thread_id == thread_id)
+        return {"approvals": [_approval_to_dict(a) for a in q.limit(100).all()]}
+
+
+@router.post("/approvals/{id}/approve")
+def approve_request(id: str, body: dict[str, Any] | None = None):
+    body = body or {}
+    with get_bot_session() as s:
+        a = s.query(ApprovalRequest).filter_by(id=id).first()
+        if not a:
+            raise HTTPException(404, "approval not found")
+        if a.status != "pending":
+            raise HTTPException(409, f"approval already {a.status}")
+        a.status = "approved"
+        a.decided_at = datetime.now().timestamp()
+        a.decided_by = body.get("decided_by", "local")
+        s.commit()
+        return _approval_to_dict(a)
+
+
+@router.post("/approvals/{id}/deny")
+def deny_request(id: str, body: dict[str, Any] | None = None):
+    body = body or {}
+    with get_bot_session() as s:
+        a = s.query(ApprovalRequest).filter_by(id=id).first()
+        if not a:
+            raise HTTPException(404, "approval not found")
+        if a.status != "pending":
+            raise HTTPException(409, f"approval already {a.status}")
+        a.status = "denied"
+        a.decided_at = datetime.now().timestamp()
+        a.decided_by = body.get("decided_by", "local")
+        s.commit()
+        return _approval_to_dict(a)
+
+
+# ============================================================
+# Dictionary helpers for the new entities
+# ============================================================
+
+def _skill_to_dict(sk: Skill) -> dict[str, Any]:
+    return {
+        "id": sk.id,
+        "name": sk.name,
+        "description": sk.description or "",
+        "outcome": sk.outcome or "",
+        "steps": sk.steps or [],
+        "verifications": sk.verifications or [],
+        "allowed_tools": sk.allowed_tools or [],
+        "requires_approval_for": sk.requires_approval_for or [],
+        "assigned_bots": sk.assigned_bots or [],
+        "tags": sk.tags or [],
+        "created_at": sk.created_at,
+        "updated_at": sk.updated_at,
+    }
+
+
+def _approval_to_dict(a: ApprovalRequest) -> dict[str, Any]:
+    return {
+        "id": a.id,
+        "thread_id": a.thread_id,
+        "bot_id": a.bot_id,
+        "action": a.action,
+        "summary": a.summary or "",
+        "payload": a.payload or {},
+        "risk": a.risk or "medium",
+        "status": a.status,
+        "decided_at": a.decided_at,
+        "decided_by": a.decided_by,
+        "expires_at": a.expires_at,
+        "created_at": a.created_at,
+    }

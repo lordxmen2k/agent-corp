@@ -44,6 +44,7 @@ export interface Thread {
   brief: string;
   kind: ThreadKind;
   routine_id: string | null;
+  skill_id: string | null;
   assigned_bots: string[];
   state: ThreadState;
   workspace_path: string;
@@ -128,6 +129,36 @@ export interface PluginLibraryEntry {
   required_env: string[];
 }
 
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  outcome: string;
+  steps: string[];
+  verifications: string[];
+  allowed_tools: string[];
+  requires_approval_for: string[];
+  assigned_bots: string[];
+  tags: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface Approval {
+  id: string;
+  thread_id: string | null;
+  bot_id: string | null;
+  action: string;
+  summary: string;
+  payload: Record<string, any>;
+  risk: "low" | "medium" | "high";
+  status: "pending" | "approved" | "denied" | "expired";
+  decided_at: number | null;
+  decided_by: string | null;
+  expires_at: number | null;
+  created_at: number;
+}
+
 export interface UserAccount {
   id: string;
   display_name: string;
@@ -174,8 +205,23 @@ export interface CatalogModel {
   resolution?: string;
 }
 
+// API base URL. We resolve relative paths against this. Default is the
+// origin the page was loaded from — that way the request always lands on
+// the same host the user opened the dashboard in. To override at build
+// time, set VITE_API_BASE (e.g. "http://localhost:8080").
+const API_BASE: string =
+  (import.meta as any).env?.VITE_API_BASE ||
+  (typeof window !== "undefined" && window.location && window.location.origin) ||
+  "";
+
+function url(path: string): string {
+  if (path.startsWith("http://") || path.startsWith("https://")) return path;
+  if (!API_BASE) return path; // same-origin
+  return API_BASE + path;
+}
+
 async function http<T>(path: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(path, {
+  const r = await fetch(url(path), {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
   });
@@ -219,6 +265,23 @@ export const api = {
   runRoutineNow: (id: string) => http<{ routine_id: string; thread_id: string }>(`/api/v2/routines/${id}/run-now`, { method: "POST" }),
 
   // plugins / connections
+  // skills — reusable multi-step workflows
+  listSkills: (botId?: string) =>
+    http<{ skills: Skill[] }>(`/api/v2/skills${botId ? `?bot_id=${encodeURIComponent(botId)}` : ""}`),
+  getSkill: (id: string) => http<Skill>(`/api/v2/skills/${id}`),
+  createSkill: (body: Partial<Skill>) => http<{ id: string; name: string }>("/api/v2/skills", { method: "POST", body: JSON.stringify(body) }),
+  patchSkill: (id: string, patch: Partial<Skill>) =>
+    http<{ ok: true }>(`/api/v2/skills/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteSkill: (id: string) => http<{ deleted: string }>(`/api/v2/skills/${id}`, { method: "DELETE" }),
+  runSkill: (id: string, body?: { title?: string; assigned_bots?: string[] }) =>
+    http<{ thread_id: string; skill_id: string }>(`/api/v2/skills/${id}/run`, { method: "POST", body: JSON.stringify(body || {}) }),
+
+  // approvals — user gates destructive actions
+  listApprovals: (status: "pending" | "approved" | "denied" | "expired" = "pending") =>
+    http<{ approvals: Approval[] }>(`/api/v2/approvals?status=${status}`),
+  approveRequest: (id: string) => http<Approval>(`/api/v2/approvals/${id}/approve`, { method: "POST" }),
+  denyRequest: (id: string) => http<Approval>(`/api/v2/approvals/${id}/deny`, { method: "POST" }),
+
   listPlugins: () => http<{ plugins: Plugin[] }>("/api/v2/plugins"),
   pluginPresets: () => http<{ presets: PluginPreset[] }>("/api/v2/plugins/presets"),
   pluginLibrary: () => http<{ library: PluginLibraryEntry[] }>("/api/v2/plugins/library"),

@@ -142,6 +142,10 @@ class Thread(BotBase):
     # of what the user wants done (markdown, attachments references, etc).
     brief: Mapped[str] = mapped_column(Text, default="")
     thinking_mode_override: Mapped[str] = mapped_column(String(32), default="inherit_from_bot")
+    # If this Thread was created by running a Skill, store the Skill id
+    # here so the Work page can surface "Run by skill: X" and so verifications
+    # can be linked back.
+    skill_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
     updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
 
@@ -163,6 +167,65 @@ class Routine(BotBase):
     next_run_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
     updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+
+
+# ---- Skill (a reusable multi-step workflow) ----
+#
+# A Skill is a named, reviewable workflow: "draft the morning blog brief",
+# "verify the release notes against the docs", "post the daily standup".
+# Skills differ from Routines in three ways:
+#
+#   1. Skills are runnable on demand AND schedulable. A Routine binds a
+#      schedule to one or more Skills.
+#   2. Skills have explicit verification steps the Bot must complete
+#      before declaring success. A Skill that produces output without
+#      verification is half a Skill.
+#   3. Skills can be shared across Bots (assigned_to) and across users
+#      via the Template entity.
+#
+# The data model is deliberately a thin wrapper around JSON: each Skill
+# owns a list of steps (instruction strings), a list of verifications
+# (string predicates the Bot must satisfy), and a list of allowed tools
+# (so a Skill can lock down what the Bot is allowed to invoke while
+# executing it).
+class Skill(BotBase):
+    __tablename__ = "skill"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    description: Mapped[str] = mapped_column(Text, default="")
+    outcome: Mapped[str] = mapped_column(Text, default="")  # the one-sentence definition of done
+    steps: Mapped[list[str]] = mapped_column(JSON, default=list)  # ordered
+    verifications: Mapped[list[str]] = mapped_column(JSON, default=list)  # must all be true
+    allowed_tools: Mapped[list[str]] = mapped_column(JSON, default=list)  # empty = inherit from Bot
+    requires_approval_for: Mapped[list[str]] = mapped_column(JSON, default=list)  # tool names that gate on user
+    assigned_bots: Mapped[list[str]] = mapped_column(JSON, default=list)
+    tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    owner_user_id: Mapped[str] = mapped_column(String(64), default="local")
+    created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+    updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+
+
+# ---- Approval queue (user gates destructive actions) ----
+#
+# Bots do not run destructive actions without explicit user approval.
+# When a Bot wants to do something in `requires_approval_for` (e.g.
+# run_shell, write_file, send_email, post_publicly, mark_done_for_shipping),
+# it pauses and creates an ApprovalRequest. The dashboard surfaces
+# pending requests on the Work page and the user clicks Approve / Deny.
+class ApprovalRequest(BotBase):
+    __tablename__ = "approval_request"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    thread_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bot_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    action: Mapped[str] = mapped_column(String(64))  # tool name e.g. "run_shell"
+    summary: Mapped[str] = mapped_column(Text, default="")  # human-readable: "send email to alice@..."
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # args the Bot intended to send
+    risk: Mapped[str] = mapped_column(String(16), default="medium")  # low | medium | high
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | approved | denied | expired
+    decided_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    expires_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
 
 
 # ---- Plugin ----
@@ -262,6 +325,10 @@ def _apply_lightweight_migrations(engine) -> None:
         ("plugin", "avg_latency_ms", "FLOAT"),
         ("plugin", "recent_calls", "JSON"),
         ("plugin", "cached_tools", "JSON"),
+        # v2.1 thread.skill_id
+        ("thread", "skill_id", "VARCHAR(64)"),
+        # v2.1 skill + approval tables are created by create_all() above
+        # because we declared them as new ORM classes.
     ]
     with engine.begin() as conn:
         for table, col, sql_type in migrations:

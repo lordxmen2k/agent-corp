@@ -10,10 +10,17 @@ services:
     volumes:
       - control-plane-data:/data
       - /var/run/docker.sock:/var/run/docker.sock   # for spawning company containers
+      # Single source of truth for API keys. The control plane reads
+      # this on boot and forwards every *_API_KEY to the bot containers
+      # it spawns, so you only edit it in one place.
+      - ./config/secrets.env:/etc/agent-corp/secrets.env:ro
     environment:
       AGENT_CORP_DATA: /data
       AGENT_CORP_PORT: "8080"
-      # Pass through host env so the kernel can call external models
+      AGENT_CORP_SECRETS_FILE: /etc/agent-corp/secrets.env
+      AGENT_CORP_SECRETS_HOST: /etc/agent-corp/secrets.env
+      # Optional: pass through host env so the kernel can call external
+      # models even if the secrets file is missing.
       MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

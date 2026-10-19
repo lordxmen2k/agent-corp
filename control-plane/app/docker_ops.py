@@ -237,12 +237,20 @@ def spawn_company_container(
             for k, v in os.environ.items():
                 if k.endswith("_API_KEY") and v:
                     env[k] = v
+            # v2.0: also tell the Bot where to find the secrets config
+            # file so it can pick up keys we don't have inline.
+            bot_volumes = {str(volume): {"bind": "/data", "mode": "rw"}}
+            secrets_file = os.environ.get("AGENT_CORP_SECRETS_FILE", "/etc/agent-corp/secrets.env")
+            host_secrets = os.environ.get("AGENT_CORP_SECRETS_HOST")
+            if host_secrets and Path(host_secrets).is_file():
+                env["AGENT_CORP_SECRETS_FILE"] = secrets_file
+                bot_volumes[host_secrets] = {"bind": secrets_file, "mode": "ro"}
             container = client.containers.run(
                 image=image,
                 name=f"agent-corp-company-{company_id}",
                 network="agent-corp-net",
                 environment=env,
-                volumes={str(volume): {"bind": "/data", "mode": "rw"}},
+                volumes=bot_volumes,
                 ports={f"{port}/tcp": port},
                 detach=True,
                 remove=True,

@@ -23,6 +23,8 @@ data/
 keys/
 providers.json
 providers.json.enc
+config/secrets.env
+config/secrets.local.env
 
 # IDE
 .vscode/

@@ -259,6 +259,51 @@ app = FastAPI(title="Agent Corp Control Plane", version="0.1.0", lifespan=lifesp
 
 
 # --------------------------------------------------------------------------
+# Secrets — load config/secrets.env (or /etc/agent-corp/secrets.env) before
+# anything that might want to talk to MiniMax / Anthropic / etc.
+#
+# The secrets_loader module is small and lives in the agentkernel package
+# next to model_client.py. We try to import it; if it isn't installed
+# (e.g. someone is running main.py outside the Docker image), we fall
+# back to a tiny inline implementation so the control plane still boots.
+# --------------------------------------------------------------------------
+try:
+    from agentkernel.secrets_loader import load_secrets
+    load_secrets()
+except Exception as _secrets_err:
+    import logging as _logging
+    _logging.getLogger("agent-corp.main").warning(
+        "secrets_loader unavailable, falling back to inline loader: %s", _secrets_err,
+    )
+
+    def load_secrets() -> int:  # type: ignore[no-redef]
+        import os as _os
+        from pathlib import Path as _P
+        loaded = 0
+        for p in [
+            _P(_os.environ.get("AGENT_CORP_SECRETS_FILE", "/etc/agent-corp/secrets.env")),
+            _P(_os.environ.get("AGENT_CORP_SECRETS_FILE", "")),
+            _P.home() / ".agent-corp" / "secrets.env",
+        ]:
+            if not str(p) or not p.is_file():
+                continue
+            for raw in p.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and (k not in _os.environ or not _os.environ[k]):
+                    _os.environ[k] = v
+                    loaded += 1
+            break
+        return loaded
+
+    load_secrets()
+
+
+# --------------------------------------------------------------------------
 # v2.0 API: bot-first rewrite — threads, routines, plugins, per-Bot thinking
 # --------------------------------------------------------------------------
 from app import v2_api, migrate_to_v2

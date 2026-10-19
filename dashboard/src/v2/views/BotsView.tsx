@@ -154,7 +154,9 @@ export function BotsView() {
               })}
               {filtered.length === 0 && (
                 <div className="rounded-xl border border-dashed border-[var(--border)] p-6 text-center text-sm text-text-muted">
-                  No bots match “{search}”.
+                  {bots.length === 0
+                    ? "No bots yet. (The control plane may still be loading.)"
+                    : <>No bots match &ldquo;{search}&rdquo;.</>}
                 </div>
               )}
             </div>
