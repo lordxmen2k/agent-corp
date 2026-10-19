@@ -198,6 +198,11 @@ async def _start_agents() -> None:
     # company_id on the COO delegation message the kernel creates
     # when the CEO's fan-out barrier completes.
     s.bus.set_company_id_resolver(lambda _tid: COMPANY_ID or "")
+    # Wire the bus's task lookup so the auto-delegate can include
+    # the original brief + structured Sales/CFO fields when it
+    # publishes to COO. Without this the COO has no idea what the
+    # user actually asked for and refuses to plan.
+    s.bus.set_task_lookup(s.tasks.get)
     # v2.0 Bot config: prefer chain + thinking override from the Bot table
     # when this company's id matches a Bot id. Falls back to empty chain
     # and "auto" for legacy companies without a Bot twin.

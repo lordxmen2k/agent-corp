@@ -238,6 +238,57 @@ def _resolve_legacy_file(legacy_id: str, name: str) -> str:
     return candidates[-1]
 
 
+def _collect_workspace_deliverables(jobs_dir: str) -> list[dict[str, Any]]:
+    """List files inside a legacy task's jobs/<task_id> directory,
+    newest first, with content inlined as a UTF-8 string. Used by the
+    dashboard to surface actual deliverables even when the legacy
+    orchestrator hasn't formally transitioned the task to DELIVERED.
+    """
+    import os
+    out: list[dict[str, Any]] = []
+    if not os.path.isdir(jobs_dir):
+        return out
+    # Walk one level (we don't recurse; workers write outputs at the
+    # top of jobs/<task_id>/). Newest first so the dashboard can show
+    # the latest deliverable at the top.
+    try:
+        entries = sorted(
+            ((os.path.join(jobs_dir, n), os.path.getmtime(os.path.join(jobs_dir, n)))
+             for n in os.listdir(jobs_dir)),
+            key=lambda kv: kv[1],
+            reverse=True,
+        )
+    except Exception:
+        return out
+    for full_path, mtime in entries:
+        if not os.path.isfile(full_path):
+            continue
+        size = os.path.getsize(full_path)
+        name = os.path.basename(full_path)
+        # Read text safely; fall back to a placeholder for binary files.
+        content = ""
+        if size <= 256 * 1024:  # 256 KiB cap per file, plenty for prose
+            try:
+                with open(full_path, "r", encoding="utf-8") as f:
+                    content = f.read()
+            except Exception:
+                try:
+                    with open(full_path, "rb") as f:
+                        content = f"<binary: {size} bytes>"
+                except Exception:
+                    content = ""
+        else:
+            content = f"<file too large to inline: {size} bytes>"
+        out.append({
+            "name": name,
+            "path": full_path,
+            "bytes": size,
+            "modified_at": mtime,
+            "content": content,
+        })
+    return out
+
+
 def poll_thread(thread_id: str) -> dict:
     """Look up the live legacy job bound to this thread and return
     its current state.
@@ -277,6 +328,33 @@ def poll_thread(thread_id: str) -> dict:
     legacy_task_state = None
     legacy_task_id = None
     legacy_task_note = None
+    # v2.1.3: also pick up the Jobs/<task_id>/ directory so we can
+    # surface the actual deliverable file content alongside the
+    # state. The legacy state machine often lags behind disk writes
+    # (Sales Yellow verdict block + slow CEO update_task(delivered)
+    # means tasks.json can stay at sales_review for minutes after the
+    # Copywriter has already written the final answer).
+    deliverable_files: list[dict[str, Any]] = []
+    jobs_dir = None
+    candidate_ids = [legacy_task_id or "", getattr(t, "legacy_job_id", "") or ""]
+    candidate_ids = [c for c in candidate_ids if c]
+    if not candidate_ids:
+        candidate_ids = [""]
+    import os as _os
+    base_data = _os.environ.get("AGENT_CORP_DATA", "/data")
+    for jid in candidate_ids:
+        for prefix in (
+            f"{base_data}/companies",
+            f"{base_data}/companies/companies",
+        ):
+            p = f"{prefix}/{legacy_id}/workspace/jobs/{jid}"
+            if _os.path.isdir(p):
+                jobs_dir = p
+                break
+        if jobs_dir:
+            break
+    if jobs_dir:
+        deliverable_files = _collect_workspace_deliverables(jobs_dir)
     try:
         with open(tasks_path) as f:
             tk = json.load(f)
@@ -392,4 +470,10 @@ def poll_thread(thread_id: str) -> dict:
         "failure_reason": legacy_task_note,
         "last_message": last_msg,
         "messages_count": messages_count,
+        # v2.1.3: also surface any deliverable files that the workers
+        # wrote to the workspace, even if the legacy orchestrator
+        # hasn't formally transitioned the task to DELIVERED. The
+        # dashboard renders these in the thread detail so the user
+        # sees real output instead of an endless "Working on it".
+        "deliverables": deliverable_files,
     }

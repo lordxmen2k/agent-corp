@@ -585,22 +585,13 @@ class MessageBus:
                 from_role="HARNESS",
                 to_role="COO",
                 kind=MessageKind.REQUEST,
-                body={
-                    "text": (
-                        f"CEO delegated (barrier {b.barrier_id} {reason}): "
-                        f"replies from "
-                        f"{sorted(set(r.from_role for r in b.received))}:\n\n"
-                        + "\n\n---\n\n".join(
-                            f"**{s['from']}** ({s['verdict']}): {s['text']}"
-                            for s in reply_summary
-                        )
-                        + "\n\nPlease plan and dispatch the work to the appropriate "
-                        "workers (Designer, Copywriter, etc.) using submit_plan. "
-                        "Make sure to use a `depends_on` graph so the QC review happens "
-                        "after the work is done. Note: any role marked "
-                        "'timed_out' did not respond in time — proceed without them."
-                    ),
-                },
+                body=self._build_coo_delegation_body(
+                    task_id=b.task_id,
+                    barrier_id=b.barrier_id,
+                    reason=reason,
+                    received=b.received,
+                    reply_summary=reply_summary,
+                ),
                 task_id=b.task_id,
                 company_id=self._company_id_for(b.task_id) or "",
             )
@@ -689,21 +680,13 @@ class MessageBus:
                     from_role="HARNESS",
                     to_role="COO",
                     kind=MessageKind.REQUEST,
-                    body={
-                        "text": (
-                            f"CEO delegated: fan-out barrier complete for task "
-                            f"{target_b.task_id}. Replies from "
-                            f"{sorted(set(r.from_role for r in target_b.received))}:\n\n"
-                            + "\n\n---\n\n".join(
-                                f"**{s['from']}** ({s['verdict']}): {s['text']}"
-                                for s in reply_summary
-                            )
-                            + "\n\nPlease plan and dispatch the work to the appropriate "
-                            "workers (Designer, Copywriter, etc.) using create_subtask. "
-                            "Make sure to use a `depends_on` graph so the QC review happens "
-                            "after the work is done."
-                        ),
-                    },
+                    body=self._build_coo_delegation_body(
+                        task_id=target_b.task_id,
+                        barrier_id=target_b.barrier_id,
+                        reason="barrier_complete",
+                        received=target_b.received,
+                        reply_summary=reply_summary,
+                    ),
                     task_id=target_b.task_id,
                     company_id=self._company_id_for(target_b.task_id) or "",
                 )
@@ -740,6 +723,140 @@ class MessageBus:
         emitting wake-up events. The function takes a task_id and
         returns the current state string."""
         self._task_status_fn = fn
+
+    def _build_coo_delegation_body(
+        self,
+        task_id: str,
+        barrier_id: str,
+        reason: str,
+        received: list[Any],
+        reply_summary: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Build the request body the kernel publishes to COO when
+        auto-delegating. The COO prompt (prompts.py:269) explicitly
+        expects fields like `brief`, `sales_verdict`, `sales_risks`,
+        `cfo_quote`, and `limits` — without them the COO refuses to
+        invent a deliverable. Older revisions of this code only sent a
+        prose `text` summary, which is why the COO kept coming back
+        with "no brief, refusing to plan" errors.
+        """
+        # Pull the original brief from the TaskStore if wired; fall
+        # back to whatever we can salvage from the barrier summary.
+        task = self._lookup_task(task_id) if task_id else None
+        brief, spec = self._extract_brief(task)
+
+        # Surface Sales & CFO structured fields the COO prompt expects.
+        sales_verdict = ""
+        sales_risks: list[str] = []
+        cfo_quote: dict[str, Any] = {}
+        limits: dict[str, Any] = {}
+        for r in received or []:
+            body = r.body if isinstance(r.body, dict) else {}
+            if r.from_role == "Sales":
+                sales_verdict = body.get("verdict") or sales_verdict
+                risks = body.get("risks") or body.get("sales_risks") or []
+                if isinstance(risks, list):
+                    sales_risks.extend(str(x) for x in risks if x)
+            elif r.from_role == "CFO":
+                cfo_quote = {
+                    "summary": body.get("summary") or body.get("text") or "",
+                    "budget": body.get("budget"),
+                    "pricing": body.get("pricing"),
+                    **({k: v for k, v in body.items() if k not in {
+                        "text", "verdict", "tool", "_is_wakeup",
+                    }}),
+                } or cfo_quote
+        # Sales risks that the COO might find in spec:
+        if not sales_risks and isinstance(spec, dict):
+            spec_risks = spec.get("risks") or []
+            if isinstance(spec_risks, list):
+                sales_risks.extend(str(x) for x in spec_risks if x)
+        # Limits from spec:
+        if isinstance(spec, dict) and isinstance(spec.get("limits"), dict):
+            limits = spec["limits"]
+
+        # Mark which senders timed out (COO should plan without them).
+        timed_out = sorted({
+            r.from_role for r in (received or [])
+            if isinstance(r.body, dict) and r.body.get("timed_out")
+        })
+
+        text = (
+            f"Kernel auto-delegation (barrier {barrier_id} {reason}).\n"
+            f"Replies from {sorted(set(r.from_role for r in (received or [])))}.\n\n"
+            + "\n\n---\n\n".join(
+                f"**{s['from']}** ({s['verdict']}): {s['text']}"
+                for s in reply_summary
+            )
+            + "\n\nThe original brief is included below in the `brief` field. "
+            "Plan and dispatch using create_subtask with a `depends_on` graph. "
+            "Mark only the shippable subtask(s) `final: true`. Note: any role "
+            "marked 'timed_out' did not respond in time — proceed without them."
+        )
+        if timed_out:
+            text += f"\n\nTimed out: {timed_out}"
+
+        return {
+            "text": text,
+            "brief": brief,
+            "title": getattr(task, "title", "") if task is not None else "",
+            "task_id": task_id,
+            "sales_verdict": sales_verdict,
+            "sales_risks": sales_risks,
+            "cfo_quote": cfo_quote,
+            "limits": limits,
+            "barrier_id": barrier_id,
+            "reason": reason,
+            "auto_delegated": True,
+            "timed_out": timed_out,
+        }
+
+    def set_task_lookup(self, fn) -> None:
+        """Install a function the bus uses to read the Task object
+        when auto-delegating to the COO. The function takes a
+        task_id and returns the Task (with title + spec) or None.
+
+        Without this hook the bus can only include the barrier-failure
+        summary in the COO delegation message — the COO then has no
+        idea what the user actually asked for and refuses to plan.
+        The legacy runtime wires this up in company-image/app/main.py
+        right after TaskStore is created.
+        """
+        self._task_lookup_fn = fn
+
+    def _lookup_task(self, task_id: str) -> Any:
+        fn = getattr(self, "_task_lookup_fn", None)
+        if not fn:
+            return None
+        try:
+            return fn(task_id)
+        except Exception:
+            return None
+
+    def _extract_brief(self, task: Any) -> tuple[str, dict]:
+        """Pull (brief_text, full_spec_dict) out of a Task. The task
+        spec format varies (legacy kernel uses {text: ...}, v2 dispatch
+        passes {brief, requirements, limits}, and free-form dicts are
+        also possible). We do our best to surface something readable."""
+        if task is None:
+            return "", {}
+        title = ""
+        spec: dict = {}
+        try:
+            title = getattr(task, "title", "") or ""
+            raw = getattr(task, "spec", None) or {}
+            if isinstance(raw, dict):
+                spec = raw
+        except Exception:
+            return title or "", {}
+        # Common shapes, in priority order:
+        if isinstance(spec.get("brief"), str) and spec["brief"].strip():
+            return spec["brief"].strip(), spec
+        if isinstance(spec.get("text"), str) and spec["text"].strip():
+            return spec["text"].strip(), spec
+        if title:
+            return title, spec
+        return "", spec
 
     def barrier_summary(self, barrier_id: str) -> dict[str, Any] | None:
         b = self._barriers.get(barrier_id)

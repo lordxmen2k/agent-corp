@@ -354,6 +354,66 @@ def thread_live_status(thread_id: str):
     return poll_thread(thread_id)
 
 
+@router.get("/threads/{thread_id}/deliverable")
+def thread_deliverable(thread_id: str):
+    """Return the latest deliverable file content for a thread.
+
+    v2.1.3: even when the legacy orchestrator hasn't formally
+    transitioned the task to DELIVERED (e.g. because Sales issued a
+    Yellow verdict that needs OWNER approval but the CEO decided to
+    proceed), the work product is often already on disk in the
+    workspace/jobs/<task_id>/ directory. Surfacing it here lets the
+    dashboard show the actual result without forcing the user to dig
+    into the legacy file tree.
+
+    Returns:
+      - found: True if any deliverable file exists for this thread.
+      - path: relative path under the legacy company workspace.
+      - files: list of {name, bytes, content} dicts, newest first.
+      - state: thread state as last reported by /live.
+    """
+    from app.thread_dispatch import _resolve_legacy_file, _collect_workspace_deliverables
+    # Get the legacy company mapping from the Thread row.
+    with make_bot_session() as s:
+        t = s.query(Thread).filter_by(id=thread_id).first()
+        if not t:
+            raise HTTPException(404, "thread not found")
+        legacy_id = None
+        for b in (t.assigned_bots or []):
+            if isinstance(b, str) and b.startswith("legacy:"):
+                legacy_id = b[len("legacy:"):]
+                break
+        state = t.state
+    if not legacy_id:
+        return {"found": False, "files": [], "state": state, "note": "no legacy job dispatched yet"}
+
+    legacy_task_id = (getattr(t, "legacy_job_id", "") or "").strip()
+    # Resolve the jobs dir under whichever data path the legacy runtime wrote to.
+    base = "/data"
+    candidates = [
+        f"{base}/companies/{legacy_id}/workspace/jobs/{legacy_task_id}",
+        f"{base}/companies/companies/{legacy_id}/workspace/jobs/{legacy_task_id}",
+    ]
+    jobs_dir = None
+    import os
+    for p in candidates:
+        if os.path.exists(p):
+            jobs_dir = p
+            break
+
+    if not jobs_dir or not os.path.exists(jobs_dir):
+        return {"found": False, "files": [], "state": state, "note": "no deliverable on disk yet"}
+
+    files = _collect_workspace_deliverables(jobs_dir)
+    return {
+        "found": bool(files),
+        "jobs_dir": jobs_dir,
+        "files": files,
+        "state": state,
+        "legacy_task_id": legacy_task_id,
+    }
+
+
 def _thread_to_dict(t: Thread, full: bool = False) -> dict[str, Any]:
     out = {
         "id": t.id,

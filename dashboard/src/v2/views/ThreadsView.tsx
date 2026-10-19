@@ -103,9 +103,17 @@ export function ThreadsView() {
   // Re-select from query when it changes
   useEffect(() => {
     const fromQuery = searchParams.get("thread");
-    if (fromQuery && threads.some((th) => th.id === fromQuery)) setSelected(fromQuery);
+    if (fromQuery) {
+      // v2.1.3: depend on `threads` too — if the URL has ?thread=X
+      // but the threads list hasn't loaded yet (initial mount race),
+      // setting `selected` from the query is silently skipped. Re-run
+      // when threads arrives so deep links actually open the panel.
+      if (threads.some((th) => th.id === fromQuery)) {
+        setSelected(fromQuery);
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams]);
+  }, [searchParams, threads]);
 
   const sortedThreads = useMemo(() => {
     let list = [...threads];
@@ -368,6 +376,41 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
           <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1.5">Brief</div>
           <div className="rounded-lg border border-[var(--border)] bg-bg-elev p-3 text-sm whitespace-pre-wrap">
             {thread.brief}
+          </div>
+        </div>
+      )}
+
+      {/* v2.1.3: Deliverables. When the worker has written a file
+          even though the legacy orchestrator hasn't formally
+          transitioned the task to DELIVERED (e.g. Sales yellow
+          verdict, or CEO slow to call update_task), the file still
+          goes here so the user can see it. Shown when state is
+          "open" too — sometimes the work is done while the legacy
+          task is still being audited. */}
+      {live?.deliverables && live.deliverables.length > 0 && (
+        <div className="mt-5">
+          <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1.5">
+            Deliverable{live.deliverables.length > 1 ? "s" : ""}
+            {hs.label !== "Done" && (
+              <span className="ml-2 normal-case tracking-normal text-text-dim">
+                — runtime state still catching up
+              </span>
+            )}
+          </div>
+          <div className="space-y-2">
+            {live.deliverables.map((f: any) => (
+              <div key={f.path} className="rounded-lg border border-[var(--border)] bg-bg-elev overflow-hidden">
+                <div className="px-3 py-2 border-b border-[var(--border)] bg-bg flex items-center gap-2">
+                  <span className="text-xs text-text-muted flex-1 truncate font-mono">{f.name}</span>
+                  <span className="text-[10px] text-text-dim font-mono">
+                    {Math.ceil(f.bytes / 1024)} KB
+                  </span>
+                </div>
+                <pre className="p-3 text-sm whitespace-pre-wrap font-mono leading-relaxed max-h-96 overflow-y-auto">
+                  {String(f.content || "").slice(0, 16000)}
+                </pre>
+              </div>
+            ))}
           </div>
         </div>
       )}
