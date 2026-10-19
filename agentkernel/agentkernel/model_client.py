@@ -645,6 +645,114 @@ class RealModelClient:
             finish_reason=choice.finish_reason or "",
         )
 
+    # ---- image generation ----
+
+    async def image_generate(
+        self,
+        model: str,
+        prompt: str,
+        size: str = "1024x1024",
+        n: int = 1,
+    ) -> dict[str, Any]:
+        """Generate an image and return {"url": ..., "b64_json": ..., "model": ...}.
+
+        The minimax image API at https://api.minimax.io/v1/image_generation
+        accepts {model, prompt, size, n, response_format}. The response
+        shape is:
+
+          {
+            "id": "...",
+            "data": {"image_urls": ["https://...signed-url..."]},
+            "base_resp": {"status_code": 0, "status_msg": "success"}
+          }
+
+        Older versions (or some providers) may use the OpenAI shape:
+
+          {"data": [{"url": "...", "b64_json": "..."}]}
+
+        This method handles BOTH. The OpenAI SDK path also returns the
+        OpenAI shape, so we fall back to urllib for the minimax-specific
+        shape.
+
+        Result fields:
+          - url: temporary hosted URL (preferred; the agent should download
+            and write it to its workspace).
+          - b64_json: base64-encoded PNG body. Only set if the API didn't
+            return a hosted URL.
+          - model: the actual model id that ran.
+          - error: present when the call failed.
+        """
+        prov = self._classify(model)
+        if prov != "minimax":
+            return {"error": f"image_generate: model {model!r} not on the supported list (minimax image-01 etc.)", "url": None, "b64_json": None, "model": model}
+        key = self._key("minimax")
+        if not key:
+            return {"error": "minimax API key missing", "url": None, "b64_json": None, "model": model}
+        base_url = os.environ.get("MINIMAX_BASE_URL", "https://api.minimax.io/v1").rstrip("/")
+        url = f"{base_url}/image_generation"
+        body = {"model": model, "prompt": prompt, "size": size, "n": n,
+                "response_format": "url"}
+        # Direct urllib path — minimax's image API uses its own response
+        # shape (data.image_urls) which the OpenAI SDK doesn't know about.
+        try:
+            import urllib.request
+            import urllib.error
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            # base_resp.status_code 0 == success
+            base_resp = payload.get("base_resp") or {}
+            if base_resp.get("status_code", 0) != 0:
+                return {"error": f"API error: {base_resp.get('status_msg', payload)}",
+                        "url": None, "b64_json": None, "model": model}
+            data_field = payload.get("data")
+            if isinstance(data_field, dict):
+                # minimax shape: {"image_urls": [...]}
+                urls = data_field.get("image_urls") or []
+                if urls:
+                    return {"url": urls[0], "b64_json": None, "model": model, "error": None}
+                # alt: {"b64_json": "..."}
+                if data_field.get("b64_json"):
+                    return {"url": None, "b64_json": data_field["b64_json"], "model": model, "error": None}
+            elif isinstance(data_field, list) and data_field:
+                # OpenAI shape: [{"url": "...", "b64_json": "..."}]
+                d0 = data_field[0]
+                return {
+                    "url": d0.get("url"),
+                    "b64_json": d0.get("b64_json"),
+                    "model": model,
+                    "error": None,
+                }
+            return {"error": f"no image_urls or b64_json in response: {payload!r}",
+                    "url": None, "b64_json": None, "model": model}
+        except urllib.error.HTTPError as e:
+            return {"error": f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:200]}",
+                    "url": None, "b64_json": None, "model": model}
+        except Exception as e:
+            return {"error": f"{type(e).__name__}: {e}", "url": None, "b64_json": None, "model": model}
+
+    async def download_to_file(self, url: str, dest_path: str) -> dict[str, Any]:
+        """Download a URL to a local file. Used by image_generate to
+        persist the temp image to the agent's workspace. Returns
+        {"path": str, "bytes": int, "error": str|None}.
+        """
+        from pathlib import Path
+        import urllib.request
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                body = r.read()
+            p = Path(dest_path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(body)
+            return {"path": str(p), "bytes": len(body), "error": None}
+        except Exception as e:
+            return {"path": None, "bytes": 0, "error": f"{type(e).__name__}: {e}"}
+
     # ---- error helpers ----
 
     def _unauthorized(self, provider: str, model: str) -> ModelResponse:

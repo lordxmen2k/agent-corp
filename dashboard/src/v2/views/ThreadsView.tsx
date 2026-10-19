@@ -488,10 +488,49 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
                   <span className="text-[10px] text-text-dim font-mono">
                     {Math.ceil(f.bytes / 1024)} KB
                   </span>
+                  {/* v2.1.6: download button. The backend exposes the file
+                      as /api/companies/{id}/deliverables/raw?path=... which
+                      streams the bytes with Content-Disposition: attachment.
+                      Clicking it triggers a browser download with the
+                      original filename (basename of f.path). For images we
+                      also offer an "open in new tab" link so the user can
+                      preview the rendered PNG/SVG without downloading first. */}
+                  {f.content_type && f.content_type.startsWith("image/") && (
+                    <a
+                      href={api.deliverableUrl(companyId, f.path)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[10px] text-accent hover:underline font-mono"
+                      title="Open image in a new tab"
+                    >
+                      Preview
+                    </a>
+                  )}
+                  <a
+                    href={api.deliverableUrl(companyId, f.path)}
+                    download={f.name}
+                    className="px-2 py-1 rounded text-[10px] font-mono bg-accent/20 text-accent hover:bg-accent/30 border border-accent/40"
+                    title={`Download ${f.name}`}
+                  >
+                    Download
+                  </a>
                 </div>
-                <pre className="p-3 text-sm whitespace-pre-wrap font-mono leading-relaxed max-h-96 overflow-y-auto overflow-x-auto break-words min-w-0">
-                  {String(f.content || "").slice(0, 16000)}
-                </pre>
+                {/* For images, render an <img> preview alongside the text
+                    content so they can see the rendered file before
+                    downloading. The text fallback stays for non-images. */}
+                {f.content_type && f.content_type.startsWith("image/") ? (
+                  <div className="p-3 flex flex-col items-center gap-2">
+                    <img
+                      src={api.deliverableUrl(companyId, f.path)}
+                      alt={f.name}
+                      className="max-h-96 max-w-full rounded border border-[var(--border)]"
+                    />
+                  </div>
+                ) : (
+                  <pre className="p-3 text-sm whitespace-pre-wrap font-mono leading-relaxed max-h-96 overflow-y-auto overflow-x-auto break-words min-w-0">
+                    {String(f.content || "").slice(0, 16000)}
+                  </pre>
+                )}
               </div>
             ))}
           </div>

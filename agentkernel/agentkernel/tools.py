@@ -1375,26 +1375,89 @@ def _text_tools(models: list[str]) -> list[Tool]:
 def _image_tools(models: list[str]) -> list[Tool]:
     @tool(
         name="image_generate",
-        description="Generate an image using one of the configured image models.",
+        description="Generate an image using one of the configured image models. Returns the saved file path so you can hand it to the user.",
         parameters={
             "type": "object",
             "properties": {
                 "prompt": {"type": "string"},
                 "model": {"type": "string"},
                 "size": {"type": "string", "default": "1024x1024"},
+                "n": {"type": "integer", "default": 1},
             },
             "required": ["prompt"],
         },
     )
     async def _image_gen(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        # v0: same ModelClient.call path; image-capable models respond with
-        # an image URL or base64 in the text body. v0.1: real per-provider
-        # image generation. We use text-only path here for safety.
-        return {
-            "status": "queued",
-            "note": "image_generate stub in v0; v0.1 will route to provider image APIs",
-            "requested_model": args.get("model") or models[0],
-        }
+        """Generate an image and save it to the agent's workspace.
+
+        v2.1.6: real wire-up. Calls the configured image provider (minimax
+        image-01 by default) via ModelClient.image_generate, downloads the
+        result, and writes it to the workspace under a path derived from the
+        current task. Returns the saved file path so the agent can pass it
+        to QC and the user can open it from the dashboard.
+        """
+        from pathlib import Path
+        prompt = args.get("prompt") or ""
+        if not prompt:
+            return {"error": "image_generate requires 'prompt'"}
+        model = args.get("model") or models[0]
+        size = args.get("size", "1024x1024")
+        n = max(1, int(args.get("n", 1)))
+        client = ctx.model_client
+        # ModelClient is a Protocol; RealModelClient exposes image_generate.
+        # Mock providers return a stub.
+        if not hasattr(client, "image_generate"):
+            return {"error": "model_client does not support image_generate", "model": model}
+        result = await client.image_generate(model=model, prompt=prompt, size=size, n=n)
+        if result.get("error"):
+            return result
+        # Save under jobs/<task_id>/image-<idx>.<ext>. Extension defaults
+        # to .png for raster; minimax image-01 returns PNGs.
+        agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+        base = Path(agc) / "companies" / ctx.company_id / "workspace"
+        if ctx.current_task_id:
+            dest_dir = base / "jobs" / ctx.current_task_id
+        else:
+            dest_dir = base
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        saved_paths: list[str] = []
+        # n>1 case: API may return multiple URLs/data.
+        # For now we accept single-url payloads; for b64_json with n>1 we
+        # would need to parse a list. The minimax API returns one of:
+        #   - data.url (single)
+        #   - data.b64_json (single)
+        # If n>1 and the provider supports it, the response shape is a list.
+        if result.get("url"):
+            ext = "png"
+            url = result["url"]
+            if url.lower().endswith(".svg"):
+                ext = "svg"
+            elif url.lower().endswith(".jpg") or url.lower().endswith(".jpeg"):
+                ext = "jpg"
+            elif url.lower().endswith(".webp"):
+                ext = "webp"
+            dest = dest_dir / f"image-{len(saved_paths)}.{ext}"
+            dl = await client.download_to_file(url, str(dest))
+            if dl.get("error"):
+                return {"error": f"download failed: {dl['error']}", "url": url, "model": model}
+            saved_paths.append(str(dest))
+        elif result.get("b64_json"):
+            import base64
+            ext = "png"
+            dest = dest_dir / f"image-{len(saved_paths)}.{ext}"
+            try:
+                dest.write_bytes(base64.b64decode(result["b64_json"]))
+                saved_paths.append(str(dest))
+            except Exception as e:
+                return {"error": f"b64 decode failed: {e}", "model": model}
+        if not saved_paths:
+            return {"error": "no image bytes returned", "url": result.get("url"),
+                    "b64_json": result.get("b64_json"), "model": model}
+        # Meter the call: image_generate uses model_call pricing; we
+        # approximate via 1 image = 1 model call for accounting purposes.
+        from .meter import Usage
+        ctx.meter.record(ctx.role, model, Usage(input_tokens=len(prompt), output_tokens=0))
+        return {"paths": saved_paths, "model": model, "prompt": prompt[:200]}
 
     return [_image_gen]
 

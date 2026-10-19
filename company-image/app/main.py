@@ -226,31 +226,46 @@ async def _start_agents() -> None:
     if "Integrator" not in roles:
         roles.append("Integrator")
     caps = s.config.get("capabilities", {}) or {}
+    # v2.1.6: worker concurrency. The bus already supports pool dispatch
+    # (multiple subscribers per role get round-robin'd to whichever queue
+    # is empty). We spawn N copies of each worker role so N tasks can run
+    # truly in parallel instead of being serialized on a single agent.
+    # Configurable via WORKER_CONCURRENCY env var (default 3). Orchestrators
+    # stay at 1 (the CEO/Sales/CFO/COO/QC pipeline is naturally serial).
+    import os as _os
+    worker_concurrency = int(_os.environ.get("WORKER_CONCURRENCY", "3"))
     for role in roles:
-        inbox = s.bus.subscribe(role)
-        cfg = AgentConfig(
-            role=role,
-            company_id=COMPANY_ID,
-            system_prompt="",   # kernel builds it from company context
-            inbox=inbox,
-            preferred_model=_default_model_for_role(role, caps),
-            # v2.0 Bot config: per-Bot model_chain + thinking override.
-            # The kernel tries preferred_model first then falls back through
-            # model_chain on transient failures. thinking_mode is applied
-            # per-entry via each entry's `prefer` field; the top-level
-            # thinking_mode_override is what the call site uses for the
-            # primary model when no entry-specific prefer is set.
-            model_chain=model_chain,
-            thinking_mode_override=thinking_mode,
-            capabilities=({
-                "reasoning": caps.get("reasoning", []),
-                "image": caps.get("image", []),
-                "tts": caps.get("tts", []),
-            }),
-        )
-        agent = Agent(config=cfg, bus=s.bus, tasks=s.tasks, meter=s.meter, model_client=s.model_client)
-        s.agents[role] = agent
-        s.agent_tasks[role] = asyncio.create_task(agent.run(), name=f"agent-{role}")
+        n = worker_concurrency if role in {"Copywriter", "Designer", "Engineer", "Marketer", "Writer", "Researcher", "Integrator"} else 1
+        for instance in range(n):
+            inbox = s.bus.subscribe(role)
+            cfg = AgentConfig(
+                role=role,
+                company_id=COMPANY_ID,
+                system_prompt="",   # kernel builds it from company context
+                inbox=inbox,
+                preferred_model=_default_model_for_role(role, caps),
+                # v2.0 Bot config: per-Bot model_chain + thinking override.
+                # The kernel tries preferred_model first then falls back through
+                # model_chain on transient failures. thinking_mode is applied
+                # per-entry via each entry's `prefer` field; the top-level
+                # thinking_mode_override is what the call site uses for the
+                # primary model when no entry-specific prefer is set.
+                model_chain=model_chain,
+                thinking_mode_override=thinking_mode,
+                capabilities=({
+                    "reasoning": caps.get("reasoning", []),
+                    "image": caps.get("image", []),
+                    "tts": caps.get("tts", []),
+                }),
+            )
+            agent = Agent(config=cfg, bus=s.bus, tasks=s.tasks, meter=s.meter, model_client=s.model_client)
+            # v2.1.6: instance 0 keeps the bare role name ("Copywriter") so
+            # the dashboard's per-role activity feed and the /api/agents
+            # endpoint don't have to know about concurrency; additional
+            # instances get suffixes.
+            key = role if instance == 0 else f"{role}-{instance}"
+            s.agents[key] = agent
+            s.agent_tasks[key] = asyncio.create_task(agent.run(), name=f"agent-{key}")
 
 
 async def _stop_agents() -> None:
@@ -387,7 +402,7 @@ async def submit_job(body: JobIn):
     # creating a duplicate.
     from time import time as _now
     existing = None
-    for t in s.tasks.list():
+    for t in s.tasks.all():
         if (t.title == body.title
                 and t.state.value not in ("delivered", "failed", "declined", "retired")
                 and (created := getattr(t, "created_at", 0)) and (_now() - created) < 300):

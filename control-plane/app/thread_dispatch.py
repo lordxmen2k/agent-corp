@@ -238,6 +238,41 @@ def _resolve_legacy_file(legacy_id: str, name: str) -> str:
     return candidates[-1]
 
 
+def _guess_content_type(path: str) -> str:
+    """Map file extension to a Content-Type. The frontend uses this to
+    decide whether to render an <img> preview vs a <pre> text block, and
+    the browser uses it (via Content-Disposition: attachment) to pick a
+    reasonable filename hint.
+    """
+    import os
+    ext = os.path.splitext(path)[1].lower()
+    if ext in {".png"}:
+        return "image/png"
+    if ext in {".jpg", ".jpeg"}:
+        return "image/jpeg"
+    if ext in {".gif"}:
+        return "image/gif"
+    if ext in {".webp"}:
+        return "image/webp"
+    if ext in {".svg"}:
+        return "image/svg+xml"
+    if ext in {".pdf"}:
+        return "application/pdf"
+    if ext in {".md", ".markdown"}:
+        return "text/markdown"
+    if ext in {".txt"}:
+        return "text/plain"
+    if ext in {".json"}:
+        return "application/json"
+    if ext in {".csv"}:
+        return "text/csv"
+    if ext in {".html", ".htm"}:
+        return "text/html"
+    if ext in {".py", ".js", ".ts", ".tsx", ".jsx"}:
+        return "text/plain"
+    return "application/octet-stream"
+
+
 def _collect_workspace_deliverables(jobs_dir: str) -> list[dict[str, Any]]:
     """List files inside a legacy task's jobs/<task_id> directory,
     newest first, with content inlined as a UTF-8 string. Used by the
@@ -285,6 +320,7 @@ def _collect_workspace_deliverables(jobs_dir: str) -> list[dict[str, Any]]:
             "bytes": size,
             "modified_at": mtime,
             "content": content,
+            "content_type": _guess_content_type(full_path),
         })
     return out
 
