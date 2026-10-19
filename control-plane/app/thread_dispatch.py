@@ -111,12 +111,45 @@ def _bootstrap_default_legacy_company(s: Any) -> Company | None:
     return new_row
 
 
+def _is_port_alive(port: int | None) -> bool:
+    """1.5s TCP probe. Returns True if a connection succeeds."""
+    if not port:
+        return False
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(1.5)
+        try:
+            s.connect(("127.0.0.1", int(port)))
+            return True
+        finally:
+            s.close()
+    except Exception:
+        return False
+
+
 def _stripped_pick_legacy_company(s: Any, sector: str | None) -> Company | None:
     """Find a healthy legacy company for a thread dispatch. Prefers
-    running status, falls back to a sector match."""
-    companies = s.query(Company).filter(Company.status == "running").all()
-    if not companies:
-        # No legacy company exists yet — auto-bootstrap a default one.
+    running status AND a responsive port, falls back to a sector match.
+
+    The DB status column can be stale (the subprocess died but the row
+    still says 'running'). We probe the port to make sure we'll actually
+    be able to POST /api/jobs — otherwise the user gets a 502 Bad
+    Gateway and we end up auto-bootstrapping more dead companies.
+    """
+    # Only consider companies whose subprocess is actually alive.
+    candidates: list[Company] = []
+    for c in s.query(Company).filter(Company.status == "running").all():
+        if _is_port_alive(c.container_port):
+            candidates.append(c)
+        else:
+            log.warning(
+                "dispatch: company %s (%s) is in DB as running but port %s "
+                "refuses — skipping",
+                c.id, c.name, c.container_port,
+            )
+    if not candidates:
+        # No live legacy company exists — auto-bootstrap a default one.
         # This handles the "fresh install, user clicks Submit" case
         # without forcing them to onboard through the legacy UI first.
         legacy = _bootstrap_default_legacy_company(s)
@@ -125,10 +158,10 @@ def _stripped_pick_legacy_company(s: Any, sector: str | None) -> Company | None:
         return None
     preferred_names = SECTOR_LEGACY.get((sector or "generalist").lower(), [])
     for name in preferred_names:
-        for c in companies:
+        for c in candidates:
             if c.name.lower().startswith(name.lower()[:20]):
                 return c
-    return companies[0]
+    return candidates[0]
 
 
 def dispatch_thread_via_bot(thread_id: str) -> dict:

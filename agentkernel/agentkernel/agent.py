@@ -788,17 +788,35 @@ class Agent:
                     task_complete = False
                     self._set_state("waiting", "lazy-model: kernel fanned out, waiting for replies")
 
-        # v2.1.6: FORCE-PROGRESS gate. After max_iterations elapse on a
-        # task without real work, the kernel forces a tool call on the
-        # agent's behalf so the orchestrator never silently stalls. This
-        # runs after every think_and_act() and is the LAST line of
-        # defense: the prompt, lazy-model guard, and per-turn caps all
-        # failed.
+        # v2.1.7: FORCE-PROGRESS gate. For WORKERS (Copywriter /
+        # Designer / Engineer / Marketer / Writer / Researcher /
+        # Integrator) only write_file counts as real work — sending a
+        # message to QC doesn't advance the deliverable. For
+        # orchestrators (CEO / COO) any tool call counts because their
+        # job is to coordinate via messages. After max_iterations
+        # without the role-appropriate progress, the kernel forces a
+        # tool call on the agent's behalf. Runs after every
+        # think_and_act() as the LAST line of defense after the prompt,
+        # lazy-model guard, and per-turn caps.
+        role = self.config.role
+        is_worker = role in {
+            "Copywriter", "Designer", "Engineer", "Marketer",
+            "Writer", "Researcher", "Integrator", "Programmer",
+        }
+        if is_worker:
+            # Workers: only write_file / run_python count as real work
+            write_count_this_turn = sum(
+                1 for tc in self._recent_tool_calls
+                if (tc[0] if isinstance(tc, (list, tuple)) else tc.get("name")) in ("write_file", "run_python")
+            )
+            progress_made = write_count_this_turn > 0
+        else:
+            # Orchestrators: any real tool call counts
+            progress_made = real_work_done > 0
         if (not task_complete
                 and self.current_task_id is not None
                 and iters_on_this_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
-                and real_work_done == 0):
-            role = self.config.role
+                and not progress_made):
             t = self.tasks.get(self.current_task_id)
             spec_dict = (t.spec if t and isinstance(t.spec, dict) else {"brief": str(t.spec or "")})
             brief = spec_dict.get("brief", t.title if t else "")
