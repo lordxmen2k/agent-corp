@@ -85,6 +85,28 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     body = args.get("body")
     if not to:
         return {"error": "send_message requires 'to' (role name, OWNER, or * for broadcast)"}
+    # v3.7: refuse to operate on abandoned tasks. Once the kernel
+    # marks a task abandoned (CEO infinite-loop break), any further
+    # fan-out / delegation from the CEO must error out so the
+    # model stops trying. This is the user-visible safety net: the
+    # dashboard will show 'failed' and the CEO's tool returns a
+    # crisp 'task abandoned' message instead of looping silently.
+    task_id_for_check = args.get("task_id") or ctx.current_task_id or ""
+    if task_id_for_check and ctx.bus.is_task_abandoned(task_id_for_check):
+        timeouts = ctx.bus.barrier_timeout_count(task_id_for_check)
+        ctx.bus.crutch_counters["task_abandoned_barrier_cap"] += 1
+        return {
+            "error": (
+                f"task {task_id_for_check[:8]} has been ABANDONED by the "
+                f"kernel: a downstream agent failed to respond after "
+                f"{timeouts} consecutive barrier timeouts. The runtime "
+                f"has stopped retrying. Re-submit this brief as a new "
+                f"thread — do NOT call send_message, submit_plan, or "
+                f"create_subtask for this task."
+            ),
+            "abandoned": True,
+            "task_id": task_id_for_check,
+        }
     if not kind:
         return {"error": "send_message requires 'kind' (one of: " + ", ".join(k.value for k in MessageKind) + ")"}
     if body is None:

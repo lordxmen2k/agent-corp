@@ -148,6 +148,17 @@ class Thread(BotBase):
     skill_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
     updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+    # v2.1: the legacy /api/jobs task id this thread maps to. Set
+    # when dispatch_thread_via_bot() forwards the thread to the
+    # legacy runtime. Lets poll_thread() look up the exact legacy
+    # task in tasks.json instead of guessing from title matching.
+    # Empty string until the first dispatch lands.
+    legacy_job_id: Mapped[str] = mapped_column(String(64), default="")
+    # v2.1: kernel-side failure note (e.g. "task abandoned after
+    # 3 barrier timeouts") that the v2 dashboard surfaces in the
+    # thread detail. Set by poll_thread() when the legacy task
+    # transitions to failed/delivered.
+    brief_failure_reason: Mapped[str] = mapped_column(Text, default="")
 
 
 # ---- Routine ----

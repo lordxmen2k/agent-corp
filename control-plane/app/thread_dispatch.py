@@ -191,10 +191,13 @@ def dispatch_thread_via_bot(thread_id: str) -> dict:
     with make_bot_session() as s:
         t = s.query(Thread).filter_by(id=thread_id).first()
         t.assigned_bots = (t.assigned_bots or []) + [f"legacy:{legacy.id}"]
-        # We have no field for legacy_job_id on Thread yet; stash it in
-        # the thread's parent_thread_id metadata by using the title for
-        # now. The dispatcher endpoint below can pick it up via the
-        # liveCompany table.
+        # v2.1: persist legacy_job_id on the row so poll_thread
+        # can look up the exact task instead of guessing via title.
+        # _apply_lightweight_migrations adds the column on first boot.
+        try:
+            t.legacy_job_id = legacy_job_id  # type: ignore[attr-defined]
+        except (AttributeError, Exception):
+            pass
         s.commit()
 
     return {
@@ -208,7 +211,16 @@ def dispatch_thread_via_bot(thread_id: str) -> dict:
 
 def poll_thread(thread_id: str) -> dict:
     """Look up the live legacy job bound to this thread and return
-    its current state."""
+    its current state.
+
+    v2.1: now reads BOTH messages.jsonl and tasks.json so the
+    dashboard reflects the actual legacy task state (e.g. failed)
+    instead of staying stuck on the latest in-flight task_event.
+    Without this fix, a legacy task that ends in `state=failed`
+    (because the CEO gave up after the COO crashed) was invisible
+    on the v2 dashboard — the user saw "WORKING ON IT" forever
+    even though the runtime had already escalated.
+    """
     # Find the legacy job by walking assigned_bots → `legacy:company_id`.
     with make_bot_session() as s:
         t = s.query(Thread).filter_by(id=thread_id).first()
@@ -225,49 +237,126 @@ def poll_thread(thread_id: str) -> dict:
                 "note": "no legacy job dispatched yet"}
 
     with make_session() as s:
-        legacy = s.query(Company).filter_by(id == legacy_id).first() if False else None
-        # Filter by id correctly — the above is intentional dummy to keep
-        # the expression readable; use the proper form below.
-        from sqlalchemy import inspect
         legacy = s.query(Company).filter(Company.id == legacy_id).first()
         if not legacy:
             return {"thread_id": thread_id, "state": "lost", "live": False}
-        base = legacy.base_url or f"http://localhost:{legacy.container_port}"
 
-    # The legacy company does not expose a public /api/jobs/{id} endpoint;
-    # we read its messages.jsonl directly via the volume mount to get the
-    # job's state. That path is /data/companies/{company_id}/messages.jsonl
-    # inside the control-plane container.
-    import os
+    tasks_path = f"/data/companies/{legacy_id}/tasks.json"
     msg_path = f"/data/companies/{legacy_id}/messages.jsonl"
+
+    # --- 1) Read tasks.json for actual terminal state. ---
+    legacy_task_state = None
+    legacy_task_id = None
+    legacy_task_note = None
+    try:
+        with open(tasks_path) as f:
+            tk = json.load(f)
+        # v2.1: prefer the exact legacy_job_id recorded at dispatch
+        # time. Fall back to title/brief matching for threads whose
+        # legacy_job_id is empty (e.g. a thread dispatched before
+        # the column existed) — those are legacy installations.
+        target_job_id = (getattr(t, "legacy_job_id", "") or "").strip()
+        chosen = None
+        for task in (tk.get("tasks") or []):
+            if task.get("id") == target_job_id:
+                chosen = task
+                break
+        if chosen is None:
+            candidates = []
+            brief = (getattr(t, "brief", "") or "").strip()
+            title = (t.title or "").strip()
+            for task in (tk.get("tasks") or []):
+                if task.get("created_by") != "v2-bridge":
+                    continue
+                spec = task.get("spec") or {}
+                spec_text = (spec.get("text") or "").strip() if isinstance(spec, dict) else str(spec)
+                if brief and brief[:60] in spec_text:
+                    candidates.append(task)
+                elif title and title in spec_text:
+                    candidates.append(task)
+            if candidates:
+                chosen = candidates[-1]
+        if chosen is not None:
+            legacy_task_state = chosen.get("state")
+            legacy_task_id = chosen.get("id")
+            notes = chosen.get("notes") or []
+            if notes:
+                last = notes[-1]
+                legacy_task_note = last.get("text") if isinstance(last, dict) else str(last)
+    except FileNotFoundError:
+        pass
+
+    # --- 2) Read messages.jsonl for last-message context. ---
+    last_msg = None
+    messages_count = 0
     try:
         with open(msg_path) as f:
             lines = f.readlines()
+        messages_count = len(lines)
+        if lines:
+            try:
+                last_msg = json.loads(lines[-1])
+            except Exception:
+                last_msg = None
     except FileNotFoundError:
-        return {"thread_id": thread_id, "live": False, "state": "no_messages"}
+        pass
 
-    # Find the most recent task event for any task whose ID starts with
-    # the thread's id. (Thread and legacy job IDs don't share a key, so
-    # we walk all task IDs.)
-    most_recent_state = None
-    last_msg = lines[-1] if lines else None
-    for line in reversed(lines):
+    # --- 3) Determine the user-facing state. ---
+    # Priority: legacy task terminal state (failed/delivered/declined)
+    # > most recent in-flight task_event > thread.state default.
+    state = t.state
+    derived_from = "thread.state"
+    if legacy_task_state in ("failed", "delivered", "declined", "retired"):
+        # Map legacy states into v2 lingo.
+        v2_map = {
+            "failed": "failed",
+            "delivered": "done",
+            "declined": "failed",
+            "retired": "done",
+        }
+        state = v2_map[legacy_task_state]
+        derived_from = "legacy_task_state"
+        # v2.1: keep the v2 Thread row in sync. The dashboard reads
+        # `state` from the row, so we need to write the actual state
+        # back rather than relying on the transient /live response.
+    if t.state != state:
         try:
-            m = json.loads(line)
-        except Exception:
-            continue
-        if m.get("kind") == "task_event":
-            body = m.get("body", {})
-            if isinstance(body, dict):
-                most_recent_state = body.get("to")
-                if most_recent_state:
-                    break
+            with make_bot_session() as bs:
+                row = bs.query(Thread).filter_by(id=thread_id).first()
+                if row is not None:
+                    row.state = state
+                    bs.commit()
+                    t.state = state  # refresh in-memory row
+        except Exception as e:  # noqa: BLE001
+            log.warning("poll_thread: failed to update thread.state: %s", e)
+    else:
+        # In-flight: derive from the most recent task_event's `to`
+        # field so the dashboard still shows "Working on it" with
+        # the right worker name.
+        if lines:
+            for line in reversed(lines):
+                try:
+                    m = json.loads(line)
+                except Exception:
+                    continue
+                if m.get("kind") == "task_event":
+                    body = m.get("body", {})
+                    if isinstance(body, dict):
+                        recent_to = body.get("to")
+                        if recent_to:
+                            state = f"working:{recent_to}"
+                            derived_from = "task_event"
+                            break
 
     return {
         "thread_id": thread_id,
         "legacy_company_id": legacy_id,
+        "legacy_task_id": legacy_task_id,
+        "legacy_task_state": legacy_task_state,
         "live": True,
-        "state": most_recent_state or t.state,
-        "last_message": json.loads(last_msg) if last_msg else None,
-        "messages_count": len(lines),
+        "state": state,
+        "derived_from": derived_from,
+        "failure_reason": legacy_task_note,
+        "last_message": last_msg,
+        "messages_count": messages_count,
     }

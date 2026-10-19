@@ -304,6 +304,19 @@ class MessageBus:
         # delegation message to COO (the model won't reliably do it).
         # This flag ensures we only auto-delegate once per task.
         self._auto_delegated: dict[str, bool] = {}
+        # v3.7: per-task barrier-timeout counter. When the CEO fans
+        # out and a worker (typically the COO) keeps failing to
+        # respond, the barrier times out repeatedly. Without a cap
+        # this becomes an infinite loop: CEO → fan-out → barrier
+        # timeout (60s) → auto-delegate → COO crash → fan-out again.
+        # The cap marks the task FAILED and stops re-delegating
+        # after N consecutive timeouts. Configurable via
+        # `AGENT_BARRIER_TIMEOUT_CAP` (default 3).
+        self._barrier_timeout_count: dict[str, int] = {}
+        # v3.7: per-task "task abandoned" flag. Once set, no further
+        # barrier ops for that task. The flag survives state reload
+        # because it gets persisted in `_save_state`/`_load_state`.
+        self._task_abandoned: dict[str, bool] = {}
         # v3: crutch counters — log how often the kernel has to
         # cover for the model. High counts mean the prompts are
         # not carrying their share. See tests/test_eval_set.py
@@ -320,6 +333,7 @@ class MessageBus:
             "parent_id_normalized": 0,    # COO used a subtask id as parent, coerced
             "auto_delivered_slow_ceo": 0, # CEO didn't update_task in 30s after all_final_passed
             "stall_detection_force_stop": 0, # model returned same idempotent result 2x; turn stopped
+            "task_abandoned_barrier_cap": 0,  # task abandoned after N barrier timeouts
         }
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.
@@ -522,6 +536,29 @@ class MessageBus:
         if sales_red:
             self._decline_on_sales_red(b.task_id, b.received, reason)
             return  # Don't auto-delegate to COO
+
+        # v3.7: per-task barrier-timeout cap. If the CEO has already
+        # hit AGENT_BARRIER_TIMEOUT_CAP (default 3) consecutive
+        # barrier timeouts on this task, give up auto-delegating.
+        # The task is marked abandoned so any further CEO tool calls
+        # are refused (see is_task_abandoned below). This breaks the
+        # "CEO infinite retry loop" that happens when a downstream
+        # agent (most commonly the COO) crashes every time it tries
+        # to process the message.
+        cap = int(os.environ.get("AGENT_BARRIER_TIMEOUT_CAP", "3"))
+        if reason == "timeout" and not sales_red:
+            self._barrier_timeout_count[b.task_id] = (
+                self._barrier_timeout_count.get(b.task_id, 0) + 1
+            )
+            self._save_state()
+            if self._barrier_timeout_count[b.task_id] >= cap:
+                self._abandon_task_due_to_barrier_cap(b, reason=reason)
+                return  # Do NOT auto-delegate again
+        # Reset the cap counter when force-complete fires for a
+        # different reason (e.g. all_expected_replied early). The
+        # next timeout will start counting from zero again.
+        elif reason != "timeout":
+            self._barrier_timeout_count[b.task_id] = 0
 
         # v3: auto-delegate to COO on force-complete (treats the
         # timed-out senders as 'fail' for the planning step). Skip
@@ -772,6 +809,76 @@ class MessageBus:
         return any(b.task_id == task_id and not b.completed
                    for b in self._barriers.values())
 
+    # ---- v3.7: task abandonment cap (CEO infinite-loop break) ----
+
+    def is_task_abandoned(self, task_id: str) -> bool:
+        """True if the kernel has given up on this task because a
+        downstream agent (typically the COO) repeatedly failed to
+        respond within the barrier timeout. Once True, the CEO's
+        tool calls return an explicit 'task abandoned' error and
+        the v2 dashboard sees the thread as failed."""
+        return self._task_abandoned.get(task_id, False)
+
+    def barrier_timeout_count(self, task_id: str) -> int:
+        """How many barrier timeouts have fired on this task so far.
+        Used by callers (and tests) to surface kernel health."""
+        return self._barrier_timeout_count.get(task_id, 0)
+
+    def _abandon_task_due_to_barrier_cap(self, b: "Barrier", reason: str) -> None:
+        """Mark a task abandoned and notify OWNER that the runtime
+        has given up. Triggered by the per-task barrier-timeout cap
+        in _force_complete_barrier. This is the v3.7 'no infinite
+        loop' safety net: if the CEO keeps fanning out and the
+        worker keeps not responding, the runtime eventually stops
+        retrying instead of looping forever.
+
+        Implementation note: we don't transition the legacy task's
+        state here (the legacy runtime owns that file). We do push
+        a STATUS to OWNER + DASHBOARD so the user can see the task
+        is stuck and the v2 dashboard's poll_thread will pick up the
+        FAILED state from the legacy tasks.json anyway.
+        """
+        import logging
+        log = logging.getLogger("agentkernel")
+        self._task_abandoned[b.task_id] = True
+        self.crutch_counters["task_abandoned_barrier_cap"] += 1
+        self._save_state()
+        log.warning(
+            "v3.7 task abandoned: task=%s barrier=%s timeouts=%d >= cap; "
+            "stopping auto-delegation. User must re-submit or escalate.",
+            b.task_id, b.barrier_id, self._barrier_timeout_count.get(b.task_id, 0),
+        )
+        # Notify OWNER via a STATUS message on the bus. The dashboard
+        # subscribes to the bus so the message appears in the live
+        # log + marks the task as failed in the legacy tasks.json.
+        try:
+            abandon_msg = Message.new(
+                from_role="HARNESS",
+                to_role="OWNER",
+                kind=MessageKind.STATUS,
+                body={
+                    "text": (
+                        f"Task {b.task_id[:8]} abandoned: {len(b.expected)} "
+                        f"agent(s) failed to respond after "
+                        f"{self._barrier_timeout_count.get(b.task_id, 0)} "
+                        f"consecutive barrier timeouts. The runtime has "
+                        f"stopped retrying. Re-submit the brief or "
+                        f"escalate to support."
+                    ),
+                    "verdict": "fail",
+                    "abandoned": True,
+                    "task_id": b.task_id,
+                    "barrier_id": b.barrier_id,
+                    "reason": reason,
+                },
+                task_id=b.task_id,
+            )
+            loop = asyncio.get_running_loop()
+            asyncio.ensure_future(self.publish(abandon_msg))
+        except RuntimeError:
+            # No running loop (e.g. tests); best-effort skip.
+            pass
+
     # ---- v3.7: kernel state persistence ----
 
     def _load_state(self) -> None:
@@ -800,6 +907,10 @@ class MessageBus:
                 # Only restore known counters; new counters stay at default
                 if k in self.crutch_counters:
                     self.crutch_counters[k] = v
+            for k, v in (state.get("task_abandoned") or {}).items():
+                self._task_abandoned[k] = v
+            for k, v in (state.get("barrier_timeout_count") or {}).items():
+                self._barrier_timeout_count[k] = v
         except Exception as e:
             import logging
             logging.getLogger("agentkernel").warning(
@@ -818,6 +929,8 @@ class MessageBus:
                 "auto_delegated": self._auto_delegated,
                 "planning_active": self._planning_active,
                 "crutch_counters": self.crutch_counters,
+                "task_abandoned": self._task_abandoned,
+                "barrier_timeout_count": self._barrier_timeout_count,
             }
             tmp = self._state_path.with_suffix(".tmp")
             with open(tmp, "w", encoding="utf-8") as f:

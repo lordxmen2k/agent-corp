@@ -390,6 +390,23 @@ address EVERY point of feedback, then do steps 3-5. Same one-call rule.
 """
 
 
+def _coerce_output_format(value: Any) -> str:
+    """Role cards may define `output` as either:
+      - a dict like ``{format: md}`` (preferred, schema-friendly), or
+      - a string / block scalar (the original programmer.yaml style).
+    The COO prompt just needs a human label. Defensive coercion avoids
+    ``AttributeError: 'str' object has no attribute 'get'`` when older
+    YAML files are loaded.
+    """
+    if isinstance(value, dict):
+        fmt = value.get("format") or "md"
+        return str(fmt).strip() or "md"
+    if isinstance(value, str):
+        text = value.strip().replace("\n", " ")
+        return text or "md"
+    return "md"
+
+
 def render_roster_block(cards: list[dict[str, Any]]) -> str:
     """Render the COO's roster section listing each role the COO may
     assign. Used in the COO prompt."""
@@ -399,7 +416,7 @@ def render_roster_block(cards: list[dict[str, Any]]) -> str:
         description = (card.get("description") or "").strip().replace("\n", " ")
         good_for = card.get("good_for") or []
         not_for = card.get("not_for") or []
-        output_format = (card.get("output") or {}).get("format", "md")
+        output_format = _coerce_output_format(card.get("output"))
         deliverable_standard = (card.get("deliverable_standard") or "").strip().replace("\n", " ")
         lines.append(f"- **{role}**: {description}")
         if good_for:

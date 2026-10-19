@@ -14,11 +14,29 @@ function timeAgo(t: number): string {
 function humanState(thread: Thread, live: any | null): { label: string; tone: string; sub: string } {
   // Priority: live.state > thread.state
   const st = (live && live.state) || thread.state;
+  // v2.1: pull the kernel-side failure note (persisted by
+  // poll_thread when the legacy task is failed/abandoned). Shown
+  // so the user sees WHY it failed instead of guessing.
+  const failureReason =
+    live?.failure_reason ||
+    (live && (live.state === "failed" || live.state === "abandoned")
+      ? live.last_message?.body?.note
+      : null) ||
+    (thread as any).failure_reason ||
+    null;
   if (st === "delivered" || st === "done") return { label: "Done", tone: "text-accent", sub: "Final result ready." };
-  if (st === "failed") return { label: "Failed", tone: "text-danger", sub: live?.last_message?.body?.note || "Something went wrong." };
+  if (st === "failed") return {
+    label: "Failed",
+    tone: "text-danger",
+    sub: failureReason || live?.last_message?.body?.note || "Something went wrong.",
+  };
   if (st === "declined") return { label: "Declined", tone: "text-amber", sub: live?.last_message?.body?.note || "The Bot passed on this one." };
   if (st === "awaiting_user" || st === "blocked") return { label: "Waiting on you", tone: "text-amber", sub: "The Bot has a question." };
-  if (st === "abandoned") return { label: "Abandoned", tone: "text-text-muted", sub: "No further work will happen." };
+  if (st === "abandoned") return {
+    label: "Abandoned",
+    tone: "text-text-muted",
+    sub: failureReason || "The runtime stopped retrying. Try re-submitting the brief.",
+  };
   // live (running) — describe the last action in plain English
   const last = live?.last_message?.body;
   if (last?.action === "thinking") return { label: "Working on it", tone: "text-cyan", sub: "Thinking through the brief…" };

@@ -367,10 +367,12 @@ def _thread_to_dict(t: Thread, full: bool = False) -> dict[str, Any]:
         "thinking_mode_override": t.thinking_mode_override,
         "created_at": t.created_at,
         "updated_at": t.updated_at,
+        "legacy_job_id": getattr(t, "legacy_job_id", "") or "",
     }
     if full:
         out["workspace_path"] = t.workspace_path
         out["brief"] = t.brief or ""
+        out["failure_reason"] = getattr(t, "brief_failure_reason", "") or ""
     return out
 
 
