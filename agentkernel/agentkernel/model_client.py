@@ -269,6 +269,7 @@ class RealModelClient:
         *,
         thinking_mode: str = "auto",
         model_chain: list[dict[str, Any]] | None = None,
+        role: str = "",
     ) -> ModelResponse:
         """Call a model, with optional fallback to a model chain on failure.
 
@@ -300,7 +301,7 @@ class RealModelClient:
                 elif prov == "google":
                     resp = await self._call_google(m_id, messages, tools, temperature, max_tokens)
                 elif prov == "minimax":
-                    resp = await self._call_minimax(m_id, messages, tools, temperature, max_tokens, thinking_mode=m_think)
+                    resp = await self._call_minimax(m_id, messages, tools, temperature, max_tokens, thinking_mode=m_think, role=role)
                 elif prov == "custom":
                     resp = await self._call_custom(m_id, messages, tools, temperature, max_tokens)
                 else:
@@ -431,7 +432,7 @@ class RealModelClient:
         # HTTP fallback not implemented in v0; surface clean error
         return self._unauthorized("google (no SDK)", model)
 
-    async def _call_minimax(self, model, messages, tools, temperature, max_tokens, *, thinking_mode: str = "auto") -> ModelResponse:
+    async def _call_minimax(self, model, messages, tools, temperature, max_tokens, *, thinking_mode: str = "auto", role: str = "") -> ModelResponse:
         """MiniMax uses an OpenAI-compatible API at https://api.minimax.io/v1.
 
         We use the OpenAI SDK with the MiniMax base URL so we get retries,
@@ -484,7 +485,35 @@ class RealModelClient:
             "top_p": 0.95,
             "max_tokens": max_tokens,
         }
-        if supports_thinking and want_thinking != "off":
+        # v2.1.11: MiniMax-M3-priority model id implies a priority
+        # service tier that bumps the API RPM. Without this the
+        # standard tier is rate-limited and 6 sequential orchestrator
+        # jobs back up into 429-stall territory. We forward service_tier
+        # in extra_body so the vendor queue-prioritizes them.
+        if "priority" in model:
+            kwargs["extra_body"] = kwargs.get("extra_body", {})
+            kwargs["extra_body"]["service_tier"] = "priority"
+        # v2.1.12: MiniMax-M3.1-Flash accepts an `effort` parameter
+        # ("low" | "medium" | "high" | "xhigh" | "max") to tune
+        # thinking depth. Orchestrator roles (CEO/CFO/Sales/COO/QC)
+        # don't need max-depth reasoning for fan-out/quote/verdict
+        # work — low/medium is plenty. Worker roles (Copywriter/
+        # Designer/Engineer/etc.) need max for the actual deliverable.
+        # The agent passes its config.role as `role`; we use that to
+        # pick the default effort. AGENT_THINKING_EFFORT env var is the
+        # per-process override.
+        if "M3.1-Flash" in model or "M3.1" in model:
+            role_lower = (role or "").lower()
+            default_effort = (
+                "low" if role_lower in {"ceo", "cfo", "sales", "coo", "qc", "chief_of_staff"}
+                else "max"
+            )
+            effort = os.environ.get("AGENT_THINKING_EFFORT", default_effort)
+            if effort not in {"low", "medium", "high", "xhigh", "max"}:
+                effort = "max"
+            kwargs["extra_body"] = kwargs.get("extra_body", {})
+            kwargs["extra_body"]["thinking"] = {"type": "enabled", "effort": effort}
+        elif supports_thinking and want_thinking != "off":
             # Map "always" → "enabled", "auto" → "adaptive".
             t = "enabled" if want_thinking == "always" else "adaptive"
             kwargs["extra_body"] = {

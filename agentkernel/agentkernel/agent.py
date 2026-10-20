@@ -431,6 +431,7 @@ class Agent:
                             tools=tools_schema if tools_schema else None,
                             thinking_mode=self.config.thinking_mode_override,
                             model_chain=self.config.model_chain or None,
+                            role=self.config.role,
                         ),
                         timeout=per_call_timeout,
                     )

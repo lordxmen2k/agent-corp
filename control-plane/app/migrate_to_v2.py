@@ -33,18 +33,23 @@ from app import bot_models as v2
 log = logging.getLogger("agent-corp.migrate-v2")
 
 
-# Default model chain for text Bots: M3 primary, M2.7 cheap fallback.
-# Both are MiniMax. M3 has adaptive reasoning on by default; M2.7 is
-# a fast non-reasoning workhorse. The kernel tries M3 first, then
-# M2.7 if M3 fails or returns an error.
+# Default model chain for text Bots: M3.1-Flash primary (frontier
+# agentic reasoning / tool use / coding, 1M context, higher RPM than
+# M3 standard). M3-priority as the next fallback (different RPM tier,
+# not just a different model). M3 standard and M2.7 are the cheap
+# last-resort fallbacks.
 _TEXT_CHAIN = [
+    {"model_id": "MiniMax-M3.1-Flash", "prefer": "auto", "max_thinking_tokens": 8192},
+    {"model_id": "MiniMax-M3-priority", "prefer": "auto", "max_thinking_tokens": 8192},
     {"model_id": "MiniMax-M3", "prefer": "auto", "max_thinking_tokens": 8192},
     {"model_id": "MiniMax-M2.7", "prefer": "auto"},
 ]
 
-# Image-capable Bots: add image-01 in the chain so they can call it
-# when the brief requires an actual image.
+# Image-capable Bots: same primary chain plus image-01 at the end so
+# the Designer can call the image model when the brief requires it.
 _IMAGE_CHAIN = [
+    {"model_id": "MiniMax-M3.1-Flash", "prefer": "auto", "max_thinking_tokens": 8192},
+    {"model_id": "MiniMax-M3-priority", "prefer": "auto", "max_thinking_tokens": 8192},
     {"model_id": "MiniMax-M3", "prefer": "auto", "max_thinking_tokens": 8192},
     {"model_id": "MiniMax-M2.7", "prefer": "auto"},
     {"model_id": "image-01", "prefer": "off"},
