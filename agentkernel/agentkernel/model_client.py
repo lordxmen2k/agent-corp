@@ -504,9 +504,12 @@ class RealModelClient:
         # per-process override.
         if "M3.1-Flash" in model or "M3.1" in model:
             role_lower = (role or "").lower()
+            # v2.1.14: workers default to medium so the model actually
+            # writes a file rather than reading messages for an entire
+            # turn. max was too slow with the rate-limited API.
             default_effort = (
                 "low" if role_lower in {"ceo", "cfo", "sales", "coo", "qc", "chief_of_staff"}
-                else "max"
+                else "medium"
             )
             effort = os.environ.get("AGENT_THINKING_EFFORT", default_effort)
             if effort not in {"low", "medium", "high", "xhigh", "max"}:
