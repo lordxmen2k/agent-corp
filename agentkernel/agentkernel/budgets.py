@@ -1,0 +1,120 @@
+"""Per-role token budgets and iteration caps (v2.2.2).
+
+This module is the single source of truth for role budgets. Both
+``agent.py`` (which enforces the budget guard) and ``tools.py``
+(which exposes ``request_budget_extension``) import from here, so
+there is exactly one copy of the table and no chance of the two
+drifting apart or of a helper being out of scope at call time.
+
+Rationale
+---------
+Originally every agent shared a single 200k token cap. That is fine
+for a worker doing one focused task, but it is far too tight for an
+orchestrator role (CEO/CFO/Sales/COO/QC) that reasons across the whole
+conversation history. The CFO failed at the budget gate with zero tool
+calls because its very first response consumed 200k+ input tokens.
+
+Design rules
+------------
+1. Orchestrators get 5M, workers 1.5M, OWNER/HARNESS 3M.
+2. Nothing is ever *required* to fit in the cap. The budget guard in
+   ``agent.py`` auto-extends while the agent is making real progress
+   (see ``AGENT_BUDGET_AUTO_EXTEND``), up to ``AGENT_BUDGET_HARD_CAP``.
+   A job should never be abandoned purely for cost reasons when it can
+   still make forward progress.
+3. Every value is overridable by env var so limits can be lowered again
+   without a code change.
+
+Env vars
+--------
+``AGENT_BUDGET_<ROLE>``      per-role token budget (e.g. AGENT_BUDGET_CFO)
+``AGENT_RUN_TOKEN_BUDGET``   fallback for roles not in the table (default 5M)
+``AGENT_BUDGET_HARD_CAP``    absolute ceiling, base + extensions (default 20M)
+``AGENT_BUDGET_AUTO_EXTEND`` automatic bump when progress is detected (default 1M)
+``AGENT_BUDGET_EXT_LIMIT``   max manual extensions per role per task (default 3)
+``AGENT_BUDGET_EXT_MAX``     max tokens per manual extension (default 2M)
+``AGENT_MAX_IT_<ROLE>``      per-role max think/act iterations
+``AGENT_MAX_ITERATIONS``     fallback iteration cap (default 80)
+"""
+from __future__ import annotations
+
+import os
+
+# Orchestrator roles reason across the full conversation history.
+_ORCHESTRATOR_BUDGET = int(os.environ.get("AGENT_BUDGET_ORCHESTRATOR", "5000000"))
+# Workers see only their own task spec plus a short history.
+_WORKER_BUDGET = int(os.environ.get("AGENT_BUDGET_WORKER", "1500000"))
+_OWNER_BUDGET = int(os.environ.get("AGENT_BUDGET_OWNER", "3000000"))
+
+_ORCHESTRATOR_ITERS = int(os.environ.get("AGENT_MAX_IT_ORCHESTRATOR", "80"))
+_WORKER_ITERS = int(os.environ.get("AGENT_MAX_IT_WORKER", "60"))
+
+ORCHESTRATOR_ROLES = ("CEO", "CFO", "Sales", "COO", "QC")
+WORKER_ROLES = (
+    "Copywriter",
+    "Designer",
+    "Engineer",
+    "Marketer",
+    "Writer",
+    "Researcher",
+    "Integrator",
+    "Programmer",
+)
+OWNER_ROLES = ("OWNER", "HARNESS")
+
+
+def _build_tables() -> tuple[dict[str, int], dict[str, int]]:
+    budgets: dict[str, int] = {}
+    iters: dict[str, int] = {}
+    for role in ORCHESTRATOR_ROLES:
+        budgets[role] = int(os.environ.get(f"AGENT_BUDGET_{role.upper()}", str(_ORCHESTRATOR_BUDGET)))
+        iters[role] = int(os.environ.get(f"AGENT_MAX_IT_{role.upper()}", str(_ORCHESTRATOR_ITERS)))
+    for role in WORKER_ROLES:
+        budgets[role] = int(os.environ.get(f"AGENT_BUDGET_{role.upper()}", str(_WORKER_BUDGET)))
+        iters[role] = int(os.environ.get(f"AGENT_MAX_IT_{role.upper()}", str(_WORKER_ITERS)))
+    for role in OWNER_ROLES:
+        budgets[role] = int(os.environ.get(f"AGENT_BUDGET_{role}", str(_OWNER_BUDGET)))
+        iters[role] = int(os.environ.get(f"AGENT_MAX_IT_{role}", "60"))
+    return budgets, iters
+
+
+ROLE_BUDGETS, ROLE_MAX_ITERATIONS = _build_tables()
+
+HARD_CAP = int(os.environ.get("AGENT_BUDGET_HARD_CAP", "20000000"))
+AUTO_EXTEND = int(os.environ.get("AGENT_BUDGET_AUTO_EXTEND", "1000000"))
+EXT_LIMIT = int(os.environ.get("AGENT_BUDGET_EXT_LIMIT", "3"))
+EXT_MAX = int(os.environ.get("AGENT_BUDGET_EXT_MAX", "2000000"))
+
+
+def role_budget(role: str) -> int:
+    """Per-run token budget for ``role``. Unknown roles fall back to
+    ``AGENT_RUN_TOKEN_BUDGET`` (default 5M)."""
+    return ROLE_BUDGETS.get(role, int(os.environ.get("AGENT_RUN_TOKEN_BUDGET", "5000000")))
+
+
+def role_max_iterations(role: str) -> int:
+    """Iteration cap for ``role``. Unknown roles fall back to
+    ``AGENT_MAX_ITERATIONS`` (default 80)."""
+    return ROLE_MAX_ITERATIONS.get(role, int(os.environ.get("AGENT_MAX_ITERATIONS", "80")))
+
+
+def task_extra(bus, role: str, task_id: str | None) -> int:
+    """Tokens already granted to (role, task) via extensions."""
+    extras = getattr(bus, "_budget_extra_for_task", None) or {}
+    return int(extras.get((role, task_id or ""), 0))
+
+
+def add_task_extra(bus, role: str, task_id: str | None, tokens: int) -> int:
+    """Grant ``tokens`` more budget to (role, task). Returns the new total."""
+    extras = getattr(bus, "_budget_extra_for_task", None)
+    if extras is None:
+        extras = {}
+        bus._budget_extra_for_task = extras
+    key = (role, task_id or "")
+    extras[key] = extras.get(key, 0) + tokens
+    return extras[key]
+
+
+def effective_cap(bus, role: str, task_id: str | None) -> int:
+    """Hard ceiling for (role, task): base + granted extensions, clamped."""
+    return min(role_budget(role) + task_extra(bus, role, task_id), HARD_CAP)

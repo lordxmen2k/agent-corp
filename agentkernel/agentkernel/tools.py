@@ -14,6 +14,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from .budgets import EXT_LIMIT, EXT_MAX, HARD_CAP, add_task_extra, role_budget
 from .message import Message, MessageKind
 from .task import Task, TaskState
 
@@ -1559,4 +1560,106 @@ def to_openai_tool_schema(tool: Tool) -> dict[str, Any]:
             "description": tool.description,
             "parameters": tool.parameters,
         },
+    }
+
+
+@tool(
+    name="request_budget_extension",
+    description=(
+        "Ask the kernel for more token budget on this task because you are "
+        "close to finishing it and just need one more iteration. Use this "
+        "ONLY when you have already made real progress (e.g. part of the "
+        "deliverable is written) and the budget guard is about to stop you. "
+        "Do NOT use it to extend budget for early or noisy iterations."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "reason": {
+                "type": "string",
+                "description": "Why you need more budget. One sentence.",
+            },
+            "additional_tokens": {
+                "type": "integer",
+                "description": "How many extra tokens you need. Default 500000.",
+                "default": 500000,
+            },
+        },
+        "required": ["reason"],
+        "additionalProperties": False,
+    },
+)
+async def _request_budget_extension(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    """Grant the calling role more token budget for the current task.
+
+    Caps (all env-overridable):
+      - EXT_LIMIT  extensions per role per task   (default 3)
+      - EXT_MAX    tokens per extension            (default 2_000_000)
+      - HARD_CAP   absolute ceiling on the total   (default 20_000_000)
+
+    The grant is recorded per (role, task) so it does not leak into other
+    work. The budget guard in agent.py reads the same ledger via
+    budgets.effective_cap(), so an extension granted here takes effect on
+    the very next iteration.
+    """
+    role = ctx.role
+    task_id = getattr(ctx, "current_task_id", None) or ""
+    if not task_id:
+        return {"error": "request_budget_extension: no current_task_id on this turn"}
+
+    counters = getattr(ctx.bus, "_budget_ext_counters", None)
+    if counters is None:
+        counters = {}
+        ctx.bus._budget_ext_counters = counters
+    key = (role, task_id)
+    used = counters.get(key, 0)
+    if used >= EXT_LIMIT:
+        return {
+            "error": (
+                f"request_budget_extension: already used {used}/{EXT_LIMIT} "
+                f"extensions on this task."
+            ),
+            "extensions_used": used,
+            "extensions_max": EXT_LIMIT,
+        }
+
+    try:
+        requested = int(args.get("additional_tokens") or 500000)
+    except (TypeError, ValueError):
+        requested = 500000
+    if requested < 0:
+        return {"error": "request_budget_extension: additional_tokens must be >= 0"}
+    if requested > EXT_MAX:
+        return {
+            "error": (
+                f"request_budget_extension: requested {requested} exceeds the "
+                f"per-call maximum {EXT_MAX}."
+            ),
+            "requested": requested,
+            "max_allowed": EXT_MAX,
+        }
+
+    new_extra = add_task_extra(ctx.bus, role, task_id, requested)
+    counters[key] = used + 1
+    new_cap = min(role_budget(role) + new_extra, HARD_CAP)
+
+    cc = getattr(ctx.bus, "crutch_counters", None)
+    if cc is not None:
+        cc["budget_extensions"] = cc.get("budget_extensions", 0) + 1
+
+    log.info(
+        "v2.2.2 budget extension granted: role=%s task=%s +%d new_cap=%d (%d/%d)",
+        role, task_id[:8], requested, new_cap, counters[key], EXT_LIMIT,
+    )
+    return {
+        "granted": True,
+        "additional_tokens": requested,
+        "new_budget_cap": new_cap,
+        "extensions_used": counters[key],
+        "extensions_max": EXT_LIMIT,
+        "note": (
+            f"Budget extended by {requested} tokens; new cap {new_cap}. "
+            f"You have {counters[key]}/{EXT_LIMIT} extensions left on this task. "
+            "Finish the work and end your turn."
+        ),
     }

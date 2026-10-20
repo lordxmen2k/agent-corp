@@ -67,25 +67,23 @@ class TestCEOPhase(unittest.TestCase):
         self.assertIn("error", result)
         self.assertIn("already sent to Sales", result["error"])
 
-    def test_delegated_phase_blocks_refan(self):
-        """After barrier_complete, the CEO is briefly in 'delegated'
-        phase, but the kernel auto-delegates to COO and resets the
-        phase to 'free' for follow-up actions. So the test must
-        capture the phase BEFORE the auto-delegation runs.
+    def test_delegated_phase_refan_is_recovered_not_blocked(self):
+        """After barrier_complete the CEO sits in 'delegated' phase.
 
-        For the manual case (model sends to COO itself), phase
-        transitions to 'free' via set_ceo_phase('free') in tools.py.
-        The test exercises the rare manual case where the model
-        hasn't sent to COO yet but the auto-delegate hasn't fired
-        (e.g. the bus is in a test mode where the resolver is
-        missing)."""
-        # CEO opens a barrier
-        self._send("Sales", "vet this")
-        # Simulate barrier completion by sending a response.
-        # The auto-delegate will try to fire and set phase='free'.
-        # To test the manual 'delegated' lock, we patch the bus
-        # so the auto-delegate no-ops.
+        v3.7 changed this from a hard block to a *recovery*. Previously
+        the kernel returned {"error": "v3 phase error: ..."} whenever the
+        model re-fanned to Sales/CFO. That error counted toward the
+        agent.py 4-consecutive-error tripwire, so a model that re-fanned
+        three or four times (which MiniMax-M3.x does routinely) got its
+        whole turn killed and the task auto-failed at the CEO gate.
+
+        Now the kernel returns a non-error status with
+        ``already_delegated``/``phase_recovery`` and no ``error`` key, so
+        the tripwire can never fire on this path. The model is told to
+        end its turn and wait for COO.
+        """
         self.bus._auto_delegated[self.task_id] = True
+        self._send("Sales", "vet this")
         reply = Message.new(
             from_role="Sales",
             to_role="CEO",
@@ -94,18 +92,53 @@ class TestCEOPhase(unittest.TestCase):
             task_id=self.task_id,
         )
         asyncio.run(self.bus.publish(reply))
-        # Phase is now 'delegated' (we pre-set the auto-delegated
-        # flag so the kernel doesn't reset it).
         self.assertEqual(self.bus.get_ceo_phase(self.task_id), "delegated")
-        # Re-fan to Sales should fail
+
+        # Re-fan to Sales: recovered, NOT an error.
         result = self._send("Sales", "vet again")
-        self.assertIn("error", result)
-        self.assertIn("v3 phase error", result["error"])
-        self.assertIn("COO", result["error"])
-        # Re-fan to CFO should also fail
+        self.assertNotIn(
+            "error", result,
+            "v3.7 recovery must never return an error key, or the "
+            "4-consecutive-error tripwire kills the CEO again",
+        )
+        self.assertTrue(result.get("phase_recovery"))
+        self.assertTrue(result.get("already_delegated"))
+        self.assertIn("COO", result.get("note", ""))
+
+        # Re-fan to CFO: after recovery the phase was reset to 'free', so this
+        # is a fresh fan-out, not a repeat. The important guarantee is
+        # that it is never an error.
         result = self._send("CFO", "quote again")
-        self.assertIn("error", result)
-        self.assertIn("v3 phase error", result["error"])
+        self.assertNotIn("error", result)
+        self.assertNotIn("phase_recovery", result)
+        self.assertEqual(self.bus.get_ceo_phase(self.task_id), "fanning_out")
+
+    def test_delegated_phase_auto_delegates_when_planning_not_started(self):
+        """When planning has not started and no plan is locked, the
+        recovery path should synthesise a COO delegation itself rather
+        than waiting for the model to remember to do it."""
+        self.bus._auto_delegated[self.task_id] = True
+        self._send("Sales", "vet this")
+        reply = Message.new(
+            from_role="Sales",
+            to_role="CEO",
+            kind=MessageKind.RESPONSE,
+            body={"text": "green"},
+            task_id=self.task_id,
+        )
+        asyncio.run(self.bus.publish(reply))
+        self.assertEqual(self.bus.get_ceo_phase(self.task_id), "delegated")
+        self.assertFalse(self.bus.is_planning_active(self.task_id))
+
+        result = self._send("Sales", "vet again")
+
+        # The kernel delegated to COO on the CEO's behalf.
+        self.assertTrue(self.bus.is_planning_active(self.task_id))
+        self.assertEqual(
+            getattr(self.bus, "crutch_counters", {}).get("v3_phase_recovery", 0), 1,
+            "recovery counter should record exactly one auto-delegation",
+        )
+        self.assertNotIn("error", result)
 
     def test_sending_to_coo_resets_phase(self):
         """When the CEO sends to COO in delegated phase, phase resets
