@@ -10,6 +10,7 @@ fires a single wake-up event once all N replies land.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 import uuid
@@ -19,6 +20,40 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .message import Message, MessageKind, OWNER
+
+# v2.2.4: module-level logger. The rotation helper ran before a logger was
+# in scope and raised `NameError: name 'log' is not defined`, which killed
+# the company subprocess the first time the log hit the rotation cap.
+log = logging.getLogger("agentkernel.bus")
+
+
+def _read_tail_lines(path: str | os.PathLike[str], max_lines: int = 200,
+                     max_bytes: int = 4_000_000) -> list[str]:
+    """Return the last ``max_lines`` lines of a (possibly huge) text file
+    without reading the whole thing.
+
+    v2.2.4: the message log grew to 1.59 GB on the long-running company.
+    ``f.readlines()`` on that took ~19 s and then began timing out. The
+    agent loop calls ``bus.replay()`` on EVERY model turn, so that cost
+    was paid on every turn of every agent.
+    """
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return []
+    try:
+        with open(path, "rb") as f:
+            if size > max_bytes:
+                f.seek(size - max_bytes)
+                # The seek lands mid-line; drop that partial line.
+                f.readline()
+            chunk = f.read()
+    except OSError:
+        return []
+    lines = chunk.decode("utf-8", errors="replace").splitlines()
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+    return lines
 
 
 @dataclass
@@ -384,6 +419,15 @@ class MessageBus:
         self.log_path = Path(log_path)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self._log_fp = open(self.log_path, "a", buffering=1, encoding="utf-8")  # line-buffered
+        # v2.2.4: message-log rotation. The bus appends every message to
+        # messages.jsonl forever. On the long-running company that file
+        # reached 1.59 GB, which made every full-file read (the agent
+        # loop's bus.replay() on EVERY model turn, and the dashboard's
+        # /live poll) take ~19 s or time out entirely. Rotate once the
+        # file passes the cap, keeping one previous generation.
+        self._log_max_bytes = int(os.environ.get("AGENT_LOG_MAX_BYTES", "67108864"))  # 64 MB
+        self._log_writes_since_check = 0
+        self._closed = False
         self._subscribers: dict[str, list[asyncio.Queue[Message]]] = defaultdict(list)
         self._lock = asyncio.Lock()
         # v3: barriers for fan-in
@@ -432,6 +476,9 @@ class MessageBus:
             "auto_delivered_slow_ceo": 0, # CEO didn't update_task in 30s after all_final_passed
             "stall_detection_force_stop": 0, # model returned same idempotent result 2x; turn stopped
             "task_abandoned_barrier_cap": 0,  # task abandoned after N barrier timeouts
+            "repeat_prone_guard": 0,         # same read tool called 3x in a row; turn stopped
+            "duplicate_fanout_blocked": 0,    # CEO re-asked an advisor that already replied
+            "ceo_fanout_turn_end": 0,        # CEO turn ended after asking Sales+CFO
         }
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.
@@ -471,6 +518,20 @@ class MessageBus:
         self._fan_out_acc: dict[tuple[str, str], set[str]] = {}  # (role, task_id) -> recipients
         self._active_fan_out_role: str | None = None
         self._active_fan_out_task: str | None = None
+        # v2.2.5: per-task record of which advisor roles have ALREADY
+        # replied. task_id -> {role: reply_text}.
+        #
+        # Why this exists: the CEO's fan-out barrier has a timeout. If a
+        # slow Sales/CFO replies AFTER the barrier timed out, the reply
+        # matched no open barrier, so the CEO was never told. The CEO then
+        # re-fanned out, got a SECOND (and third) verdict for the same
+        # task, and the conflicting verdicts raced each other into the
+        # COO delegation. Live trace on task 1cbfccba: Sales returned
+        # YELLOW, then GREEN, then YELLOW again for one brief.
+        #
+        # Recording every reply — matched or not — lets the kernel refuse
+        # a duplicate request and hand the CEO the reply it already has.
+        self._task_responders: dict[str, dict[str, str]] = {}
 
     # ---- subscription ----
 
@@ -485,9 +546,100 @@ class MessageBus:
 
     # ---- publish ----
 
+    def _maybe_rotate_log(self) -> None:
+        """Rotate messages.jsonl if it grew past the cap.
+
+        v2.2.4: the log grew to 1.59 GB on the long-running company.
+        Every reader that slurped the whole file (the agent loop's
+        ``replay()`` on each model turn, the dashboard's ``/live`` poll)
+        became unusably slow. Keep one previous generation so the
+        recent history is still available for debugging.
+
+        This method must NEVER raise and must NEVER leave the bus
+        without a writable file handle: a failed rotation would
+        otherwise silently drop every subsequent message.
+        """
+        try:
+            if not self.log_path.exists():
+                return
+            try:
+                size = self.log_path.stat().st_size
+            except OSError:
+                return
+            if size < self._log_max_bytes:
+                return
+            prev = self.log_path.with_name(self.log_path.name + ".1")
+            old_fp = self._log_fp
+            # Close first: on Windows an open file cannot be renamed.
+            try:
+                old_fp.close()
+            except Exception:
+                pass
+            try:
+                if prev.exists():
+                    prev.unlink()
+                os.replace(self.log_path, prev)
+            except Exception as e:
+                log.warning("log rotation rename failed: %s", e)
+                self._reopen_log(self.log_path, fallback=old_fp)
+                return
+            self._reopen_log(self.log_path, fallback=prev)
+            log.info("rotated message log at %s (size=%d cap=%d)",
+                     self.log_path, size, self._log_max_bytes)
+        except Exception as e:
+            # Last-resort guard. A rotation failure must not abort the
+            # publish() that triggered it.
+            try:
+                log.warning("log rotation failed: %s", e)
+            except Exception:
+                pass
+
+    def _reopen_log(self, path, fallback=None) -> None:
+        """Reopen the audit log, never leaving ``self._log_fp`` unusable."""
+        try:
+            self._log_fp = open(path, "a", buffering=1, encoding="utf-8")
+            return
+        except Exception as e:
+            log.error("could not reopen message log at %s: %s", path, e)
+        if fallback is not None:
+            try:
+                self._log_fp = fallback
+                return
+            except Exception:
+                pass
+        # Nothing usable: keep a handle that raises a clear error rather
+        # than an AttributeError on None.
+        self._log_fp = None  # type: ignore[assignment]
+
     async def publish(self, msg: Message) -> None:
+        # v2.2.4: a publish that lands after close() must not raise.
+        # The bus schedules follow-up publishes with asyncio.ensure_future
+        # (barrier auto-delegation), so close() can race a pending task.
+        if getattr(self, "_closed", False):
+            return
         # 1) audit log (sync, append-only)
-        self._log_fp.write(msg.to_jsonl() + "\n")
+        try:
+            self._log_fp.write(msg.to_jsonl() + "\n")
+        except ValueError:
+            # The fp was closed underneath us (close() raced this call).
+            self._closed = True
+            return
+        except (OSError, AttributeError) as e:
+            # The handle went bad (rotation raced us, or a disk error).
+            # Reopen once and retry rather than dropping the message.
+            log.warning("audit write failed (%s); reopening log", e)
+            self._reopen_log(self.log_path)
+            try:
+                if self._log_fp is not None:
+                    self._log_fp.write(msg.to_jsonl() + "\n")
+            except Exception:
+                log.error("audit write still failing; message not logged")
+        # v2.2.4: rotate the message log so it can't grow without bound.
+        # Checked every 50 writes so the stat() cost is negligible.
+        self._log_writes_since_check += 1
+        if self._log_writes_since_check >= 50:
+            self._log_writes_since_check = 0
+            self._maybe_rotate_log()
         # 2) barrier fan-in: if this message is a reply to a barrier,
         # record it and emit a wake-up event if the barrier is now complete.
         suppressed_for_barrier = self._record_barrier_reply(msg)
@@ -717,6 +869,15 @@ class MessageBus:
             return False
         if msg.to_role != "CEO":
             return False
+        # v2.2.5: record the responder BEFORE the barrier lookup. A reply
+        # that arrives after its barrier already timed out matches no open
+        # barrier, but the CEO still needs to know the role has answered —
+        # otherwise it re-asks and collects a second, conflicting verdict.
+        if msg.task_id:
+            slot = self._task_responders.setdefault(msg.task_id, {})
+            body = msg.body if isinstance(msg.body, dict) else {}
+            text = body.get("text") or body.get("summary") or ""
+            slot[msg.from_role] = str(text)[:2000]
         # Find an open barrier expecting this sender, with the same task_id
         target_b = None
         for b in self._barriers.values():
@@ -822,6 +983,15 @@ class MessageBus:
         returns the current state string."""
         self._task_status_fn = fn
 
+    def get_task_responders(self, task_id: str) -> dict[str, str]:
+        """Return {role: reply_text} for advisors that already replied
+        to this task.
+
+        v2.2.5: the CEO uses this to avoid asking the same advisor the
+        same question twice (which produced conflicting verdicts).
+        """
+        return dict(self._task_responders.get(task_id, {}))
+
     def _build_coo_delegation_body(
         self,
         task_id: str,
@@ -899,6 +1069,23 @@ class MessageBus:
         if timed_out:
             text += f"\n\nTimed out: {timed_out}"
 
+        # v2.2.5: propagate the required deliverable filename. The spec
+        # field `deliverable_filename` was previously written by the
+        # dispatcher but read by NOTHING, so workers invented their own
+        # file name and the promised deliverable never appeared. Put it
+        # in the body AND in the prose so the COO can pin it in the
+        # subtask brief.
+        deliverable_filename = ""
+        if isinstance(spec, dict):
+            deliverable_filename = str(spec.get("deliverable_filename") or "")
+        if deliverable_filename:
+            text += (
+                f"\n\nREQUIRED deliverable filename: {deliverable_filename} "
+                f"— the worker MUST write it to "
+                f"jobs/{task_id}/{deliverable_filename} and report that "
+                f"exact path to QC."
+            )
+
         return {
             "text": text,
             "brief": brief,
@@ -908,6 +1095,7 @@ class MessageBus:
             "sales_risks": sales_risks,
             "cfo_quote": cfo_quote,
             "limits": limits,
+            "deliverable_filename": deliverable_filename,
             "barrier_id": barrier_id,
             "reason": reason,
             "auto_delegated": True,
@@ -1233,11 +1421,13 @@ class MessageBus:
     def replay(self, limit: int = 200) -> list[Message]:
         if not self.log_path.exists():
             return []
-        # read tail efficiently
-        with open(self.log_path, "r", encoding="utf-8") as f:
-            lines = f.readlines()
+        # v2.2.4: read the TAIL only. The log can reach hundreds of MB,
+        # and this is called on EVERY model turn to rebuild the agent's
+        # cross-agent context. Reading the whole file made each turn
+        # take ~19 s.
+        lines = _read_tail_lines(self.log_path, max_lines=limit, max_bytes=4_000_000)
         msgs: list[Message] = []
-        for line in lines[-limit:]:
+        for line in lines:
             line = line.strip()
             if not line:
                 continue
@@ -1248,6 +1438,11 @@ class MessageBus:
         return msgs
 
     def close(self) -> None:
+        # v2.2.4: mark the bus closed so an in-flight publish that lands
+        # after close() does not raise "I/O operation on closed file".
+        # The bus schedules follow-up publishes (the barrier auto-delegation)
+        # with asyncio.ensure_future, so a close() can race a pending task.
+        self._closed = True
         try:
             self._log_fp.close()
         except Exception:

@@ -314,6 +314,9 @@ def open_thread(body: dict[str, Any]):
             if chief:
                 assigned_bots = [chief.id]
     thread_id = _gen_id()
+    # v2.2.5: optional deliverable file name. Passed through to the job
+    # spec so the kernel can pin the exact file the worker must write.
+    deliverable_filename = (body.get("deliverable_filename") or "").strip() or None
     with get_bot_session() as s:
         s.add(Thread(
             id=thread_id,
@@ -327,6 +330,7 @@ def open_thread(body: dict[str, Any]):
             state="open",
             workspace_path=f"/data/users/local/threads/{thread_id}",
             thinking_mode_override=body.get("thinking_mode_override", "inherit_from_bot"),
+            deliverable_filename=deliverable_filename,
             created_at=datetime.now().timestamp(),
             updated_at=datetime.now().timestamp(),
         ))
@@ -336,6 +340,7 @@ def open_thread(body: dict[str, Any]):
         "title": title,
         "brief": brief,
         "assigned_bots": assigned_bots,
+        "deliverable_filename": deliverable_filename or "",
     }
 
 

@@ -141,6 +141,13 @@ class Thread(BotBase):
     # uses the title as the spec. The brief is the long-form description
     # of what the user wants done (markdown, attachments references, etc).
     brief: Mapped[str] = mapped_column(Text, default="")
+    # v2.2.5: the exact file name the deliverable must be written to
+    # (e.g. "flowsync-landing-page.md"). The dispatcher forwards it in
+    # the job spec, and the kernel propagates it to the COO so the
+    # worker writes THAT file instead of inventing its own name. Before
+    # this, the spec field was read by nothing and every job shipped a
+    # generically-named "deliverable.md".
+    deliverable_filename: Mapped[str | None] = mapped_column(String(128), nullable=True)
     thinking_mode_override: Mapped[str] = mapped_column(String(32), default="inherit_from_bot")
     # If this Thread was created by running a Skill, store the Skill id
     # here so the Work page can surface "Run by skill: X" and so verifications
@@ -293,14 +300,30 @@ def get_bot_engine(data_dir: Path | None = None):
     """Singleton SQLAlchemy engine for the v2.0 models. Uses the
     same SQLite file as v0.8.19 (control-plane.sqlite) so data
     sits in the same place; the two bases share a connection
-    pool via different sessions."""
+    pool via different sessions.
+
+    v2.2.4: ``AGENT_CORP_BOT_DB`` overrides the DB path outright.
+    The company subprocess runs with ``AGENT_CORP_DATA=/data/companies``
+    (that is where the company volume lives), so the default resolution
+    opened the empty stub ``/data/companies/control-plane.sqlite``
+    instead of the real ``/data/control-plane.sqlite`` that holds the
+    v2 Bot table. Every per-Bot setting (model chain, thinking mode,
+    accent colour) was therefore invisible to the runtime, and the
+    agents silently used the hardcoded "MiniMax-M3" instead of the
+    configured MiniMax-M3.1-Flash primary.
+    """
     global _bot_engine, _bot_SessionLocal
     if _bot_engine is None:
         from app.db import get_engine as _get_v08_engine
         _get_v08_engine(data_dir)  # ensure base tables + light migrations are run
-        d = data_dir or default_data_dir()
-        d.mkdir(parents=True, exist_ok=True)
-        db_path = d / "control-plane.sqlite"
+        explicit_db = os.environ.get("AGENT_CORP_BOT_DB")
+        if explicit_db:
+            db_path = Path(explicit_db)
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            d = data_dir or default_data_dir()
+            d.mkdir(parents=True, exist_ok=True)
+            db_path = d / "control-plane.sqlite"
         _bot_engine = create_engine(
             f"sqlite:///{db_path}",
             echo=False,

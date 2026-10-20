@@ -295,6 +295,17 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
         "COMPANY_NETWORK_ALIAS": network_alias,
         "AGENT_CORP_DATA": str(volume.parent.parent),  # root data dir
     })
+    # v2.2.4: point the company subprocess at the CONTROL PLANE's Bot DB.
+    # AGENT_CORP_DATA for the subprocess is the companies root (where the
+    # company volume lives), so the default resolution would open the
+    # empty /data/companies/control-plane.sqlite stub instead of the real
+    # DB — and every per-Bot setting (model chain, thinking mode) would
+    # be invisible to the runtime.
+    try:
+        cp_data = Path(os.environ.get("AGENT_CORP_DATA", "/data"))
+        env["AGENT_CORP_BOT_DB"] = str(cp_data / "control-plane.sqlite")
+    except Exception:
+        pass
     # Pass API keys from the volume's providers.json via env vars
     providers_path = volume / "providers.json"
     if providers_path.exists():

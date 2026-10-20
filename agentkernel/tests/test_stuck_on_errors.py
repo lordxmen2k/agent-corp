@@ -4,6 +4,15 @@ The model gets stuck in a loop calling the same tool with the same args
 and getting errors back. The kernel should break the loop after 3
 consecutive error responses with the same (tool, args) signature.
 """
+
+# v2.2.4: force UTF-8 stdout so the status glyphs this test prints
+# (U+2713 / U+2717 / U+2192) survive the cp1252 Windows console codec.
+try:
+    from .utf8_console import _force_utf8  # type: ignore
+except ImportError:  # running as a top-level module
+    from utf8_console import _force_utf8  # type: ignore
+_force_utf8()
+
 import asyncio
 import sys
 import unittest
@@ -26,7 +35,8 @@ class _MockClient:
     def __init__(self):
         self.responses = []
 
-    async def call(self, model, messages, tools=None):
+    async def call(self, model, messages, tools=None, thinking_mode="auto",
+                   model_chain=None, role=None, **kwargs):
         if not self.responses:
             return ModelResponse(text="no more responses", tool_calls=[], usage=Usage(0, 0))
         return self.responses.pop(0)

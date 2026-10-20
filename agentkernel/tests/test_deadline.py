@@ -1,6 +1,15 @@
 """Deadline test: a task with a deadline in the past is auto-declined
 on the next think_and_act, even if work was being done."""
+
 from __future__ import annotations
+
+# v2.2.4: force UTF-8 stdout so the status glyphs this test prints
+# (U+2713 / U+2717 / U+2192) survive the cp1252 Windows console codec.
+try:
+    from .utf8_console import _force_utf8  # type: ignore
+except ImportError:  # running as a top-level module
+    from utf8_console import _force_utf8  # type: ignore
+_force_utf8()
 
 import asyncio
 import os

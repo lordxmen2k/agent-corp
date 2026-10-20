@@ -11,7 +11,16 @@ Verifies:
   - At least one barrier was opened and completed
   - A deliverable file exists on disk
 """
+
 from __future__ import annotations
+
+# v2.2.4: force UTF-8 stdout so the status glyphs this test prints
+# (U+2713 / U+2717 / U+2192) survive the cp1252 Windows console codec.
+try:
+    from .utf8_console import _force_utf8  # type: ignore
+except ImportError:  # running as a top-level module
+    from utf8_console import _force_utf8  # type: ignore
+_force_utf8()
 
 import asyncio
 import json
@@ -546,8 +555,19 @@ def _audit_final_deliverable(tasks: TaskStore, workspace_root: Path, brief: str)
     PLACEHOLDERS = ["TODO", "TBD", "[insert", "<insert", "your text here", "lorem ipsum"]
     for sub in finals:
         path = sub.deliverable_path
-        full_path = workspace_root / path
-        checks = {"subtask_id": sub.id[:8], "path": path}
+        # v2.2.4: resolve the file the way the kernel WROTE it. write_file
+        # rewrites a bare filename ("deliverable.md") to
+        # jobs/<task_id>/deliverable.md so the auto-deliver watchdog can
+        # find it. The audit looked only at workspace/<path>, which never
+        # exists, so every company "failed" the content audit even though
+        # the deliverable was on disk. Use the kernel's own resolver.
+        from agentkernel.tools import _resolve_workspace_file
+        cid = workspace_root.parent.name
+        full_path = _resolve_workspace_file(cid, path, sub.parent_id)
+        if full_path is None:
+            full_path = workspace_root / path
+        checks = {"subtask_id": sub.id[:8], "path": path,
+                  "resolved": str(full_path)}
         if not full_path.exists():
             checks["file_exists"] = False
             checks["ok"] = False

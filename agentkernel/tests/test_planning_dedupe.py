@@ -8,6 +8,15 @@ creates two sets of subtasks. The kernel should:
 - Reject any further request with "plan already locked" once
   submit_plan is called
 """
+
+# v2.2.4: force UTF-8 stdout so the status glyphs this test prints
+# (U+2713 / U+2717 / U+2192) survive the cp1252 Windows console codec.
+try:
+    from .utf8_console import _force_utf8  # type: ignore
+except ImportError:  # running as a top-level module
+    from utf8_console import _force_utf8  # type: ignore
+_force_utf8()
+
 import asyncio
 import sys
 import unittest

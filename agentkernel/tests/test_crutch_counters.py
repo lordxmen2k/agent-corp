@@ -37,6 +37,10 @@ class TestCrutchCounters(unittest.TestCase):
             "parent_id_normalized",
             "auto_delivered_slow_ceo",
             "stall_detection_force_stop",
+            "task_abandoned_barrier_cap",
+            "repeat_prone_guard",
+            "duplicate_fanout_blocked",
+            "ceo_fanout_turn_end",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

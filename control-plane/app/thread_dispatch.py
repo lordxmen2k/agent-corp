@@ -40,6 +40,43 @@ from app.db import Company, make_session
 log = logging.getLogger("agent-corp.thread-dispatch")
 
 
+def _read_tail_lines(path: str | os.PathLike[str], max_lines: int = 500,
+                     max_bytes: int = 2_000_000) -> list[str]:
+    """Return the last ``max_lines`` lines of a (possibly huge) text file
+    without reading the whole thing.
+
+    v2.2.4: the legacy bus appends every message to ``messages.jsonl``
+    forever. On the long-running company that file reached 1.59 GB, and
+    ``poll_thread``'s ``f.readlines()`` took ~19 s per call — then
+    started timing out entirely. Because the v2 dashboard polls /live
+    for several threads at once, those hung requests used up the
+    browser's 6-connection budget for the origin and every other API
+    call queued behind them, so the dashboard rendered "Loading…"
+    forever.
+
+    Only the tail is ever needed (the last message and the most recent
+    task_event), so seek to the end and read the last ``max_bytes``.
+    """
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return []
+    try:
+        with open(path, "rb") as f:
+            if size > max_bytes:
+                f.seek(size - max_bytes)
+                # The seek lands mid-line; drop that partial line.
+                f.readline()
+            chunk = f.read()
+    except OSError:
+        return []
+    text = chunk.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+    return lines
+
+
 # Manual fallback map from Bot sector -> legacy company name.
 # Keeps the bridge tight when the migration hasn't run.
 SECTOR_LEGACY: dict[str, list[str]] = {
@@ -212,7 +249,17 @@ def dispatch_thread_via_bot(thread_id: str) -> dict:
             spec = brief
         else:
             spec = (t.title + " — please proceed and report a final deliverable").strip()
-        body["spec"] = {"text": spec}
+        job_spec: dict[str, Any] = {"text": spec}
+        # v2.2.5: carry the required deliverable file name into the job
+        # spec. The kernel propagates it to the COO so the worker writes
+        # that exact file. Previously the field existed on the spec but
+        # was read by nothing, so every job shipped "deliverable.md".
+        deliverable_filename = (
+            getattr(t, "deliverable_filename", "") or ""
+        ).strip()
+        if deliverable_filename:
+            job_spec["deliverable_filename"] = deliverable_filename
+        body["spec"] = job_spec
 
         url = f"{base}/api/jobs"
         req = urllib.request.Request(
@@ -474,12 +521,22 @@ def poll_thread(thread_id: str) -> dict:
         pass
 
     # --- 2) Read messages.jsonl for last-message context. ---
+    # v2.2.4: read the TAIL only. The legacy bus appends every message
+    # to messages.jsonl forever; on the long-running company it reached
+    # 1.59 GB. `f.readlines()` on that file took ~19 s per call and
+    # then started timing out entirely. The v2 dashboard polls /live
+    # for up to 6 threads at once, so 6 hung requests consumed the
+    # browser's 6-connection budget for the whole origin and every
+    # other API call (bots, threads, users/me) queued behind them —
+    # the dashboard showed "Loading…" forever with no data.
+    #
+    # We only ever need the tail: the last message, and the most recent
+    # task_event. Seek to the end and read the last ~2 MB.
     last_msg = None
     messages_count = 0
     lines: list[str] = []
     try:
-        with open(msg_path) as f:
-            lines = f.readlines()
+        lines = _read_tail_lines(msg_path, max_lines=500, max_bytes=2_000_000)
         messages_count = len(lines)
         if lines:
             try:

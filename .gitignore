@@ -55,3 +55,12 @@ agent-corp-*-source.zip
 deliverable_*.md
 results_*.md
 
+# Scratch produced by local diagnostic runs (never part of the project)
+deliverable_*
+messages_*.jsonl
+deliverables/
+cp_tests.txt
+_dbg_*.py
+_patch_*.py
+submitted_jobs.json
+

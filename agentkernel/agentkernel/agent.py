@@ -63,8 +63,13 @@ class AgentConfig:
     model_chain: list[dict[str, Any]] = field(default_factory=list)
     thinking_mode_override: str = "auto"
     capabilities: dict[str, list[str]] = field(default_factory=dict)
-    max_iterations: int = 40   # max think-act-respond cycles per wakeup.
-    max_tool_calls_per_turn: int = 12  # hard cap on tool calls per turn.
+    max_iterations: int | None = None  # max think-act-respond cycles per wakeup.
+    # None means "use the per-role table" (budgets.role_max_iterations):
+    # orchestrators 80, workers 60, overridable with AGENT_MAX_IT_<ROLE>.
+    # Set it to an int to pin the cap for this agent (offline tests do
+    # this to keep a turn short). v2.2.4: this field used to be ignored
+    # entirely — the loop always used the role table.
+    max_tool_calls_per_turn: int = 30  # hard cap on tool calls per turn.
     # Stops the model from looping on create_subtask / send_message
     # when the tool is idempotent but the model keeps trying. After
     # this many tool calls, the turn is forcibly ended.
@@ -73,11 +78,13 @@ class AgentConfig:
     # context MoE model). The previous 32 was OK for small flows; real
     # multi-step jobs can need 30+ tool calls when the model has to
     # read brief → decompose → dispatch → collect → write → ship.
-    # 50 is per the vendor guidance (Vision Agents defaults to 3; 30-50
-    # is the recommended range for production agent loops with a 1M-
-    # context MoE model). The previous 32 was OK for small flows; real
-    # multi-step jobs can need 30+ tool calls when the model has to
-    # read brief → decompose → dispatch → collect → write → ship.
+    #
+    # v2.2.4: the live cap was 12, which was NOT enough for a real
+    # orchestrator turn and was the reason the CFO hit "tool cap hit
+    # (12)" before it could send its quote. The comment above already
+    # said 30-50 is the recommended range; the default now matches it.
+    # Loop risk is bounded by the repeat guard: 3 identical read calls
+    # in a row end the turn.
     tick_seconds: float = 0.5  # how often the loop checks for new events
 
 
@@ -114,6 +121,9 @@ class Agent:
     # on its own. This is the v3 case where the model is stuck in a
     # re-fan-out loop and ignores the kernel's phase errors.
     _consecutive_errors: list[tuple[str, str]] = field(default_factory=list)
+    # v2.2.5: advisors the CEO has already asked in the current turn.
+    # When it covers Sales+CFO the fan-out is complete and the turn ends.
+    _turn_fanout_targets: set[str] = field(default_factory=set)
     # Cumulative token spend for this agent's current run (used by the
     # budget guard in think_and_act).
     _run_input_tokens: int = 0
@@ -215,6 +225,43 @@ class Agent:
             log.warning("checkpoint write failed: %s\n%s", e, traceback.format_exc())
 
     # ---- internals ----
+
+    def _meter_snapshot(self) -> str:
+        """Return a compact meter summary for the CFO's system prompt.
+
+        v2.2.4: the CFO used to call read_file("meter.json") to get this.
+        The model kept re-reading the same file (423 identical calls in
+        the live trace), burned its whole tool budget, and never sent its
+        quote — which timed out the CEO's barrier and got the job
+        abandoned. Handing it over in the context removes the failure
+        mode entirely.
+        """
+        lines: list[str] = []
+        try:
+            meter = getattr(self, "meter", None)
+            if meter is not None:
+                snap = meter.snapshot()
+                for key in ("input_tokens", "output_tokens", "total_tokens",
+                            "credits", "cost_credits", "credits_to_usd"):
+                    if key in snap and snap[key] is not None:
+                        lines.append(f"{key}={snap[key]}")
+        except Exception as e:
+            log.warning("meter snapshot failed: %s", e)
+        # The on-disk meter.json carries the credits-to-USD rate that the
+        # in-memory snapshot does not. Read it once here, in Python — the
+        # model never needs a tool call for it.
+        try:
+            base = Path(f"/tmp/agent-corp-data/{self.config.company_id}")
+            for cand in (base / "meter.json", base / "company" / "meter.json"):
+                if cand.exists():
+                    data = json.loads(cand.read_text(encoding="utf-8"))
+                    rate = data.get("credits_to_usd") or data.get("usd_per_credit")
+                    if rate:
+                        lines.append(f"credits_to_usd={rate}")
+                    break
+        except Exception as e:
+            log.warning("meter.json read failed: %s", e)
+        return "\n".join(lines)
 
     async def _wait_for_event(self) -> Message | None:
         # Wait for an inbox message OR a wake-up event (v3) OR a periodic tick.
@@ -377,7 +424,11 @@ class Agent:
         # .budgets, not Agent methods — calling them as self._role_budget(...)
         # raised AttributeError on every think_and_act() call, which silently
         # killed every agent turn.
-        max_iters = role_max_iterations(self.config.role)
+        # v2.2.4: pass the explicit config override through. Before this,
+        # AgentConfig.max_iterations was DEAD CONFIG — the loop always
+        # used the role table (80 for orchestrators), so a caller that
+        # asked for max_iterations=2 still got 80 iterations.
+        max_iters = role_max_iterations(self.config.role, self.config.max_iterations)
         token_budget = role_budget(self.config.role)
         per_call_timeout = float(os.environ.get("AGENT_CALL_TIMEOUT", "240"))   # bumped for M3.1-Flash max thinking
         max_retries = int(os.environ.get("AGENT_CALL_RETRIES", "4"))
@@ -410,6 +461,10 @@ class Agent:
         self._run_output_tokens = 0
         self._recent_tool_calls = []
         self._recent_idempotent_returns = []
+        # v2.2.5: which advisors the CEO has already asked THIS turn.
+        # When the set covers Sales+CFO the fan-out is done and the turn
+        # ends (see the ceo_fanout_turn_end check in the tool loop).
+        self._turn_fanout_targets: set[str] = set()
         # v3: track fan-out requests the CEO is making this turn. When
         # the turn ends with >1 outstanding request, we open a barrier.
         self._fan_out_reqs: list[tuple[str, str, str]] = []  # (barrier_id, recipient, task_id)
@@ -574,6 +629,32 @@ class Agent:
                                 self.config.role, self._recent_tool_calls[-1][0])
                     self._set_state("waiting", f"stuck: same tool call 3x ({self._recent_tool_calls[-1][0]})")
                     break
+                # v2.2.4: repeat guard for the loop-prone read tools.
+                # read_file / read_messages / run_python are excluded from
+                # the rule ABOVE because re-reading after a write is legal.
+                # But re-reading the SAME path with the SAME args N times
+                # IN A ROW is never legal: a legitimate re-read is always
+                # separated by a different call (the write that changed
+                # the file). Live bug this fixes: the CFO called
+                # read_file("meter.json") 423 times with identical args on
+                # task b1314651, burning the whole 12-call tool budget
+                # without ever sending its quote — the CEO's barrier then
+                # timed out 3x and the job was ABANDONED.
+                repeat_prone = {"read_file", "read_messages", "run_python"}
+                if (len(self._recent_tool_calls) >= 3
+                        and self._recent_tool_calls[-1] == self._recent_tool_calls[-2] == self._recent_tool_calls[-3]
+                        and self._recent_tool_calls[-1][0] in repeat_prone):
+                    log.warning("stuck detection: %s called the same read tool 3x in a row: %s",
+                                self.config.role, self._recent_tool_calls[-1][0])
+                    self.bus.crutch_counters["repeat_prone_guard"] = (
+                        self.bus.crutch_counters.get("repeat_prone_guard", 0) + 1
+                    )
+                    self._turn_stopped = True
+                    self._turn_stop_reason = (
+                        f"repeat guard: same {self._recent_tool_calls[-1][0]} call 3x in a row"
+                    )
+                    self._set_state("waiting", self._turn_stop_reason)
+                    break
 
             if resp.has_tool_calls:
                 # v3.6: hard cap on tool calls per turn. Counts across
@@ -628,6 +709,39 @@ class Agent:
                         self.bus.crutch_counters["max_tool_calls_cap"] += 1
                         self._turn_stopped = True
                         self._turn_stop_reason = f"tool cap hit ({max_tc})"
+                    # v2.2.5: the CEO's fan-out is a ONE-SHOT step in the
+                    # v3 workflow ("FAN OUT ... make both calls ... Then
+                    # END TURN"). The model was not ending the turn: it
+                    # re-sent to Sales and CFO over and over, so Sales
+                    # produced three conflicting verdicts for one brief
+                    # (YELLOW, GREEN, YELLOW) and the winner of that race
+                    # decided the job. Enforce the contract structurally
+                    # instead of hoping the prompt is followed: once the
+                    # CEO has asked BOTH Sales and CFO for this task, the
+                    # turn ends and the harness wakes the CEO with
+                    # barrier_complete.
+                    if (self.config.role == "CEO"
+                            and tc.name == "send_message"
+                            and isinstance(out, dict) and out.get("sent")
+                            and not out.get("error")):
+                        target = str(tc.arguments.get("to", "")).title()
+                        if target in ("Sales", "CFO"):
+                            self._turn_fanout_targets.add(target)
+                            if {"Sales", "CFO"} <= self._turn_fanout_targets:
+                                log.warning(
+                                    "CEO fan-out complete for task %s "
+                                    "(Sales+CFO asked); ending the turn so the "
+                                    "barrier can collect the replies.",
+                                    (self.current_task_id or "")[:8],
+                                )
+                                self.bus.crutch_counters["ceo_fanout_turn_end"] = (
+                                    self.bus.crutch_counters.get(
+                                        "ceo_fanout_turn_end", 0) + 1
+                                )
+                                self._turn_stopped = True
+                                self._turn_stop_reason = (
+                                    "CEO fan-out complete (Sales+CFO asked)"
+                                )
                     # v3.8: stall detection. If the same tool + same
                     # idempotent return fires 2x in a row, the model is
                     # in a "I don't know what to do" loop. Force turn
@@ -740,6 +854,23 @@ class Agent:
                             )
                     else:
                         self._consecutive_errors = []
+                # v2.2.4: if the turn was stopped during this response
+                # (tool cap hit, stall detected, submit_plan succeeded,
+                # idempotent return, COO replied to CEO) then END THE TURN
+                # now. The old code fell through to `continue`, which fed
+                # the model another iteration; the model then called more
+                # tools, every one of which was rejected with
+                # "turn already stopped ... you must end your turn NOW".
+                # Live trace: the CFO produced 292 such rejected calls
+                # (one per model iteration) before the turn finally
+                # ended, burning the whole token budget for nothing.
+                if self._turn_stopped:
+                    log.info(
+                        "turn ended after stop reason: %s (%s)",
+                        self._turn_stop_reason, self.config.role,
+                    )
+                    self._set_state("waiting", f"turn stopped: {self._turn_stop_reason}")
+                    break
                 # Checkpoint after every round
                 self.checkpoint()
                 continue
@@ -1175,6 +1306,15 @@ class Agent:
                 f"fails={sum(1 for v in st['verdicts'].values() if v == 'fail')}"
             )
             sys = f"{sys}\n\n# YOUR CURRENT TASK STATE\n{state_line}"
+        # v2.2.4: CFO: inject the meter snapshot so it never has to call
+        # read_file("meter.json"). The CFO's whole job is one quote; the
+        # live bug was the CFO burning its entire 12-call tool budget
+        # re-reading the same file 423 times and never sending the quote,
+        # which timed out the CEO's barrier and abandoned the job.
+        if self.config.role == "CFO":
+            snap = self._meter_snapshot()
+            if snap:
+                sys = f"{sys}\n\n# METER SNAPSHOT\n{snap}"
         msgs: list[dict[str, Any]] = [{"role": "system", "content": sys}]
         # 1) preserved history (full assistant messages with reasoning + tool_calls)
         for h in self.history:

@@ -895,8 +895,11 @@ def get_log(company_id: str, limit: int = 200):
     log_path = Path(c.volume_path) / "messages.jsonl"
     if not log_path.exists():
         return {"messages": []}
-    with open(log_path, "r", encoding="utf-8") as f:
-        lines = f.readlines()
+    # v2.2.4: read the TAIL only. The legacy bus appends every message
+    # to this file forever (1.59 GB on the long-running company), and
+    # readlines() on it hung the request for ~19 s.
+    from app.thread_dispatch import _read_tail_lines
+    lines = _read_tail_lines(log_path, max_lines=max(limit, 1), max_bytes=4_000_000)
     msgs = []
     for line in lines[-limit:]:
         line = line.strip()

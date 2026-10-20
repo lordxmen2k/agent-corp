@@ -9,7 +9,16 @@ The MockModelClient drives each agent's response with deterministic
 scenarios registered per-agent role. The test driver pumps messages
 through the bus until the job reaches DELIVERED.
 """
+
 from __future__ import annotations
+
+# v2.2.4: force UTF-8 stdout so the status glyphs this test prints
+# (U+2713 / U+2717 / U+2192) survive the cp1252 Windows console codec.
+try:
+    from .utf8_console import _force_utf8  # type: ignore
+except ImportError:  # running as a top-level module
+    from utf8_console import _force_utf8  # type: ignore
+_force_utf8()
 
 import asyncio
 import json
@@ -60,19 +69,33 @@ class TestEndToEnd(unittest.TestCase):
 
             # ---- Scenario wiring (role-specific) ----
             # CEO
+            #
+            # v2.2.5: the CEO now asks Sales AND CFO in the SAME turn and
+            # then ends the turn, exactly as the v3 prompt specifies
+            # ("FAN OUT. In this SAME turn, make both calls, with nothing
+            # in between ... Then END TURN"). The kernel enforces this
+            # structurally (ceo_fanout_turn_end) and the barrier then
+            # wakes the CEO ONCE with barrier_complete.
+            #
+            # The previous mock asked CFO first and Sales in a later
+            # turn. That only "worked" because the mock's tool calls
+            # omitted task_id, so the barrier was keyed on "" and never
+            # matched the advisor's reply. With task_id propagation
+            # fixed, the reply is consumed by the barrier and the CEO is
+            # woken with barrier_complete — so the mock now models that.
             _set(client, "CEO", "[OWNER → CEO]", ModelResponse(
-                text="", tool_calls=[ToolCall(name="send_message", arguments={
-                    "to": "CFO", "kind": "request",
-                    "body": {"text": "Please quote this job."}
-                })], usage=Usage(200, 80),
+                text="", tool_calls=[
+                    ToolCall(name="send_message", arguments={
+                        "to": "CFO", "kind": "request",
+                        "body": {"text": "Please quote this job."}
+                    }),
+                    ToolCall(name="send_message", arguments={
+                        "to": "Sales", "kind": "request",
+                        "body": {"text": "Market fit check on the job."}
+                    }),
+                ], usage=Usage(200, 80),
             ))
-            _set(client, "CEO", "[CFO → CEO]", ModelResponse(
-                text="", tool_calls=[ToolCall(name="send_message", arguments={
-                    "to": "Sales", "kind": "request",
-                    "body": {"text": "Market fit check on the job."}
-                })], usage=Usage(220, 90),
-            ))
-            _set(client, "CEO", "[Sales → CEO]", ModelResponse(
+            _set(client, "CEO", "barrier_complete", ModelResponse(
                 text="", tool_calls=[ToolCall(name="send_message", arguments={
                     "to": "COO", "kind": "request",
                     "body": {"text": "Please assign this job. Sales approved."}
@@ -188,9 +211,19 @@ class TestEndToEnd(unittest.TestCase):
                 made_progress = False
                 for role in roles:
                     q = inboxes[role]
-                    if q.qsize() == 0:
+                    # v2.2.5: the agent is woken either by an inbox
+                    # message or by a barrier wake-up event. The real
+                    # Agent.run() loop checks both; this driver used to
+                    # check only the inbox, so a barrier_complete event
+                    # (which lands on the per-agent wake-up queue) was
+                    # never delivered and the job stalled.
+                    msg = None
+                    if q.qsize():
+                        msg = q.get_nowait()
+                    else:
+                        msg = agents[role]._drain_wakeup()
+                    if msg is None:
                         continue
-                    msg = q.get_nowait()
                     made_progress = True
                     trace.append(f"iter {iterations:02d} {role:11s} <- {msg.from_role:8s} {msg.kind.value}")
                     result = await agents[role].think_and_act(msg)

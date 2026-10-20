@@ -165,28 +165,112 @@ def _default_model_for_role(role: str, capabilities: dict[str, list[str]]) -> st
     return "MiniMax-M3"
 
 
-def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
-    """If a v2 Bot with id == company_id exists, return its
-    (model_chain, thinking_mode_override). Otherwise empty chain + "auto".
-    Reads from the same SQLite DB the control plane uses so a Bot's per-Bot
-    settings are honored by the legacy runtime without a separate write path.
+def _bot_rows() -> list[dict]:
+    """Read the v2 Bot table with a standalone sqlite3 query.
+
+    v2.2.4: the company subprocess runs with PYTHONPATH=/company-image, so
+    ``import app.bot_models`` resolves to the COMPANY image's own ``app``
+    package, which has no bot_models module — the import always failed
+    and the lookup always returned an empty chain. Reading the table
+    directly with the stdlib avoids the package conflict entirely.
+
+    The DB path comes from AGENT_CORP_BOT_DB (set by the control plane
+    when it spawns the company), falling back to the control plane's
+    data dir.
     """
+    import sqlite3
+    import json as _json
+    db = os.environ.get("AGENT_CORP_BOT_DB")
+    if not db:
+        return []
     try:
-        from app.bot_models import get_bot_session, Bot  # type: ignore
-        from pathlib import Path as _P
-        # Lazy data_dir: the control plane uses AGENT_CORP_DATA or default.
-        data_dir = _P(__file__).resolve().parents[2] / "control-plane"  # best effort
-        # Actually the bot session resolves data_dir itself; just open it.
-        with get_bot_session() as sess:
-            bot = sess.get(Bot, COMPANY_ID or "")
-            if bot is None:
-                return [], "auto"
-            chain = list(bot.model_chain or [])
-            # If the bot's chain doesn't list this role's primary model,
-            # use the bot's preferred (single-model) field if it has one.
-            return chain, (bot.thinking_mode_override or "auto")
-    except Exception:
+        if not os.path.exists(db):
+            return []
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        try:
+            cur = con.execute(
+                "SELECT id, name, sector, enabled, model_chain, thinking_mode_override "
+                "FROM bot"
+            )
+            rows = []
+            for rid, name, sector, enabled, chain_json, thinking in cur.fetchall():
+                try:
+                    chain = _json.loads(chain_json) if chain_json else []
+                except Exception:
+                    chain = []
+                if not isinstance(chain, list):
+                    chain = []
+                rows.append({
+                    "id": rid,
+                    "name": name or "",
+                    "sector": (sector or "").lower(),
+                    "enabled": bool(enabled),
+                    "model_chain": chain,
+                    "thinking_mode_override": thinking or "auto",
+                })
+            return rows
+        finally:
+            con.close()
+    except Exception as e:
+        log.warning("bot table read failed (%s): %s", db, e)
+        return []
+
+
+def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
+    """Return the (model_chain, thinking_mode_override) this role should use.
+
+    v2.2.4: this previously only looked up a Bot whose id == COMPANY_ID.
+    The v2 Bot ids (e.g. "3c53a415f533" for Chief of Staff) never match a
+    legacy company id ("cd08aa95e7e7"), so the lookup ALWAYS missed and
+    every agent fell back to the hardcoded preferred_model
+    "MiniMax-M3". The whole v2 Bot model chain — including the
+    MiniMax-M3.1-Flash primary the user asked for — never reached the
+    runtime. The live meter confirmed it: every call was billed to
+    MiniMax-M3, not MiniMax-M3.1-Flash.
+
+    Resolution order:
+      1. A Bot whose id == COMPANY_ID (an exact twin).
+      2. A Bot whose sector matches this role's sector.
+      3. The orchestrator Bot (Chief of Staff) as the generic fallback.
+      4. Empty chain + "auto".
+    """
+    rows = _bot_rows()
+    if not rows:
         return [], "auto"
+    # 1) exact twin
+    for b in rows:
+        if COMPANY_ID and b["id"] == COMPANY_ID:
+            return list(b["model_chain"]), b["thinking_mode_override"]
+    # 2) sector match
+    sector = _ROLE_SECTOR.get(role)
+    if sector:
+        for b in rows:
+            if b["sector"] == sector and b["enabled"]:
+                return list(b["model_chain"]), b["thinking_mode_override"]
+    # 3) generic orchestrator fallback
+    for b in rows:
+        if b["sector"] == "orchestrator" and b["enabled"]:
+            return list(b["model_chain"]), b["thinking_mode_override"]
+    return [], "auto"
+
+
+# v2.2.4: company role -> v2 Bot sector. Used so the per-Bot model
+# chain (MiniMax-M3.1-Flash primary) reaches the legacy runtime.
+_ROLE_SECTOR = {
+    "CEO": "orchestrator",
+    "Sales": "orchestrator",
+    "CFO": "finance",
+    "COO": "operations",
+    "QC": "quality",
+    "Integrator": "integration",
+    "Designer": "design",
+    "Copywriter": "writing",
+    "Writer": "writing",
+    "Engineer": "engineering",
+    "Programmer": "engineering",
+    "Marketer": "marketing",
+    "Researcher": "research",
+}
 
 
 async def _start_agents() -> None:
@@ -203,10 +287,10 @@ async def _start_agents() -> None:
     # publishes to COO. Without this the COO has no idea what the
     # user actually asked for and refuses to plan.
     s.bus.set_task_lookup(s.tasks.get)
-    # v2.0 Bot config: prefer chain + thinking override from the Bot table
-    # when this company's id matches a Bot id. Falls back to empty chain
-    # and "auto" for legacy companies without a Bot twin.
-    model_chain, thinking_mode = _bot_chain_and_thinking("*")
+    # v2.0 Bot config: per-Bot model_chain + thinking override. v2.2.4:
+    # the per-role lookup happens in the agent loop below (each role
+    # resolves its own Bot), so this global call is only a fallback.
+    model_chain, thinking_mode = _bot_chain_and_thinking("CEO")
     # v3.8.1: start the auto-deliver watchdog. If all final
     # subtasks have deliverable files on disk but the CEO is
     # too slow to call update_task(delivered), the watchdog
@@ -269,6 +353,17 @@ async def _start_agents() -> None:
     worker_concurrency = int(_os.environ.get("WORKER_CONCURRENCY", "3"))
     for role in roles:
         n = worker_concurrency if role in {"Copywriter", "Designer", "Engineer", "Marketer", "Writer", "Researcher", "Integrator"} else 1
+        # v2.2.4: per-role model chain + preferred model. The agent tries
+        # preferred_model FIRST and only falls back through model_chain on
+        # failure, so the chain's first entry must BE the preferred model
+        # — otherwise the hardcoded "MiniMax-M3" wins and the user's
+        # configured primary (MiniMax-M3.1-Flash) is never used.
+        role_chain, role_thinking = _bot_chain_and_thinking(role)
+        preferred = _default_model_for_role(role, caps)
+        if role_chain:
+            first = role_chain[0].get("model_id")
+            if first:
+                preferred = first
         for instance in range(n):
             inbox = s.bus.subscribe(role)
             cfg = AgentConfig(
@@ -276,15 +371,15 @@ async def _start_agents() -> None:
                 company_id=COMPANY_ID,
                 system_prompt="",   # kernel builds it from company context
                 inbox=inbox,
-                preferred_model=_default_model_for_role(role, caps),
+                preferred_model=preferred,
                 # v2.0 Bot config: per-Bot model_chain + thinking override.
                 # The kernel tries preferred_model first then falls back through
                 # model_chain on transient failures. thinking_mode is applied
                 # per-entry via each entry's `prefer` field; the top-level
                 # thinking_mode_override is what the call site uses for the
                 # primary model when no entry-specific prefer is set.
-                model_chain=model_chain,
-                thinking_mode_override=thinking_mode,
+                model_chain=role_chain,
+                thinking_mode_override=role_thinking,
                 capabilities=({
                     "reasoning": caps.get("reasoning", []),
                     "image": caps.get("image", []),

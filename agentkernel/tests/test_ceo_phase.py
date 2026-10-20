@@ -9,6 +9,15 @@ The CEO's flow in v3 is:
 In `delegated` phase, the CEO must NOT re-fan to Sales/CFO; the kernel
 enforces this and returns an error if the model tries.
 """
+
+# v2.2.4: force UTF-8 stdout so the status glyphs this test prints
+# (U+2713 / U+2717 / U+2192) survive the cp1252 Windows console codec.
+try:
+    from .utf8_console import _force_utf8  # type: ignore
+except ImportError:  # running as a top-level module
+    from utf8_console import _force_utf8  # type: ignore
+_force_utf8()
+
 import asyncio
 import os
 import sys
@@ -159,9 +168,57 @@ class TestCEOPhase(unittest.TestCase):
         # Send to COO
         self._send("COO", "plan this")
         self.assertEqual(self.bus.get_ceo_phase(self.task_id), "free")
-        # Now re-fan to Sales should be allowed
+
+    def test_re_fan_to_sales_after_reply_is_refused(self):
+        """v2.2.5: Sales/CFO are asked ONCE per task.
+
+        The v3 prompt only ever asks Sales and CFO once (step 2), plus a
+        reminder to a role that did NOT reply on barrier_timeout. There is
+        no sanctioned second round.
+
+        Allowing the re-fan is what produced the "internal turf war": on
+        live task 1cbfccba the CEO re-fanned after the barrier completed,
+        Sales answered a second time with a DIFFERENT verdict (YELLOW,
+        then GREEN, then YELLOW), and whichever reply won the race
+        decided the job.
+
+        The refusal hands the CEO back the reply it already has, so it
+        can never deadlock waiting for an answer it already received.
+        """
+        self.bus._auto_delegated[self.task_id] = True
+        self._send("Sales", "vet this")
+        asyncio.run(self.bus.publish(Message.new(
+            from_role="Sales",
+            to_role="CEO",
+            kind=MessageKind.RESPONSE,
+            body={"text": "VERDICT: GREEN"},
+            task_id=self.task_id,
+        )))
+        self._send("COO", "plan this")
+
         result = self._send("Sales", "follow up")
+        self.assertIn("error", result)
+        self.assertTrue(result.get("already_replied"))
+        self.assertIn("GREEN", result.get("reply_text", ""))
+
+    def test_reminder_to_silent_role_is_still_allowed(self):
+        """A role that never replied can still be reminded.
+
+        The v3 prompt sanctions exactly this: "On barrier_timeout: for
+        each role that has not replied, send it ONE reminder." The
+        duplicate guard must not block it.
+        """
+        self.bus._auto_delegated[self.task_id] = True
+        self._send("Sales", "vet this")
+        # Sales never replied. Model the barrier timing out, which is
+        # the only situation where the prompt sanctions a reminder.
+        for b in self.bus._barriers.values():
+            if b.task_id == self.task_id:
+                b.timed_out = True
+                b.completed = True
+        result = self._send("Sales", "reminder: still waiting on your verdict")
         self.assertNotIn("error", result)
+        self.assertNotIn("already_replied", result)
 
 
 if __name__ == "__main__":

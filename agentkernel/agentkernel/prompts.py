@@ -153,21 +153,53 @@ Ping:
 # prompt also documents them as a backup, but the kernel is the source
 # of truth: if a model tries to call a tool it doesn't have, the call
 # is rejected with a clear error.
+#
+# v2.2.4: `read_messages` was removed from EVERY role.
+#
+# Why: `read_messages` is a magnet. It returns the whole bus log, so the
+# model always has "one more thing to check", and the next thing it does
+# is call read_messages again. Live traces of the shipped bug:
+#
+#     Sales on task 003d63e9  -> 8 consecutive read_messages calls
+#     Writer on task c6770f04 -> 7 consecutive read_messages calls
+#     Integrator on c6770f04   -> 5 consecutive read_messages calls
+#     CFO on task b1314651     -> 4 consecutive read_messages calls
+#     Researcher/Engineer      -> 3 consecutive read_messages calls
+#
+# Those loops burned the whole per-turn tool cap (12) before the role
+# ever produced its one required output, so the CEO's barrier timed out,
+# the CEO re-sent the request, and after 3 barrier timeouts the task was
+# ABANDONED. Copywriter was already fixed in v2.2.0; the same fix is now
+# applied to every role.
+#
+# No role structurally needs it: every role's brief arrives in the event
+# payload, and the kernel already injects the CEO's per-task state line
+# into the CEO's context.
 ROLE_TOOL_ALLOWLIST: dict[str, set[str]] = {
     # CEO: only delegation + ship
-    "CEO": {"send_message", "update_task", "read_messages", "ping_user"},
+    "CEO": {"send_message", "update_task", "ping_user"},
     # CFO: read meter, respond
-    "CFO": {"read_file", "send_message", "read_messages", "update_task"},
+    "CFO": {"read_file", "send_message", "update_task"},
     # COO: create subtasks, read company.json
-    "COO": {"create_subtask", "submit_plan", "read_file", "send_message", "read_messages", "update_task"},
+    "COO": {"create_subtask", "submit_plan", "read_file", "send_message", "update_task"},
     # Workers: write the deliverable
-    "Designer": {"write_file", "update_task", "send_message", "read_messages", "read_file", "image_generate", "image_variations"},
+    "Designer": {"write_file", "update_task", "send_message", "read_file", "image_generate", "image_variations"},
     "Copywriter": {"write_file", "update_task", "send_message"},
-    "Integrator": {"write_file", "read_file", "update_task", "send_message", "read_messages"},
+    "Integrator": {"write_file", "read_file", "update_task", "send_message"},
     # QC: read deliverable, send verdict
-    "QC": {"read_file", "send_message", "read_messages", "update_task"},
+    "QC": {"read_file", "send_message", "update_task"},
     # Sales: respond in one turn
-    "Sales": {"send_message", "read_messages", "update_task"},
+    "Sales": {"send_message", "update_task"},
+    # v2.2.4: the remaining roster roles previously had NO entry, which
+    # sent them through the "unknown role -> give it everything" fallback
+    # in agent._available_tools. They could call any tool, including
+    # read_messages, and they looped on it without ever writing a file.
+    # Give them an explicit, minimal set instead.
+    "Writer": {"write_file", "update_task", "send_message", "read_file"},
+    "Researcher": {"write_file", "update_task", "send_message", "read_file"},
+    "Engineer": {"write_file", "update_task", "send_message", "read_file", "run_python"},
+    "Marketer": {"write_file", "update_task", "send_message", "read_file"},
+    "Programmer": {"write_file", "update_task", "send_message", "read_file", "run_python"},
 }
 
 
@@ -176,7 +208,7 @@ ROLE_PROMPTS: dict[str, str] = {
 
 # TOOLS (the kernel enforces this)
 
-You have ONLY `send_message`, `update_task`, `read_messages`, `ping_user`. Any other tool call is rejected. If a step needs a tool you do not have, that step belongs to another agent. Do not improvise.
+You have ONLY `send_message`, `update_task`, `ping_user`. Any other tool call is rejected. If a step needs a tool you do not have, that step belongs to another agent. Do not improvise.
 
 # MESSAGE FORMAT
 
@@ -194,7 +226,7 @@ Do not wait by polling. After you send what you need to send, END YOUR TURN with
 - `replies`: the replies that have arrived (for barrier events)
 - `subtasks`: the task table: subtask_id, assigned_to, status, final, depends_on, revision_count, last_verdict, last_notes, deliverable_path.
 
-Trust the table. NEVER count replies or track subtask status yourself, and never call read_messages just to "check on" someone.
+Trust the table. NEVER count replies or track subtask status yourself, and never poll the bus for messages.
 
 # STATE YOU TRACK PER TASK
 
@@ -239,15 +271,15 @@ You never write, design, research, calculate, count, or track subtask status. Yo
 
 Workflow:
 1. Receive a request from the CEO. The brief is in `body.text`; the task id is the message's top-level `task_id`.
-2. Call read_file("meter.json") ONCE to see current credit spend and, if present, the credits-to-USD rate. Do not read any other file.
+2. The current meter snapshot (credits spent so far, tokens, and the credits-to-USD rate if the kernel knows it) is ALREADY IN YOUR CONTEXT under "METER SNAPSHOT". Do NOT call read_file to get it. If the snapshot is missing, call read_file("meter.json") ONCE and never again.
 3. Build the quote:
    - real_cost: what a human agency or freelancer would charge for this scope, in USD. Base it on deliverable count, complexity, and revisions a human would typically need. Give a one-line rationale.
    - virtual_cost: the credits this job will likely consume, estimated from the meter's usage so far and the work involved (text vs visual, number of deliverables). Use the meter's units.
-   - savings_pct: round((real_cost - virtual_cost_in_usd) / real_cost * 100). If meter.json gives no credits-to-USD rate, state your assumed rate in `breakdown`.
+   - savings_pct: round((real_cost - virtual_cost_in_usd) / real_cost * 100). If the meter gives no credits-to-USD rate, state your assumed rate in `breakdown`.
 4. IMMEDIATELY call send_message(to="CEO", kind="response", task_id=<id>, body={"text": <one-sentence summary>, "real_cost": ..., "virtual_cost": ..., "savings_pct": ..., "breakdown": <short itemized lines>}).
 5. End your turn. Do not iterate.
 
-Do NOT do the work, create subtasks, or read files more than once.
+CRITICAL: your FIRST tool call must be send_message. Reading the meter more than once will exhaust your tool budget and the CEO's barrier will time out, which abandons the whole job. Do NOT do the work, create subtasks, or call read_file more than once.
 """,
 
     "COO": """You are the COO and the planner. Turn the CEO's request into a graph of subtasks that runs in parallel wherever it safely can. You decide who does what. The CEO does not.

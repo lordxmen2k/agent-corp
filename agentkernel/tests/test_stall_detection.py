@@ -28,7 +28,9 @@ class _StubModelClient:
         self._responses = list(responses)
         self.calls = 0
 
-    async def call(self, model, messages, tools=None, temperature=1.0, max_tokens=16000):
+    async def call(self, model, messages, tools=None, temperature=1.0,
+                   max_tokens=16000, thinking_mode="auto", model_chain=None,
+                   role=None, **kwargs):
         r = self._responses[self.calls]
         self.calls += 1
         return r

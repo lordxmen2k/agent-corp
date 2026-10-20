@@ -151,7 +151,11 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         to_role=to_norm,
         kind=kind_enum,
         body=body,
-        task_id=args.get("task_id"),
+        # v2.2.5: stamp the agent's current task when the model omits
+        # task_id. A message with task_id=None cannot be matched to a
+        # barrier, so the advisor's reply was dropped and the CEO
+        # re-asked — which is how one brief produced three verdicts.
+        task_id=args.get("task_id") or ctx.current_task_id or None,
         company_id=ctx.company_id,
     )
 
@@ -160,7 +164,12 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     # second request in the same turn to a different recipient, the
     # barrier is widened so it only completes when BOTH reply.
     if ctx.role == "CEO" and kind_enum == MessageKind.REQUEST and to_norm not in ("OWNER", "*", "DASHBOARD"):
-        task_id = args.get("task_id") or ""
+        # v2.2.5: fall back to the agent's current task when the model
+        # omits task_id. Keying the barrier and the duplicate-responder
+        # check on "" (the old behaviour) meant every task shared one
+        # barrier, so the second task's fan-out looked like a duplicate
+        # of the first task's.
+        task_id = args.get("task_id") or ctx.current_task_id or ""
         # v3: phase enforcement. After the CEO has fanned out once and
         # gotten barrier_complete back, the v3 prompt says the CEO
         # MUST send to COO before fanning out again. If the model
@@ -264,6 +273,41 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     f"{len(plan)} subtasks. Do NOT delegate to COO again."
                 ),
             }
+        # v2.2.5: refuse a DUPLICATE request to an advisor that already
+        # replied to this task.
+        #
+        # Live bug: the CEO's fan-out barrier times out (Sales and CFO
+        # each take 40-60s). A late reply then matches no open barrier,
+        # so the CEO is never told, re-fans out, and collects a SECOND
+        # verdict. Task 1cbfccba got YELLOW, then GREEN, then YELLOW
+        # again from Sales — three conflicting answers to one brief, and
+        # whichever won the race decided the job.
+        #
+        # The refusal hands back the reply the CEO already has, so this
+        # can never deadlock the CEO into waiting for an answer it
+        # already received.
+        already = ctx.bus.get_task_responders(task_id)
+        if to_norm in already:
+            ctx.bus.crutch_counters["duplicate_fanout_blocked"] = (
+                ctx.bus.crutch_counters.get("duplicate_fanout_blocked", 0) + 1
+            )
+            prior = already[to_norm] or ""
+            return {
+                "error": (
+                    f"{to_norm} has ALREADY replied to task {task_id[:8]}. "
+                    f"Do not ask again — use the reply below and end your turn. "
+                    f"If the reply arrived but you did not see it, it is "
+                    f"reproduced here verbatim."
+                ),
+                "already_replied": True,
+                "role": to_norm,
+                "reply_text": prior[:1500],
+                "note": (
+                    f"Reply with "
+                    f"{{'action': 'respond', 'message': 'using {to_norm}'s "
+                    f"reply'}} to end your turn."
+                ),
+            }
         # v3: limit the CEO to ONE fan-out per turn. If the CEO tries
         # to re-send to a recipient that's already in an open barrier
         # (i.e. the CEO is stuck in a loop re-asking the same role),
@@ -284,8 +328,13 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 b.expected.add(to_norm)
                 break
         else:
-            # No open barrier — open a new one
-            ctx.bus.open_barrier(task_id, {to_norm}, timeout_s=60.0)
+            # No open barrier — open a new one.
+            # v2.2.5: the timeout was 60s. Sales and CFO each take 40-60s
+            # per reply when several tasks are queued, so a 60s barrier
+            # timed out mid-flight and triggered the duplicate-verdict
+            # storm. 180s covers a realistic worst case without letting a
+            # dead advisor block the job for long.
+            ctx.bus.open_barrier(task_id, {to_norm}, timeout_s=180.0)
         # If the CEO is sending to COO, the phase transitions to 'free'
         # (or 'shipping' if the brief said "this is the final wrap").
         if to_norm == "COO":
@@ -308,7 +357,13 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 checks = (card or {}).get("deterministic_checks") or {}
                 if checks:
                     ctx.bus.crutch_counters["deterministic_qc_check"] += 1
-                failures = _run_deterministic_checks(deliv, checks)
+                failures = _run_deterministic_checks(
+                    deliv, checks,
+                    company_id=ctx.company_id,
+                    task_id=(getattr(sub, "parent_id", None)
+                             or getattr(sub, "task_id", None)
+                             or ctx.current_task_id),
+                )
                 if failures:
                     ctx.bus.crutch_counters["deterministic_qc_fail"] += 1
                     log.warning(
@@ -1040,6 +1095,69 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     return {"path": str(p)}
 
 
+def _workspace_root(company_id: str) -> "Path":
+    """The company workspace dir: AGENT_CORP_DATA/companies/{cid}/workspace."""
+    from pathlib import Path
+    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+    return Path(agc) / "companies" / company_id / "workspace"
+
+
+def _resolve_workspace_file(company_id: str, rel_path: str,
+                            task_id: str | None = None) -> "Path | None":
+    """Find a file a worker wrote, using the SAME rules write_file used.
+
+    v2.2.4: this was the bug behind "deterministic QC failed: file not
+    found". ``write_file`` rewrites a bare filename ("deliverable.md")
+    to ``jobs/<current_task_id>/deliverable.md`` so the auto-deliver
+    watchdog can find it, but the deterministic QC check looked for
+    ``workspace/deliverable.md`` — a path that never exists. Every
+    subtask with a ``file_exists`` check was auto-failed before the LLM
+    QC ever saw it.
+
+    Resolution order:
+      1. workspace/<rel_path>            (explicit relative path)
+      2. workspace/jobs/<task_id>/<rel>  (the write_file rewrite)
+      3. workspace/jobs/*/<rel>          (any task dir — the worker's
+                                           current_task_id may differ
+                                           from the subtask's parent)
+      4. any file under workspace/ whose name matches
+    """
+    from pathlib import Path
+    base = _workspace_root(company_id)
+    try:
+        rel = str(rel_path).replace("\\", "/").lstrip("/")
+    except Exception:
+        return None
+    candidates: list[Path] = []
+    if rel:
+        candidates.append(base / rel)
+        if task_id:
+            candidates.append(base / "jobs" / str(task_id) / rel)
+    for c in candidates:
+        try:
+            if c.exists() and c.is_file():
+                return c
+        except OSError:
+            continue
+    # jobs/<anything>/<rel>
+    try:
+        for c in sorted((base / "jobs").glob(f"*/{rel}")):
+            if c.is_file():
+                return c
+    except OSError:
+        pass
+    # last resort: any file with this name under the workspace
+    try:
+        name = rel.rsplit("/", 1)[-1]
+        if name:
+            for c in sorted(base.rglob(name)):
+                if c.is_file():
+                    return c
+    except OSError:
+        pass
+    return None
+
+
 @tool(
     name="read_file",
     description="Read a text file from the company's workspace.",
@@ -1154,6 +1272,8 @@ BUILTIN_TOOLS: list[Tool] = [
 def _run_deterministic_checks(
     deliverable_path: str,
     checks: dict[str, Any],
+    company_id: str | None = None,
+    task_id: str | None = None,
 ) -> list[str]:
     """v3.7: run kernel-level checks on a deliverable file BEFORE
     the LLM QC sees it. Returns a list of failure messages (empty
@@ -1167,6 +1287,13 @@ def _run_deterministic_checks(
     - row_count_equals_input: bool (requires spec to have 'input_row_count')
     - no_banned_phrases: list[str]
     - required_sections: list[str] (markdown headers)
+
+    v2.2.4: ``company_id`` / ``task_id`` let the check resolve the file
+    exactly the way ``write_file`` wrote it. Previously it globbed
+    ``companies/*/workspace/<path>`` while write_file had actually put
+    the file at ``companies/<cid>/workspace/jobs/<task_id>/<path>`` — so
+    every ``file_exists`` check auto-failed the subtask before the LLM
+    QC ever saw the deliverable.
     """
     failures: list[str] = []
     if not checks:
@@ -1174,19 +1301,19 @@ def _run_deterministic_checks(
     from pathlib import Path
     agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
     # The worker's write_file writes to AGENT_CORP_DATA/companies/{cid}/workspace/{path}
-    # We don't know the company_id here, so try a few common locations
-    candidates = [
-        Path(deliverable_path),
-    ]
-    if not candidates[0].exists():
-        # Try relative to the workspace
-        for cid_dir in Path(agc).glob("companies/*/workspace/" + deliverable_path):
-            candidates.append(cid_dir)
     file_found = None
-    for p in candidates:
-        if p.exists() and p.is_file():
-            file_found = p
-            break
+    if company_id:
+        file_found = _resolve_workspace_file(company_id, deliverable_path, task_id)
+    if file_found is None:
+        # Legacy fallback: try the raw path and any company workspace.
+        candidates = [Path(deliverable_path)]
+        if not candidates[0].exists():
+            for cid_dir in Path(agc).glob("companies/*/workspace/" + str(deliverable_path)):
+                candidates.append(cid_dir)
+        for p in candidates:
+            if p.exists() and p.is_file():
+                file_found = p
+                break
     if checks.get("file_exists") and file_found is None:
         failures.append(f"file not found: {deliverable_path}")
         return failures

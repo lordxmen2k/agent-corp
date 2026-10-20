@@ -92,10 +92,35 @@ def role_budget(role: str) -> int:
     return ROLE_BUDGETS.get(role, int(os.environ.get("AGENT_RUN_TOKEN_BUDGET", "5000000")))
 
 
-def role_max_iterations(role: str) -> int:
-    """Iteration cap for ``role``. Unknown roles fall back to
-    ``AGENT_MAX_ITERATIONS`` (default 80)."""
-    return ROLE_MAX_ITERATIONS.get(role, int(os.environ.get("AGENT_MAX_ITERATIONS", "80")))
+def role_max_iterations(role: str, override: int | None = None) -> int:
+    """Iteration cap for ``role``.
+
+    Precedence (most specific first):
+      1. ``AGENT_MAX_IT_<ROLE>`` env var — operator override, always wins.
+      2. ``override`` — an explicit ``AgentConfig.max_iterations``.
+      3. The role table (``AGENT_MAX_IT_ORCHESTRATOR`` / ``AGENT_MAX_IT_WORKER``
+         tier defaults, or ``AGENT_MAX_IT_<ROLE>`` if it was set at import).
+      4. ``AGENT_MAX_ITERATIONS`` (default 80) for roles not in the table.
+
+    v2.2.4: ``AgentConfig.max_iterations`` used to be DEAD CONFIG. The
+    agent loop always used the role table, so a caller that explicitly
+    asked for ``max_iterations=2`` still got 80 iterations for an
+    orchestrator. Several offline tests rely on that field to keep the
+    turn short, and they were silently running the full budget.
+    """
+    env_key = f"AGENT_MAX_IT_{role.upper()}"
+    env_val = os.environ.get(env_key)
+    if env_val:
+        try:
+            return int(env_val)
+        except ValueError:
+            pass
+    if override is not None:
+        return int(override)
+    table = ROLE_MAX_ITERATIONS.get(role)
+    if table is not None:
+        return table
+    return int(os.environ.get("AGENT_MAX_ITERATIONS", "80"))
 
 
 def task_extra(bus, role: str, task_id: str | None) -> int:

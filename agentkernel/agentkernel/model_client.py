@@ -85,7 +85,16 @@ class MockModelClient:
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
         max_tokens: int = 16000,
+        thinking_mode: str = "auto",
+        model_chain: list[dict[str, Any]] | None = None,
+        role: str | None = None,
+        **kwargs: Any,
     ) -> ModelResponse:
+        # v2.2.4: the agent now passes thinking_mode / model_chain / role.
+        # Accept them here (and ignore them) so the offline mock keeps
+        # working against the current agent call signature. Before this,
+        # MockModelClient.call raised TypeError on the extra kwargs, which
+        # broke every offline test that used it.
         self.calls.append({"model": model, "messages": messages, "tools": tools})
         # The agent's system prompt contains "# Company context" + role-specific
         # prompt. Detect which role this is by matching the role-specific
