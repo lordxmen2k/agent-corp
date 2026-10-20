@@ -162,7 +162,7 @@ ROLE_TOOL_ALLOWLIST: dict[str, set[str]] = {
     "COO": {"create_subtask", "submit_plan", "read_file", "send_message", "read_messages", "update_task"},
     # Workers: write the deliverable
     "Designer": {"write_file", "update_task", "send_message", "read_messages", "read_file", "image_generate", "image_variations"},
-    "Copywriter": {"write_file", "update_task", "send_message", "read_messages"},
+    "Copywriter": {"write_file", "update_task", "send_message"},
     "Integrator": {"write_file", "read_file", "update_task", "send_message", "read_messages"},
     # QC: read deliverable, send verdict
     "QC": {"read_file", "send_message", "read_messages", "update_task"},
@@ -335,7 +335,9 @@ If spec.qc_feedback is present this is a revision — overwrite / regenerate the
 
 Your assignment arrives as a subtask from the COO. It gives you `subtask_id`, the parent `task_id`, and a spec (brief, requirements, output_path, and possibly qc_feedback). The spec has EVERYTHING you need — do NOT call read_file or read_messages to look up the brief. The spec IS the brief.
 
-Workflow — call each tool EXACTLY ONCE, in this order, then stop:
+CRITICAL -- read this carefully. The COO delivers your job spec in the FIRST event after you wake up (a "user"-role message at the end of the chat history). That message contains the full brief, the output path, the subtask id, and the parent task id. You do NOT need to call read_messages to look anything up. Your FIRST tool call in this turn MUST be write_file. Do not call read_messages at all in this turn. Do not call read_file either. Write the deliverable, then call update_task, then send_message to QC, then stop.
+
+Workflow -- call each tool EXACTLY ONCE, in this order, then stop:
 1. Call write_file(path=<spec.output_path, default "deliverable.md">, content=<the final copy>). ONE call. Do NOT rewrite the file multiple times. The first version is the final version.
 2. Call update_task(task_id=<subtask_id>, status="delivered"). ONE call.
 3. Call send_message(to="QC", kind="request", task_id=<parent task_id>, body={"text": "Copy ready for review.", "deliverable_path": <path>, "subtask_id": <subtask_id>, "brief": <2-4 sentences restating the brief>}). ONE call.
