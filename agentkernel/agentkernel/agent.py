@@ -742,6 +742,44 @@ class Agent:
                                 self._turn_stop_reason = (
                                     "CEO fan-out complete (Sales+CFO asked)"
                                 )
+                    # v2.2.5: a turn ends when the agent sends the message
+                    # that completes its role's contribution.
+                    #
+                    # Every role prompt already says "End your turn. Do not
+                    # iterate." The model did not comply. Live trace on
+                    # task d299559c: the CFO sent a NEW quote on every
+                    # iteration -- $450, $305, $450, $395, $430, $650 --
+                    # nine quotes for one request, each with a different
+                    # price. The CEO could not tell which one was real.
+                    #
+                    # Two send shapes end a turn:
+                    #   * kind="response"  -- the agent's verdict/quote/
+                    #     summary back to the CEO or OWNER (Sales, CFO, QC,
+                    #     and the COO's "I cannot plan this" error).
+                    #   * to="QC"          -- the worker's deliverable
+                    #     report, always the last step of a worker's flow.
+                    #
+                    # The CEO is unaffected: its fan-out is kind="request"
+                    # to Sales/CFO and is handled by the rule above.
+                    if (tc.name == "send_message"
+                            and isinstance(out, dict) and out.get("sent")
+                            and not out.get("error")
+                            and os.environ.get("AGENT_TURN_END_ON_SEND", "1") != "0"):
+                        send_kind = str(tc.arguments.get("kind", "request")).lower()
+                        send_to = str(tc.arguments.get("to", "")).title()
+                        if send_kind == "response" or send_to == "QC":
+                            log.info(
+                                "turn complete: %s sent %s to %s; ending turn.",
+                                self.config.role, send_kind, send_to,
+                            )
+                            self.bus.crutch_counters["role_turn_end_on_send"] = (
+                                self.bus.crutch_counters.get(
+                                    "role_turn_end_on_send", 0) + 1
+                            )
+                            self._turn_stopped = True
+                            self._turn_stop_reason = (
+                                f"role contribution sent ({send_kind} -> {send_to})"
+                            )
                     # v3.8: stall detection. If the same tool + same
                     # idempotent return fires 2x in a row, the model is
                     # in a "I don't know what to do" loop. Force turn

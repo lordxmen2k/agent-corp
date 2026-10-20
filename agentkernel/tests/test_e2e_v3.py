@@ -217,11 +217,49 @@ def _register_worker_scenarios(client: MockModelClient, tasks: TaskStore, brief:
     ))
 
     # Designer: write file, update its own subtask, send to QC
+    #
+    # v2.2.5: the content MUST satisfy the Designer's own deterministic
+    # checks (min_words 80, required_sections [concept, dimensions,
+    # palette, typography, on-asset text]). The previous mock wrote a
+    # 26-word stub with "Colors:" instead of "palette" and no on-asset
+    # text, so the kernel auto-failed the subtask and never sent the
+    # report to QC. The test still passed only because the QC's turn
+    # happened to CONTINUE past its first verdict and emit a second one
+    # for a subtask it had never received a report for. A real Designer
+    # follows its prompt, so the mock should too.
     client.register_for_role("Designer", "Produce the asset spec", ModelResponse(
         text="", tool_calls=[
             ToolCall(name="write_file", arguments={
                 "path": "deliverable_design.md",
-                "content": f"# Asset Spec\n\nConcept: {short}\n\nDimensions: 1080x1080\nColors: #FF6B6B, #4ECDC4\nLayout: centered\nTypography: Inter Bold 48pt\n",
+                "content": (
+                    f"# Asset Spec\n\n"
+                    f"## Concept\n\n{short}\n\n"
+                    "A single bold headline asset that reads instantly at thumbnail "
+                    "size. One focal point, generous negative space, and a clear "
+                    "hierarchy so the message survives every crop.\n\n"
+                    "## Dimensions\n\n"
+                    "Primary: 1080x1080 (square feed asset). "
+                    "Secondary: 1200x628 (link preview). "
+                    "Safe margin: 72px on every edge.\n\n"
+                    "## Palette\n\n"
+                    "Primary #FF6B6B (accent, headline and call to action). "
+                    "Secondary #4ECDC4 (support, dividers and data marks). "
+                    "Surface #FFFFFF (background). "
+                    "Text #1A1A1A (body copy). "
+                    "Use the accent for at most 10% of the canvas.\n\n"
+                    "## Typography\n\n"
+                    "Inter Bold 48pt for the headline, Inter Regular 24pt for the "
+                    "supporting line, both left-aligned on a 12px baseline grid. "
+                    "Maximum two lines of headline text.\n\n"
+                    "## On-Asset Text\n\n"
+                    "Headline: the client offer, one line, in title case. "
+                    "Support: one short line naming the outcome for the reader. "
+                    "No other text appears on the asset.\n\n"
+                    "## Layout\n\n"
+                    "Headline top-left, support line directly beneath it, accent "
+                    "rule below the support line, generous empty space in the "
+                    "lower two thirds.\n"
+                ),
             }),
             ToolCall(name="update_task", arguments={
                 "task_id": sub_design.id, "status": "delivered", "note": "asset done",

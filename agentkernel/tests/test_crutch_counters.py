@@ -41,6 +41,7 @@ class TestCrutchCounters(unittest.TestCase):
             "repeat_prone_guard",
             "duplicate_fanout_blocked",
             "ceo_fanout_turn_end",
+            "role_turn_end_on_send",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

@@ -1,11 +1,28 @@
 """Retire the stale verification jobs so the re-run starts clean."""
 import json
 import sqlite3
+import sys
+from pathlib import Path
 import urllib.request
 import urllib.error
 
 DB = "/data/control-plane.sqlite"
 STALE = ["3e262806", "83cb0215", "1cbfccba", "5b1a4c45", "c0fec26a", "ae8e68b7"]
+
+# If a submission record is present, retire THOSE job ids instead -- the
+# previous round's ids are almost always stale by then.
+if len(sys.argv) > 1:
+    STALE = sys.argv[1:]
+else:
+    rec = Path("/tmp/submitted_jobs.json")
+    if rec.exists():
+        try:
+            rows = json.loads(rec.read_text(encoding="utf-8"))
+            ids = [str(r["legacy_job_id"])[:8] for r in rows if r.get("legacy_job_id")]
+            if ids:
+                STALE = ids
+        except Exception:
+            pass
 
 
 def main() -> int:
