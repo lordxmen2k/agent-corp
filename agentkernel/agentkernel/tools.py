@@ -167,18 +167,76 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         # model to send to COO.
         ceo_phase = ctx.bus.get_ceo_phase(task_id)
         if ceo_phase == "delegated" and to_norm not in ("COO", "OWNER"):
-            return {
-                "error": (
-                    f"v3 phase error: you have already fanned out to "
-                    f"Sales/CFO and received barrier_complete. Per the v3 "
-                    f"workflow, your NEXT send_message MUST be to COO "
-                    f"(to hand off the planning). Re-fanning to "
-                    f"{to_norm} without delegating to COO is forbidden. "
-                    f"Reply with: "
-                    f"{{'action': 'send_message', 'to': 'COO', "
-                    f"'kind': 'request', 'body': {{'text': "
-                    f"'Please plan and dispatch this task'}}."
+            # v3.7 (auto-delegate-recovery): instead of returning an
+            # error that contributes to the agent.py 4-consecutive-error
+            # tripwire, the kernel auto-delegates to COO when planning
+            # hasn't started yet, and otherwise returns a non-error
+            # status (no `error` key) so the model can keep iterating
+            # without crashing the CEO. This unsticks the orchestrator
+            # when the CEO re-fans to Sales/CFO instead of COO.
+            if (not ctx.bus.is_planning_active(task_id)
+                    and not ctx.bus.is_plan_locked(task_id)):
+                # Edge case: barrier completed but the previous
+                # auto-delegate message didn't make it through (kernel
+                # restart, asyncio race). Synthesize a COO delegation
+                # here from the task spec so the CEO doesn't loop.
+                # NOTE: do NOT import Message/MessageKind inside this
+                # block — they would shadow the module-level imports and
+                # cause UnboundLocalError for callers earlier in the
+                # function (line ~127).
+                task = ctx.bus._lookup_task(task_id) if hasattr(ctx.bus, "_lookup_task") else None
+                brief, _spec = ctx.bus._extract_brief(task) if task else ("", {})
+                delegation = Message.new(
+                    from_role="HARNESS",
+                    to_role="COO",
+                    kind=MessageKind.REQUEST,
+                    body={
+                        "text": (
+                            "Kernel auto-delegation (v3 phase recovery): CEO "
+                            "re-fanned to Sales/CFO after barrier_complete. "
+                            "The original brief is in the `brief` field. Call "
+                            "`submit_plan(task_id, subtasks=[...])` ONCE with the "
+                            "full graph of subtasks (assigned_to from your "
+                            "ROSTER, mark only shippable subtasks final: true). "
+                            "Do NOT call read_file or read_messages. Do NOT "
+                            "iterate. submit_plan is the only tool you need."
+                        ),
+                        "brief": brief,
+                        "task_id": task_id,
+                        "auto_delegated": True,
+                        "reason": "v3_phase_recovery",
+                    },
+                    task_id=task_id,
+                    company_id=ctx.company_id,
                 )
+                try:
+                    loop = __import__("asyncio").get_event_loop()
+                    if loop.is_running():
+                        __import__("asyncio").ensure_future(ctx.bus.publish(delegation))
+                    else:
+                        loop.run_until_complete(ctx.bus.publish(delegation))
+                except Exception:
+                    try:
+                        __import__("asyncio").ensure_future(ctx.bus.publish(delegation))
+                    except Exception:
+                        pass
+                ctx.bus.set_ceo_phase(task_id, "free")
+                ctx.bus.mark_planning_active(task_id)
+                ctx.bus.crutch_counters["v3_phase_recovery"] = (
+                    ctx.bus.crutch_counters.get("v3_phase_recovery", 0) + 1
+                )
+            return {
+                "already_delegated": True,
+                "phase_recovery": True,
+                "note": (
+                    "planning for this task is already delegated to COO. "
+                    "Reply with "
+                    "{'action': 'respond', 'message': 'waiting on COO plan'} "
+                    "to end your turn — the harness will wake you when "
+                    "the plan completes or QC returns a verdict. "
+                    f"(You attempted to re-fan to {to_norm}; the v3 workflow "
+                    "requires you to wait for COO.)"
+                ),
             }
         # v3.6: dedupe planning requests. The kernel's auto-delegate
         # and the CEO's own send_message(COO) can both fire for the
