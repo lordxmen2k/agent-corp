@@ -33,6 +33,60 @@ from .tools import (
 log = logging.getLogger("agentkernel")
 
 
+# v2.2.2: per-role budgets. Orchestrators (CEO/CFO/Sales/COO/QC/OWNER/HARNESS)
+# reason across the whole conversation history so they burn tokens fast;
+# Workers only see their own task spec and a clean history, so 1.5M is
+# plenty. Override with env vars per role. The total (base + extensions)
+# is bounded by AGENT_BUDGET_HARD_CAP (default 20M).
+_ROLE_BUDGETS: dict[str, int] = {
+    "CEO":    int(os.environ.get("AGENT_BUDGET_CEO",    "5000000")),  # 5M
+    "CFO":    int(os.environ.get("AGENT_BUDGET_CFO",    "5000000")),
+    "Sales":  int(os.environ.get("AGENT_BUDGET_SALES",  "5000000")),
+    "COO":    int(os.environ.get("AGENT_BUDGET_COO",    "5000000")),
+    "QC":     int(os.environ.get("AGENT_BUDGET_QC",     "5000000")),
+    "OWNER":  int(os.environ.get("AGENT_BUDGET_OWNER",  "3000000")),
+    "HARNESS":int(os.environ.get("AGENT_BUDGET_HARNESS","3000000")),
+    # Workers
+    "Copywriter":  int(os.environ.get("AGENT_BUDGET_COPYWRITER",  "1500000")),
+    "Designer":    int(os.environ.get("AGENT_BUDGET_DESIGNER",    "1500000")),
+    "Engineer":    int(os.environ.get("AGENT_BUDGET_ENGINEER",    "1500000")),
+    "Marketer":    int(os.environ.get("AGENT_BUDGET_MARKETER",    "1500000")),
+    "Writer":      int(os.environ.get("AGENT_BUDGET_WRITER",      "1500000")),
+    "Researcher":  int(os.environ.get("AGENT_BUDGET_RESEARCHER",  "1500000")),
+    "Integrator":  int(os.environ.get("AGENT_BUDGET_INTEGRATOR",  "1500000")),
+    "Programmer":  int(os.environ.get("AGENT_BUDGET_PROGRAMMER",  "1500000")),
+}
+
+
+_ROLE_MAX_ITERATIONS: dict[str, int] = {
+    "CEO":    int(os.environ.get("AGENT_MAX_IT_CEO",    "80")),
+    "CFO":    int(os.environ.get("AGENT_MAX_IT_CFO",    "80")),
+    "Sales":  int(os.environ.get("AGENT_MAX_IT_SALES",  "80")),
+    "COO":    int(os.environ.get("AGENT_MAX_IT_COO",    "80")),
+    "QC":     int(os.environ.get("AGENT_MAX_IT_QC",     "60")),
+    "OWNER":  int(os.environ.get("AGENT_MAX_IT_OWNER",  "60")),
+    "HARNESS":int(os.environ.get("AGENT_MAX_IT_HARNESS","60")),
+    "Copywriter":  int(os.environ.get("AGENT_MAX_IT_COPYWRITER",  "60")),
+    "Designer":    int(os.environ.get("AGENT_MAX_IT_DESIGNER",    "60")),
+    "Engineer":    int(os.environ.get("AGENT_MAX_IT_ENGINEER",    "60")),
+    "Marketer":    int(os.environ.get("AGENT_MAX_IT_MARKETER",    "60")),
+    "Writer":      int(os.environ.get("AGENT_MAX_IT_WRITER",      "60")),
+    "Researcher":  int(os.environ.get("AGENT_MAX_IT_RESEARCHER",  "60")),
+    "Integrator":  int(os.environ.get("AGENT_MAX_IT_INTEGRATOR",  "60")),
+    "Programmer":  int(os.environ.get("AGENT_MAX_IT_PROGRAMMER",  "60")),
+}
+
+
+def _role_budget(role: str) -> int:
+    """v2.2.2: per-run token budget for this role."""
+    return _ROLE_BUDGETS.get(role, int(os.environ.get("AGENT_RUN_TOKEN_BUDGET", "5000000")))
+
+
+def _role_max_iterations(role: str) -> int:
+    """v2.2.2: max_iterations for this role."""
+    return _ROLE_MAX_ITERATIONS.get(role, int(os.environ.get("AGENT_MAX_ITERATIONS", "80")))
+
+
 @dataclass
 class AgentConfig:
     role: str
@@ -359,11 +413,11 @@ class Agent:
         self._turn_stop_reason: str | None = None
         # v3.6: per-turn tool call counter (for the hard cap)
         self._tool_calls_this_turn = 0
-        # Per-run budgets
-        max_iters = self.config.max_iterations
-        token_budget = int(os.environ.get("AGENT_RUN_TOKEN_BUDGET", "200000"))  # 200k tokens
-        per_call_timeout = float(os.environ.get("AGENT_CALL_TIMEOUT", "120"))   # 120s
-        max_retries = int(os.environ.get("AGENT_CALL_RETRIES", "3"))
+        # v2.2.2 per-run budgets (per-role; see _role_budget() above)
+        max_iters = self._role_max_iterations(self.config.role)
+        token_budget = self._role_budget(self.config.role)
+        per_call_timeout = float(os.environ.get("AGENT_CALL_TIMEOUT", "240"))   # bumped for M3.1-Flash max thinking
+        max_retries = int(os.environ.get("AGENT_CALL_RETRIES", "4"))
 
         # v3.1: deadline check. If the task has a deadline_at and it's
         # in the past, auto-decline and end the loop. The CEO is the
@@ -464,10 +518,50 @@ class Agent:
             # Track budget
             self._run_input_tokens += resp.usage.input_tokens
             self._run_output_tokens += resp.usage.output_tokens
-            if self._run_input_tokens + self._run_output_tokens > token_budget:
-                log.warning("budget guard: %s aborted at iter %d (in=%d out=%d budget=%d)",
-                            self.config.role, i, self._run_input_tokens, self._run_output_tokens, token_budget)
-                self._set_state("waiting", f"budget guard: hit {token_budget} tokens")
+            _rb_base = _role_budget(self.config.role)
+            _extra = 0
+            try:
+                _extras = getattr(self.bus, "_budget_extra_for_task", {})
+                _extra = _extras.get((self.config.role, self.current_task_id or ""), 0)
+            except Exception:
+                pass
+            HARD_CAP = int(os.environ.get("AGENT_BUDGET_HARD_CAP", "20000000"))
+            _cap = min(_rb_base + _extra, HARD_CAP)
+            if self._run_input_tokens + self._run_output_tokens > _cap:
+                # v2.2.2b auto-extension: don't kill a job just because of cost.
+                # If the agent is making real progress, bump the per-task
+                # budget by AGENT_BUDGET_AUTO_EXTEND and continue. Only break
+                # if the cap is truly hit with no progress.
+                _recent_results = getattr(self, "_recent_tool_call_results", None)
+                _has_progress = bool(_recent_results) and any(
+                    isinstance(r, dict) and "error" not in r
+                    for r in _recent_results[-6:]
+                )
+                _auto_extend = int(os.environ.get(
+                    "AGENT_BUDGET_AUTO_EXTEND", "1000000"))
+                if _has_progress and (_rb_base + _extra + _auto_extend) < HARD_CAP:
+                    try:
+                        _extras = getattr(self.bus, "_budget_extra_for_task", {})
+                        _key = (self.config.role, self.current_task_id or "")
+                        _extras[_key] = _extras.get(_key, 0) + _auto_extend
+                    except Exception:
+                        pass
+                    self.bus.crutch_counters["budget_auto_extend"] = (
+                        self.bus.crutch_counters.get("budget_auto_extend", 0) + 1
+                    )
+                    log.info(
+                        "v2.2.2b auto-extension: role=%s task=%s +%d (progress)",
+                        self.config.role, (self.current_task_id or "?")[:8], _auto_extend,
+                    )
+                    continue
+                log.warning(
+                    "v2.2.2 budget guard break: %s role=%s iter=%d in=%d out=%d "
+                    "base=%d extra=%d cap=%d hardcap=%d progress=%s",
+                    self.config.role, self.config.role, i,
+                    self._run_input_tokens, self._run_output_tokens,
+                    _rb_base, _extra, _cap, HARD_CAP, _has_progress,
+                )
+                self._set_state("waiting", f"role budget guard: hit {_cap} tokens for role {self.config.role}")
                 break
 
             self.meter.record(
