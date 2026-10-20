@@ -830,8 +830,12 @@ class Agent:
         else:
             # Orchestrators: any real tool call counts
             progress_made = real_work_done > 0
-        if (not task_complete
-                and self.current_task_id is not None
+        # v2.1.13: drop the `not task_complete` guard. The Copywriter
+        # was getting stuck because it kept emitting "respond" actions
+        # alongside read_messages tool calls, which set task_complete=True
+        # at line 734 and short-circuited the gate. The gate must be
+        # able to override a "done" answer if no real work was produced.
+        if (self.current_task_id is not None
                 and self._model_iters_on_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
                 and not progress_made):
             t = self.tasks.get(self.current_task_id)
