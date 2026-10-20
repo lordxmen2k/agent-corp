@@ -93,7 +93,10 @@ class TaskStore:
         t = self.get(task_id)
         if not t:
             return False
-        t.transition(TaskState.RETIRED, by="OWNER", note="retired by user")
+        # force=True: retiring is an explicit operator action and must
+        # work even on a task that already reached a terminal state.
+        t.transition(TaskState.RETIRED, by="OWNER", note="retired by user",
+                     force=True)
         self.save(t)
         return True
 

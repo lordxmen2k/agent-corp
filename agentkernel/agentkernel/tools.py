@@ -550,10 +550,31 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     sub = ctx.tasks.get_subtask(task_id)
     if sub is not None:
         from .task import SubtaskState
-        try:
-            new_state = SubtaskState(status)
-        except ValueError:
-            return {"error": f"update_task(subtask): invalid status {status!r}, must be one of: " + ", ".join(s.value for s in SubtaskState)}
+        # v2.2.8: accept "delivered" as a synonym for IN_QC.
+        #
+        # Every worker prompt says:
+        #   "Call update_task(task_id=<subtask_id>, status="delivered")"
+        # but SubtaskState has no "delivered" member -- so the call
+        # returned an error and the subtask stayed in "running" forever.
+        # That is not cosmetic: the auto-deliver watchdog treats a
+        # non-FAILED, non-READY, non-BLOCKED subtask with its file on
+        # disk as done, so the task shipped BEFORE QC ever reviewed the
+        # deliverable. "delivered" means exactly IN_QC: the worker is
+        # finished and the file is with QC.
+        _SUBTASK_ALIASES = {
+            "delivered": SubtaskState.IN_QC,
+            "done": SubtaskState.IN_QC,
+            "complete": SubtaskState.IN_QC,
+            "completed": SubtaskState.IN_QC,
+        }
+        _raw = str(status).strip().lower()
+        if _raw in _SUBTASK_ALIASES:
+            new_state = _SUBTASK_ALIASES[_raw]
+        else:
+            try:
+                new_state = SubtaskState(status)
+            except ValueError:
+                return {"error": f"update_task(subtask): invalid status {status!r}, must be one of: " + ", ".join(s.value for s in SubtaskState)}
         sub.transition(new_state, by=ctx.role, note=note)
         ctx.tasks.save_subtask(sub)
         # If a subtask just became PASSED, release dependents that were BLOCKED.
@@ -569,7 +590,18 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     except ValueError:
         return {"error": f"update_task: invalid status {status!r}, must be one of: " + ", ".join(s.value for s in TaskState)}
     old = t.state
-    t.transition(new_state, by=ctx.role, note=note)
+    if not t.transition(new_state, by=ctx.role, note=note):
+        # v2.2.8: the task is already terminal (delivered / declined /
+        # retired / failed) and does not move back. Tell the model
+        # plainly so it does not keep trying.
+        return {
+            "error": (
+                f"task {task_id[:8]} is already {old.value}; it will not move "
+                f"back to {new_state.value}. Delivery is final."
+            ),
+            "task_id": task_id,
+            "state": old.value,
+        }
     if note:
         t.add_note(ctx.role, note)
     ctx.tasks.save(t)

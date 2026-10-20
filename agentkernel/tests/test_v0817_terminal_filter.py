@@ -61,6 +61,11 @@ class TestV0817TerminalFilter(unittest.TestCase):
         Some transitions need the full SUBMITTED -> QUOTING -> ... ->
         DELIVERED chain. To keep the test simple, we walk the
         chain when needed.
+
+        v2.2.8: ``Task.transition`` now refuses to move a TERMINAL task
+        back, so the walk passes ``force=True``. This helper is
+        building a FIXTURE, not exercising the guard -- the guard has
+        its own tests in test_delivery_state_machine.py.
         """
         t = Task.new(title="t", spec={}, created_by="test")
         # Walk the chain up to whatever state we want
@@ -74,7 +79,7 @@ class TestV0817TerminalFilter(unittest.TestCase):
             if t.state == state:
                 break
             try:
-                t.transition(s, by="test")
+                t.transition(s, by="test", force=True)
             except Exception:
                 # The state machine may not allow every step from
                 # every source state (e.g. can't go SUBMITTED ->
@@ -85,14 +90,14 @@ class TestV0817TerminalFilter(unittest.TestCase):
                 # Otherwise we can't reach it from this starting point
                 # with the linear chain; fall through to direct attempt
                 try:
-                    t.transition(state, by="test")
+                    t.transition(state, by="test", force=True)
                 except Exception:
                     pass
                 break
         # If we didn't reach the target via the chain, try direct
         if t.state != state:
             try:
-                t.transition(state, by="test")
+                t.transition(state, by="test", force=True)
             except Exception:
                 # Last resort: directly set the state value (bypassing
                 # transition validation, which is fine for tests)

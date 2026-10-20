@@ -81,8 +81,35 @@ class Task:
             created_by=created_by,
         )
 
-    def transition(self, new_state: TaskState, by: str, note: str = "") -> None:
+    def transition(self, new_state: TaskState, by: str, note: str = "",
+                   force: bool = False) -> bool:
+        """Move the task to ``new_state``.
+
+        v2.2.8: a TERMINAL task does not move back. Delivery is a
+        promise to the client; a later update_task from a confused agent
+        must not silently un-deliver it.
+
+        Live symptom: the auto-deliver watchdog marked a task DELIVERED
+        while the job was still running, and the next update_task from
+        the live flow put it back to "quoting" -- the dashboard flapped
+        between delivered and in-progress.
+
+        ``force=True`` is for the explicit operator paths (the retire
+        endpoint and the manual set_task_state endpoint), which are
+        allowed to override a terminal state.
+        """
         old = self.state
+        if (not force and old in TaskState.terminal()
+                and new_state != old):
+            self.history.append({
+                "at": time.time(),
+                "from": old.value,
+                "to": new_state.value,
+                "by": by,
+                "note": f"REJECTED: {note}" if note else
+                        "REJECTED: task is terminal",
+            })
+            return False
         self.state = new_state
         self.updated_at = time.time()
         self.history.append({
@@ -92,6 +119,7 @@ class Task:
             "by": by,
             "note": note,
         })
+        return True
 
     def add_note(self, by: str, text: str) -> None:
         self.notes.append({

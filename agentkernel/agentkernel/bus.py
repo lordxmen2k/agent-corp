@@ -222,6 +222,22 @@ class MessageBus:
                     if any(s.get("state") == SubtaskState.FAILED.value for s in parent_subs):
                         log.info("auto-deliver: task %s has FAILED subtask; skipping", t["id"][:8])
                         continue
+                    # v2.2.8: do NOT ship while QC has not ruled yet.
+                    #
+                    # A subtask in "running" (the worker has not handed
+                    # its file over) or "in_qc" (QC is reviewing) means
+                    # the deliverable has NOT been validated. The
+                    # watchdog used to ship those, so a task could be
+                    # marked delivered with an unreviewed file on disk
+                    # -- a false delivery. The whole point of QC is to
+                    # review before the CEO ships.
+                    if any(s.get("state") in (SubtaskState.RUNNING.value,
+                                              SubtaskState.IN_QC.value)
+                           for s in parent_subs):
+                        log.info(
+                            "auto-deliver: task %s has a subtask QC has not "
+                            "ruled on yet; skipping", t["id"][:8])
+                        continue
                     # Check that no subtask is in READY (unstarted) or BLOCKED
                     if any(s.get("state") in (SubtaskState.READY.value, SubtaskState.BLOCKED.value)
                            for s in parent_subs):

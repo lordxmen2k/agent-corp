@@ -714,7 +714,9 @@ def set_task_state(task_id: str, body: dict):
     if t is None:
         raise HTTPException(404, f"task {task_id} not found")
     old = t.state
-    t.transition(new_state, by="kernel", note=note)
+    # force=True: this is the explicit operator override endpoint, so it
+    # may move a task out of a terminal state.
+    t.transition(new_state, by="kernel", note=note, force=True)
     s.tasks.save(t)
     return {"task_id": t.id, "from": old.value, "to": new_state.value, "by": "kernel"}
 
