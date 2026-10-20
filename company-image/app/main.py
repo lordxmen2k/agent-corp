@@ -244,10 +244,16 @@ async def _start_agents() -> None:
     s.agent_tasks = {}
     # v3.7: roster-driven agent spawning. The orchestrators are
     # always there; workers come from the company config's roster.
-    # If no roster is configured, default to the marketing roster
-    # (Copywriter + Designer) for backward compatibility.
+    # If no roster is configured, default to the FULL marketing +
+    # engineering roster so the COO can route any job to a real
+    # worker. Earlier this defaulted to just Copywriter + Designer,
+    # which left jobs routed to "Programmer" stuck (no Programmer
+    # agent existed).
     orchestrators = ["CEO", "CFO", "COO", "QC", "Sales", "Integrator"]
-    roster = s.config.get("roster") or ["Copywriter", "Designer"]
+    roster = s.config.get("roster") or [
+        "Copywriter", "Designer", "Engineer", "Marketer",
+        "Writer", "Researcher", "Programmer",
+    ]
     roles = orchestrators + [r for r in roster if r not in orchestrators]
     # Always include Integrator for parallel-piece merging
     if "Integrator" not in roles:

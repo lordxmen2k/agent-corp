@@ -333,11 +333,21 @@ class Agent:
         if not hasattr(self, "_per_task_iterations"):
             self._per_task_iterations = {}
             self._per_task_write_count = {}
+        # v2.1.9: track MODEL iterations across all think_and_act() calls
+        # for the same task. The model can iterate up to max_iters inside
+        # ONE think_and_act; the per-call counter would never reach the
+        # force-progress threshold because most calls end at the tool-cap
+        # (12) without making progress. The per-task dict accumulates
+        # ALL inner-loop iterations across turns so a worker that loops
+        # on read_messages hits the gate even if every turn resets to 0.
         # Track writes per task so the kernel knows when the worker has
         # actually produced a deliverable file.
+        if not hasattr(self, "_model_iters_on_task"):
+            self._model_iters_on_task = 0
         if self.current_task_id:
             self._per_task_iterations[self.current_task_id] = \
                 self._per_task_iterations.get(self.current_task_id, 0) + 1
+            self._model_iters_on_task += 1
         iters_on_this_task = self._per_task_iterations.get(self.current_task_id, 0) \
             if self.current_task_id else 0
         # v3.6: "make stop real" — after a successful submit_plan or
@@ -400,6 +410,12 @@ class Agent:
         ctx = self._build_context(event)
 
         for i in range(max_iters):
+            # v2.1.9: track the MODEL's inner-loop iteration count for
+            # this task. Multiple think_and_act calls may run, and each
+            # one resets the local `i` — accumulating at this point lets
+            # the force-progress gate fire even when the model iterates
+            # inside a single turn and resets `i` to 0 on the next turn.
+            self._model_iters_on_task = getattr(self, "_model_iters_on_task", 0) + 1
             self._set_state("calling_tool" if i > 0 else "thinking", f"iteration {i}")
             tools_schema = [to_openai_tool_schema(t) for t in self._available_tools()]
 
@@ -815,7 +831,7 @@ class Agent:
             progress_made = real_work_done > 0
         if (not task_complete
                 and self.current_task_id is not None
-                and iters_on_this_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
+                and self._model_iters_on_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
                 and not progress_made):
             t = self.tasks.get(self.current_task_id)
             spec_dict = (t.spec if t and isinstance(t.spec, dict) else {"brief": str(t.spec or "")})
@@ -965,6 +981,10 @@ class Agent:
                 self.config.role, self.current_task_id, new_tid,
             )
             self.current_task_id = new_tid
+            # v2.1.9: reset the per-task model iteration counter when the
+            # agent picks up a different task so the force-progress gate
+            # doesn't carry stale counts across unrelated events.
+            self._model_iters_on_task = 0
         sys = build_system_prompt(self.config.role, _company_from_agent(self))
         # CEO: inject a one-line "state" reminder so the model can resume
         # the workflow on a long run. Cheap, no model call.
