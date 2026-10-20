@@ -166,9 +166,9 @@ async def lifespan(app: FastAPI):
     # v2 plugins: hydrate the plugin manager from DB and start enabled ones.
     # We do this in a thread so the async loop isn't blocked.
     try:
-        await asyncio.to_thread(_boot_plugins)
+        await asyncio.to_thread(_seed_and_boot_plugins)
     except Exception as e:
-        log.warning("plugin boot failed: %s", e)
+        log.warning("plugin seed/boot failed: %s", e)
     try:
         yield
     finally:
@@ -190,6 +190,31 @@ async def lifespan(app: FastAPI):
         from app.db import _ScopedSession
         if _ScopedSession is not None:
             _ScopedSession.remove()
+
+
+def _seed_and_boot_plugins():
+    """Seed the built-in plugin library (collapse duplicates, add missing
+    BUILTIN rows) and then rehydrate plugin_manager.configs from the DB and
+    start any plugin marked enabled=True. Runs synchronously during
+    FastAPI lifespan."""
+    from app.bot_models import get_bot_session, Plugin
+    from app.plugin_manager import get_plugin_manager
+    from app.builtin_plugins import BUILTINS
+    from app.v2_api import _seed_builtin_library_plugins
+
+    try:
+        seed_summary = _seed_builtin_library_plugins()
+        log.info(
+            "builtin plugin seed: added=%d deduped=%d already=%d total=%d",
+            seed_summary["counts"]["added"],
+            seed_summary["counts"]["deduped"],
+            seed_summary["counts"]["already_present"],
+            seed_summary["counts"]["builtins_total"],
+        )
+    except Exception as e:
+        log.warning("builtin plugin seed skipped: %s", e)
+
+    _boot_plugins()
 
 
 def _boot_plugins():

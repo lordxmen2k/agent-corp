@@ -717,44 +717,179 @@ def list_plugins():
     return {"plugins": out}
 
 
-@router.post("/plugins/install-library")
-def install_library_plugin(body: dict[str, Any]):
-    """Install a built-in plugin (no subprocess, runs in-process)."""
-    lib_id = (body.get("library_id") or "").strip()
+def _ensure_library_plugin(s, lib_id: str) -> Plugin:
+    """Idempotent insert: return the existing Plugin row for ``library_id`` or
+    create a new one. Each ``library_id`` is unique across the plugin table —
+    callers may safely invoke install-library any number of times without
+    duplicating rows. Previously this endpoint created a fresh row on every
+    call, which over time produced 6 rows per builtin and bloating the
+    /api/v2/plugins list with duplicates."""
     if lib_id not in BUILTINS:
         raise HTTPException(404, f"unknown built-in: {lib_id}")
     m = BUILTINS[lib_id]
-    plugin_id = _gen_id()
+    existing = (
+        s.query(Plugin)
+        .filter(Plugin.kind == "internal")
+        .filter(Plugin.manifest["library_id"].as_string() == lib_id)
+        .first()
+    )
+    if existing is not None:
+        return existing
+    p = Plugin(
+        id=_gen_id(),
+        kind="internal",
+        name=m["name"],
+        version=m["version"],
+        manifest={"library_id": lib_id, "description": m["description"], "icon": m.get("icon")},
+        required_env=m.get("required_env", []),
+        env_enc={},
+        enabled_by_bot={},
+        installed_at=datetime.now().timestamp(),
+        enabled=True,
+        command="__builtin__",
+        args_json=[],
+        cached_tools=m["tools"],
+        last_status="running",
+    )
+    s.add(p)
+    return p
+
+
+@router.post("/plugins/install-library")
+def install_library_plugin(body: dict[str, Any]):
+    """Install a built-in plugin (no subprocess, runs in-process). Idempotent —
+    installing the same library_id twice returns the existing Plugin row."""
+    lib_id = (body.get("library_id") or "").strip()
+    if lib_id not in BUILTINS:
+        raise HTTPException(404, f"unknown built-in: {lib_id}")
     pm = _pm()
-    pm.register_config(plugin_id, {
-        "command": "__builtin__",
-        "args": [],
-        "env": {},
-        "kind": "internal",
-        "name": m["name"],
-        "library_id": lib_id,
-        "enabled": True,
-        "enabled_by_bot": {},
-    })
     with get_bot_session() as s:
-        s.add(Plugin(
-            id=plugin_id,
-            kind="internal",
-            name=m["name"],
-            version=m["version"],
-            manifest={"library_id": lib_id, "description": m["description"], "icon": m.get("icon")},
-            required_env=m.get("required_env", []),
-            env_enc={},
-            enabled_by_bot={},
-            installed_at=datetime.now().timestamp(),
-            enabled=True,
-            command="__builtin__",
-            args_json=[],
-            cached_tools=m["tools"],
-            last_status="running",
-        ))
+        p = _ensure_library_plugin(s, lib_id)
+        # Register the manager config every time (cheap, idempotent).
+        pm.register_config(p.id, {
+            "command": "__builtin__",
+            "args": [],
+            "env": {},
+            "kind": "internal",
+            "name": p.name,
+            "library_id": lib_id,
+            "enabled": True,
+            "enabled_by_bot": {},
+        })
         s.commit()
-    return {"id": plugin_id, "name": m["name"], "kind": "internal"}
+    return {"id": p.id, "name": p.name, "kind": "internal"}
+
+
+def _seed_builtin_library_plugins() -> dict[str, Any]:
+    """Make sure every BUILTIN has a Plugin row in the DB. Backfills any
+    builtin that was added in code but never auto-installed (e.g. the v2.1.6
+    open-source utility library that lived in builtin_plugins.py but never
+    appeared in /api/v2/plugins). Also collapses any duplicate rows that
+    were created by previous un-idempotent installs, keeping the row that
+    has been registered with the live plugin_manager (or the oldest one)."""
+    from collections import Counter
+    pm = _pm()
+    summary = {"added": [], "deduped": [], "already_present": []}
+    with get_bot_session() as s:
+        # --- 1) collapse existing duplicates by library_id (keeping the
+        # row the plugin_manager already knows about, falling back to the
+        # oldest by installed_at) ---
+        seen_lib: dict[str, Plugin] = {}
+        rows = s.query(Plugin).filter(Plugin.kind == "internal").all()
+        rows.sort(key=lambda p: (p.installed_at or 0.0, p.id))
+        for p in rows:
+            lib = (p.manifest or {}).get("library_id")
+            if not lib:
+                continue
+            prev = seen_lib.get(lib)
+            if prev is None:
+                seen_lib[lib] = p
+                continue
+            # Prefer the one pm already knows; otherwise keep the oldest.
+            keep, drop = (prev, p) if pm.get_config(prev.id) else (p, prev)
+            other = p if keep is prev else prev
+            seen_lib[lib] = keep
+            try:
+                pm.register_config(keep.id, {
+                    "command": keep.command or "__builtin__",
+                    "args": list(keep.args_json or []),
+                    "env": {},
+                    "kind": keep.kind or "internal",
+                    "name": keep.name,
+                    "library_id": lib,
+                    "enabled": bool(keep.enabled),
+                    "enabled_by_bot": dict(keep.enabled_by_bot or {}),
+                })
+                pm.remove_config(other.id)
+            except Exception:
+                pass
+            s.delete(other)
+            summary["deduped"].append({"library_id": lib, "removed": other.id, "kept": keep.id})
+
+        s.commit()
+
+        # --- 2) ensure every BUILTIN appears exactly once ---
+        for lib_id, m in BUILTINS.items():
+            existing = (
+                s.query(Plugin)
+                .filter(Plugin.kind == "internal")
+                .filter(Plugin.manifest["library_id"].as_string() == lib_id)
+                .first()
+            )
+            if existing is not None:
+                # Already present — refresh cached_tools if code changed.
+                if m["tools"] and existing.cached_tools != m["tools"]:
+                    existing.cached_tools = m["tools"]
+                    s.commit()
+                pm.register_config(existing.id, {
+                    "command": "__builtin__",
+                    "args": [],
+                    "env": {},
+                    "kind": "internal",
+                    "name": existing.name,
+                    "library_id": lib_id,
+                    "enabled": bool(existing.enabled),
+                    "enabled_by_bot": dict(existing.enabled_by_bot or {}),
+                })
+                summary["already_present"].append({"library_id": lib_id, "plugin_id": existing.id})
+                continue
+            p = Plugin(
+                id=_gen_id(),
+                kind="internal",
+                name=m["name"],
+                version=m["version"],
+                manifest={"library_id": lib_id, "description": m["description"], "icon": m.get("icon")},
+                required_env=m.get("required_env", []),
+                env_enc={},
+                enabled_by_bot={},
+                installed_at=datetime.now().timestamp(),
+                enabled=True,
+                command="__builtin__",
+                args_json=[],
+                cached_tools=m["tools"],
+                last_status="running",
+            )
+            s.add(p)
+            s.commit()
+            pm.register_config(p.id, {
+                "command": "__builtin__",
+                "args": [],
+                "env": {},
+                "kind": "internal",
+                "name": p.name,
+                "library_id": lib_id,
+                "enabled": True,
+                "enabled_by_bot": {},
+            })
+            summary["added"].append({"library_id": lib_id, "plugin_id": p.id})
+        s.commit()
+    summary["counts"] = {
+        "added": len(summary["added"]),
+        "deduped": len(summary["deduped"]),
+        "already_present": len(summary["already_present"]),
+        "builtins_total": len(BUILTINS),
+    }
+    return summary
 
 
 @router.post("/plugins/install-preset")
