@@ -480,6 +480,7 @@ class MessageBus:
             "duplicate_fanout_blocked": 0,    # CEO re-asked an advisor that already replied
             "ceo_fanout_turn_end": 0,        # CEO turn ended after asking Sales+CFO
             "role_turn_end_on_send": 0,      # turn ended after the role sent its contribution
+            "ceo_task_id_corrected": 0,      # CEO sent a stale task id; corrected to the current task
         }
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.

@@ -146,16 +146,36 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         to_norm = "*"
     else:
         to_norm = CANONICAL_ROLES.get(to.upper(), to.title())
+    # v2.2.5: stamp the agent's current task when the model omits
+    # task_id. A message with task_id=None cannot be matched to a
+    # barrier, so the advisor's reply was dropped and the CEO
+    # re-asked — which is how one brief produced three verdicts.
+    effective_task_id = args.get("task_id") or ctx.current_task_id or None
+    # v2.2.6: the CEO is woken for ONE task at a time, so every message
+    # it sends in that turn belongs to that task. The CEO's history
+    # spans every task it has ever seen, and on a fresh round the model
+    # picked a STALE task id out of that history: it fanned out for a
+    # retired task while working on a live one. The barrier was opened
+    # on the wrong task, so the live task never got a fan-out and sat
+    # in "submitted" forever while the advisors answered the wrong
+    # brief. Correct it to the task the CEO was actually woken for.
+    if (ctx.role == "CEO" and ctx.current_task_id
+            and effective_task_id != ctx.current_task_id):
+        log.warning(
+            "CEO send_message task_id mismatch: model said %s, CEO is working "
+            "on %s; using the current task.",
+            str(effective_task_id)[:8], str(ctx.current_task_id)[:8],
+        )
+        ctx.bus.crutch_counters["ceo_task_id_corrected"] = (
+            ctx.bus.crutch_counters.get("ceo_task_id_corrected", 0) + 1
+        )
+        effective_task_id = ctx.current_task_id
     msg = Message.new(
         from_role=ctx.role,
         to_role=to_norm,
         kind=kind_enum,
         body=body,
-        # v2.2.5: stamp the agent's current task when the model omits
-        # task_id. A message with task_id=None cannot be matched to a
-        # barrier, so the advisor's reply was dropped and the CEO
-        # re-asked — which is how one brief produced three verdicts.
-        task_id=args.get("task_id") or ctx.current_task_id or None,
+        task_id=effective_task_id,
         company_id=ctx.company_id,
     )
 
@@ -169,7 +189,7 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         # check on "" (the old behaviour) meant every task shared one
         # barrier, so the second task's fan-out looked like a duplicate
         # of the first task's.
-        task_id = args.get("task_id") or ctx.current_task_id or ""
+        task_id = effective_task_id or ""
         # v3: phase enforcement. After the CEO has fanned out once and
         # gotten barrier_complete back, the v3 prompt says the CEO
         # MUST send to COO before fanning out again. If the model
@@ -507,6 +527,23 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     if not status:
         return {"error": "update_task requires 'status' (one of: " + ", ".join(s.value for s in TaskState) + ")"}
     note = args.get("note", "")
+
+    # v2.2.6: same correction as send_message -- the CEO's ship step
+    # must mark the task the CEO was woken for, not a stale id picked
+    # out of its history. Delivering the wrong task is worse than
+    # delivering none.
+    if (ctx.role == "CEO" and ctx.current_task_id
+            and task_id != ctx.current_task_id
+            and ctx.tasks.get_subtask(task_id) is None):
+        log.warning(
+            "CEO update_task task_id mismatch: model said %s, CEO is working "
+            "on %s; using the current task.",
+            str(task_id)[:8], str(ctx.current_task_id)[:8],
+        )
+        ctx.bus.crutch_counters["ceo_task_id_corrected"] = (
+            ctx.bus.crutch_counters.get("ceo_task_id_corrected", 0) + 1
+        )
+        task_id = ctx.current_task_id
 
     # v3: if task_id matches a subtask id, update the subtask instead.
     # Subtasks have their own state machine (READY/RUNNING/IN_QC/PASSED/FAILED/...).
