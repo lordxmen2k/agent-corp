@@ -212,6 +212,33 @@ async def _start_agents() -> None:
     # too slow to call update_task(delivered), the watchdog
     # marks the task DELIVERED on the kernel's behalf.
     s.bus.start_watchdog(COMPANY_ID or "")
+
+    # v2.1.9: re-publish OWNER->CEO wake-up events for any submitted
+    # tasks that survived the restart. Without this, the CEO loop just
+    # sits idle waiting for an inbox message that never arrives, and
+    # the tasks stay in 'submitted' forever. The CEO reads the
+    # brief from the message body and starts the normal Sales+CFO
+    # fan-out / COO plan / worker pipeline.
+    for t in s.tasks.all():
+        if t.state.value == "submitted":
+            spec = t.spec if isinstance(t.spec, dict) else {"text": str(t.spec or "")}
+            wake = Message.new(
+                from_role="OWNER",
+                to_role="CEO",
+                kind=MessageKind.REQUEST,
+                body={
+                    "title": t.title,
+                    "spec": spec,
+                    "task_id": t.id,
+                    "title_short": t.title,
+                    "deadline_at": t.deadline_at,
+                    "replayed_wakeup": True,
+                },
+                task_id=t.id,
+                company_id=COMPANY_ID,
+            )
+            await s.bus.publish(wake)
+            log.info("replayed wake-up for submitted task %s", t.id)
     s.model_client = RealModelClient()
     s.agents = {}
     s.agent_tasks = {}
@@ -307,10 +334,68 @@ async def lifespan(app: FastAPI):
     # also subscribe to the DASHBOARD inbox so we can stream events to the SPA
     state.dashboard_inbox = state.bus.subscribe("DASHBOARD")
     state.dashboard_pump_task = asyncio.create_task(_dashboard_pump())
+    # v2.1.9: submitted-task wake-up watchdog. If a task sits in
+    # 'submitted' for more than 90s with no events, re-publish the
+    # OWNER->CEO wake-up so the CEO can re-engage. This catches the
+    # case where the CEO processed the original wake-up but failed
+    # to advance (e.g. Sales+CFO barrier stalled and the kernel
+    # auto-delegated to a COO that crashed).
+    state.submitted_wakeup_task = asyncio.create_task(_submitted_wakeup_loop())
     yield
     await _stop_agents()
     if state.dashboard_pump_task:
         state.dashboard_pump_task.cancel()
+    if getattr(state, "submitted_wakeup_task", None):
+        state.submitted_wakeup_task.cancel()
+
+
+async def _submitted_wakeup_loop() -> None:
+    """v2.1.9: every 90s, re-publish OWNER->CEO wake-up events for
+    any tasks that have sat in 'submitted' state for more than 90s.
+    The CEO loop awaits events; without this nudge a stalled task
+    (e.g. after a Sales+CFO barrier timeout that the kernel couldn't
+    recover from) sits idle forever. The CEO reads the brief from
+    the body and restarts the Sales+CFO fan-out. Stop on cancel.
+    """
+    s = _state()
+    import time as _t
+    last_wake: dict[str, float] = {}
+    while True:
+        try:
+            await asyncio.sleep(90)
+            now = _t.time()
+            for t in s.tasks.all():
+                if t.state.value != "submitted":
+                    last_wake.pop(t.id, None)
+                    continue
+                # only re-wake if no recent wake-up (avoid infinite ping-pong)
+                if now - last_wake.get(t.id, 0) < 180:
+                    continue
+                # also skip if the CEO is already on this task
+                ceo = s.agents.get("CEO")
+                if ceo and getattr(ceo, "current_task_id", None) == t.id:
+                    continue
+                spec = t.spec if isinstance(t.spec, dict) else {"text": str(t.spec or "")}
+                wake = Message.new(
+                    from_role="OWNER",
+                    to_role="CEO",
+                    kind=MessageKind.REQUEST,
+                    body={
+                        "title": t.title,
+                        "spec": spec,
+                        "task_id": t.id,
+                        "title_short": t.title,
+                        "deadline_at": t.deadline_at,
+                        "replayed_wakeup": True,
+                    },
+                    task_id=t.id,
+                    company_id=COMPANY_ID,
+                )
+                await s.bus.publish(wake)
+                last_wake[t.id] = now
+                log.warning("submitted-wakeup: nudged CEO for task %s (stuck in submitted)", t.id[:8])
+        except asyncio.CancelledError:
+            return
 
 
 async def _dashboard_pump() -> None:

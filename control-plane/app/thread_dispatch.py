@@ -132,36 +132,47 @@ def _stripped_pick_legacy_company(s: Any, sector: str | None) -> Company | None:
     """Find a healthy legacy company for a thread dispatch. Prefers
     running status AND a responsive port, falls back to a sector match.
 
-    The DB status column can be stale (the subprocess died but the row
+    The DB status column is stale-able (the subprocess died but the row
     still says 'running'). We probe the port to make sure we'll actually
     be able to POST /api/jobs — otherwise the user gets a 502 Bad
     Gateway and we end up auto-bootstrapping more dead companies.
     """
-    # Only consider companies whose subprocess is actually alive.
+    # Pass 1: only consider companies whose subprocess is actually alive.
     candidates: list[Company] = []
-    for c in s.query(Company).filter(Company.status == "running").all():
+    for c in s.query(Company).filter(Company.status.in_(("running", "starting"))).all():
         if _is_port_alive(c.container_port):
             candidates.append(c)
         else:
             log.warning(
-                "dispatch: company %s (%s) is in DB as running but port %s "
-                "refuses — skipping",
-                c.id, c.name, c.container_port,
+                "dispatch: company %s (%s) status=%s but port %s refuses — skipping",
+                c.id, c.name, c.status, c.container_port,
             )
-    if not candidates:
-        # No live legacy company exists — auto-bootstrap a default one.
-        # This handles the "fresh install, user clicks Submit" case
-        # without forcing them to onboard through the legacy UI first.
-        legacy = _bootstrap_default_legacy_company(s)
-        if legacy and legacy.status in ("running", "starting"):
-            return legacy
+    if candidates:
+        preferred_names = SECTOR_LEGACY.get((sector or "generalist").lower(), [])
+        for name in preferred_names:
+            for c in candidates:
+                if c.name.lower().startswith(name.lower()[:20]):
+                    return c
+        return candidates[0]
+    # Pass 2: no live subprocess anywhere — bootstrap a default and wait.
+    legacy = _bootstrap_default_legacy_company(s)
+    if legacy is None:
         return None
-    preferred_names = SECTOR_LEGACY.get((sector or "generalist").lower(), [])
-    for name in preferred_names:
-        for c in candidates:
-            if c.name.lower().startswith(name.lower()[:20]):
-                return c
-    return candidates[0]
+    import time as _t
+    deadline = _t.time() + 4.0
+    while _t.time() < deadline:
+        if _is_port_alive(legacy.container_port):
+            log.info(
+                "dispatch: bootstrapped company %s is now listening on port %s",
+                legacy.id, legacy.container_port,
+            )
+            return legacy
+        _t.sleep(0.25)
+    log.warning(
+        "dispatch: bootstrapped company %s port %s never came up in 4s",
+        legacy.id, legacy.container_port,
+    )
+    return None
 
 
 def dispatch_thread_via_bot(thread_id: str) -> dict:

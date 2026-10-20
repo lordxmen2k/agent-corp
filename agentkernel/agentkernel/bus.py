@@ -887,9 +887,14 @@ class MessageBus:
                 for s in reply_summary
             )
             + "\n\nThe original brief is included below in the `brief` field. "
-            "Plan and dispatch using create_subtask with a `depends_on` graph. "
-            "Mark only the shippable subtask(s) `final: true`. Note: any role "
+            "Call `submit_plan(task_id, subtasks=[...])` ONCE with the full "
+            "graph — that atomic tool creates all subtasks and dispatches them "
+            "to workers in one shot. Mark only the shippable subtask(s) "
+            "`final: true`. Use `assigned_to` from your ROSTER. Note: any role "
             "marked 'timed_out' did not respond in time — proceed without them."
+            "\n\nDo NOT call read_file or read_messages first. Do NOT iterate. "
+            "submit_plan is the only tool you need; call it on your first "
+            "iteration."
         )
         if timed_out:
             text += f"\n\nTimed out: {timed_out}"
