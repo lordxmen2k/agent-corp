@@ -32,6 +32,12 @@ from .tools import (
 
 log = logging.getLogger("agentkernel")
 
+# v2.2.13: the largest event body rendered into a prompt. A worker's
+# assignment (title + spec + subtask id) routinely runs past 4000
+# chars, and truncating it cut the subtask id -- the one field the
+# worker needs to update its own subtask instead of the parent task.
+_MAX_EVENT_CHARS = 24000
+
 # v2.2.2: per-role budgets live in .budgets so that agent.py (enforcement)
 # and tools.py (request_budget_extension) share one table. Previously the
 # table was duplicated here, and tools.py referenced _role_budget without
@@ -99,6 +105,14 @@ class Agent:
     last_action: str = "idle"
     last_active_at: float = 0.0
     current_task_id: str | None = None
+    # v2.2.13: the subtask the agent is currently working on. A worker
+    # is dispatched with the PARENT task id and its own subtask id; the
+    # kernel needs the subtask id to enforce the deliverable contract
+    # (write to the pinned output path, hand the file to QC, update the
+    # right task). Live bug: the assignment was truncated, the worker
+    # never saw its subtask id, and it updated the PARENT task instead
+    # -- which delivered the job without QC ever ruling on it.
+    current_subtask_id: str | None = None
     _stopped: bool = False
     # Per-agent OpenAI-style history. The MiniMax API needs the full
     # assistant message preserved across turns (including reasoning_details
@@ -1378,6 +1392,12 @@ class Agent:
         # itself carries the spec.
         if switched:
             self.history = []
+        # v2.2.13: remember the subtask this turn belongs to. It travels
+        # in the event body ("subtask_id"), not in the message's task_id.
+        self.current_subtask_id = (
+            event.body.get("subtask_id")
+            if isinstance(event.body, dict) else None
+        ) or self.current_subtask_id
         sys = build_system_prompt(self.config.role, _company_from_agent(self))
         # CEO: inject a one-line "state" reminder so the model can resume
         # the workflow on a long run. Cheap, no model call.
@@ -1447,6 +1467,9 @@ class Agent:
             model_client=self.model_client,
             on_ping_user=self._ping_user,
             current_task_id=self.current_task_id,
+            # v2.2.13: the subtask the agent is working on, so the tools
+            # can enforce the deliverable contract.
+            current_subtask_id=self.current_subtask_id,
             # v2.2.9: shared per-turn set of files already written, so a
             # worker cannot re-draft the same file over and over.
             turn_written_paths=self._turn_written_paths,
@@ -1545,7 +1568,21 @@ def _parse_action(text: str) -> dict[str, Any]:
 
 
 def _format_event(event: Message) -> str:
-    return f"[{event.from_role} → {event.to_role}] {event.kind.value}: {json.dumps(event.body)[:4000]}"
+    # v2.2.13: do not truncate the assignment.
+    #
+    # The cap was 4000 chars. A worker's dispatch body carries the
+    # title, the spec (brief + requirements + shared_brief) and the
+    # subtask id -- easily more than 4000 chars. The tail was cut, and
+    # because ``subtask_id`` was the LAST key in the body dict, it was
+    # exactly what got cut. The worker then reported "No subtask_id was
+    # included in the request payload", called update_task on the PARENT
+    # task instead of its subtask, and the task was delivered without
+    # QC ever ruling on it.
+    body = json.dumps(event.body)
+    if len(body) > _MAX_EVENT_CHARS:
+        body = (body[:_MAX_EVENT_CHARS]
+                + f" ... [truncated {len(body) - _MAX_EVENT_CHARS} chars]")
+    return f"[{event.from_role} → {event.to_role}] {event.kind.value}: {body}"
 
 
 def _safe(o: Any) -> Any:

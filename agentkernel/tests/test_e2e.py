@@ -101,7 +101,15 @@ class TestEndToEnd(unittest.TestCase):
                     "body": {"text": "Please assign this job. Sales approved."}
                 })], usage=Usage(140, 60),
             ))
-            _set(client, "CEO", "deliverable", ModelResponse(
+            # v2.2.13: the CEO ships on the all_final_passed event,
+            # which is what the real prompt says ("On
+            # event='all_final_passed': SHIP"). It used to be keyed on
+            # the string "deliverable", which also appears in a QC
+            # verdict body -- so the mock shipped on the FIRST QC
+            # verdict, before the other subtask had passed. The kernel
+            # refused the premature delivery (correctly) and the test
+            # then failed.
+            _set(client, "CEO", "all_final_passed", ModelResponse(
                 text="", tool_calls=[
                     ToolCall(name="update_task", arguments={
                         "task_id": "ROOT", "status": "delivered", "note": "delivered"
@@ -130,15 +138,23 @@ class TestEndToEnd(unittest.TestCase):
             ))
 
             # COO
+            #
+            # v2.2.13: the shippable subtasks are marked final, as the
+            # real COO prompt requires. The kernel only ships a task
+            # once every final subtask has PASSED QC, so an unmarked
+            # plan can never reach DELIVERED -- and the live bug this
+            # guards against was a task delivered with nothing reviewed.
             _set(client, "COO", "Please assign this job", ModelResponse(
                 text="", tool_calls=[
                     ToolCall(name="submit_plan", arguments={
                         "task_id": "ROOT",
                         "subtasks": [
                             {"title": "Write 100 words", "assigned_to": "Copywriter",
-                             "spec": {"text": "Write 100 words for an eco bamboo bottle."}},
+                             "spec": {"text": "Write 100 words for an eco bamboo bottle."},
+                             "final": True},
                             {"title": "Design hero image", "assigned_to": "Designer",
-                             "spec": {"text": "Generate hero image for the product."}},
+                             "spec": {"text": "Generate hero image for the product."},
+                             "final": True},
                         ],
                     }),
                 ], usage=Usage(220, 110),
@@ -161,16 +177,24 @@ class TestEndToEnd(unittest.TestCase):
             ))
 
             # QC
+            #
+            # v2.2.13: the QC's verdict is a RESPONSE (the QC prompt
+            # says kind="response"), and it names the subtask. The mock
+            # omits the subtask id on purpose: the kernel resolves it
+            # from the request the QC was woken for, which is exactly
+            # the behaviour the live model needed (it kept leaving the
+            # subtask id out, so the verdict could not be recorded and
+            # the task could never ship).
             _set(client, "QC", "[Copywriter → QC]", ModelResponse(
                 text="", tool_calls=[ToolCall(name="send_message", arguments={
-                    "to": "CEO", "kind": "request",
+                    "to": "CEO", "kind": "response",
                     "body": {"verdict": "pass", "deliverable": "copy",
                              "notes": "Copy meets brand voice."}
                 })], usage=Usage(200, 110),
             ))
             _set(client, "QC", "[Designer → QC]", ModelResponse(
                 text="", tool_calls=[ToolCall(name="send_message", arguments={
-                    "to": "CEO", "kind": "request",
+                    "to": "CEO", "kind": "response",
                     "body": {"verdict": "pass", "deliverable": "image",
                              "notes": "Image is on-brand."}
                 })], usage=Usage(200, 110),

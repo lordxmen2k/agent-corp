@@ -93,6 +93,12 @@ class ToolContext:
     # HARNESS had asked it to plan for 18e69e9b, silently redirecting
     # all subsequent work to the wrong task.
     current_task_id: str | None = None
+    # v2.2.13: the subtask the agent is currently working on. A worker
+    # is dispatched with the PARENT task id in the message and its own
+    # subtask id in the body. The kernel needs the subtask id to
+    # enforce the deliverable contract: write to the pinned output
+    # path, hand the file to QC, and update the right task.
+    current_subtask_id: str | None = None
     # v2.2.9: files this agent has already written in the CURRENT turn.
     # The Agent owns the set and resets it when a turn starts, so a
     # revision (a new turn with spec.qc_feedback) can rewrite the file
@@ -127,6 +133,42 @@ def _is_finished_task(tasks: Any, task_id: str | None) -> bool:
         return state in TaskState.terminal()
     except Exception:  # noqa: BLE001
         return False
+
+
+def _delivery_is_allowed(tasks: Any, task_id: str) -> tuple[bool, str]:
+    """May this task be shipped?
+
+    v2.2.13: only after QC has ruled on every final subtask.
+
+    A task with no subtasks at all is allowed: there is nothing for QC
+    to rule on (the "Sales yellow + COO wrote the file directly" path).
+    """
+    try:
+        subs = tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001
+        return True, ""
+    if not subs:
+        return True, ""
+    from .task import SubtaskState
+    live = [s for s in subs if s.state != SubtaskState.SUPERSEDED]
+    finals = [s for s in live if s.final]
+    if not finals:
+        # The COO marked no subtask final. Fall back to all live
+        # subtasks: the deliverable is still whatever they produced.
+        finals = live
+    if not finals:
+        return True, ""
+    pending = [s for s in finals if s.state != SubtaskState.PASSED]
+    if pending:
+        names = ", ".join(
+            f"{getattr(s, 'assigned_to', '?')} ({s.state.value})"
+            for s in pending[:4]
+        )
+        return False, (
+            f"{len(pending)} of {len(finals)} final subtask(s) have not "
+            f"passed QC: {names}"
+        )
+    return True, ""
 
 
 @tool(
@@ -177,6 +219,20 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         return {"error": "send_message requires 'kind' (one of: " + ", ".join(k.value for k in MessageKind) + ")"}
     if body is None:
         return {"error": "send_message requires 'body' (object)"}
+    # v2.2.13: resolve the subtask this message is about.
+    #
+    # The agent knows which subtask it was dispatched for
+    # (ctx.current_subtask_id). A model that omits the subtask id --
+    # which the live model did -- used to make the message unattributable:
+    # the kernel could not mark the subtask as with-QC, and the QC's
+    # verdict could not be recorded against it. The kernel knows the
+    # answer, so the kernel fills it in.
+    resolved_sub_id: str | None = None
+    if isinstance(body, dict):
+        resolved_sub_id = body.get("subtask_id") or getattr(ctx, "current_subtask_id", None)
+        if resolved_sub_id and not body.get("subtask_id"):
+            body = dict(body)
+            body["subtask_id"] = resolved_sub_id
     # Be forgiving: real models often use "task" / "message" / etc. when
     # the schema says "request". Map common synonyms.
     KIND_ALIASES = {
@@ -472,6 +528,28 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     if (to_norm == "QC"
             and kind_enum == MessageKind.REQUEST
             and isinstance(body, dict)):
+        # v2.2.13: the kernel already handed this deliverable to QC.
+        # A second review of the same file is wasted work and can
+        # produce two verdicts that race each other.
+        if not body.get("auto_handoff"):
+            sub_id = body.get("subtask_id")
+            if sub_id:
+                from .task import SubtaskState as _SS
+                try:
+                    sub0 = ctx.tasks.get_subtask(sub_id)
+                except Exception:  # noqa: BLE001
+                    sub0 = None
+                if (sub0 is not None
+                        and sub0.state == _SS.IN_QC
+                        and getattr(sub0, "deliverable_path", "")):
+                    return {
+                        "sent": True,
+                        "already_with_qc": True,
+                        "note": (
+                            "this deliverable is already with QC. Do not "
+                            "send it again. End your turn."
+                        ),
+                    }
         sub_id = body.get("subtask_id")
         deliv = body.get("deliverable_path")
         if sub_id and deliv:
@@ -523,7 +601,11 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     # `verdict: pass|fail` and `subtask_id`.
     if ctx.role == "QC" and kind_enum == MessageKind.RESPONSE and isinstance(body, dict):
         verdict = body.get("verdict")
-        sub_id = body.get("subtask_id")
+        # v2.2.13: fall back to the subtask the QC is reviewing. The QC
+        # was woken by the worker's request, whose body carries the
+        # subtask id, so the kernel knows which subtask the verdict is
+        # about even when the model omits it.
+        sub_id = body.get("subtask_id") or resolved_sub_id
         if verdict in ("pass", "fail") and sub_id:
             sub = ctx.tasks.get_subtask(sub_id)
             if sub is not None:
@@ -573,6 +655,28 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     # passed, wake the CEO with all_final_passed.
                     if ctx.tasks.all_finals_passed(sub.parent_id):
                         _emit_all_final_passed(sub.parent_id, ctx)
+
+    # v2.2.13: handing a deliverable to QC IS the "delivered" step.
+    #
+    # The worker prompt asks for update_task(subtask, "delivered") AND
+    # send_message(to=QC). The model often did only one of them, so the
+    # subtask stayed "running" and the task could never ship. The
+    # kernel knows which subtask the worker owns, so it records the
+    # hand-off itself.
+    if (to_norm == "QC" and kind_enum == MessageKind.REQUEST
+            and resolved_sub_id and ctx.role != "QC"):
+        from .task import SubtaskState as _SS2
+        try:
+            sub_h = ctx.tasks.get_subtask(resolved_sub_id)
+        except Exception:  # noqa: BLE001
+            sub_h = None
+        if sub_h is not None and sub_h.state in (
+                _SS2.RUNNING, _SS2.READY, _SS2.BLOCKED):
+            sub_h.transition(_SS2.IN_QC, by=ctx.role,
+                             note="deliverable handed to QC")
+            if body.get("deliverable_path"):
+                sub_h.deliverable_path = str(body["deliverable_path"])
+            ctx.tasks.save_subtask(sub_h)
 
     # v2.2.11: a deliverable going to QC is the QC-review phase of the
     # PARENT task. This is what the dashboard shows while QC reads.
@@ -700,6 +804,30 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     except ValueError:
         return {"error": f"update_task: invalid status {status!r}, must be one of: " + ", ".join(s.value for s in TaskState)}
     old = t.state
+    # v2.2.13: a task may only be delivered once QC has ruled on it.
+    #
+    # Live failure: the worker never received its subtask id (the
+    # assignment was truncated), so it called update_task on the PARENT
+    # task with status="delivered". The job was marked delivered while
+    # the subtask was still "running" and QC had never seen the file.
+    # The auto-deliver watchdog already refuses to ship without a QC
+    # pass; the same rule now applies to the model's own call.
+    if new_state == TaskState.DELIVERED:
+        ok, why = _delivery_is_allowed(ctx.tasks, task_id)
+        if not ok:
+            ctx.bus.crutch_counters["premature_delivery_blocked"] = (
+                ctx.bus.crutch_counters.get("premature_delivery_blocked", 0) + 1
+            )
+            return {
+                "error": (
+                    f"task {task_id[:8]} cannot be delivered yet: {why}. "
+                    "QC must rule on the deliverable first. If you are a "
+                    "worker, update YOUR SUBTASK (not the parent task) with "
+                    "status=\"delivered\" and report the file to QC."
+                ),
+                "task_id": task_id,
+                "state": old.value,
+            }
     # v2.2.12: the phase ladder is forward-only. The kernel drives the
     # phase (see agentkernel.task_flow), but a model can also call
     # update_task with a phase name and slide the task backwards. Live
@@ -1208,10 +1336,16 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 to_role=sub.assigned_to,
                 kind=MessageKind.REQUEST,
                 body={
-                    "title": sub.title,
-                    "spec": sub.spec,
+                    # v2.2.13: the ids come FIRST. The event body is
+                    # rendered into the worker's prompt and the spec is
+                    # long; when the body was truncated the tail went
+                    # first, and the tail was the subtask id. Without it
+                    # the worker updated the PARENT task instead of its
+                    # own subtask.
                     "subtask_id": sub.id,
                     "task_id": task_id,
+                    "title": sub.title,
+                    "spec": sub.spec,
                 },
                 task_id=task_id,
                 company_id=ctx.company_id,
@@ -1310,6 +1444,23 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     # alone (the agent is following the spec's output_path exactly).
     if ctx.current_task_id and "/" not in path and not path.startswith("jobs/"):
         path = f"jobs/{ctx.current_task_id}/{path}"
+    # v2.2.13: write to the PINNED output path.
+    #
+    # The subtask spec names the exact file the deliverable must land
+    # in, and the kernel pinned it (jobs/<task_id>/<declared filename>).
+    # The model still guessed: on the live run the Bolt job wrote
+    # "deliverable.md" and the MiraTent job wrote
+    # "mirentent-translation.md" (a misspelling of "miratent"). Both
+    # landed outside the contract, so the file the QC was asked to
+    # review was not the file the user asked for.
+    #
+    # The contract is not negotiable: the kernel writes where the plan
+    # says, and tells the model where it wrote.
+    pinned = _pinned_output_path(ctx)
+    rewritten_to = None
+    if pinned and _norm_rel(path) != _norm_rel(pinned):
+        rewritten_to = path
+        path = pinned
     p = base / path
     p.parent.mkdir(parents=True, exist_ok=True)
     # v2.2.9: a worker writes its deliverable ONCE.
@@ -1332,19 +1483,144 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         ctx.bus.crutch_counters["duplicate_write_blocked"] = (
             ctx.bus.crutch_counters.get("duplicate_write_blocked", 0) + 1
         )
+        # v2.2.13: this is NOT an error.
+        #
+        # Returning {"error": ...} made the model retry: four refused
+        # rewrites in a row tripped the stuck-on-errors guard and the
+        # worker's turn was force-stopped BEFORE it handed the file to
+        # QC. The deliverable was on disk and nobody reviewed it.
+        # A non-error result with a clear instruction lets the model
+        # move on to the hand-off.
+        note = (
+            f"{path} was already written in this turn. Do NOT call "
+            "write_file again. The file on disk is the deliverable. "
+            "Call update_task(task_id=<subtask_id>, status=\"delivered\") "
+            "then send_message(to=\"QC\", kind=\"request\", body={...}) with "
+            f"deliverable_path=\"{path}\"."
+        )
         return {
-            "error": (
-                f"you already wrote {path} in this turn. Do not rewrite it. "
-                f"Call update_task(task_id=<subtask_id>, status=\"delivered\") "
-                f"then send_message(to=\"QC\", kind=\"request\", body={{...}}) "
-                f"with deliverable_path=\"{path}\"."
-            ),
             "path": str(p),
             "already_written": True,
+            "note": note,
+            "message": note,
         }
     p.write_text(content, encoding="utf-8")
     _wrote.add(path)
-    return {"path": str(p)}
+    out: dict[str, Any] = {"path": str(p)}
+    if rewritten_to:
+        out["written_to_pinned_path"] = str(p)
+        out["note"] = (
+            f"You asked for {rewritten_to}, but this subtask's deliverable "
+            f"must be {path}. It was written there."
+        )
+    # v2.2.13: the kernel completes the hand-off to QC.
+    #
+    # The worker is supposed to call update_task(subtask, delivered) and
+    # then send_message(to=QC). Live run: the worker wrote the file,
+    # then tried to rewrite it, and the turn was force-stopped before it
+    # ever reached QC. The subtask stayed "running", QC never reviewed
+    # the file, and the job was marked delivered with nothing reviewed.
+    #
+    # The contract is now enforced by the kernel: when the deliverable
+    # is on disk, QC gets the request. The worker can still call
+    # update_task and send to QC; the kernel recognises the duplicate
+    # and does not queue a second review.
+    handed = await _auto_hand_off_to_qc(ctx, sub=p, rel_path=path)
+    if handed:
+        out["qc_notified"] = True
+    return out
+
+
+def _norm_rel(path: str) -> str:
+    """Normalise a workspace-relative path for comparison."""
+    return str(path or "").replace("\\", "/").strip().lstrip("/")
+
+
+def _pinned_output_path(ctx: Any) -> str:
+    """The output path the current subtask's contract pins, if any.
+
+    v2.2.13: the subtask spec's ``output_path`` is the file the
+    deliverable MUST land in. ``_pin_deliverable_filename`` set it to
+    jobs/<parent id>/<declared filename> for final subtasks.
+    """
+    sub_id = getattr(ctx, "current_subtask_id", None)
+    if not sub_id:
+        return ""
+    try:
+        sub = ctx.tasks.get_subtask(sub_id)
+    except Exception:  # noqa: BLE001
+        return ""
+    if sub is None:
+        return ""
+    spec = getattr(sub, "spec", None) or {}
+    if not isinstance(spec, dict):
+        return ""
+    out = spec.get("output_path")
+    return str(out) if out else ""
+
+
+async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> bool:
+    """Hand a freshly written deliverable to QC.
+
+    v2.2.13: the worker is supposed to do this with two tool calls.
+    The model often did not, and the job shipped with nothing reviewed.
+    The kernel does it instead: the subtask moves to IN_QC and QC gets
+    the request (through ``_send_message``, so the deterministic QC
+    checks still run first).
+
+    Returns True when the hand-off happened.
+    """
+    sub_id = getattr(ctx, "current_subtask_id", None)
+    if not sub_id:
+        return False
+    try:
+        subtask = ctx.tasks.get_subtask(sub_id)
+    except Exception:  # noqa: BLE001
+        return False
+    if subtask is None:
+        return False
+    from .task import SubtaskState
+    if subtask.state in (SubtaskState.PASSED, SubtaskState.SUPERSEDED):
+        return False
+    # Already with QC (the kernel or the worker handed it over).
+    if subtask.state == SubtaskState.IN_QC and getattr(subtask, "deliverable_path", ""):
+        return False
+    spec = getattr(subtask, "spec", None) or {}
+    if not isinstance(spec, dict):
+        spec = {}
+    brief = spec.get("brief") or spec.get("assignment") or ""
+    requirements = spec.get("requirements")
+    body: dict[str, Any] = {
+        "text": f"Deliverable ready for review: {getattr(subtask, 'title', '')}",
+        "deliverable_path": rel_path,
+        "subtask_id": subtask.id,
+        "brief": brief,
+        "auto_handoff": True,
+    }
+    if requirements:
+        body["requirements"] = requirements
+    # The subtask is now IN_QC and the file is on record as handed
+    # over. The QC request itself still goes through _send_message so
+    # the deterministic checks run first.
+    try:
+        subtask.transition(SubtaskState.IN_QC, by="kernel",
+                           note="deliverable written; handed to QC")
+        subtask.deliverable_path = rel_path
+        ctx.tasks.save_subtask(subtask)
+    except Exception:  # noqa: BLE001
+        log.exception("auto hand-off could not mark %s as in QC", sub_id[:8])
+        return False
+    try:
+        out = await _send_message.fn(
+            {"to": "QC", "kind": "request", "body": body}, ctx)
+    except Exception:  # noqa: BLE001
+        log.exception("auto hand-off to QC failed for %s", sub_id[:8])
+        return False
+    if isinstance(out, dict) and out.get("error"):
+        # The deterministic check refused the file. The subtask was
+        # auto-failed; the worker will be told and revise.
+        return False
+    return bool(out and out.get("sent"))
 
 
 def _workspace_root(company_id: str) -> "Path":
@@ -1651,10 +1927,11 @@ async def _dispatch(sub, ctx) -> None:
         to_role=sub.assigned_to,
         kind=MessageKind.REQUEST,
         body={
-            "title": sub.title,
-            "spec": sub.spec,
+            # v2.2.13: ids first -- see the note in _submit_plan.
             "subtask_id": sub.id,
             "task_id": sub.parent_id,
+            "title": sub.title,
+            "spec": sub.spec,
         },
         task_id=sub.parent_id,
         company_id=ctx.company_id,

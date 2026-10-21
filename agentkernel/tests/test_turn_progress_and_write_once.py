@@ -97,8 +97,13 @@ class TestWriteOncePerTurn(unittest.TestCase):
     def test_second_write_to_same_path_is_refused(self) -> None:
         self._write("deliverable.md", "# Draft one")
         out = self._write("deliverable.md", "# Draft two, different")
-        self.assertIn("error", out)
+        # v2.2.13: the refusal is NOT an error. Returning {"error": ...}
+        # made the model retry, four refused rewrites in a row tripped
+        # the stuck-on-errors guard, and the worker's turn was stopped
+        # before it handed the file to QC.
+        self.assertNotIn("error", out)
         self.assertTrue(out.get("already_written"))
+        self.assertIn("Do NOT call", str(out.get("note", "")))
         self.assertEqual(self.bus.crutch_counters["duplicate_write_blocked"], 1)
 
     def test_different_path_is_allowed(self) -> None:
