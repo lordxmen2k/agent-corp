@@ -1,0 +1,467 @@
+# MVP Hardening Spec — v1
+
+**Status:** implemented
+**Owner:** kernel
+**Scope:** `agentkernel/agentkernel/*`, `company-image/app/main.py`, `evals/*`, `.github/workflows/*`
+**Baseline:** `91da104` (v2.2.31), kernel suite 313 passed / 5 skipped, 6/6 live deliverables verified
+
+---
+
+## 1. Why this spec exists
+
+The project was scored **6.5/10 as a shippable MVP** and **8.5/10 as an architecture
+proof**. The gap between those two numbers is not the architecture — the event bus,
+the task state machine, the deliverable contract and the QC gate all work, and
+six consecutive jobs produced real, QC-passed, correctly-named deliverables.
+
+The gap is in **four operational properties** that a customer feels on day one:
+
+| # | Property | Current state | Customer-visible symptom |
+|---|----------|---------------|--------------------------|
+| 1 | The best draft ships | The **last** draft ships | A good 19 KB draft is replaced by an 887 KB stub |
+| 2 | A stuck turn recovers fast | 240 s × 4 retries ≈ **16 min** blocked | One slow role freezes its whole queue |
+| 3 | Reviews run in parallel | QC pool pinned to **1** | Jobs queue at review; wall clock is the sum, not the max |
+| 4 | Quality is measurable | 313 kernel crutch interventions over 106 jobs, unenforced | The kernel patches over symptoms and nobody is told |
+
+Plus a fifth gap that is not a runtime property but a **project** property: there is
+no eval set and no CI. Every change so far was verified by hand against a live
+container. That does not scale and it does not prove anything about a *new* brief.
+
+This spec takes those five to completion. It is written to be implemented, not
+discussed: every workstream names the module, the API, the env var, the acceptance
+criteria and the regression test that must exist before the workstream is "done".
+
+---
+
+## 2. Goals and non-goals
+
+### Goals
+
+- **G1** The deliverable that ships is the **best** draft produced, never a strictly
+  worse one.
+- **G2** A single model call can block a role for **at most a configured wall-clock
+  budget** for the whole turn, not per attempt.
+- **G3** Independent QC reviews run **concurrently** without corrupting task state.
+- **G4** The kernel's interventions are **counted per job** and a job that needed too
+  many of them does not ship silently — the owner is told.
+- **G5** There is a **committed eval set** (20 briefs + a rubric) and **CI** that runs
+  on every push without needing an API key.
+
+### Non-goals (explicitly out of scope)
+
+- Changing the event-bus architecture. It works.
+- Replacing MiniMax or adding a second provider.
+- Changing the deliverable contract, the task state machine, or the QC verdict
+  rules — all three landed earlier this session and are already covered by tests.
+- Building a UI. The dashboard is unchanged by this spec.
+- Any change that requires an orchestrator bypass (a direct model call that skips
+  the bus). The eval harness drives the **real product path**.
+
+---
+
+## 3. Design principles (inherited, non-negotiable)
+
+These have each cost a live bug. They apply to every workstream below.
+
+1. **Enforce the contract in the kernel, not in the prompt.** A rule that only
+   exists in a system prompt is a suggestion.
+2. **A verdict is tied to the artifact it judged** (content hash), not to the
+   reviewer.
+3. **A terminal subtask is final.** A late worker call cannot un-ship a ruled
+   subtask.
+4. **Never trust a model-reported path or field.** Resolve to the pinned path;
+   infer revisions from task state.
+5. **Every fix ships with a regression test** that fails before the fix and passes
+   after.
+6. **Real content only.** No placeholder, TODO or lorem-ipsum deliverable may pass.
+
+---
+
+## 4. Workstreams
+
+### W1 — Keep the best draft
+
+**Problem.** `write_file` is write-once *per turn*, not per quality. A revision is a
+new turn, so it can freely overwrite the pinned deliverable with a worse draft. Live
+symptom: a 19 003-byte draft that had passed the deterministic checks was replaced
+by an 887-byte draft missing required sections.
+
+**Root cause.** The kernel protects the pinned path from *redundant* writes but has
+no notion of which write is *better*. The pinned deliverable is a slot, not a
+best-so-far slot.
+
+**Design.**
+
+New module `agentkernel/agentkernel/drafts.py`:
+
+```python
+@dataclass
+class DraftScore:
+    ok: bool          # passed every deterministic check
+    failures: list[str]
+    words: int
+    bytes: int
+    sections_found: int
+
+def score_content(content: str, checks: dict, path: str = "") -> DraftScore
+def compare(a: DraftScore, b: DraftScore) -> int   # >0 → a is better
+```
+
+`score_content` reuses the **same check semantics** as the existing
+`_run_deterministic_checks`. To avoid two copies of the rules, `_run_deterministic_checks`
+is refactored to read the file and delegate the text-level rules to a shared
+`_check_text(content, checks, path)` helper. One source of truth for
+`min_words`, `max_words`, `no_banned_phrases`, `required_sections`.
+
+Ordering (`compare`): `(ok, -len(failures), words)`, compared lexicographically.
+A candidate that passes every check beats one that does not; between two passing
+candidates the longer one wins; between two failing candidates the one with fewer
+failures wins. Ties are a win for the **incoming** candidate — a legitimate
+revision of equal quality must still take effect, otherwise a revision can never
+replace the draft QC rejected.
+
+Behaviour in `_write_file` when the pinned path **already exists**:
+
+| candidate vs existing | action |
+|---|---|
+| no deterministic checks exist for the role | compare on `words` only |
+| candidate is **not worse** | archive existing → `jobs/<task>/.revisions/<name>.v<N>.md`, write candidate to the pinned path |
+| candidate is **strictly worse** | write candidate to `jobs/<task>/.revisions/<name>.candidate-<N>.md`, **do not touch the pinned file** |
+
+The sidecar write always happens, so no draft is ever lost. The return value tells
+the model exactly what happened and what to do next.
+
+**Write-once relaxation.** A candidate that is *strictly worse* is rejected with an
+actionable reason. The model must be able to fix it. Therefore: a second
+`write_file` to the same path in the same turn is permitted **only** when the
+previous candidate for that path was rejected by keep-the-best, and only up to
+`AGENT_MAX_DRAFT_ATTEMPTS` (default 3). A *duplicate* write with no new information
+is still refused exactly as before — this does not reopen the six-writes-per-turn
+hole that v2.2.9 closed, because that hole had no feedback loop.
+
+**Sidecar hygiene.** `.revisions/` lives under the job directory and is excluded
+from the auto-deliver file scan and from the "deliverable exists" check, so a
+sidecar can never be mistaken for a deliverable.
+
+**New counter:** `draft_kept_best` (pinned file kept), `draft_replaced` (candidate
+won), `draft_rejected` (candidate lost and was written to a sidecar).
+
+**Acceptance criteria**
+
+- [ ] A revision whose candidate has fewer words and fails a required section does
+      **not** change the pinned file; the candidate is on disk in the sidecar dir.
+- [ ] A revision whose candidate passes every check replaces the pinned file, and
+      the previous version is archived in the sidecar dir.
+- [ ] A revision whose candidate is *equal* in score replaces the pinned file.
+- [ ] The first write to an empty path still produces the deliverable (no
+      regression: a job with no checks still gets a file).
+- [ ] Sidecar files are never treated as deliverables by the auto-deliver watchdog.
+- [ ] The QC reviews the pinned file (the best draft), not the sidecar.
+
+**Regression tests:** `agentkernel/tests/test_drafts.py`
+(`score_content`, `compare`, `keep_best_on_revision`, `sidecar_written`,
+`equal_score_replaces`, `first_write_unaffected`, `sidecar_excluded_from_scan`).
+
+---
+
+### W2 — Cap total per-turn model time
+
+**Problem.** `agent.py:578-579` sets `AGENT_CALL_TIMEOUT=240` and
+`AGENT_CALL_RETRIES=4`. One model call can therefore block a role for
+`4 × 240 + (1+2+4)` ≈ **967 s ≈ 16 minutes**. A single slow role parks its entire
+queue behind it, and the stall watchdog cannot fire while the turn is inside the
+retry loop.
+
+**Root cause.** The timeout is per *attempt*; the thing that actually needs a bound
+is the *turn*. The kernel bounds the attempt but never the turn.
+
+**Design.**
+
+- New env `AGENT_TURN_MODEL_BUDGET` — **total** wall-clock seconds one turn may
+  spend in model calls, across every iteration and every retry. Default **600**.
+- `AGENT_CALL_TIMEOUT` stays the per-attempt cap (default 240) but is clamped to
+  the *remaining* turn budget, so the last attempt of a turn can never overshoot.
+- Before each attempt: `remaining = budget - elapsed`. If `remaining <= 0` the
+  turn stops retrying immediately and ends with a `model_time_budget_exhausted`
+  ping to the owner. No new attempt is started with a timeout it cannot afford.
+- Retry backoff (`2 ** attempt`) is charged against the same budget.
+- The per-turn budget is **per turn**, not per agent and not per task — a long job
+  may legitimately use many turns.
+
+**Invariant this must preserve.** The stall watchdog threshold must stay longer
+than the longest legitimate model turn, or the kernel will interrupt a healthy
+role. `AGENT_STALL_SECONDS` therefore defaults to
+`AGENT_TURN_MODEL_BUDGET + 180` (780 s) instead of a hard-coded 420, unless the
+operator sets it explicitly. The relationship is asserted by a test, not by
+convention.
+
+**New counter:** `model_time_budget_exhausted`.
+
+**Acceptance criteria**
+
+- [ ] A turn cannot spend more than `AGENT_TURN_MODEL_BUDGET` seconds in model
+      calls, no matter how the retries fall.
+- [ ] The per-attempt timeout never exceeds the remaining turn budget.
+- [ ] A transient 429 is still retried (the budget allows it) — the change is a
+      bound, not a removal of retries.
+- [ ] The default stall threshold is strictly greater than the default turn
+      budget.
+- [ ] A turn that exhausts its budget ends cleanly and notifies the owner.
+
+**Regression tests:** `agentkernel/tests/test_model_time_budget.py`
+(`budget_bounds_retries`, `per_attempt_clamped_to_remaining`,
+`transient_error_still_retried`, `stall_threshold_exceeds_turn_budget`,
+`exhaustion_notifies_owner`).
+
+---
+
+### W3 — QC pool of 2–3, reviews in parallel
+
+**Problem.** `company-image/app/main.py:346` pins every orchestrator — QC included
+— to a single instance: *"Orchestrators stay at 1 (the CEO/Sales/CFO/COO/QC
+pipeline is naturally serial)."* That reasoning is right for the CEO/CFO/Sales
+chain, which really is serial, and wrong for QC. QC reviews are **independent
+per subtask**: three files can be reviewed three ways at once. With one QC, the
+review stage of every job is the sum of all review times.
+
+**Root cause.** The concurrency rule was written for a serial pipeline and applied
+to a parallel one.
+
+**Design.**
+
+- New env `QC_CONCURRENCY` (default **2**). `QC` joins the worker pool; the
+  other orchestrators stay at 1.
+- The QC's boot replay (`main.py:470+`) already re-notifies the QC about every
+  `IN_QC` subtask; with a pool, those requests are dispatched to distinct idle
+  QC instances by the existing round-robin pool dispatch in `bus.py:1054-1068`.
+
+**Concurrency safety statement (the prerequisite).** This is the part that has to
+be true before the pool is turned on:
+
+1. `TaskStore` writes are **synchronous** and **atomic**: `_save`/`_save_subtasks`
+   write to `*.json.tmp` and then `replace()` the target. There is no await
+   inside a write and no partially-written file is ever observable.
+2. All kernel handlers run on **one asyncio event loop**. An `await` is the only
+   point at which another coroutine can interleave.
+3. `TaskStore.get_subtask` returns the **live object**, not a copy. Two QC
+   instances acting on the same subtask therefore mutate the *same* object, so a
+   check-then-act on a subtask cannot lose an update — the second instance sees
+   the first instance's mutation immediately.
+4. `_record_qc_verdict` performs its read-modify-write with **no `await` between
+   the content-hash check and the mutation** (`tools.py:252-310`). The check and
+   the act are therefore atomic with respect to the event loop.
+
+Points 3 and 4 are what make the existing content-hash rule ("a verdict is final
+for the content it judged") sufficient to prevent two parallel QC instances from
+ruling twice on the same bytes: the second one sees `qc_content_hash` already set
+and is refused.
+
+**Two idempotency guards are still required**, because the pool broadcast path
+(`bus.py:1067` — "all busy: broadcast so the next idle instance picks it up")
+can deliver the same request to two QC instances:
+
+- **G-a: `all_final_passed` fires once per task.** `_emit_all_final_passed`
+  currently calls `task_flow.on_all_finals_passed` and wakes the CEO every time
+  it is invoked. With a pool, two QC instances passing the last two finals could
+  wake the CEO twice, producing a double hand-off. Fix: a persisted per-task
+  guard (`bus._all_final_passed_emitted`) — the event is emitted at most once per
+  task. New counter: `all_final_passed_duplicate_blocked`.
+- **G-b: the QC's verdict on a subtask is single-shot.** Already guaranteed by the
+  content-hash rule above, but it is now exercised by parallelism, so it gains a
+  dedicated regression test.
+
+**Acceptance criteria**
+
+- [ ] `QC_CONCURRENCY=2` starts two QC agents; `QC_CONCURRENCY=1` starts one.
+- [ ] Two subtasks of the same task, both `IN_QC`, are reviewed by two different
+      QC instances (no serialisation on a single reviewer).
+- [ ] Two parallel QC instances cannot both wake the CEO for the same task.
+- [ ] Two parallel QC instances cannot both record a verdict on the same subtask.
+- [ ] A parallel QC pass does not corrupt `tasks.json` / `subtasks.json` (the
+      files remain valid JSON and no subtask is lost).
+- [ ] `QC_CONCURRENCY=1` reproduces today's behaviour exactly.
+
+**Regression tests:** `agentkernel/tests/test_qc_pool.py`
+(`pool_size_from_env`, `parallel_review_of_two_subtasks`,
+`all_final_passed_emitted_once`, `double_verdict_refused`,
+`store_stays_consistent_under_parallel_writes`, `single_qc_unchanged`).
+
+---
+
+### W4 — The crutch counters become a per-job quality budget
+
+**Problem.** The kernel counts every intervention it makes in
+`bus.crutch_counters` — 313 over 106 jobs, dominated by
+`auto_delivered_slow_ceo` (187), `duplicate_write_blocked` (24),
+`planning_dedupe_block` (23), `role_turn_end_on_send` (23),
+`stall_recovery_redelegate` (23), `backward_phase_blocked` (10). These counters
+are global and **nothing consumes them**. The kernel is patching over symptoms
+and neither the operator nor the user can tell a clean job from a job that needed
+40 interventions.
+
+**Root cause.** A counter that is never read is a log line, not a control.
+
+**Design.**
+
+- **Attribution.** `bus.crutch_counters` becomes a `CrutchCounters` dict subclass
+  that mirrors every increment into a per-task bucket. Attribution is by
+  **task scope**: the kernel sets the scope around a tool dispatch
+  (`bus.crutch_scope(task_id)`), so all ~20 increment sites are attributed
+  correctly **without touching any of them**. A bulk mode suspends recording
+  during state restore, so a restart does not manufacture 300 interventions.
+  - `CrutchCounters.per_task: dict[str, dict[str, int]]`
+  - `CrutchCounters.total_for(task_id) -> int`
+  - `CrutchCounters.by_name(task_id) -> dict[str, int]`
+  - `bus.count_crutch(name, task_id=None)` — the explicit API for new sites.
+  - `bus.crutch_scope(task_id)` — a context manager.
+
+- **The budget.** `AGENT_CRUTCH_BUDGET` (default **8**) is the maximum number of
+  kernel interventions a single job may accumulate before it is *not* allowed to
+  ship unattended.
+  - The observed average is ≈ 3 interventions/job; the worst offenders are far
+    above. 8 is generous enough that a healthy job is never blocked and tight
+    enough that a pathological one is caught.
+
+- **The gate.** The check lives in **one** place, `_delivery_is_allowed`
+  (`tools.py`), which already gates the CEO's own `update_task(delivered)` call —
+  and is reused by the auto-deliver watchdog. Over budget means:
+  - delivery is **refused**;
+  - the owner is pinged with the breakdown (`crutch_budget_exceeded`);
+  - the job stays in its current phase, so it can still be inspected and fixed.
+  - New counters: `crutch_budget_exceeded`, `delivery_blocked_by_budget`.
+
+- **Escalation, not abandonment.** The gate blocks *unattended* shipping, not the
+  job. The owner is told what happened and can release the job explicitly. This
+  respects the standing rule that a progressing job is never abandoned for cost.
+
+**Acceptance criteria**
+
+- [ ] Every crutch increment during a task's turn is attributed to that task.
+- [ ] `bus.crutch_counters.total_for(task_id)` returns the count for that job.
+- [ ] A restart restores the per-task counters (they are persisted with the bus
+      state) and does **not** inflate them.
+- [ ] A job over `AGENT_CRUTCH_BUDGET` cannot be delivered by the CEO's
+      `update_task(delivered)` **or** by the auto-deliver watchdog.
+- [ ] The refusal names the budget and the top crutch names.
+- [ ] The owner receives a ping describing the breach.
+- [ ] A job under budget delivers exactly as before (no behaviour change).
+
+**Regression tests:** `agentkernel/tests/test_crutch_budget.py`
+(`attribution`, `total_for`, `no_inflation_on_restore`, `delivery_blocked_over_budget`,
+`watchdog_blocked_over_budget`, `owner_pinged`, `under_budget_unaffected`).
+
+---
+
+### W5 — An eval set (20 briefs), a rubric, a runner, and CI
+
+**Problem.** There is no objective measure of "did the company do the job well?".
+Verification so far has been manual: run a job, look at the file, decide. There
+is also **no CI at all** — `.github/workflows/` does not exist, so nothing runs on
+push.
+
+**Root cause.** Quality was never given a definition, and the safety net was
+never built.
+
+**Design.**
+
+- **`evals/briefs.json`** — 20 briefs. Each has: `id`, `title`, `role`, `brief`,
+  `shared_brief`, `requirements`, `output_path` (the expected file name),
+  `rubric` (the checks), and `expectations` (the per-dimension minimums). The
+  briefs span the roles that actually ship work — Copywriter, Designer,
+  Integrator, Programmer, Researcher, Reconciler — and cover the deliverable
+  types the product sells: landing pages, brand voice guides, logo specs,
+  translation, reconciliation reports, email sequences, API clients, audits.
+- **`evals/rubric.py`** — the deterministic scorer. Given a brief and the produced
+  file, it returns a per-dimension score (0–1) and a weighted total. The
+  dimensions are all objectively checkable:
+  `structure` (required sections present), `substance` (word count vs minimum),
+  `fidelity` (banned/placeholder phrases absent), `contract` (correct file name,
+  correct path), `completeness` (required fields present).
+  It reuses `drafts.score_content` — the same check semantics the kernel uses —
+  so the rubric and the kernel can never disagree about what "good" means.
+- **`evals/run_eval.py`** — the runner. Two modes:
+  - `--mode fixture` (default, **no API key needed**): scores the committed
+    expected deliverables in `evals/expected/` against the briefs. This proves
+    the rubric is satisfiable and that the scorer is correct. This is what CI
+    runs.
+  - `--mode live`: drives the **real product path** — submit a task through the
+    kernel API, let the orchestrators run, collect the deliverable, score it.
+    No direct model calls; the orchestrator is never bypassed.
+  - Output: a JSON report + a human-readable summary, and a non-zero exit code
+    when the pass rate falls below the threshold.
+- **`.github/workflows/ci.yml`** — on every push and PR: install the package,
+  run the kernel suite, run `evals/run_eval.py --mode fixture`, run the drift
+  check. **No secret required.** The live eval is available as a manually
+  triggered workflow (`workflow_dispatch`) with the MiniMax key from secrets.
+
+**Acceptance criteria**
+
+- [ ] `evals/briefs.json` holds 20 briefs with complete rubrics.
+- [ ] Every brief has at least one expected deliverable in `evals/expected/`.
+- [ ] `python evals/run_eval.py --mode fixture` scores every brief, prints a
+      per-dimension summary and exits 0.
+- [ ] The fixture mode fails (non-zero) if a rubric is unsatisfiable — proven by
+      a test that corrupts a fixture.
+- [ ] `python evals/run_eval.py --mode live` runs a brief through the real
+      product path and scores the result.
+- [ ] `.github/workflows/ci.yml` exists, runs the kernel suite + the fixture eval,
+      and needs no API key.
+- [ ] The rubric and the kernel agree: a file the kernel's deterministic checks
+      reject scores below the pass threshold on the matching brief.
+
+**Regression tests:** `agentkernel/tests/test_eval_harness.py`
+(`twenty_briefs_present`, `every_brief_has_a_fixture`, `fixture_mode_scores_all`,
+`fixture_mode_detects_a_bad_fixture`, `rubric_agrees_with_kernel_checks`,
+`live_mode_uses_the_product_path`).
+
+---
+
+## 5. Sequencing and version plan
+
+The order is **correctness → latency → throughput → control → measurement**. Each
+workstream must be green before the next starts, because they touch overlapping
+code (`tools.py` is touched by W1, W3 and W4).
+
+| Version | Workstream | Ships with |
+|---------|-----------|------------|
+| v2.2.32 | W1 keep-the-best-draft | `drafts.py`, `tools.py` write path, `test_drafts.py` |
+| v2.2.33 | W2 model-time budget | `agent.py` retry loop, `stall.py` threshold, `test_model_time_budget.py` |
+| v2.2.34 | W3 QC pool | `main.py` pool sizing, `bus.py` emit guard, `test_qc_pool.py` |
+| v2.2.35 | W4 crutch budget | `bus.py` counters + gate, `tools.py` delivery gate, `test_crutch_budget.py` |
+| v2.2.36 | W5 eval + CI | `evals/*`, `.github/workflows/ci.yml`, `test_eval_harness.py` |
+
+**Global release gate** (every version, and at the end):
+
+1. Full kernel suite green: `pytest agentkernel/tests -q` → all passed, no new skips.
+2. `python scripts/check_drift.py` → `ALL FILES IN SYNC` (host vs container).
+3. Deploy to the container and re-run the live verification set.
+4. Commit to `main`, push to `origin/main`.
+
+---
+
+## 6. Risks
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|-----------|--------|------------|
+| W1's sidecars confuse the deliverable scan | medium | high | `.revisions/` is excluded from the scan by an explicit test |
+| W1 lets a worker rewrite forever | low | medium | max 3 attempts per turn, and only after a rejected candidate |
+| W1 starves QC of a real revision | low | high | the candidate that *ties* the existing score still wins |
+| W2's budget is too tight for max-thinking models | medium | medium | budget is env-configurable; the stall threshold is derived from it |
+| W3's parallel QC corrupts state | low | high | the concurrency statement + 5 dedicated tests; single QC is the default fallback |
+| W4 blocks a legitimate job | low | medium | default 8 vs an observed average of 3; the owner is notified and can release |
+| W5's fixture mode gives false confidence | medium | medium | the live mode exists and uses the real product path; the rubric reuses the kernel's own checks |
+
+---
+
+## 7. Appendix — measured baseline (2026-10-21)
+
+| Metric | Value | Source |
+|--------|-------|--------|
+| Kernel interventions | 313 over 106 jobs | `bus.crutch_counters` |
+| Top intervention | `auto_delivered_slow_ceo` = 187 | same |
+| Avg interventions / job | ≈ 3 | 313 / 106 |
+| Worst model block | 240 s × 4 retries ≈ 967 s | `agent.py:578` |
+| QC pool | 1 | `main.py:346` |
+| Tasks | 106 | bus state |
+| Live verification | 6/6 delivered, QC-passed, correctly named | `docs/verification/` |
+| Kernel suite | 313 passed, 5 skipped | `pytest agentkernel/tests` |
