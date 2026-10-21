@@ -108,6 +108,22 @@ class TestStallDetection(unittest.TestCase):
                              "to": "qc_review", "by": "kernel"})
         self.assertEqual(phase_changed_at(t), 900.0)
 
+    def test_a_refused_transition_does_not_date_the_phase_change(self) -> None:
+        """A REJECTED backward move is appended to the history too.
+
+        The CEO tried to move the task backwards, the kernel refused
+        ("REJECTED: in_progress is behind qc_review") and the state
+        stayed qc_review. Dating the phase change to that refusal
+        would tell the watchdog the task had just changed phase.
+        """
+        t = _task("qc_review", at=500.0)
+        t["history"].append({"at": 900.0, "from": "in_progress",
+                             "to": "qc_review", "by": "kernel"})
+        t["history"].append({"at": 950.0, "from": "qc_review",
+                             "to": "in_progress", "by": "CEO",
+                             "note": "REJECTED: in_progress is behind qc_review"})
+        self.assertEqual(phase_changed_at(t), 900.0)
+
     def test_a_task_with_no_history_uses_updated_at(self) -> None:
         t = _task("qc_review", at=500.0)
         t["history"] = []

@@ -47,16 +47,25 @@ NEEDS_REVIEWABLE_SUBTASK = {"qc_review"}
 def phase_changed_at(task: dict[str, Any]) -> float:
     """When did this task last change phase?
 
-    The task's history is the authoritative record: the last entry is
-    the transition into the current phase. Fall back to ``updated_at``
-    for a task that has never transitioned.
+    The task's history is the authoritative record, but a REFUSED
+    transition is also appended to it: the CEO tried to move the task
+    backwards, the kernel said "REJECTED: in_progress is behind
+    qc_review", and the state stayed qc_review. Taking the last
+    history entry would date the phase change to that refusal, which
+    is wrong.
+
+    So: find the most recent transition whose destination IS the
+    current state. Fall back to ``updated_at`` for a task that has
+    never transitioned.
     """
+    state = str(task.get("state") or "")
     hist = task.get("history") or []
-    if hist:
-        try:
-            return float(hist[-1].get("at") or 0.0)
-        except (TypeError, ValueError):
-            pass
+    for h in reversed(hist):
+        if str(h.get("to") or "") == state:
+            try:
+                return float(h.get("at") or 0.0)
+            except (TypeError, ValueError):
+                break
     try:
         return float(task.get("updated_at") or task.get("created_at") or 0.0)
     except (TypeError, ValueError):
