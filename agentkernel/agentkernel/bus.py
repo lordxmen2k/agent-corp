@@ -185,7 +185,17 @@ class MessageBus:
                 now = asyncio.get_event_loop().time() if hasattr(asyncio, "get_event_loop") else 0
 
                 for t in tasks:
-                    if t.get("state") == TaskState.DELIVERED.value:
+                    # v2.2.31: only a task that is still OPEN can be
+                    # shipped. The watchdog skipped DELIVERED but not
+                    # DECLINED / RETIRED / FAILED, so a task the OWNER
+                    # had retired was auto-delivered behind the
+                    # operator's back.
+                    if str(t.get("state") or "") in (
+                        TaskState.DELIVERED.value,
+                        TaskState.DECLINED.value,
+                        TaskState.RETIRED.value,
+                        TaskState.FAILED.value,
+                    ):
                         continue
                     parent_subs = subs_by_parent.get(t["id"], [])
                     # v2.1.4: tolerate tasks that have NO subtasks

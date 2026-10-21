@@ -2464,6 +2464,41 @@ async def _dispatch(sub, ctx) -> None:
                     except Exception:  # noqa: BLE001
                         pass
 
+    # v2.2.31: tell the worker which sections its ROLE CARD requires.
+    #
+    # The kernel's deterministic QC check rejects a deliverable that is
+    # missing a required section ("dimensions", "typography", "on-asset
+    # text" for the Designer). But nothing in the assignment said so:
+    # the brief came from the user, the plan came from the COO, and the
+    # worker's role card was the only place the sections were listed --
+    # and the role card is not in the assignment.
+    #
+    # Live symptom: the Tico logo brief. The Designer wrote a good,
+    # substantial asset spec, the deterministic check failed it on three
+    # missing headings, and the job went round the revision loop
+    # forever: the worker could not satisfy a check it was never told
+    # about.
+    #
+    # A check the worker cannot know about is a check that can never
+    # pass. The kernel now puts the required sections in the
+    # assignment.
+    try:
+        from .role_cards import get_card
+        card = get_card(sub.assigned_to) or {}
+        checks = card.get("deterministic_checks") or {}
+        wanted = [str(x) for x in (checks.get("required_sections") or [])]
+        if wanted:
+            spec_copy = dict(body.get("spec") or {})
+            line = ("Required sections (use these exact markdown headings): "
+                    + ", ".join(wanted))
+            existing = str(spec_copy.get("requirements") or "")
+            if line not in existing:
+                spec_copy["requirements"] = (existing + "\n\n" + line).strip()
+            body["spec"] = spec_copy
+            body["required_sections"] = wanted
+    except Exception:  # noqa: BLE001
+        pass
+
     await ctx.bus.publish(Message.new(
         from_role="harness",
         to_role=sub.assigned_to,
