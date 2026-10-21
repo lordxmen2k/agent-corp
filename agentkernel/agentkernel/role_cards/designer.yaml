@@ -22,6 +22,7 @@ deliverable_standard: >
   A complete asset specification with concept, dimensions/format,
   layout and composition, color palette (with hex codes), typography,
   imagery description, exact on-asset text, and brand-guardrail notes.
+  No field is left as a template slot such as [FONT SIZE] or [HEX CODE].
 deterministic_checks:
   file_exists: true
   min_words: 80

@@ -36,6 +36,20 @@ import rubric  # noqa: E402
 
 DEFAULT_BASE_URL = "http://localhost:8080"
 
+# How long a real job takes.
+#
+# Measured from the company task history (seconds from the first state
+# change to the last): 397, 489, 720, 766, 847, 1041, 1434, 1732 for the
+# nine jobs that shipped. A job that goes through a QC rejection and a
+# revision runs longer still -- the second Acme job was still working at
+# 1400 s.
+#
+# The old default of 900 s was SHORTER THAN FOUR OF THE NINE DELIVERED
+# JOBS, so the live mode reported "the job did not ship" for jobs that
+# were merely still working. A timeout that is shorter than the thing it
+# measures does not measure it. The default now covers a real job.
+DEFAULT_LIVE_TIMEOUT = 3600.0
+
 # The states that mean the job has finished, and the ones that mean it
 # finished badly.
 _TERMINAL_OK = ("delivered", "completed", "done")
@@ -86,16 +100,15 @@ def _post(url: str, payload: dict, timeout: float = 30.0) -> Any:
         return json.loads(r.read().decode("utf-8"))
 
 
-def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
-             timeout_s: float = 900.0,
-             poll_s: float = 10.0) -> dict[str, Any]:
-    """Run one brief through the product path and score the result.
+def _dispatch(brief: dict[str, Any], base: str) -> tuple[str, dict[str, Any]]:
+    """Open a thread and dispatch it through the product path.
 
-    The result is only scored once the job has SHIPPED. The deliverable
-    file appears as soon as the worker writes it, which is before the QC
-    has ruled on it; scoring then would measure a draft.
+    Returns the thread id and the dispatch response. The dispatch can
+    come back BEFORE the thread is attached to the legacy job -- it
+    answers ``{"state": "lost", "live": false}`` with no ids at all -- so
+    the ids are taken from the live view, which is authoritative, and the
+    dispatch response is only the fallback.
     """
-    base = base_url.rstrip("/")
     filename = Path(str(brief.get("output_path") or "")).name
     thread = _post(f"{base}/api/v2/threads", {
         "title": brief.get("title"),
@@ -104,12 +117,64 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
     })
     thread_id = thread["id"]
     dispatch = _post(f"{base}/api/v2/threads/{thread_id}/dispatch", {})
-    # The dispatch can come back BEFORE the thread is attached to the
-    # legacy job -- it answers {"state": "lost", "live": false} with no
-    # ids at all. So the ids are taken from the live view, which is
-    # authoritative, and the dispatch response is only the fallback.
-    company_id = dispatch.get("legacy_company_id") or ""
-    task_id = dispatch.get("legacy_task_id") or ""
+    return thread_id, dispatch
+
+
+def _fetch_deliverable(base: str, company_id: str, task_id: str,
+                       filename: str) -> tuple[str, str]:
+    """Fetch the shipped deliverable for a job. Returns (content, path)."""
+    folder = f"jobs/{task_id}"
+    try:
+        listing = _get(f"{base}/api/companies/{company_id}"
+                       f"/deliverables?path={folder}")
+    except Exception:
+        return "", ""
+    for entry in (listing.get("files") or []):
+        # The API returns the path RELATIVE TO THE WORKSPACE, e.g.
+        # "jobs/<task>/<file>". It is already the path we want -- joining
+        # it onto the folder again would ask for a file that does not
+        # exist.
+        raw = str(entry.get("path") or entry.get("name") or "")
+        if not raw.endswith(filename):
+            continue
+        rel = raw if "/" in raw else f"{folder}/{raw}"
+        try:
+            content = _get(f"{base}/api/companies/{company_id}"
+                           f"/deliverables/raw?path={rel}")
+        except Exception:
+            content = ""
+        if isinstance(content, bytes):
+            content = content.decode("utf-8", errors="replace")
+        return str(content), rel
+    return "", ""
+
+
+def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
+             timeout_s: float = DEFAULT_LIVE_TIMEOUT,
+             poll_s: float = 10.0,
+             thread_id: str = "") -> dict[str, Any]:
+    """Run one brief through the product path and score the result.
+
+    The result is only scored once the job has SHIPPED. The deliverable
+    file appears as soon as the worker writes it, which is before the QC
+    has ruled on it; scoring then would measure a draft.
+
+    ``thread_id`` attaches to a job that was ALREADY dispatched instead of
+    opening a new one. A real job can outlive the runner's patience (or
+    the operator's terminal), and re-dispatching it would waste a job to
+    measure a job that already exists.
+    """
+    base = base_url.rstrip("/")
+    filename = Path(str(brief.get("output_path") or "")).name
+    company_id = ""
+    task_id = ""
+    if thread_id:
+        attached = True
+    else:
+        attached = False
+        thread_id, dispatch = _dispatch(brief, base)
+        company_id = dispatch.get("legacy_company_id") or ""
+        task_id = dispatch.get("legacy_task_id") or ""
 
     deadline = time.time() + timeout_s
     content = ""
@@ -136,31 +201,8 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
         # fetched only once the job has actually shipped.
         if state in _TERMINAL_OK:
             if company_id and task_id:
-                folder = f"jobs/{task_id}"
-                try:
-                    listing = _get(
-                        f"{base}/api/companies/{company_id}"
-                        f"/deliverables?path={folder}")
-                except Exception:
-                    listing = {}
-                for entry in (listing.get("files") or []):
-                    # The API returns the path RELATIVE TO THE
-                    # WORKSPACE, e.g. "jobs/<task>/<file>". It is
-                    # already the path we want -- joining it onto the
-                    # folder again would ask for a file that does not
-                    # exist.
-                    raw = str(entry.get("path") or entry.get("name") or "")
-                    if not raw.endswith(filename):
-                        continue
-                    rel = raw if "/" in raw else f"{folder}/{raw}"
-                    try:
-                        content = _get(
-                            f"{base}/api/companies/{company_id}"
-                            f"/deliverables/raw?path={rel}")
-                    except Exception:
-                        content = ""
-                    path_used = rel
-                    break
+                content, path_used = _fetch_deliverable(
+                    base, company_id, task_id, filename)
             if content:
                 break
         time.sleep(poll_s)
@@ -170,19 +212,30 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
     if state not in _TERMINAL_OK:
         # The job never shipped. That is a failure, and it is NOT the
         # same as a deliverable that failed the rubric: say which.
+        #
+        # "We ran out of patience" and "the job died" are different
+        # findings and must not be reported as the same one.
+        timed_out = state not in _TERMINAL_BAD
+        if timed_out:
+            issue = (f"the job did not ship before the {timeout_s:.0f}s "
+                     f"timeout; last state: {state or 'unknown'}")
+        else:
+            issue = f"the job did not ship (state: {state})"
         return {
             "id": brief.get("id"), "title": brief.get("title"),
             "role": brief.get("role"),
             "scores": {d: 0.0 for d in rubric.DIMENSIONS},
             "total": 0.0, "threshold": 0.8, "passed": False,
-            "issues": [f"the job did not ship (state: {state or 'unknown'})"],
-            "words": 0, "state": state, "thread_id": thread_id,
-            "task_id": task_id,
+            "issues": [issue], "words": 0, "state": state,
+            "thread_id": thread_id, "task_id": task_id,
+            "timed_out": timed_out, "attached": attached,
         }
     result = rubric.score(brief, content or "", path=path_used or filename)
     result["state"] = state
     result["thread_id"] = thread_id
     result["task_id"] = task_id
+    result["timed_out"] = False
+    result["attached"] = attached
     return result
 
 
@@ -197,8 +250,11 @@ def main() -> int:
                     help="run only this brief id (repeatable)")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL,
                     help="the control plane, for --mode live")
-    ap.add_argument("--timeout", type=float, default=900.0,
+    ap.add_argument("--timeout", type=float, default=DEFAULT_LIVE_TIMEOUT,
                     help="seconds to wait per brief, for --mode live")
+    ap.add_argument("--attach", default="",
+                    help="for --mode live: score a thread that was already "
+                         "dispatched instead of opening a new one")
     ap.add_argument("--report", default="",
                     help="write the JSON report to this path")
     ap.add_argument("--json", action="store_true",
@@ -221,7 +277,8 @@ def main() -> int:
             print(f"running {brief['id']} ...", flush=True)
             try:
                 results.append(run_live(brief, base_url=args.base_url,
-                                         timeout_s=args.timeout))
+                                         timeout_s=args.timeout,
+                                         thread_id=args.attach))
             except Exception as e:  # noqa: BLE001
                 results.append({
                     "id": brief.get("id"), "title": brief.get("title"),

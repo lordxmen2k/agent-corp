@@ -52,6 +52,63 @@ REVISIONS_DIRNAME = ".revisions"
 MAX_DRAFT_ATTEMPTS = int(os.environ.get("AGENT_MAX_DRAFT_ATTEMPTS", "3"))
 
 
+# ---- unfilled template slots ---------------------------------------------
+#
+# Live symptom (the saltwater press kit, job 1b35506f): the brief demanded
+# the founding year, the founders' names and the press contact, and supplied
+# none of them. The worker did the only honest thing and left the fields
+# empty -- "[FOUNDER ONE NAME]", "[EMAIL]", "[FOUNDING YEAR]" -- and the
+# company SHIPPED it. The QC passed it and the eval scored it 1.000 on
+# every dimension, because "no placeholders" was enforced by a list of five
+# words (TODO, FIXME, placeholder, TBD, lorem ipsum) and none of those
+# words is in "[EMAIL]".
+#
+# A word list cannot see a template. This rule can.
+
+# A bracketed FIELD NAME: "[EMAIL]", "[FOUNDER ONE NAME]", "[TOWN, MAINE]",
+# "[WHAT THEY DO: a hint]". This is the shape a template leaves behind when
+# it ships unfilled.
+#
+# It requires the bracket to start with an upper-case letter, so a note to
+# a human in prose -- "[pending client confirmation: which booking details
+# PawPal lets you add or edit]" -- is NOT a slot. A slot is a field waiting
+# for a value; a note is a sentence.
+_TEMPLATE_SLOT = re.compile(
+    r"\[([A-Z][A-Z0-9]*(?:[ ,.'&/()\-]+[A-Z0-9][A-Z0-9 ,.'&/()\-]*)*)"
+    r"(?::[^\[\]]*)?\]"
+)
+
+# Markdown and code constructs that merely LOOK like a bracketed slot.
+_FENCED_CODE = re.compile(r"```.*?```", re.DOTALL)
+_INLINE_CODE = re.compile(r"`[^`\n]*`")
+_MD_LINK = re.compile(r"\[[^\]\n]*\]\([^)\n]*\)")
+_MD_REFDEF = re.compile(r"^[ \t]*\[[^\]\n]+\]:[ \t]+\S+.*$", re.MULTILINE)
+
+
+def find_template_slots(content: str) -> list[str]:
+    """The unfilled template slots in a document.
+
+    Returns the slot text, in the order it appears, without duplicates.
+    Empty when the document is not a template.
+    """
+    text = content or ""
+    # Strip the things that are not prose before looking for slots.
+    text = _FENCED_CODE.sub(" ", text)
+    text = _INLINE_CODE.sub(" ", text)
+    text = _MD_LINK.sub(" ", text)
+    text = _MD_REFDEF.sub(" ", text)
+
+    found: list[str] = []
+    seen: set[str] = set()
+    for m in _TEMPLATE_SLOT.finditer(text):
+        token = m.group(0).strip()
+        if token in seen:
+            continue
+        seen.add(token)
+        found.append(token)
+    return found
+
+
 @dataclass
 class DraftScore:
     """How good a draft is, by the only objective measure we have."""
@@ -86,6 +143,17 @@ def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str
     (``tools._run_deterministic_checks``) reads the file and delegates here,
     and so does the keep-the-best scorer, so the two can never disagree.
 
+    ALWAYS ON, regardless of what the role card asks for:
+
+      - a deliverable may not be an UNFILLED TEMPLATE.
+
+    That rule is on because the alternative was measured, not assumed: a
+    press kit shipped with "[FOUNDER ONE NAME]" and "[EMAIL]" in it, the
+    QC passed it, and the eval scored it 1.000 -- "no placeholders" was a
+    list of five words and none of them was in "[EMAIL]". A role card that
+    legitimately writes ABOUT templates can set ``allow_template_slots:
+    true`` to opt out.
+
     Supported checks:
       - ``min_words`` / ``max_words``
       - ``no_banned_phrases``
@@ -96,9 +164,17 @@ def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str
     content that exists by definition.
     """
     failures: list[str] = []
+    checks = checks or {}
+    is_csv = str(path or "").lower().endswith(".csv")
+    if not is_csv and not checks.get("allow_template_slots"):
+        slots = find_template_slots(content)
+        if slots:
+            shown = ", ".join(slots[:6])
+            if len(slots) > 6:
+                shown += f" (+{len(slots) - 6} more)"
+            failures.append(f"contains unfilled template slot(s): {shown}")
     if not checks:
         return failures
-    is_csv = str(path or "").lower().endswith(".csv")
     try:
         if is_csv:
             import csv as _csv
@@ -185,15 +261,21 @@ def compare(a: DraftScore, b: DraftScore) -> int:
       satisfy the contract, "longer" is not evidence of quality, and the
       existing draft may well be one the QC already rejected.
 
-    * **Without deterministic checks** there is no objective signal at all,
-      so the only thing we can protect is the size of the deliverable: a
-      candidate shorter than the existing one is strictly worse.
+    * **Without deterministic checks** there is no objective signal about
+      the content, so the only thing we can protect is the size of the
+      deliverable: a candidate shorter than the existing one is strictly
+      worse.
+
+    * The always-on rules (a deliverable may not be an unfilled template)
+      apply to BOTH cases. They are failures like any other, so a clean
+      draft always beats a template, whether or not the role card has
+      checks of its own.
     """
+    if a.ok != b.ok:
+        return 1 if a.ok else -1
+    if len(a.failures) != len(b.failures):
+        return 1 if len(a.failures) < len(b.failures) else -1
     if a.checks_present and b.checks_present:
-        if a.ok != b.ok:
-            return 1 if a.ok else -1
-        if len(a.failures) != len(b.failures):
-            return 1 if len(a.failures) < len(b.failures) else -1
         return 0
     if a.words != b.words:
         return 1 if a.words > b.words else -1

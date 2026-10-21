@@ -2570,10 +2570,15 @@ def _run_deterministic_checks(
     the file at ``companies/<cid>/workspace/jobs/<task_id>/<path>`` — so
     every ``file_exists`` check auto-failed the subtask before the LLM
     QC ever saw the deliverable.
+
+    v2.2.38: the function no longer returns early when the role card
+    defines no checks of its own. There is an ALWAYS-ON rule (a
+    deliverable may not be an unfilled template), and it has to run
+    even for a role whose card asks for nothing. Returning early here
+    is exactly how a press kit full of "[EMAIL]" reached the QC with
+    every check green.
     """
     failures: list[str] = []
-    if not checks:
-        return failures
     from pathlib import Path
     agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
     # The worker's write_file writes to AGENT_CORP_DATA/companies/{cid}/workspace/{path}

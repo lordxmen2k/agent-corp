@@ -16,7 +16,8 @@ output:
   format: md
 deliverable_standard: >
   Every figure traces to an input file. No tax or legal advice.
-  Issues are flagged for a human accountant, not answered.
+  Issues are flagged for a human accountant, not answered. No field is
+  left as a template slot such as [TOTAL] or [PERIOD].
 tools: [read_file, write_file, update_task, send_message, read_messages]
 approval: human_before_delivery
 thinking: false

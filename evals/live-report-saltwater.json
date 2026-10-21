@@ -1,0 +1,44 @@
+{
+  "summary": {
+    "briefs": 1,
+    "passed": 1,
+    "pass_rate": 1.0,
+    "mean_total": 1.0,
+    "dimensions": {
+      "contract": 1.0,
+      "structure": 1.0,
+      "substance": 1.0,
+      "fidelity": 1.0,
+      "completeness": 1.0
+    }
+  },
+  "results": [
+    {
+      "id": "saltwater-press-kit",
+      "title": "Write the press kit for Saltwater Creative",
+      "role": "Writer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 335,
+      "state": "done",
+      "thread_id": "98a7c5a04a82",
+      "task_id": "1b35506f-4dcf-4005-ad79-f77ae8640d24"
+    }
+  ]
+}

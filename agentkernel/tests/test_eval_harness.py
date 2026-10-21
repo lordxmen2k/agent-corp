@@ -184,6 +184,77 @@ class TestTheRubricAgreesWithTheKernel(unittest.TestCase):
                       "the rubric must use the kernel's own check code")
 
 
+class TestTheRubricRejectsATemplate(unittest.TestCase):
+    """A blank form is not a deliverable, and the rubric must say so.
+
+    Live symptom (job 1b35506f): a press kit with "[FOUNDER ONE NAME]",
+    "[EMAIL]" and 19 more unfilled fields shipped, and this rubric scored
+    it 1.000 on every dimension. "no placeholders" was a list of five
+    words, and none of them was in "[EMAIL]".
+    """
+
+    TEMPLATE = (
+        "## Company\n\nSaltwater Creative makes ceramic tableware.\n\n"
+        "## Boilerplate\n\nSaltwater Creative is a studio on the Maine coast.\n\n"
+        "## Founders\n\n[FOUNDER ONE NAME], [TITLE] -- [WHAT THEY DO]\n\n"
+        "## Key Facts\n\n- Founded: [FOUNDING YEAR]\n"
+        "- Email: [EMAIL]\n- Phone: [PHONE]\n\n"
+        "## Contact\n\nPress: [PRESS CONTACT NAME], [EMAIL]\n"
+    )
+
+    def test_a_template_fails_the_fidelity_gate(self) -> None:
+        brief = rubric.brief_by_id("saltwater-press-kit")
+        result = rubric.score(brief, self.TEMPLATE,
+                              path="saltwater-press-kit.md")
+        self.assertFalse(result["passed"],
+                         "a template must not pass the rubric")
+        self.assertIn("fidelity", result["failed_gates"])
+        self.assertEqual(result["scores"]["fidelity"], 0.0)
+
+    def test_a_template_scores_below_the_threshold(self) -> None:
+        brief = rubric.brief_by_id("saltwater-press-kit")
+        result = rubric.score(brief, self.TEMPLATE,
+                              path="saltwater-press-kit.md")
+        self.assertLess(result["total"], result["threshold"])
+
+    def test_the_reference_deliverable_still_passes(self) -> None:
+        """The rule must not be so broad that a good deliverable fails."""
+        brief = rubric.brief_by_id("saltwater-press-kit")
+        content = rubric.expected_path(brief).read_text(encoding="utf-8")
+        result = rubric.score(brief, content, path="saltwater-press-kit.md")
+        self.assertTrue(result["passed"], f"{result['issues']}")
+
+
+class TestTheEvalSetHasNoTemplates(unittest.TestCase):
+    """Dataset hygiene.
+
+    A reference deliverable that is itself a template teaches the rubric
+    that a template is acceptable. The brand-voice reference shipped 27
+    "[VERIFY]" markers and the eval set called that fine.
+    """
+
+    def test_no_reference_deliverable_has_an_unfilled_field_slot(self) -> None:
+        from agentkernel.drafts import find_template_slots
+        offenders: list[str] = []
+        for brief in rubric.load_briefs():
+            path = rubric.expected_path(brief)
+            if not path.exists():
+                continue
+            slots = find_template_slots(path.read_text(encoding="utf-8"))
+            if slots:
+                offenders.append(f"{brief['id']}: {slots[:4]}")
+        self.assertEqual(offenders, [],
+                         "a reference deliverable must not be a template")
+
+    def test_the_scan_script_agrees(self) -> None:
+        """The scanner the ops scripts use must not miss a slot."""
+        from agentkernel.drafts import find_template_slots
+        script = REPO_ROOT / "scripts" / "scan_template_slots.py"
+        self.assertTrue(script.exists(), "the scanner script should exist")
+        text = (REPO_ROOT / "evals" / "expected" / "saltwater-press-kit.md")
+        self.assertEqual(find_template_slots(text.read_text(encoding="utf-8")), [])
+
+
 class _FakeResponse:
     def __init__(self, data):
         self._data = data
@@ -353,6 +424,145 @@ class TestTheLiveMode(unittest.TestCase):
             self.assertNotIn(banned, src,
                              f"the live runner must not bypass the "
                              f"orchestrator ({banned})")
+
+
+class TestTheLiveTimeoutCoversARealJob(unittest.TestCase):
+    """A timeout shorter than the thing it measures does not measure it.
+
+    Measured from the company task history, the nine jobs that shipped
+    took 397..1732 s, and a job with a QC rejection and a revision runs
+    longer still. The live mode's default was 900 s -- shorter than four
+    of the nine -- so it reported "the job did not ship" for jobs that
+    were still working.
+    """
+
+    def test_the_default_timeout_outlasts_the_slowest_delivered_job(self) -> None:
+        slowest_delivered_s = 1732
+        self.assertGreaterEqual(
+            run_eval.DEFAULT_LIVE_TIMEOUT, slowest_delivered_s,
+            "the live mode's default timeout must cover a real job, or it "
+            "reports failures that are only patience running out")
+
+    def test_a_timeout_is_not_reported_as_a_dead_job(self) -> None:
+        """Waiting too long and the job dying are different findings."""
+        import asyncio
+        from unittest.mock import patch
+
+        brief = rubric.brief_by_id("acme-pricing-page")
+
+        def fake(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.endswith("/dispatch"):
+                return _FakeResponse({"thread_id": "th-1", "state": "lost",
+                                      "live": False})
+            if "/api/v2/threads" in url and getattr(req, "method", "GET") == "POST":
+                return _FakeResponse({"id": "th-1"})
+            if url.endswith("/live"):
+                return _FakeResponse({
+                    "state": "working:qc_review",
+                    "legacy_company_id": "co-1", "legacy_task_id": "job-1"})
+            raise AssertionError(f"unexpected request: {url}")
+
+        async def go():
+            with patch("urllib.request.urlopen", fake):
+                return await asyncio.get_event_loop().run_in_executor(
+                    None, lambda: run_eval.run_live(brief, timeout_s=1.0,
+                                                    poll_s=0.05))
+
+        result = asyncio.run(go())
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["timed_out"])
+        self.assertIn("timeout", " ".join(result["issues"]))
+        # It still says where the job got to -- that is useful -- but it
+        # does not claim the job died.
+        self.assertIn("last state: working:qc_review", " ".join(result["issues"]))
+
+    def test_a_dead_job_is_reported_as_dead(self) -> None:
+        import asyncio
+        from unittest.mock import patch
+
+        brief = rubric.brief_by_id("acme-pricing-page")
+
+        def fake(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.endswith("/dispatch"):
+                return _FakeResponse({"thread_id": "th-1", "state": "lost",
+                                      "live": False})
+            if "/api/v2/threads" in url and getattr(req, "method", "GET") == "POST":
+                return _FakeResponse({"id": "th-1"})
+            if url.endswith("/live"):
+                return _FakeResponse({
+                    "state": "failed", "legacy_company_id": "co-1",
+                    "legacy_task_id": "job-1"})
+            raise AssertionError(f"unexpected request: {url}")
+
+        async def go():
+            with patch("urllib.request.urlopen", fake):
+                return await asyncio.get_event_loop().run_in_executor(
+                    None, lambda: run_eval.run_live(brief, timeout_s=5.0,
+                                                    poll_s=0.01))
+
+        result = asyncio.run(go())
+        self.assertFalse(result["passed"])
+        self.assertFalse(result["timed_out"])
+        self.assertIn("state: failed", " ".join(result["issues"]))
+        self.assertNotIn("timeout", " ".join(result["issues"]),
+                         "a dead job must not be reported as a timeout")
+
+
+class TestAttachingToAnExistingJob(unittest.TestCase):
+    """A job that outlives the runner can still be scored.
+
+    Re-dispatching it would waste a job to measure a job that already
+    exists -- and the Copywriter may be busy for twenty minutes.
+    """
+
+    def setUp(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.brief = rubric.brief_by_id("acme-pricing-page")
+        self.content = rubric.expected_path(self.brief).read_text(
+            encoding="utf-8")
+
+    def _fake_urlopen(self, req, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        method = getattr(req, "method", "GET")
+        self.calls.append((method, url))
+        if url.endswith("/live"):
+            return _FakeResponse({"state": "done",
+                                  "legacy_task_state": "delivered",
+                                  "legacy_company_id": "co-1",
+                                  "legacy_task_id": "job-1"})
+        if "/deliverables?" in url:
+            return _FakeResponse({"files": [
+                {"path": "jobs/job-1/acme-pricing-page.md", "size": 1234}]})
+        if "/deliverables/raw?" in url:
+            return _FakeResponse(self.content)
+        raise AssertionError(f"unexpected request: {method} {url}")
+
+    def test_attaching_does_not_dispatch_a_second_job(self) -> None:
+        import asyncio
+        from unittest.mock import patch
+
+        async def go():
+            with patch("urllib.request.urlopen", self._fake_urlopen):
+                return await asyncio.get_event_loop().run_in_executor(
+                    None, lambda: run_eval.run_live(
+                        self.brief, timeout_s=5.0, poll_s=0.01,
+                        thread_id="th-existing"))
+
+        result = asyncio.run(go())
+        self.assertTrue(result["passed"], f"{result['issues']}")
+        self.assertTrue(result["attached"])
+        self.assertEqual(result["thread_id"], "th-existing")
+        methods = {m for m, _ in self.calls}
+        self.assertNotIn("POST", methods,
+                         "attaching must not open or dispatch a new job")
+        urls = " ".join(u for _, u in self.calls)
+        self.assertNotIn("/dispatch", urls)
+
+    def test_the_cli_exposes_the_attach_flag(self) -> None:
+        src = (EVALS_DIR / "run_eval.py").read_text(encoding="utf-8")
+        self.assertIn("--attach", src)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,8 @@ output:
 deliverable_standard: >
   Tone, voice, terminology, formatting, and style are uniform across
   the merged deliverable. No duplication, no contradictions in
-  wording. Defects are listed, not papered over.
+  wording. Defects are listed, not papered over. No field is left as a
+  template slot such as [AUTHOR] or [DATE].
 deterministic_checks:
   file_exists: true
   min_words: 30

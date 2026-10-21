@@ -33,6 +33,7 @@ deliverable_standard: |
   - Type hints where the language supports them
   - Docstrings / module-level comments explaining WHY not WHAT
   - No dead code, no TODOs left in place of "ship a working thing"
+  - No field left as a template slot such as [API KEY] or [RETRIES]
   - One concrete runnable artifact or a runnable test
 deterministic_checks:
   - shebang present on Unix-targeted scripts

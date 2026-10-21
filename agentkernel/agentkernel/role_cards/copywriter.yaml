@@ -18,7 +18,11 @@ output:
   format: md
 deliverable_standard: >
   Ready-to-ship copy that addresses the brief, matches the brand
-  voice, and has no placeholders or TODOs.
+  voice, and has no placeholders or TODOs. Every fact is written out:
+  no field is left as a template slot such as [EMAIL] or [FOUNDER NAME].
+  If the brief does not supply a fact, say so in prose and describe the
+  change qualitatively -- never leave a bracketed blank for a human to
+  fill in.
 deterministic_checks:
   file_exists: true
   min_words: 10
