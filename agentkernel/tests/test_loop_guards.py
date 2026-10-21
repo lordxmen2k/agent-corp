@@ -204,6 +204,79 @@ class TestRepeatProneStuckDetector(unittest.TestCase):
         self.assertEqual(agent._turn_stopped, True)
 
 
+class TestInlineDraftReadIsGuidedNotFatal(unittest.TestCase):
+    """v2.2.30: a read of a file the kernel already gave the agent.
+
+    The kernel hands a revising worker the previous draft inline. A read
+    of that exact file is provably pointless -- the content is already
+    in the agent's context -- and ending the turn there strands the
+    job (live symptom: the Tico logo revision: the Designer read the
+    draft three times, the turn ended, nothing was written, and the
+    job could neither finish nor fail).
+
+    A read of anything else still ends the turn: that is what stopped
+    the CFO from calling read_file("meter.json") 423 times.
+    """
+
+    def _build_agent(self, model, bus, role="Designer", max_tool_calls=12):
+        import asyncio as _a
+        import time as _t
+        from agentkernel.agent import Agent, AgentConfig
+        from agentkernel.meter import Meter
+        cfg = AgentConfig(
+            role=role,
+            company_id="c1",
+            system_prompt="test",
+            inbox=_a.Queue(),
+            model_chain=[],
+            thinking_mode_override="off",
+            max_tool_calls_per_turn=max_tool_calls,
+        )
+        meter = Meter(Path(f"/tmp/agent-corp-test-inline-{int(_t.time()*1000)}.json"))
+        return Agent(config=cfg, bus=bus, tasks=None, meter=meter,
+                     model_client=model)
+
+    def _event(self, draft_path: str) -> Message:
+        return Message.new(
+            from_role="HARNESS",
+            to_role="Designer",
+            kind=MessageKind.REQUEST,
+            body={
+                "text": "revise the brief",
+                "task_id": "t1",
+                "previous_draft": "the draft text",
+                "previous_draft_path": draft_path,
+            },
+            task_id="t1",
+            company_id="c1",
+        )
+
+    def test_reading_the_inline_draft_does_not_end_the_turn(self):
+        import time as _t
+        bus = _FakeBus(Path(f"/tmp/agent-corp-test-inline-{int(_t.time()*1000)}.jsonl"))
+        draft = "jobs/t1/tico-logo.md"
+        model = _FakeModel([[("read_file", {"path": draft})]] * 40)
+        agent = self._build_agent(model, bus)
+        asyncio.run(agent.think_and_act(self._event(draft)))
+        self.assertGreater(model.calls, 3,
+                           "the model must be given another chance to write")
+        self.assertFalse(
+            agent._turn_stopped,
+            "a pointless read of an inline file must not end the turn",
+        )
+
+    def test_reading_any_other_file_still_ends_the_turn(self):
+        import time as _t
+        bus = _FakeBus(Path(f"/tmp/agent-corp-test-inline2-{int(_t.time()*1000)}.jsonl"))
+        model = _FakeModel([[("read_file", {"path": "meter.json"})]] * 40)
+        agent = self._build_agent(model, bus)
+        asyncio.run(agent.think_and_act(self._event("jobs/t1/tico-logo.md")))
+        self.assertTrue(
+            agent._turn_stopped,
+            "a read the agent actually needs must still end the turn",
+        )
+
+
 class TestStoppedTurnEndsImmediately(unittest.TestCase):
     """After a stop, the turn must end — not feed the model again."""
 

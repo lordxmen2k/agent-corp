@@ -72,6 +72,43 @@ def _repeat_call_detected(entries, names: set[str], times: int) -> bool:
     # Every repeat must come from its own model iteration.
     return len({e[2] for e in window}) == len(window)
 
+
+def _read_is_inline_draft(entries, inline_paths: set[str]) -> bool:
+    """Is the repeated read of a file the kernel already put inline?
+
+    v2.2.30. The kernel hands a revising worker the previous draft in
+    the assignment (``previous_draft`` / ``previous_draft_path``). A
+    read of that exact file is provably pointless: the content is
+    already in the agent's context.
+
+    Such a read must NOT end the turn -- that is what stranded the
+    Tico logo revision (the Designer read the draft three times, the
+    turn ended, nothing was written, and the job could neither finish
+    nor fail). A read of anything else still ends the turn, because
+    that is what stopped the CFO from calling read_file("meter.json")
+    423 times.
+    """
+    if not inline_paths:
+        return False
+    if not entries:
+        return False
+    name, args_json = entries[-1][0], entries[-1][1]
+    if name != "read_file":
+        return False
+    try:
+        args = json.loads(args_json) if isinstance(args_json, str) else {}
+    except Exception:  # noqa: BLE001
+        return False
+    path = str(args.get("path") or "").strip()
+    if not path:
+        return False
+    base = path.replace("\\", "/").split("/")[-1]
+    for inline in inline_paths:
+        inl = str(inline).replace("\\", "/")
+        if path == inl or inl.split("/")[-1] == base:
+            return True
+    return False
+
 # v2.2.2: per-role budgets live in .budgets so that agent.py (enforcement)
 # and tools.py (request_budget_extension) share one table. Previously the
 # table was duplicated here, and tools.py referenced _role_budget without
@@ -188,6 +225,11 @@ class Agent:
     # budget guard in think_and_act).
     _run_input_tokens: int = 0
     _run_output_tokens: int = 0
+    # v2.2.30: the files whose content the kernel put into THIS
+    # assignment inline (the previous draft of a revision). A read of
+    # one of these is pointless, so the repeat guard guides the model
+    # instead of ending the turn.
+    _inline_draft_paths: set[str] = field(default_factory=set)
 
     # ---- public ----
 
@@ -509,6 +551,18 @@ class Agent:
         # which is a statement about THIS turn. A new event is a new
         # turn, so the counter starts empty.
         self._consecutive_errors = []
+        # v2.2.30: remember the file the kernel handed this agent
+        # inline, so a pointless re-read of it is guided rather than
+        # fatal.
+        self._inline_draft_paths = set()
+        try:
+            _body = getattr(event, "body", None)
+            if isinstance(_body, dict):
+                _inline = str(_body.get("previous_draft_path") or "")
+                if _inline:
+                    self._inline_draft_paths.add(_inline)
+        except Exception:  # noqa: BLE001
+            pass
         # v3.6: per-turn tool call counter (for the hard cap)
         self._tool_calls_this_turn = 0
         # v2.2.2 per-run budgets. These are MODULE-LEVEL helpers from
@@ -764,6 +818,44 @@ class Agent:
                     self.bus.crutch_counters["repeat_prone_guard"] = (
                         self.bus.crutch_counters.get("repeat_prone_guard", 0) + 1
                     )
+                    # v2.2.30: a read of a file the kernel ALREADY put
+                    # into the assignment is provably pointless, and
+                    # ending the turn there strands the job.
+                    #
+                    # Live symptom: the Tico logo revision. The Designer
+                    # read the draft three times, the guard fired, the
+                    # turn ended, and the subtask stayed "running"
+                    # forever -- the job could neither finish nor fail.
+                    #
+                    # But the guard is also what stopped the CFO from
+                    # calling read_file("meter.json") 423 times, so it
+                    # must still end the turn for a read the agent
+                    # actually NEEDS. The difference is knowable: the
+                    # kernel knows which file it handed the agent
+                    # inline.
+                    if _read_is_inline_draft(self._recent_tool_calls,
+                                             self._inline_draft_paths):
+                        try:
+                            self.history.append({
+                                "role": "user",
+                                "content": (
+                                    "Do NOT call read_file again -- that file's "
+                                    "content is already in your context (the "
+                                    "assignment carries the previous draft "
+                                    "inline). Your next tool call must be "
+                                    "write_file, writing the deliverable to the "
+                                    "pinned output_path. Then update_task("
+                                    "subtask_id, \"delivered\") and "
+                                    "send_message(to=\"QC\", kind=\"request\", "
+                                    "body={\"deliverable_path\": <that path>})."
+                                ),
+                            })
+                        except Exception:  # noqa: BLE001
+                            pass
+                        # Reset the window so the guard needs three NEW
+                        # repeats before it speaks again.
+                        self._recent_tool_calls = []
+                        continue
                     self._turn_stopped = True
                     self._turn_stop_reason = (
                         f"repeat guard: same {self._recent_tool_calls[-1][0]} call 3x in a row"
