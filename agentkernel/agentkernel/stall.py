@@ -91,15 +91,25 @@ def stalled_tasks(
         if phase == "coo_assigned" and parent_subs:
             # The COO already planned. Not a stall.
             continue
+        reason = "waiting for a reply"
         if phase in NEEDS_REVIEWABLE_SUBTASK:
-            # Only re-notify the QC when a deliverable is actually
-            # waiting for a verdict. A subtask that is still ``running``
-            # means the worker has not handed the file over yet.
+            # v2.2.20: a failed subtask owes a REVISION, and the COO is
+            # the role that plans a revision. A subtask that is still
+            # running means the worker has not handed the file over yet.
+            failed = [s for s in parent_subs
+                      if str(s.get("state")) == "failed"
+                      and str(s.get("last_verdict") or "") == "fail"]
             reviewable = [
                 s for s in parent_subs
                 if str(s.get("state")) == "in_qc" and s.get("deliverable_path")
             ]
-            if not reviewable and parent_subs:
+            if failed:
+                role = "COO"
+                reason = "revision needed"
+            elif reviewable:
+                role = "QC"
+                reason = "the QC owes a verdict"
+            elif parent_subs:
                 continue
         changed = phase_changed_at(t)
         if not changed:
@@ -111,6 +121,7 @@ def stalled_tasks(
             "task_id": str(t.get("id") or ""),
             "phase": phase,
             "role": role,
+            "reason": reason,
             "waited": waited,
         })
     return out

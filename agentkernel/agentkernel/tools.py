@@ -305,6 +305,12 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
         # wake the CEO with all_final_passed.
         if ctx.tasks.all_finals_passed(sub.parent_id):
             _emit_all_final_passed(sub.parent_id, ctx)
+    else:
+        # v2.2.20: a fail verdict owes a revision. Emit the event the
+        # CEO's prompt describes (event="qc_fail") and put the revision
+        # request in front of the COO as well, so the job cannot sit in
+        # qc_review forever with a failed subtask.
+        await _emit_qc_failed(sub.parent_id, ctx)
     return {
         "recorded": True,
         "already_ruled": False,
@@ -1407,9 +1413,35 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         )
         task_id = top_task_id or task_id
 
+    # v2.2.21: is this plan a REVISION?
+    #
+    # A revision plan names the subtask it replaces in
+    # ``spec.revision_of`` and carries the QC notes in
+    # ``spec.qc_feedback``. The plan lock exists to stop a duplicate
+    # INITIAL plan, but it was also blocking revisions: the lock was
+    # never released, so the COO's revision submit_plan always came
+    # back "already_submitted" and no replacement subtask was ever
+    # created. Live symptom: task 5f811c3b's QC ruled nine times on
+    # the same unchanged file, because the revision loop could not
+    # run and the QC kept being asked to look at the same bytes.
+    is_revision = any(
+        isinstance(it, dict)
+        and isinstance(it.get("spec"), dict)
+        and str(it["spec"].get("revision_of") or "")
+        for it in (plan_items or [])
+    )
+    revision_targets = {
+        str(it["spec"]["revision_of"])
+        for it in (plan_items or [])
+        if isinstance(it, dict)
+        and isinstance(it.get("spec"), dict)
+        and str(it["spec"].get("revision_of") or "")
+    }
+
     # Idempotency: if a plan is already locked for this task, return
-    # the existing plan ids.
-    if ctx.bus.is_plan_locked(task_id):
+    # the existing plan ids. A revision plan is exempt: it is a
+    # deliberate re-plan, not a duplicate.
+    if ctx.bus.is_plan_locked(task_id) and not is_revision:
         existing = ctx.bus.get_existing_plan(task_id) or []
         return {
             "task_id": task_id,
@@ -1473,6 +1505,13 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         new_words = set(w for w in norm_title.split() if len(w) > 2)
         existing = None
         for s in existing_for_dedupe:
+            # v2.2.21: the subtask a revision replaces must NOT be
+            # reused. It has the same role and (usually) the same title
+            # as the replacement, so the dedupe below would happily
+            # return the failed subtask -- and the revision would
+            # silently do nothing.
+            if s.id in revision_targets:
+                continue
             if s.assigned_to.lower() != item["assigned_to"].lower():
                 continue
             ex_norm = (s.title or "").strip().lower()
@@ -1505,10 +1544,36 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             ),
             final=bool(item.get("final", False)),
             depends_on=item.get("depends_on") or [],
+            # v2.2.21: a replacement subtask records what it replaces.
+            supersedes=(str((item.get("spec") or {}).get("revision_of") or "")
+                        or None),
         )
         ctx.tasks.save_subtask(sub)
         created.append((sub, item))
         title_to_sub[norm_title] = sub
+
+    # v2.2.21: supersede the subtasks this revision replaces, so the
+    # failed originals do not keep the task from shipping
+    # (``_delivery_is_allowed`` and ``all_finals_passed`` ignore
+    # superseded subtasks).
+    if revision_targets:
+        from .task import SubtaskState as _SS
+        for old in ctx.tasks.all_subtasks(parent_id=task_id):
+            if old.id not in revision_targets:
+                continue
+            if old.state == _SS.SUPERSEDED:
+                continue
+            was = old.state.value
+            old.state = _SS.SUPERSEDED
+            old.updated_at = time.time()
+            old.history.append({
+                "at": time.time(), "from": was,
+                "to": _SS.SUPERSEDED.value, "by": "kernel",
+                "note": "replaced by a revision subtask",
+            })
+            ctx.tasks.save_subtask(old)
+            log.info("submit_plan: superseded subtask %s (replaced by a revision)",
+                     old.id[:8])
 
     # Phase 2.5: translate depends_on_titles to depends_on ids
     for sub, item in created:
@@ -2216,6 +2281,100 @@ async def _dispatch(sub, ctx) -> None:
     ctx.tasks.save_subtask(sub)
     # v2.2.11: a worker picking up a subtask is the in-progress phase.
     task_flow.on_worker_dispatch(ctx.tasks, sub.parent_id, by="harness")
+
+
+async def _emit_qc_failed(task_id: str, ctx) -> None:
+    """Push a `qc_fail` wake-up event onto the CEO's queue.
+
+    v2.2.20. The CEO's prompt says it acts on ``event="qc_fail"``: it
+    looks at the subtask table, and for every failed subtask it sends
+    the COO ONE request carrying ``failed_subtask_ids`` and
+    ``qc_feedback``.
+
+    The kernel never emitted that event. A QC verdict travelled to the
+    CEO as a plain RESPONSE, so the CEO had to notice on its own that
+    a subtask had failed and that a revision was owed. Live symptom:
+    task ``87ac5397`` (reconcile_wallet docs) sat in ``qc_review``
+    with a failed subtask and no revision was ever planned -- the job
+    could neither finish nor fail.
+
+    The kernel now emits exactly the event the CEO's prompt describes,
+    with the facts attached, so the CEO does not have to infer them.
+    """
+    from .message import Message, MessageKind
+    from .task import SubtaskState
+
+    subs = ctx.tasks.all_subtasks(parent_id=task_id)
+    failed = [
+        s for s in subs
+        if s.state == SubtaskState.FAILED and s.last_verdict == "fail"
+    ]
+    if not failed:
+        return
+
+    payload_subs = [{
+        "subtask_id": s.id,
+        "assigned_to": s.assigned_to,
+        "status": s.state.value,
+        "final": s.final,
+        "depends_on": s.depends_on,
+        "revision_count": s.revision_count,
+        "last_verdict": s.last_verdict,
+        "last_notes": s.last_notes,
+        "deliverable_path": s.deliverable_path,
+    } for s in subs]
+
+    event = {
+        "event": "qc_fail",
+        "task_id": task_id,
+        "task_status": "",
+        "failed_subtask_ids": [s.id for s in failed],
+        "qc_feedback": {s.id: (s.last_notes or "")[:4000] for s in failed},
+        "subtasks": payload_subs,
+    }
+    try:
+        ctx.bus.get_wakeup_queue("CEO").put_nowait(event)
+        log.info("emitted qc_fail for task %s (%d failed subtask(s))",
+                 task_id[:8], len(failed))
+    except Exception:  # noqa: BLE001
+        log.exception("could not emit the qc_fail event for %s", task_id[:8])
+
+    # Tell the COO directly as well. The CEO is the one that decides,
+    # but a decision that depends on the CEO model noticing a generic
+    # reply is exactly the kind of dependency that strands a job. The
+    # COO gets the revision request the CEO would send: the failed
+    # subtask ids and the QC notes verbatim.
+    try:
+        task = ctx.tasks.get(task_id)
+        spec = task.spec if isinstance(task.spec, dict) else {}
+        body = {
+            "text": ("Revision needed. QC rejected the deliverable below. "
+                     "Call submit_plan ONCE with a replacement subtask per "
+                     "failed subtask: same role, same output_path, "
+                     "spec.revision_of=<old subtask_id>, "
+                     "spec.qc_feedback=<QC notes verbatim>."),
+            "task_id": task_id,
+            "title": getattr(task, "title", ""),
+            "failed_subtask_ids": [s.id for s in failed],
+            "qc_feedback": {s.id: (s.last_notes or "")[:4000] for s in failed},
+            "brief": spec.get("brief") or spec.get("assignment") or "",
+            "shared_brief": spec.get("shared_brief", ""),
+            "limits": spec.get("limits", {}),
+            "is_revision": True,
+        }
+        await_publish = getattr(ctx.bus, "publish", None)
+        if await_publish is not None:
+            await await_publish(Message.new(
+                from_role="QC",
+                to_role="COO",
+                kind=MessageKind.REQUEST,
+                body=body,
+                task_id=task_id,
+                company_id=ctx.company_id,
+            ))
+    except Exception:  # noqa: BLE001
+        log.exception("could not send the revision request to the COO for %s",
+                      task_id[:8])
 
 
 def _emit_all_final_passed(task_id: str, ctx) -> None:

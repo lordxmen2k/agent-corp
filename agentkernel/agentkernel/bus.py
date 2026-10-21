@@ -518,7 +518,8 @@ class MessageBus:
                         task_id[:8], item["phase"], int(item["waited"]), role,
                     )
                     try:
-                        await self._publish_stall_recovery(task_id, role)
+                        await self._publish_stall_recovery(task_id, role,
+                                                          item.get("reason", ""))
                     except Exception:  # noqa: BLE001
                         log.exception("stall watchdog: could not re-ask %s for %s",
                                       role, task_id[:8])
@@ -526,7 +527,33 @@ class MessageBus:
                 log.debug("stall_watchdog: %s", e)
                 continue
 
-    async def _publish_stall_recovery(self, task_id: str, role: str) -> None:
+    def _failed_subtasks(self, task_id: str) -> tuple[list[str], dict[str, str]]:
+        """The failed subtasks of a task and the QC notes for each.
+
+        v2.2.20. Used by the stall watchdog when a revision is owed.
+        """
+        ids: list[str] = []
+        feedback: dict[str, str] = {}
+        store = getattr(self, "_task_store", None)
+        if store is None:
+            return ids, feedback
+        try:
+            subs = store.all_subtasks(parent_id=task_id)
+        except Exception:  # noqa: BLE001
+            return ids, feedback
+        for s in subs:
+            state = getattr(s, "state", None)
+            state = getattr(state, "value", state)
+            if str(state) != "failed":
+                continue
+            if str(getattr(s, "last_verdict", "") or "") != "fail":
+                continue
+            ids.append(s.id)
+            feedback[s.id] = str(getattr(s, "last_notes", "") or "")[:4000]
+        return ids, feedback
+
+    async def _publish_stall_recovery(self, task_id: str, role: str,
+                                       reason: str = "") -> None:
         """Ask ``role`` to pick ``task_id`` up again."""
         from .message import Message, MessageKind
 
@@ -542,6 +569,36 @@ class MessageBus:
         spec = task.spec if isinstance(task.spec, dict) else {"text": str(task.spec or "")}
 
         if role == "COO":
+            if reason == "revision needed":
+                # v2.2.20: the failed subtask owes a revision. Give the
+                # COO exactly what its prompt asks for on a REVISION
+                # request: the failed subtask ids and the QC notes
+                # verbatim.
+                failed, feedback = self._failed_subtasks(task_id)
+                if not failed:
+                    return
+                body = {
+                    "text": ("Revision needed. QC rejected the deliverable. "
+                             "Call submit_plan ONCE with a replacement "
+                             "subtask per failed subtask: same role, same "
+                             "output_path, spec.revision_of=<old subtask_id>, "
+                             "spec.qc_feedback=<QC notes verbatim>."),
+                    "task_id": task_id,
+                    "title": getattr(task, "title", ""),
+                    "failed_subtask_ids": failed,
+                    "qc_feedback": feedback,
+                    "brief": spec.get("brief") or spec.get("assignment") or "",
+                    "shared_brief": spec.get("shared_brief", ""),
+                    "limits": spec.get("limits", {}),
+                    "is_revision": True,
+                    "stall_recovery": True,
+                }
+                await self.publish(Message.new(
+                    from_role="HARNESS", to_role="COO", kind=MessageKind.REQUEST,
+                    body=body, task_id=task_id,
+                    company_id=self._company_id_for(task_id) or "",
+                ))
+                return
             body = self._build_coo_delegation_body(
                 task_id=task_id,
                 barrier_id="",

@@ -225,6 +225,125 @@ class TestVerdictIsFinal(unittest.TestCase):
         self.assertEqual(after, before + 1)
 
 
+class TestQCFailEvent(unittest.TestCase):
+    """v2.2.20: a fail verdict owes a revision, and the kernel says so.
+
+    The CEO's prompt says it acts on ``event="qc_fail"``: for every
+    failed subtask it sends the COO ONE request with
+    ``failed_subtask_ids`` and ``qc_feedback``. The kernel never
+    emitted that event, so the CEO had to notice a generic reply. Live
+    symptom: task ``87ac5397`` sat in ``qc_review`` with a failed
+    subtask and no revision was ever planned.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._old_env = os.environ.get("AGENT_CORP_DATA")
+        os.environ["AGENT_CORP_DATA"] = str(self.root)
+        self.store = TaskStore(self.root / "tasks.json")
+        self.task = Task.new("job", spec={"brief": "write the docs"},
+                             created_by="test")
+        self.store.save(self.task)
+        self.sub = Subtask.new(
+            parent_id=self.task.id, assigned_to="Copywriter",
+            title="Write the docs", spec={}, final=True,
+        )
+        self.sub.transition(SubtaskState.RUNNING, by="harness")
+        self.store.save_subtask(self.sub)
+        ws = (self.root / "companies" / "c1" / "workspace"
+              / "jobs" / self.task.id)
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / "d.md").write_text("body\n", encoding="utf-8")
+        self.sub.deliverable_path = f"jobs/{self.task.id}/d.md"
+        self.store.save_subtask(self.sub)
+        self.bus = MessageBus(self.root / "messages.jsonl")
+        self.ctx = ToolContext(
+            role="QC", company_id="c1", bus=self.bus, tasks=self.store,
+            state=_StubState(), meter=None, current_task_id=self.task.id,
+            current_subtask_id=self.sub.id,
+        )
+
+    def tearDown(self) -> None:
+        self.bus.close()
+        self.tmp.cleanup()
+        if self._old_env is None:
+            os.environ.pop("AGENT_CORP_DATA", None)
+        else:
+            os.environ["AGENT_CORP_DATA"] = self._old_env
+
+    def _fail(self) -> None:
+        from agentkernel.tools import _qc_verdict
+        asyncio.new_event_loop().run_until_complete(
+            _qc_verdict.fn({"verdict": "fail", "notes": "the API is wrong",
+                             "subtask_id": self.sub.id}, self.ctx)
+        )
+
+    def test_a_fail_verdict_emits_the_qc_fail_event_to_the_ceo(self) -> None:
+        self._fail()
+        q = self.bus.get_wakeup_queue("CEO")
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        kinds = [str(e.get("event")) for e in events if isinstance(e, dict)]
+        self.assertIn("qc_fail", kinds,
+                      "the CEO must receive the event its prompt describes")
+        ev = [e for e in events if isinstance(e, dict)
+              and e.get("event") == "qc_fail"][0]
+        self.assertIn(self.sub.id, ev["failed_subtask_ids"])
+        self.assertIn("the API is wrong", ev["qc_feedback"][self.sub.id])
+
+    def test_a_fail_verdict_puts_a_revision_request_in_front_of_the_coo(self) -> None:
+        # The bus fans a published message out to the role's SUBSCRIBED
+        # inboxes, so the COO has to be subscribed for the request to
+        # arrive.
+        coo_inbox = self.bus.subscribe("COO")
+        self._fail()
+        got = []
+        while not coo_inbox.empty():
+            got.append(coo_inbox.get_nowait())
+        bodies = [m.body for m in got if isinstance(m.body, dict)]
+        rev = [b for b in bodies if b.get("is_revision")]
+        self.assertTrue(rev, "the COO must get the revision request")
+        self.assertIn(self.sub.id, rev[0]["failed_subtask_ids"])
+        self.assertIn("the API is wrong", rev[0]["qc_feedback"][self.sub.id])
+
+    def test_a_pass_verdict_emits_no_qc_fail_event(self) -> None:
+        from agentkernel.tools import _qc_verdict
+        asyncio.new_event_loop().run_until_complete(
+            _qc_verdict.fn({"verdict": "pass", "notes": "good",
+                             "subtask_id": self.sub.id}, self.ctx)
+        )
+        q = self.bus.get_wakeup_queue("CEO")
+        while not q.empty():
+            e = q.get_nowait()
+            if isinstance(e, dict):
+                self.assertNotEqual(e.get("event"), "qc_fail")
+
+
+class TestStallRoutesRevisionsToTheCoo(unittest.TestCase):
+    """A failed subtask is owed a revision, not another QC review."""
+
+    def test_a_failed_subtask_routes_to_the_coo(self) -> None:
+        tasks = [_task("qc_review", at=1000.0)]
+        subs = [{"id": "s1", "parent_id": "t1", "state": "failed",
+                  "last_verdict": "fail", "deliverable_path": "jobs/t1/x.md",
+                  "final": True}]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 900, stall_seconds=420)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["role"], "COO")
+        self.assertEqual(out[0]["reason"], "revision needed")
+
+    def test_an_in_qc_subtask_still_routes_to_the_qc(self) -> None:
+        tasks = [_task("qc_review", at=1000.0)]
+        subs = [{"id": "s1", "parent_id": "t1", "state": "in_qc",
+                  "last_verdict": "", "deliverable_path": "jobs/t1/x.md",
+                  "final": True}]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 900, stall_seconds=420)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["role"], "QC")
+
+
 class TestStallWatchdogIsWired(unittest.TestCase):
     """The watchdog must actually run, and the boot must re-delegate."""
 
