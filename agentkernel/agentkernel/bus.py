@@ -786,6 +786,7 @@ class MessageBus:
             "duplicate_qc_verdict_blocked": 0,  # QC re-ruled on an unchanged deliverable
             "stall_recovery_redelegate": 0,  # the stall watchdog re-asked a role that stopped working
             "terminal_subtask_backward_blocked": 0,  # a late worker call tried to un-ship a ruled subtask
+            "deliverable_path_corrected": 0,  # the model reported a path that does not exist
         }
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.

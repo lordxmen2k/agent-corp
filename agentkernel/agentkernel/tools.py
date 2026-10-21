@@ -222,6 +222,11 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
     """
     from .task import SubtaskState
 
+    # v2.2.26: the QC reports the path it reviewed. It may misspell it
+    # too. Resolve to the path the file ACTUALLY lives at before
+    # hashing it and before recording it on the subtask.
+    deliverable_path = _resolve_deliverable_path(ctx, sub, deliverable_path)
+
     # v2.2.18: hash the deliverable so we can tell a re-review of a
     # CHANGED file from a second opinion on an UNCHANGED one.
     content_hash = ""
@@ -857,6 +862,11 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         if sub_id and deliv:
             sub = ctx.tasks.get_subtask(sub_id)
             if sub is not None:
+                # v2.2.26: resolve the reported path BEFORE the checks
+                # run, or a misspelt name is reported as "file not
+                # found" for a file that is on disk under the right
+                # name.
+                deliv = _resolve_deliverable_path(ctx, sub, str(deliv))
                 from .role_cards import get_card
                 card = get_card(sub.assigned_to)
                 checks = (card or {}).get("deterministic_checks") or {}
@@ -934,8 +944,14 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 _SS2.RUNNING, _SS2.READY, _SS2.BLOCKED):
             sub_h.transition(_SS2.IN_QC, by=ctx.role,
                              note="deliverable handed to QC")
-            if body.get("deliverable_path"):
-                sub_h.deliverable_path = str(body["deliverable_path"])
+            # v2.2.26: do not trust the path the model reported. It
+            # misspells file names, and a misspelt path points at a
+            # file that does not exist -- so the QC is asked to review
+            # nothing and the deliverable becomes unreachable.
+            resolved_path = _resolve_deliverable_path(
+                ctx, sub_h, str(body.get("deliverable_path") or ""))
+            if resolved_path:
+                sub_h.deliverable_path = resolved_path
             ctx.tasks.save_subtask(sub_h)
 
     # v2.2.11: a deliverable going to QC is the QC-review phase of the
@@ -1957,6 +1973,57 @@ def _pinned_output_path(ctx: Any) -> str:
         return ""
     out = spec.get("output_path")
     return str(out) if out else ""
+
+
+def _resolve_deliverable_path(ctx: Any, sub: Any, reported: str) -> str:
+    """The path the deliverable ACTUALLY lives at.
+
+    v2.2.26: the kernel must not trust the path the model reports.
+
+    Live symptom: the MiraTent deliverable was written CORRECTLY to
+    ``jobs/<task>/miratent-translation.md`` -- write_file rewrote the
+    model's misspelling to the pinned path -- but the worker then
+    reported "mirentent-translation.md" in its hand-off message, and
+    the kernel recorded THAT. The subtask pointed at a file that did
+    not exist: the QC was asked to review a missing file, the
+    auto-deliver watchdog looked for the wrong name, and the final
+    verification could not find the deliverable.
+
+    The order of authority:
+      1. the PINNED path (the contract) if the file is there;
+      2. the path the kernel already recorded, if the file is there;
+      3. the reported path, if the file is there;
+      4. otherwise the reported path, so the QC's "the file is
+         missing" verdict stays honest.
+    """
+    candidates: list[str] = []
+    pinned = _pinned_output_path(ctx)
+    if pinned:
+        candidates.append(pinned)
+    existing = str(getattr(sub, "deliverable_path", "") or "")
+    if existing:
+        candidates.append(existing)
+    reported = str(reported or "")
+    if reported:
+        candidates.append(reported)
+
+    for cand in candidates:
+        try:
+            p = _resolve_workspace_file(ctx.company_id, cand,
+                                        ctx.current_task_id)
+        except Exception:  # noqa: BLE001
+            p = None
+        if p is not None and p.exists():
+            if _norm_rel(cand) != _norm_rel(reported) and reported:
+                ctx.bus.crutch_counters["deliverable_path_corrected"] = (
+                    ctx.bus.crutch_counters.get("deliverable_path_corrected", 0) + 1
+                )
+                log.warning(
+                    "corrected the reported deliverable path: %s -> %s",
+                    reported, cand,
+                )
+            return cand
+    return reported or existing or ""
 
 
 async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> bool:
