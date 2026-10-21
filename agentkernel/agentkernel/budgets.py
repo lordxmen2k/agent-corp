@@ -143,3 +143,58 @@ def add_task_extra(bus, role: str, task_id: str | None, tokens: int) -> int:
 def effective_cap(bus, role: str, task_id: str | None) -> int:
     """Hard ceiling for (role, task): base + granted extensions, clamped."""
     return min(role_budget(role) + task_extra(bus, role, task_id), HARD_CAP)
+
+
+# ---- v2.2.33: the turn's model-TIME budget ----
+#
+# A model call was bounded per ATTEMPT (``AGENT_CALL_TIMEOUT``, 240 s) and
+# retried up to 4 times, so one stuck call could block a role for
+# 4 x 240 + (1+2+4) ~= 967 s -- sixteen minutes -- and the stall watchdog
+# could not fire while the turn sat inside the retry loop.
+#
+# The thing that actually needs a bound is the TURN. These helpers are
+# functions rather than module constants so the env var is read at call
+# time and a test can change it.
+
+_DEFAULT_TURN_BUDGET = 600.0
+_DEFAULT_STALL_MARGIN = 180.0
+
+
+def turn_model_budget() -> float:
+    """Total wall-clock seconds one turn may spend in model calls.
+
+    Spans every iteration and every retry of the turn, and includes the
+    retry backoff. A long job may legitimately use many turns; this bounds
+    one of them.
+    """
+    try:
+        return float(os.environ.get("AGENT_TURN_MODEL_BUDGET",
+                                    str(_DEFAULT_TURN_BUDGET)))
+    except (TypeError, ValueError):
+        return _DEFAULT_TURN_BUDGET
+
+
+def stall_margin() -> float:
+    """How much longer than the turn budget the stall watchdog waits."""
+    try:
+        return float(os.environ.get("AGENT_STALL_MARGIN",
+                                    str(_DEFAULT_STALL_MARGIN)))
+    except (TypeError, ValueError):
+        return _DEFAULT_STALL_MARGIN
+
+
+def default_stall_seconds() -> float:
+    """The stall watchdog's threshold.
+
+    It MUST be longer than the longest legitimate model turn, otherwise the
+    watchdog interrupts a healthy role that is still thinking. Deriving it
+    from the turn budget keeps that invariant true when either number
+    changes; an explicit ``AGENT_STALL_SECONDS`` always wins.
+    """
+    env = os.environ.get("AGENT_STALL_SECONDS")
+    if env:
+        try:
+            return float(env)
+        except (TypeError, ValueError):
+            pass
+    return turn_model_budget() + stall_margin()

@@ -486,7 +486,15 @@ class MessageBus:
         from . import stall as _stall
 
         agc = os.environ.get("AGENT_CORP_DATA", "/data")
-        stall_seconds = float(os.environ.get("AGENT_STALL_SECONDS", "420"))
+        # v2.2.33: the threshold is DERIVED from the turn's model budget.
+        #
+        # It has to stay longer than the longest legitimate model turn, or
+        # the watchdog interrupts a healthy role that is still thinking.
+        # A hard-coded 420 s was only safe while a model call could never
+        # exceed 240 s; with a 600 s turn budget it would have fired in
+        # the middle of every slow-but-fine turn.
+        from .budgets import default_stall_seconds
+        stall_seconds = default_stall_seconds()
         tick = float(os.environ.get("AGENT_STALL_TICK", "30"))
         # v2.2.22: back off between re-asks. Without it a task that is
         # abandoned for hours generated a message every 30 s forever,

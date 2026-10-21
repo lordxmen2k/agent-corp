@@ -121,7 +121,25 @@ from .budgets import (  # noqa: E402
     role_budget,
     role_max_iterations,
     task_extra,
+    turn_model_budget,
 )
+
+
+async def _sleep_against_budget(seconds: float, turn_budget: float,
+                                spent: float) -> float:
+    """Sleep for a retry backoff, but never past the turn's model budget.
+
+    v2.2.33. The backoff between retries is part of the time the turn
+    spends waiting on the model, so it is charged to the same budget.
+    Returns the time actually spent.
+    """
+    left = max(0.0, turn_budget - spent)
+    nap = max(0.0, min(float(seconds), left))
+    if nap <= 0:
+        return 0.0
+    started = time.monotonic()
+    await asyncio.sleep(nap)
+    return time.monotonic() - started
 
 
 @dataclass
@@ -582,6 +600,19 @@ class Agent:
         token_budget = role_budget(self.config.role)
         per_call_timeout = float(os.environ.get("AGENT_CALL_TIMEOUT", "240"))   # bumped for M3.1-Flash max thinking
         max_retries = int(os.environ.get("AGENT_CALL_RETRIES", "4"))
+        # v2.2.33: bound the TURN, not the attempt.
+        #
+        # The per-attempt timeout was 240 s and the retries were 4, so one
+        # stuck model call could block a role for 4 x 240 + (1+2+4) ~= 967 s
+        # -- sixteen minutes -- while the stall watchdog could not fire
+        # (it was blocked behind the very turn that was stuck).
+        #
+        # ``turn_budget`` is the total wall-clock time this turn may spend
+        # in model calls, across every iteration and every retry,
+        # backoff included. The per-attempt timeout is clamped to what is
+        # left, so the last attempt of a turn can never overshoot.
+        turn_budget = turn_model_budget()
+        model_time_spent = 0.0
 
         # v3.1: deadline check. If the task has a deadline_at and it's
         # in the past, auto-decline and end the loop. The CEO is the
@@ -664,7 +695,20 @@ class Agent:
             # Per-call timeout + retry on 429/5xx
             resp: ModelResponse | None = None
             last_err: Exception | None = None
+            budget_exhausted = False
             for attempt in range(max_retries):
+                # v2.2.33: never start an attempt the turn cannot afford.
+                remaining = turn_budget - model_time_spent
+                if remaining <= 0:
+                    budget_exhausted = True
+                    log.warning(
+                        "model time budget exhausted after %d attempt(s): "
+                        "%.0fs of %.0fs used",
+                        attempt, model_time_spent, turn_budget,
+                    )
+                    break
+                attempt_timeout = min(per_call_timeout, remaining)
+                _call_started = time.monotonic()
                 try:
                     resp = await asyncio.wait_for(
                         self.model_client.call(
@@ -675,15 +719,25 @@ class Agent:
                             model_chain=self.config.model_chain or None,
                             role=self.config.role,
                         ),
-                        timeout=per_call_timeout,
+                        timeout=attempt_timeout,
                     )
+                    model_time_spent += time.monotonic() - _call_started
                     break
                 except asyncio.TimeoutError as e:
+                    model_time_spent += time.monotonic() - _call_started
                     last_err = e
-                    log.warning("model call timeout (attempt %d/%d): %s", attempt+1, max_retries, e)
+                    log.warning(
+                        "model call timeout (attempt %d/%d, %.0fs of %.0fs "
+                        "turn budget used): %s",
+                        attempt + 1, max_retries, model_time_spent,
+                        turn_budget, e,
+                    )
                     if attempt < max_retries - 1:
-                        await asyncio.sleep(2 ** attempt)
+                        model_time_spent += await _sleep_against_budget(
+                            2 ** attempt, turn_budget, model_time_spent)
+                        continue
                 except Exception as e:
+                    model_time_spent += time.monotonic() - _call_started
                     last_err = e
                     # Retry on 429/5xx; surface other errors immediately
                     msg = str(e)
@@ -691,13 +745,28 @@ class Agent:
                                 or "rate" in msg.lower() or "timeout" in msg.lower())
                     if transient and attempt < max_retries - 1:
                         log.warning("model call transient error (attempt %d/%d): %s", attempt+1, max_retries, e)
-                        await asyncio.sleep(2 ** attempt)
+                        model_time_spent += await _sleep_against_budget(
+                            2 ** attempt, turn_budget, model_time_spent)
                         continue
                     # Non-transient: surface to user
                     self._set_state("waiting", f"model call failed: {e}")
                     await self._ping_user(f"model call failed for {self.config.role}", str(e)[:200])
                     return _ActResult(new_messages=[], task_complete=False)
             if resp is None:
+                # v2.2.33: the turn ran out of model time. Say so plainly
+                # instead of reporting a generic failure, and tell the
+                # owner -- a turn that silently gives up strands the job.
+                if budget_exhausted or model_time_spent >= turn_budget:
+                    self.bus.crutch_counters["model_time_budget_exhausted"] = (
+                        self.bus.crutch_counters.get("model_time_budget_exhausted", 0) + 1
+                    )
+                    self._set_state("waiting", "model time budget exhausted")
+                    await self._ping_user(
+                        f"model time budget exhausted for {self.config.role}",
+                        f"the turn used its whole {turn_budget:.0f}s model "
+                        f"budget ({max_retries} attempts).",
+                    )
+                    return _ActResult(new_messages=[], task_complete=False)
                 # All retries exhausted
                 self._set_state("waiting", f"model call failed after {max_retries} attempts: {last_err}")
                 await self._ping_user(f"model call failed for {self.config.role} after retries", str(last_err)[:200] if last_err else "")
