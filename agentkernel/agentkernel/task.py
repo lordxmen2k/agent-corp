@@ -200,8 +200,32 @@ class Subtask:
             supersedes=supersedes,
         )
 
-    def transition(self, new_state: SubtaskState, by: str, note: str = "") -> None:
+    def transition(self, new_state: SubtaskState, by: str, note: str = "",
+                   force: bool = False) -> bool:
+        """Move this subtask to ``new_state``.
+
+        v2.2.23: a TERMINAL SUBTASK IS FINAL.
+
+        Every worker prompt ends with "Call
+        update_task(task_id=<subtask_id>, status='delivered')". That call
+        means "my file is written and it is with QC". But the QC can
+        rule on the file BEFORE the worker makes that call -- the
+        kernel hands the deliverable to QC as soon as it is written. A
+        late worker call then dragged the subtask back from ``passed``
+        to ``in_qc``.
+
+        Live symptom: task 8b661d49 (MiraTent) was delivered
+        correctly, and 21 seconds later the subtask history read
+        ``passed -> in_qc by=Copywriter``. A delivered task whose
+        subtask is back in review is a corrupted record, and it would
+        have blocked the auto-deliver watchdog from ever shipping it.
+
+        Returns False when the move was refused.
+        """
         old = self.state
+        if (not force and old in SubtaskState.terminal()
+                and new_state != old):
+            return False
         self.state = new_state
         self.updated_at = time.time()
         self.history.append({
@@ -211,6 +235,7 @@ class Subtask:
             "by": by,
             "note": note,
         })
+        return True
 
     def is_ready(self, all_subtasks: dict[str, "Subtask"]) -> bool:
         """A subtask is ready if all dependencies are PASSED (or have no deps)."""

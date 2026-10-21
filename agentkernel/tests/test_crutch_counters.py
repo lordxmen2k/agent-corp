@@ -50,6 +50,8 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.18
             "duplicate_qc_verdict_blocked",
             "stall_recovery_redelegate",
+            # v2.2.23
+            "terminal_subtask_backward_blocked",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

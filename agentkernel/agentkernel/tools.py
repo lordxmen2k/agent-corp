@@ -240,10 +240,14 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
                 content_hash = ""
 
     # The verdict already stands and the file has not changed: keep it.
+    #
+    # If the content cannot be hashed at all (the file is missing or
+    # unreadable) the verdict also stands: a missing file is not
+    # evidence that the reviewer was wrong.
     if (sub.state in (SubtaskState.PASSED, SubtaskState.FAILED)
             and sub.last_verdict
-            and content_hash
-            and getattr(sub, "qc_content_hash", "") == content_hash):
+            and (not content_hash
+                 or getattr(sub, "qc_content_hash", "") == content_hash)):
         ctx.bus.crutch_counters["duplicate_qc_verdict_blocked"] = (
             ctx.bus.crutch_counters.get("duplicate_qc_verdict_blocked", 0) + 1
         )
@@ -260,9 +264,9 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
         }
 
     if verdict == "pass":
-        sub.transition(SubtaskState.PASSED, by="QC", note=notes)
+        sub.transition(SubtaskState.PASSED, by="QC", note=notes, force=True)
     else:
-        sub.transition(SubtaskState.FAILED, by="QC", note=notes)
+        sub.transition(SubtaskState.FAILED, by="QC", note=notes, force=True)
         # v3.7: increment revision counter on fail. Cap=2.
         # If exceeded, escalate to OWNER instead of auto-retrying.
         sub.revision_count = (sub.revision_count or 0) + 1
@@ -1045,6 +1049,20 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 new_state = SubtaskState(status)
             except ValueError:
                 return {"error": f"update_task(subtask): invalid status {status!r}, must be one of: " + ", ".join(s.value for s in SubtaskState)}
+        # v2.2.23: a terminal subtask is final. The QC can rule before
+        # the worker makes its "delivered" call, and a late call must
+        # not drag the subtask back to in_qc. See Subtask.transition.
+        if sub.state in SubtaskState.terminal() and new_state != sub.state:
+            ctx.bus.crutch_counters["terminal_subtask_backward_blocked"] = (
+                ctx.bus.crutch_counters.get("terminal_subtask_backward_blocked", 0) + 1
+            )
+            return {
+                "subtask_id": sub.id,
+                "state": sub.state.value,
+                "ignored": True,
+                "note": (f"this subtask is already {sub.state.value}; the state "
+                         "was not changed. Your file is already with QC."),
+            }
         sub.transition(new_state, by=ctx.role, note=note)
         ctx.tasks.save_subtask(sub)
         # If a subtask just became PASSED, release dependents that were BLOCKED.

@@ -785,6 +785,7 @@ class MessageBus:
             "stale_task_id_corrected": 0,    # a non-CEO role named a finished task instead of the current one
             "duplicate_qc_verdict_blocked": 0,  # QC re-ruled on an unchanged deliverable
             "stall_recovery_redelegate": 0,  # the stall watchdog re-asked a role that stopped working
+            "terminal_subtask_backward_blocked": 0,  # a late worker call tried to un-ship a ruled subtask
         }
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.
