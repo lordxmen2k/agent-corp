@@ -1,0 +1,51 @@
+{
+  "summary": {
+    "briefs": 1,
+    "passed": 0,
+    "pass_rate": 0.0,
+    "mean_total": 0.35,
+    "dimensions": {
+      "contract": 1.0,
+      "structure": 0.0,
+      "substance": 0.0,
+      "fidelity": 1.0,
+      "completeness": 0.0
+    }
+  },
+  "results": [
+    {
+      "id": "verdant-health-captions",
+      "title": "Write 5 Instagram captions for Verdant Health's telehealth launch",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 1.0,
+        "completeness": 0.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": false,
+        "substance": false,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "structure",
+        "substance"
+      ],
+      "total": 0.35,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "missing section(s): Caption 1, Caption 2, Caption 3, Caption 4, Caption 5",
+        "0 words, the brief asked for at least 200",
+        "missing field(s): #"
+      ],
+      "words": 0,
+      "state": "done",
+      "thread_id": "aa4f19771375",
+      "task_id": ""
+    }
+  ]
+}

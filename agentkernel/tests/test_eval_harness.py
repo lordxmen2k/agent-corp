@@ -215,15 +215,20 @@ class TestTheLiveMode(unittest.TestCase):
         method = getattr(req, "method", "GET")
         self.calls.append((method, url))
         if url.endswith("/dispatch"):
-            return _FakeResponse({"legacy_company_id": "co-1",
-                                  "legacy_task_id": "job-1",
-                                  "legacy_task_state": "delivered"})
+            # The real dispatch can answer BEFORE the thread is attached
+            # to the legacy job: {"state": "lost", "live": false}, with no
+            # ids at all. The runner has to take the ids from the live
+            # view instead.
+            return _FakeResponse({"thread_id": "th-1", "state": "lost",
+                                  "live": False})
         if "/api/v2/threads" in url and method == "POST":
             return _FakeResponse({"id": "th-1",
                                   "deliverable_filename": "acme-pricing-page.md"})
         if url.endswith("/live"):
             return _FakeResponse({"state": "done",
-                                  "legacy_task_state": "delivered"})
+                                  "legacy_task_state": "delivered",
+                                  "legacy_company_id": "co-1",
+                                  "legacy_task_id": "job-1"})
         if "/deliverables?" in url:
             # The real API returns the path RELATIVE TO THE WORKSPACE.
             # A fake that returned a bare name would hide the bug where

@@ -99,6 +99,10 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
     })
     thread_id = thread["id"]
     dispatch = _post(f"{base}/api/v2/threads/{thread_id}/dispatch", {})
+    # The dispatch can come back BEFORE the thread is attached to the
+    # legacy job -- it answers {"state": "lost", "live": false} with no
+    # ids at all. So the ids are taken from the live view, which is
+    # authoritative, and the dispatch response is only the fallback.
     company_id = dispatch.get("legacy_company_id") or ""
     task_id = dispatch.get("legacy_task_id") or ""
 
@@ -113,6 +117,8 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
             live = _get(f"{base}/api/v2/threads/{thread_id}/live")
         except Exception:
             live = {}
+        company_id = live.get("legacy_company_id") or company_id
+        task_id = live.get("legacy_task_id") or task_id
         state = str(live.get("state") or live.get("legacy_task_state") or "")
         if company_id and task_id:
             folder = f"jobs/{task_id}"
