@@ -1,0 +1,200 @@
+"""Task phase driver (v2.2.11).
+
+The kernel documents a full lifecycle in ``TaskState``:
+
+    submitted -> quoting -> quoted -> sales_review -> coo_assigned
+              -> in_progress -> qc_review -> customer_sim
+              -> ceo_review -> delivered
+
+but until now nothing ever moved a task along it. Every job stayed in
+``submitted`` for its whole life, which caused two real failures:
+
+1. The dashboard showed every in-flight job as "submitted" instead of
+   the phase it was actually in.
+
+2. ``company-image/app/main.py``'s submitted-wakeup watchdog re-nudged
+   the CEO for any task still in ``submitted`` after 90s -- including
+   jobs that were already mid-flight. The CEO woke up, found it had
+   already asked Sales and CFO, and asked again. The kernel's
+   duplicate-fan-out guard turned the second ask into an error, so the
+   live log filled with "you already sent to Sales in this turn" and
+   the job still never advanced.
+
+This module is the single place that maps a *workflow event* to a task
+phase. The events are raised by the kernel at the points where the
+contract is objectively observable:
+
+    CEO asks Sales/CFO      -> quoting
+    both advisors replied   -> quoted (+ sales_review once Sales ruled)
+    CEO delegates to COO    -> coo_assigned
+    a worker was dispatched -> in_progress
+    a worker sent to QC     -> qc_review
+    every final passed QC   -> ceo_review
+    the CEO shipped         -> delivered
+
+Rules:
+
+* **Forward only.** A task never moves back to an earlier phase. The
+  truth is the furthest point the workflow reached, not the paperwork.
+* **Skip tolerant.** If the kernel never observes a separate "both
+  advisors replied" event, the task jumps ``quoting`` ->
+  ``coo_assigned``. We record the phase that is actually true.
+* **Terminal safe.** ``Task.transition`` (v2.2.8) refuses to leave a
+  terminal state, and we never force, so a delivered task stays
+  delivered and a declined task stays declined.
+* **Never raises.** A phase transition is bookkeeping. If anything
+  goes wrong it must not take down the agent that triggered it.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from .task import TaskState
+
+log = logging.getLogger("agentkernel.task_flow")
+
+
+# Forward-only ordering of the lifecycle. The gaps are deliberate:
+# they leave room for states the runtime may adopt later without
+# renumbering everything.
+_RANK: dict[TaskState, int] = {
+    TaskState.SUBMITTED: 0,
+    TaskState.QUOTING: 10,
+    TaskState.QUOTED: 20,
+    TaskState.AWAITING_USER_APPROVAL: 25,
+    TaskState.SALES_REVIEW: 30,
+    TaskState.COO_ASSIGNED: 40,
+    TaskState.IN_PROGRESS: 50,
+    TaskState.QC_REVIEW: 60,
+    TaskState.CUSTOMER_SIM: 70,
+    TaskState.CEO_REVIEW: 80,
+    TaskState.DELIVERED: 90,
+}
+
+# Sales = green | yellow | red, QC = pass | fail.
+_SALES_VERDICTS = ("green", "yellow", "red")
+
+
+def rank(state: Any) -> int:
+    """Forward-order rank of a state. Non-lifecycle states rank -1."""
+    try:
+        s = state if isinstance(state, TaskState) else TaskState(str(state))
+    except ValueError:
+        return -1
+    return _RANK.get(s, -1)
+
+
+def _coerce(state: Any) -> TaskState | None:
+    try:
+        return state if isinstance(state, TaskState) else TaskState(str(state))
+    except ValueError:
+        return None
+
+
+def advance(tasks: Any, task_id: str | None, target: Any, by: str,
+            note: str = "") -> str | None:
+    """Move ``task_id`` forward to ``target`` when that is a legal move.
+
+    ``tasks`` is the ``TaskStore`` (anything with ``get(task_id)`` and
+    ``save(task)``). Returns the new state value, or ``None`` when
+    nothing moved -- which is the normal outcome for an event that
+    does not apply or for a move that would go backwards.
+    """
+    if not tasks or not task_id:
+        return None
+    try:
+        t = tasks.get(task_id)
+    except Exception:  # noqa: BLE001 -- bookkeeping must never raise
+        log.exception("task-flow: task lookup failed for %s", str(task_id)[:8])
+        return None
+    if t is None:
+        return None
+    cur = _coerce(getattr(t, "state", None))
+    tgt = _coerce(target)
+    if cur is None or tgt is None:
+        return None
+    if tgt == cur:
+        return None
+    # A delivered / declined / retired / failed task is finished.
+    # Nothing re-opens it from here.
+    if cur in TaskState.terminal():
+        return None
+    # Forward only.
+    if rank(tgt) <= rank(cur):
+        return None
+    try:
+        if not t.transition(tgt, by=by, note=note):
+            return None
+    except Exception:  # noqa: BLE001
+        log.exception("task-flow: transition failed for %s", str(task_id)[:8])
+        return None
+    try:
+        tasks.save(t)
+    except Exception:  # noqa: BLE001
+        log.exception("task-flow: could not persist task %s", str(task_id)[:8])
+        return None
+    log.info("task-flow: task %s %s -> %s (by %s)",
+             str(task_id)[:8], cur.value, tgt.value, by)
+    return tgt.value
+
+
+# ---- workflow events -------------------------------------------------
+
+def on_advisory_request(tasks: Any, task_id: str | None, by: str = "CEO") -> str | None:
+    """The CEO asked an advisor (Sales / CFO) for a quote."""
+    return advance(tasks, task_id, TaskState.QUOTING, by=by,
+                   note="CEO asked the advisors for a quote")
+
+
+def on_advisors_replied(tasks: Any, task_id: str | None, by: str = "kernel",
+                         both_replied: bool = False,
+                         has_verdict: bool = False) -> str | None:
+    """The advisors answered.
+
+    ``quoted`` means the quote is in; ``sales_review`` means Sales has
+    ruled and the CEO is weighing the verdict.
+    """
+    if not both_replied:
+        return None
+    out = advance(tasks, task_id, TaskState.QUOTED, by=by,
+                  note="Sales and CFO replied")
+    if has_verdict:
+        out = advance(tasks, task_id, TaskState.SALES_REVIEW, by=by,
+                      note="Sales verdict received; CEO is reviewing it") or out
+    return out
+
+
+def on_coo_delegation(tasks: Any, task_id: str | None, by: str = "kernel") -> str | None:
+    """The plan was handed to the COO."""
+    return advance(tasks, task_id, TaskState.COO_ASSIGNED, by=by,
+                   note="the plan was delegated to the COO")
+
+
+def on_worker_dispatch(tasks: Any, task_id: str | None, by: str = "kernel") -> str | None:
+    """A worker picked up a subtask."""
+    return advance(tasks, task_id, TaskState.IN_PROGRESS, by=by,
+                   note="a worker picked up a subtask")
+
+
+def on_qc_request(tasks: Any, task_id: str | None, by: str = "worker") -> str | None:
+    """A deliverable went to QC for review."""
+    return advance(tasks, task_id, TaskState.QC_REVIEW, by=by,
+                   note="a deliverable went to QC")
+
+
+def on_all_finals_passed(tasks: Any, task_id: str | None, by: str = "kernel") -> str | None:
+    """Every final subtask passed QC; the CEO has the last word."""
+    return advance(tasks, task_id, TaskState.CEO_REVIEW, by=by,
+                   note="every final subtask passed QC")
+
+
+def on_shipped(tasks: Any, task_id: str | None, by: str = "CEO") -> str | None:
+    """The CEO shipped the deliverable."""
+    return advance(tasks, task_id, TaskState.DELIVERED, by=by,
+                   note="shipped")
+
+
+def is_sales_verdict(value: Any) -> bool:
+    """True when ``value`` looks like a Sales verdict."""
+    return str(value or "").strip().lower() in _SALES_VERDICTS

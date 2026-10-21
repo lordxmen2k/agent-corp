@@ -28,6 +28,7 @@ from agentkernel.meter import Meter
 from agentkernel.model_client import MockModelClient, ModelResponse, ToolCall, Usage
 from agentkernel.task import Task, TaskState
 from agentkernel.task_store import TaskStore
+from agentkernel import task_flow
 
 
 def _make_scenario(client: MockModelClient) -> None:
@@ -106,7 +107,17 @@ class TestDeadline(unittest.IsolatedAsyncioTestCase):
         result = await agent.think_and_act(msg)
 
         cur = tasks.get("ROOT")
-        self.assertEqual(cur.state, TaskState.SUBMITTED)  # unchanged
+        # The point of this test is the DEADLINE: the task must not be
+        # declined. v2.2.11 made the CEO's fan-out move the task out of
+        # "submitted" into the quoting phase, so "unchanged" is no
+        # longer the right assertion -- "not declined, and moving
+        # forward" is.
+        self.assertNotIn(cur.state, (TaskState.DECLINED, TaskState.FAILED))
+        self.assertGreater(
+            task_flow.rank(cur.state),
+            task_flow.rank(TaskState.SUBMITTED),
+            "the task should have advanced out of 'submitted'",
+        )
 
     async def test_no_deadline_means_no_check(self):
         """A task without a deadline (0.0) should never auto-decline."""

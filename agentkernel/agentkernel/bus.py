@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .message import Message, MessageKind, OWNER
+from . import task_flow
 
 # v2.2.4: module-level logger. The rotation helper ran before a logger was
 # in scope and raised `NameError: name 'log' is not defined`, which killed
@@ -302,6 +303,25 @@ class MessageBus:
                         t["id"][:8], file_count, int(_time.time() - created),
                     )
                     # Mutate the task on disk
+                    #
+                    # v2.2.11: prefer the TaskStore as the single writer.
+                    # The store holds the authoritative in-memory task
+                    # (including the phase transitions the tools made).
+                    # Writing the file straight from this snapshot could
+                    # clobber a phase change that landed in between, and
+                    # the job would appear to slide back to "submitted".
+                    store = getattr(self, "_task_store", None)
+                    if store is not None:
+                        task_obj = store.get(t["id"])
+                        if task_obj is not None:
+                            task_obj.transition(
+                                TaskState.DELIVERED, by="kernel",
+                                note="auto-delivered by kernel watchdog: deliverable files exist",
+                            )
+                            store.save(task_obj)
+                            t["state"] = TaskState.DELIVERED.value
+                            t["updated_at"] = _time.time()
+                            continue
                     new_state = TaskState.DELIVERED.value
                     history = t.setdefault("history", [])
                     history.append({
@@ -551,6 +571,17 @@ class MessageBus:
         # Recording every reply — matched or not — lets the kernel refuse
         # a duplicate request and hand the CEO the reply it already has.
         self._task_responders: dict[str, dict[str, str]] = {}
+        # v2.2.11: per-task record of the advisor verdicts seen so far.
+        # task_id -> verdict string ("green" / "yellow" / "red"). Used
+        # to move the task into the sales-review phase.
+        self._task_verdicts: dict[str, str] = {}
+        # v2.2.11: optional TaskStore. The bus does not own the task
+        # table, but it observes workflow events (an advisor replied,
+        # the barrier completed) and those events move the task along
+        # its lifecycle. Injected by the company image so the bus can
+        # advance the phase. Without it the bus simply does not touch
+        # task state (the tools still do).
+        self._task_store: Any = None
 
     # ---- subscription ----
 
@@ -897,6 +928,14 @@ class MessageBus:
             body = msg.body if isinstance(msg.body, dict) else {}
             text = body.get("text") or body.get("summary") or ""
             slot[msg.from_role] = str(text)[:2000]
+            # v2.2.11: remember the verdict. The FIRST one wins — the
+            # duplicate-responder guard (v2.2.5) stops a second verdict
+            # from reaching this point, so this is the authoritative one.
+            verdict = body.get("verdict")
+            if verdict:
+                self._task_verdicts.setdefault(msg.task_id, str(verdict).strip().lower())
+            # v2.2.11: move the task along its lifecycle.
+            self._advance_phase_on_reply(msg)
         # Find an open barrier expecting this sender, with the same task_id
         target_b = None
         for b in self._barriers.values():
@@ -945,6 +984,9 @@ class MessageBus:
                 # Mark planning-active so the CEO's own delegation
                 # (if it tries) is rejected.
                 self.mark_planning_active(target_b.task_id)
+                # v2.2.11: the plan is the COO's job now.
+                task_flow.on_coo_delegation(self._task_store, target_b.task_id,
+                                            by="kernel")
                 # Build a delegation message to COO.
                 reply_summary = []
                 for r in target_b.received:
@@ -1142,6 +1184,96 @@ class MessageBus:
             return fn(task_id)
         except Exception:
             return None
+
+    # ---- v2.2.11: task phase driving ----
+
+    def set_task_store(self, store) -> None:
+        """Install the TaskStore so the bus can move a task along its
+        lifecycle when it observes a workflow event.
+
+        The bus sees two events the tools cannot see as cleanly: an
+        advisor reply landing in the barrier, and the kernel's own
+        auto-delegation to the COO. The company image wires this up
+        right after the TaskStore is created. Without it the bus does
+        not touch task state at all.
+        """
+        self._task_store = store
+
+    def has_open_barrier(self, task_id: str) -> bool:
+        """True if a fan-in barrier for this task is still open.
+
+        Used by the submitted-wakeup watchdog: a task with an open
+        barrier is in flight (the CEO already asked and is waiting),
+        so it must NOT be nudged or the CEO asks a second time.
+        """
+        for b in self._barriers.values():
+            if b.task_id == task_id and not b.completed and not b.timed_out:
+                return True
+        return False
+
+    def get_task_verdict(self, task_id: str) -> str:
+        """The advisor verdict recorded for this task ("" if none)."""
+        return self._task_verdicts.get(task_id, "")
+
+    def is_task_in_flight(self, task_id: str) -> bool:
+        """True when the task is already running and must not be re-nudged.
+
+        Three independent signals, because each covers a case the others
+        miss:
+
+        * an open fan-in barrier  -> the CEO asked and is waiting,
+        * planning active/locked  -> the COO already has the plan,
+        * a recorded advisor reply -> Sales and/or CFO already answered.
+
+        Used by the company image's submitted-wakeup watchdog. Before
+        v2.2.11 that watchdog only checked the task state, and the state
+        never left "submitted", so it re-nudged the CEO for jobs that
+        were already mid-flight. The CEO woke, found it had already
+        asked Sales and CFO, asked again, and the kernel refused the
+        duplicate -- the job never advanced and the log filled with
+        "you already sent to Sales in this turn".
+        """
+        if not task_id:
+            return False
+        if self.has_open_barrier(task_id):
+            return True
+        try:
+            if self.is_planning_active(task_id) or self.is_plan_locked(task_id):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if self.get_task_responders(task_id):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    def _advance_phase_on_reply(self, msg: Message) -> None:
+        """v2.2.11: an advisor reply moves the task along its lifecycle.
+
+        One advisor answering means the quoting phase started. Both
+        advisors answering means the quote is in (``quoted``). Once
+        Sales has ruled, the CEO is weighing the verdict
+        (``sales_review``).
+        """
+        store = self._task_store
+        if store is None or not msg.task_id:
+            return
+        try:
+            responders = self.get_task_responders(msg.task_id)
+        except Exception:  # noqa: BLE001
+            return
+        if "Sales" in responders or "CFO" in responders:
+            task_flow.on_advisory_request(store, msg.task_id, by=msg.from_role)
+        both = "Sales" in responders and "CFO" in responders
+        if not both:
+            return
+        has_verdict = bool(self._task_verdicts.get(msg.task_id))
+        task_flow.on_advisors_replied(
+            store, msg.task_id, by=msg.from_role,
+            both_replied=True, has_verdict=has_verdict,
+        )
 
     def _extract_brief(self, task: Any) -> tuple[str, dict]:
         """Pull (brief_text, full_spec_dict) out of a Task. The task

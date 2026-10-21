@@ -287,6 +287,14 @@ async def _start_agents() -> None:
     # publishes to COO. Without this the COO has no idea what the
     # user actually asked for and refuses to plan.
     s.bus.set_task_lookup(s.tasks.get)
+    # v2.2.11: give the bus the TaskStore so it can move a task along
+    # its lifecycle when it observes a workflow event (an advisor
+    # replied, the barrier completed, the kernel auto-delegated to the
+    # COO). Without this the task stayed in "submitted" for its whole
+    # life, the dashboard showed every job as "submitted", and the
+    # submitted-wakeup watchdog below kept re-nudging the CEO for jobs
+    # that were already mid-flight.
+    s.bus.set_task_store(s.tasks)
     # v2.0 Bot config: per-Bot model_chain + thinking override. v2.2.4:
     # the per-role lookup happens in the agent loop below (each role
     # resolves its own Bot), so this global call is only a fallback.
@@ -457,6 +465,21 @@ async def _submitted_wakeup_loop() -> None:
     (e.g. after a Sales+CFO barrier timeout that the kernel couldn't
     recover from) sits idle forever. The CEO reads the brief from
     the body and restarts the Sales+CFO fan-out. Stop on cancel.
+
+    v2.2.11: a task only stays in 'submitted' if it never started.
+    Now that the kernel drives the lifecycle, a job that is actually
+    running has moved on to quoting / coo_assigned / in_progress /
+    qc_review, so this loop skips it automatically.
+
+    The extra guards below cover the case where the phase transition
+    could not happen (a store that is not attached, a transition that
+    was refused because the task was already terminal). A task with an
+    open barrier, an active plan, or a recorded advisor reply is IN
+    FLIGHT — the CEO already asked and is waiting. Re-nudging it woke
+    the CEO mid-job, and the CEO asked Sales and CFO a second time;
+    the kernel refused the duplicate and the live log filled with
+    "you already sent to Sales in this turn" while the job never
+    advanced.
     """
     s = _state()
     import time as _t
@@ -475,6 +498,9 @@ async def _submitted_wakeup_loop() -> None:
                 # also skip if the CEO is already on this task
                 ceo = s.agents.get("CEO")
                 if ceo and getattr(ceo, "current_task_id", None) == t.id:
+                    continue
+                # v2.2.11: skip anything that is already in flight.
+                if _task_is_in_flight(s, t.id):
                     continue
                 spec = t.spec if isinstance(t.spec, dict) else {"text": str(t.spec or "")}
                 wake = Message.new(
@@ -497,6 +523,23 @@ async def _submitted_wakeup_loop() -> None:
                 log.warning("submitted-wakeup: nudged CEO for task %s (stuck in submitted)", t.id[:8])
         except asyncio.CancelledError:
             return
+
+
+def _task_is_in_flight(s, task_id: str) -> bool:
+    """v2.2.11: True when the task is already running and must not be
+    re-nudged.
+
+    The signal lives in the bus (it owns the barrier, planning and
+    advisor-reply state); this wrapper only adds the "no bus yet"
+    guard so the watchdog can never crash.
+    """
+    bus = getattr(s, "bus", None)
+    if bus is None:
+        return False
+    try:
+        return bool(bus.is_task_in_flight(task_id))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 async def _dashboard_pump() -> None:

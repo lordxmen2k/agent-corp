@@ -16,6 +16,8 @@ PAIRS = [
     ("agentkernel/agentkernel/model_client.py", "/usr/local/lib/python3.12/site-packages/agentkernel/model_client.py"),
     ("agentkernel/agentkernel/prompts.py", "/usr/local/lib/python3.12/site-packages/agentkernel/prompts.py"),
     ("agentkernel/agentkernel/tools.py", "/usr/local/lib/python3.12/site-packages/agentkernel/tools.py"),
+    ("agentkernel/agentkernel/task_flow.py", "/usr/local/lib/python3.12/site-packages/agentkernel/task_flow.py"),
+    ("agentkernel/agentkernel/__init__.py", "/usr/local/lib/python3.12/site-packages/agentkernel/__init__.py"),
     ("control-plane/app/main.py", "/app/app/main.py"),
     ("control-plane/app/v2_api.py", "/app/app/v2_api.py"),
     ("control-plane/app/thread_dispatch.py", "/app/app/thread_dispatch.py"),

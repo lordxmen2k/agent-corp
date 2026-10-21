@@ -17,6 +17,7 @@ from typing import Any, Awaitable, Callable
 from .budgets import EXT_LIMIT, EXT_MAX, HARD_CAP, add_task_extra, role_budget
 from .message import Message, MessageKind
 from .task import Task, TaskState
+from . import task_flow
 
 log = logging.getLogger("agentkernel")
 
@@ -288,6 +289,8 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                         pass
                 ctx.bus.set_ceo_phase(task_id, "free")
                 ctx.bus.mark_planning_active(task_id)
+                # v2.2.11: the kernel just handed the plan to the COO.
+                task_flow.on_coo_delegation(ctx.tasks, task_id, by="kernel")
                 ctx.bus.crutch_counters["v3_phase_recovery"] = (
                     ctx.bus.crutch_counters.get("v3_phase_recovery", 0) + 1
                 )
@@ -391,6 +394,18 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
             # storm. 180s covers a realistic worst case without letting a
             # dead advisor block the job for long.
             ctx.bus.open_barrier(task_id, {to_norm}, timeout_s=180.0)
+        # v2.2.11: drive the task phase from the workflow event. Until
+        # now nothing moved a task out of "submitted", so every job
+        # looked identical on the dashboard AND the submitted-wakeup
+        # watchdog kept re-nudging the CEO for jobs that were already
+        # mid-flight (which is how a second, duplicate fan-out happened).
+        #
+        # Asking an advisor for a quote IS the quoting phase; handing
+        # the plan to the COO IS the coo-assigned phase.
+        if to_norm == "COO":
+            task_flow.on_coo_delegation(ctx.tasks, task_id, by=ctx.role)
+        else:
+            task_flow.on_advisory_request(ctx.tasks, task_id, by=ctx.role)
         # If the CEO is sending to COO, the phase transitions to 'free'
         # (or 'shipping' if the brief said "this is the final wrap").
         if to_norm == "COO":
@@ -504,6 +519,11 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     # passed, wake the CEO with all_final_passed.
                     if ctx.tasks.all_finals_passed(sub.parent_id):
                         _emit_all_final_passed(sub.parent_id, ctx)
+
+    # v2.2.11: a deliverable going to QC is the QC-review phase of the
+    # PARENT task. This is what the dashboard shows while QC reads.
+    if to_norm == "QC" and kind_enum == MessageKind.REQUEST and effective_task_id:
+        task_flow.on_qc_request(ctx.tasks, effective_task_id, by=ctx.role)
 
     await ctx.bus.publish(msg)
     return {"sent": True, "message_id": msg.id}
@@ -1116,6 +1136,8 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             ))
             sub.transition(SubtaskState.RUNNING, by="harness", note="dispatched from plan")
             ctx.tasks.save_subtask(sub)
+            # v2.2.11: a worker picking up a subtask is the in-progress phase.
+            task_flow.on_worker_dispatch(ctx.tasks, task_id, by="harness")
             dispatched.append(sub.id)
         plan_record.append({
             "subtask_id": sub.id,
@@ -1557,6 +1579,8 @@ async def _dispatch(sub, ctx) -> None:
     ))
     sub.transition(SubtaskState.RUNNING, by="harness", note="dispatched after deps")
     ctx.tasks.save_subtask(sub)
+    # v2.2.11: a worker picking up a subtask is the in-progress phase.
+    task_flow.on_worker_dispatch(ctx.tasks, sub.parent_id, by="harness")
 
 
 def _emit_all_final_passed(task_id: str, ctx) -> None:
@@ -1564,6 +1588,8 @@ def _emit_all_final_passed(task_id: str, ctx) -> None:
     along with the full subtask table. Idempotent.
     """
     from .task import SubtaskState
+    # v2.2.11: every final passed QC -> the task is in CEO review.
+    task_flow.on_all_finals_passed(ctx.tasks, task_id, by="kernel")
     subs = [s.to_dict() for s in ctx.tasks.all_subtasks(parent_id=task_id)]
     # Compact each subtask dict for the wake-up payload
     payload_subs = []
