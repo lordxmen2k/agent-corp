@@ -60,15 +60,37 @@ scored with the same rubric:
 |---|---|---|---|
 | `acme-pricing-page` | `92993163` | 1 175 | 1.00 on every dimension, all gates pass |
 | `juniper-release-notes` | `56488f6c` | 479 | 1.00 on every dimension, all gates pass |
+| `verdant-health-captions` | `110a445c` | 277 | 1.00 on every dimension, all gates pass |
 
-Both were delivered. The reports are `evals/live-report-acme.json` and
-`evals/live-report-juniper.json`.
+All three were delivered. The reports are `evals/live-report-acme.json`,
+`evals/live-report-juniper.json` and `evals/live-report-verdant.json`.
 
-The recalibration story is in those two jobs. The first one ran under a
+### The rubric and the QC are not the same judge
+
+On `22454e23` (a second pricing-page run) the QC rejected the first draft
+for a reason the rubric cannot see: *"the file opens with a level-1 header
+'# Acme Analytics Pricing', but FORMAT requires level-2 headers only"*. The
+rubric's `structure` check is a substring test for the section names, so it
+would have passed that file.
+
+That is by design, and it is the right relationship. The rubric measures the
+things that can be checked without a model — the file, the sections, the
+length, the filler, the required fields. The QC is the authority on
+everything a rubric cannot see: heading levels, tone, factual accuracy, and
+whether the answer is any good. A deliverable has to pass **both**. The
+rubric is a floor, not a substitute for the review.
+
+It also means the live runner only scores a deliverable once the job has
+actually **shipped**. The file appears the moment the worker writes it,
+which is before the QC has ruled on it; scoring at that point would measure
+a draft, and a draft the QC has already rejected is exactly what the eval
+must not pass.
+
+The recalibration story is in those jobs. The first pricing page ran under a
 240 s per-model-call timeout, which was too tight for a 1 175-word
 deliverable: two calls were wasted on timeouts and the job needed **11**
 kernel interventions to get through. The second ran under the recalibrated
-420 s timeout, needed **2**, and had no timeout at all. The number came
-from a measurement, not a guess — `scripts/measure_model_latency.py` times
-a real generation, and a raw call for the same prompt takes ~20 s against
-the agentic turn's four minutes.
+420 s timeout, needed **2**, and had no timeout at all. The number came from
+a measurement, not a guess — `scripts/measure_model_latency.py` times a real
+generation, and a raw call for the same prompt takes ~20 s against the
+agentic turn's four minutes.
