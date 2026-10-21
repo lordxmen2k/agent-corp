@@ -175,8 +175,16 @@ def get(url: str) -> dict:
 
 
 def main() -> int:
+    # --only <key>[,<key>] submits just the named jobs, so a single
+    # deliverable can be re-run on a fixed runtime without re-running
+    # the whole suite.
+    only: list[str] = []
+    if "--only" in sys.argv:
+        i = sys.argv.index("--only")
+        only = [k.strip() for k in sys.argv[i + 1].split(",") if k.strip()]
+    jobs = [j for j in JOBS if not only or j["key"] in only]
     results = []
-    for job in JOBS:
+    for job in jobs:
         try:
             thread = post(f"{CP}/api/v2/threads", {
                 "title": job["title"],
@@ -203,8 +211,8 @@ def main() -> int:
     with open("submitted_jobs.json", "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
     ok = sum(1 for r in results if r.get("ok"))
-    print(f"\n{ok}/{len(JOBS)} submitted")
-    return 0 if ok == len(JOBS) else 1
+    print(f"\n{ok}/{len(jobs)} submitted")
+    return 0 if ok == len(jobs) else 1
 
 
 if __name__ == "__main__":

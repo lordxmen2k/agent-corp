@@ -738,7 +738,20 @@ class MessageBus:
         self._state_path = self.log_path.with_name(
             self.log_path.stem + ".kernel_state.json"
         )
-        self._load_state()
+        # v2.2.19: _load_state() runs at the END of __init__, not here.
+        #
+        # It used to run HERE, right after _state_path was set -- but
+        # several of the dictionaries it restores were still created
+        # further down (notably _planning_active). The restore raised
+        # AttributeError ("'MessageBus' object has no attribute
+        # '_planning_active'"), the whole load was aborted, and EVERY
+        # restart lost the kernel's memory: plan_locked, existing_plans,
+        # task_ceo_phase, auto_delegated, planning_active,
+        # task_abandoned, barrier_timeout_count and the crutch counters.
+        # The bus then re-delegated to the COO, re-planned and re-fanned
+        # out for tasks it had already handled.
+        #
+        # Live proof: the company log showed the warning on every boot.
         # v3: per-task planning-active flag. Set when the first
         # planning request is published to COO. Used to dedupe the
         # kernel's auto-delegate and the CEO's own delegation: only
@@ -782,6 +795,11 @@ class MessageBus:
         # advance the phase. Without it the bus simply does not touch
         # task state (the tools still do).
         self._task_store: Any = None
+
+        # v2.2.19: restore the persisted kernel state LAST, so every
+        # dictionary it writes into already exists. See the note at
+        # _state_path above.
+        self._load_state()
 
     # ---- subscription ----
 
