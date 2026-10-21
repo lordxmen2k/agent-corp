@@ -89,7 +89,12 @@ def _post(url: str, payload: dict, timeout: float = 30.0) -> Any:
 def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
              timeout_s: float = 900.0,
              poll_s: float = 10.0) -> dict[str, Any]:
-    """Run one brief through the product path and score the result."""
+    """Run one brief through the product path and score the result.
+
+    The result is only scored once the job has SHIPPED. The deliverable
+    file appears as soon as the worker writes it, which is before the QC
+    has ruled on it; scoring then would measure a draft.
+    """
     base = base_url.rstrip("/")
     filename = Path(str(brief.get("output_path") or "")).name
     thread = _post(f"{base}/api/v2/threads", {
@@ -120,43 +125,60 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
         company_id = live.get("legacy_company_id") or company_id
         task_id = live.get("legacy_task_id") or task_id
         state = str(live.get("state") or live.get("legacy_task_state") or "")
-        if company_id and task_id:
-            folder = f"jobs/{task_id}"
-            try:
-                listing = _get(
-                    f"{base}/api/companies/{company_id}/deliverables?path={folder}")
-            except Exception:
-                listing = {}
-            for entry in (listing.get("files") or []):
-                # The API returns the path RELATIVE TO THE WORKSPACE,
-                # e.g. "jobs/<task>/<file>". It is already the path we
-                # want -- joining it onto the folder again would ask for
-                # a file that does not exist.
-                raw = str(entry.get("path") or entry.get("name") or "")
-                if not raw.endswith(filename):
-                    continue
-                rel = raw if "/" in raw else f"{folder}/{raw}"
-                try:
-                    content = _get(
-                        f"{base}/api/companies/{company_id}"
-                        f"/deliverables/raw?path={rel}")
-                except Exception:
-                    content = ""
-                path_used = rel
-                break
-        if content and state in _TERMINAL_OK:
-            break
         if state in _TERMINAL_BAD:
             break
-        if state in _TERMINAL_OK and polls >= 3:
-            # The job is finished but the deliverable was not found. Do
-            # not sit there for the whole timeout: the result will not
-            # improve, and the failure is already the answer.
-            break
+        # ONLY a finished job is scored.
+        #
+        # The deliverable file appears as soon as the worker writes it --
+        # which is BEFORE the QC has ruled on it. Scoring at that point
+        # measures a draft, and a draft the QC has already rejected is
+        # exactly the thing the eval must not pass. So the file is
+        # fetched only once the job has actually shipped.
+        if state in _TERMINAL_OK:
+            if company_id and task_id:
+                folder = f"jobs/{task_id}"
+                try:
+                    listing = _get(
+                        f"{base}/api/companies/{company_id}"
+                        f"/deliverables?path={folder}")
+                except Exception:
+                    listing = {}
+                for entry in (listing.get("files") or []):
+                    # The API returns the path RELATIVE TO THE
+                    # WORKSPACE, e.g. "jobs/<task>/<file>". It is
+                    # already the path we want -- joining it onto the
+                    # folder again would ask for a file that does not
+                    # exist.
+                    raw = str(entry.get("path") or entry.get("name") or "")
+                    if not raw.endswith(filename):
+                        continue
+                    rel = raw if "/" in raw else f"{folder}/{raw}"
+                    try:
+                        content = _get(
+                            f"{base}/api/companies/{company_id}"
+                            f"/deliverables/raw?path={rel}")
+                    except Exception:
+                        content = ""
+                    path_used = rel
+                    break
+            if content:
+                break
         time.sleep(poll_s)
 
     if isinstance(content, bytes):
         content = content.decode("utf-8", errors="replace")
+    if state not in _TERMINAL_OK:
+        # The job never shipped. That is a failure, and it is NOT the
+        # same as a deliverable that failed the rubric: say which.
+        return {
+            "id": brief.get("id"), "title": brief.get("title"),
+            "role": brief.get("role"),
+            "scores": {d: 0.0 for d in rubric.DIMENSIONS},
+            "total": 0.0, "threshold": 0.8, "passed": False,
+            "issues": [f"the job did not ship (state: {state or 'unknown'})"],
+            "words": 0, "state": state, "thread_id": thread_id,
+            "task_id": task_id,
+        }
     result = rubric.score(brief, content or "", path=path_used or filename)
     result["state"] = state
     result["thread_id"] = thread_id

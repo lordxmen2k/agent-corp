@@ -1,15 +1,15 @@
 {
   "summary": {
     "briefs": 1,
-    "passed": 0,
-    "pass_rate": 0.0,
-    "mean_total": 0.35,
+    "passed": 1,
+    "pass_rate": 1.0,
+    "mean_total": 1.0,
     "dimensions": {
       "contract": 1.0,
-      "structure": 0.0,
-      "substance": 0.0,
+      "structure": 1.0,
+      "substance": 1.0,
       "fidelity": 1.0,
-      "completeness": 0.0
+      "completeness": 1.0
     }
   },
   "results": [
@@ -19,33 +19,26 @@
       "role": "Copywriter",
       "scores": {
         "contract": 1.0,
-        "structure": 0.0,
-        "substance": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
         "fidelity": 1.0,
-        "completeness": 0.0
+        "completeness": 1.0
       },
       "gates": {
         "contract": true,
-        "structure": false,
-        "substance": false,
+        "structure": true,
+        "substance": true,
         "fidelity": true
       },
-      "failed_gates": [
-        "structure",
-        "substance"
-      ],
-      "total": 0.35,
+      "failed_gates": [],
+      "total": 1.0,
       "threshold": 0.8,
-      "passed": false,
-      "issues": [
-        "missing section(s): Overview, Starter, Growth, Scale, FAQ",
-        "0 words, the brief asked for at least 260",
-        "missing field(s): 29, 99, 299"
-      ],
-      "words": 0,
-      "state": "working:delivered",
-      "thread_id": "15f11fcfc019",
-      "task_id": ""
+      "passed": true,
+      "issues": [],
+      "words": 601,
+      "state": "working:ceo_review",
+      "thread_id": "4875ae687814",
+      "task_id": "22454e23-82cc-4ae2-8093-1d8121bdb94d"
     }
   ]
 }

@@ -248,7 +248,7 @@ class TestTheLiveMode(unittest.TestCase):
         async def go():
             with patch("urllib.request.urlopen", self._fake_urlopen):
                 return await __import__("asyncio").get_event_loop().run_in_executor(
-                    None, lambda: run_eval.run_live(self.brief, timeout_s=5.0))
+                    None, lambda: run_eval.run_live(self.brief, timeout_s=5.0, poll_s=0.01))
 
         import asyncio
         result = asyncio.run(go())
@@ -275,13 +275,76 @@ class TestTheLiveMode(unittest.TestCase):
         async def go():
             with patch("urllib.request.urlopen", self._fake_urlopen):
                 return await asyncio.get_event_loop().run_in_executor(
-                    None, lambda: run_eval.run_live(self.brief, timeout_s=5.0))
+                    None, lambda: run_eval.run_live(self.brief, timeout_s=5.0, poll_s=0.01))
 
         asyncio.run(go())
         self.assertTrue(self.raw_paths, "the deliverable was never fetched")
         for p in self.raw_paths:
             self.assertEqual(p, "jobs/job-1/acme-pricing-page.md")
             self.assertNotIn("jobs/job-1/jobs/job-1", p)
+
+    def test_a_draft_is_not_scored_before_the_job_ships(self) -> None:
+        """The file appears when the worker writes it -- BEFORE the QC has
+        ruled on it. Scoring then measures a draft, and a draft the QC
+        rejected is exactly what the eval must not pass."""
+        import asyncio
+        from unittest.mock import patch
+
+        states = ["working:qc_review", "working:qc_review", "done"]
+        calls = {"n": 0}
+        real_urlopen = self._fake_urlopen
+
+        def fake(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.endswith("/live"):
+                calls["n"] += 1
+                state = states[min(calls["n"] - 1, len(states) - 1)]
+                if state == "done":
+                    return _FakeResponse({
+                        "state": "done", "legacy_task_state": "delivered",
+                        "legacy_company_id": "co-1", "legacy_task_id": "job-1"})
+                return _FakeResponse({
+                    "state": state, "legacy_company_id": "co-1",
+                    "legacy_task_id": "job-1"})
+            return real_urlopen(req, timeout)
+
+        async def go():
+            with patch("urllib.request.urlopen", fake):
+                return await asyncio.get_event_loop().run_in_executor(
+                    None, lambda: run_eval.run_live(self.brief, timeout_s=30.0, poll_s=0.01))
+
+        result = asyncio.run(go())
+        # The file was only fetched once the job was done.
+        self.assertTrue(self.raw_paths)
+        self.assertEqual(calls["n"], 3,
+                         "the runner should have polled until the job was done")
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["state"], "done")
+
+    def test_a_job_that_never_ships_is_a_failure_not_a_score(self) -> None:
+        import asyncio
+        from unittest.mock import patch
+
+        real_urlopen = self._fake_urlopen
+
+        def fake(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.endswith("/live"):
+                return _FakeResponse({
+                    "state": "working:qc_review", "legacy_company_id": "co-1",
+                    "legacy_task_id": "job-1"})
+            return real_urlopen(req, timeout)
+
+        async def go():
+            with patch("urllib.request.urlopen", fake):
+                return await asyncio.get_event_loop().run_in_executor(
+                    None, lambda: run_eval.run_live(self.brief, timeout_s=1.0, poll_s=0.05))
+
+        result = asyncio.run(go())
+        self.assertFalse(result["passed"])
+        self.assertIn("did not ship", " ".join(result["issues"]))
+        self.assertEqual(self.raw_paths, [],
+                         "a draft must not be fetched before the job ships")
 
     def test_the_live_mode_never_calls_a_model_directly(self) -> None:
         src = (EVALS_DIR / "run_eval.py").read_text(encoding="utf-8")
@@ -294,3 +357,4 @@ class TestTheLiveMode(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
