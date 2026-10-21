@@ -36,6 +36,11 @@ import rubric  # noqa: E402
 
 DEFAULT_BASE_URL = "http://localhost:8080"
 
+# The states that mean the job has finished, and the ones that mean it
+# finished badly.
+_TERMINAL_OK = ("delivered", "completed", "done")
+_TERMINAL_BAD = ("failed", "declined", "retired", "lost", "cancelled")
+
 
 # ---- fixture mode --------------------------------------------------------
 
@@ -101,7 +106,9 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
     content = ""
     path_used = ""
     state = ""
+    polls = 0
     while time.time() < deadline:
+        polls += 1
         try:
             live = _get(f"{base}/api/v2/threads/{thread_id}/live")
         except Exception:
@@ -115,20 +122,30 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
             except Exception:
                 listing = {}
             for entry in (listing.get("files") or []):
-                name = str(entry.get("name") or entry.get("path") or "")
-                if name.endswith(filename):
-                    rel = f"{folder}/{name}"
-                    try:
-                        content = _get(
-                            f"{base}/api/companies/{company_id}"
-                            f"/deliverables/raw?path={rel}")
-                    except Exception:
-                        content = ""
-                    path_used = rel
-                    break
-        if content and state in ("delivered", "completed", "done"):
+                # The API returns the path RELATIVE TO THE WORKSPACE,
+                # e.g. "jobs/<task>/<file>". It is already the path we
+                # want -- joining it onto the folder again would ask for
+                # a file that does not exist.
+                raw = str(entry.get("path") or entry.get("name") or "")
+                if not raw.endswith(filename):
+                    continue
+                rel = raw if "/" in raw else f"{folder}/{raw}"
+                try:
+                    content = _get(
+                        f"{base}/api/companies/{company_id}"
+                        f"/deliverables/raw?path={rel}")
+                except Exception:
+                    content = ""
+                path_used = rel
+                break
+        if content and state in _TERMINAL_OK:
             break
-        if state in ("failed", "declined", "retired"):
+        if state in _TERMINAL_BAD:
+            break
+        if state in _TERMINAL_OK and polls >= 3:
+            # The job is finished but the deliverable was not found. Do
+            # not sit there for the whole timeout: the result will not
+            # improve, and the failure is already the answer.
             break
         time.sleep(poll_s)
 

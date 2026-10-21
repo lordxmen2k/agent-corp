@@ -205,6 +205,7 @@ class TestTheLiveMode(unittest.TestCase):
 
     def setUp(self) -> None:
         self.calls: list[tuple[str, str]] = []
+        self.raw_paths: list[str] = []
         self.brief = rubric.brief_by_id("acme-pricing-page")
         self.content = rubric.expected_path(self.brief).read_text(
             encoding="utf-8")
@@ -221,12 +222,17 @@ class TestTheLiveMode(unittest.TestCase):
             return _FakeResponse({"id": "th-1",
                                   "deliverable_filename": "acme-pricing-page.md"})
         if url.endswith("/live"):
-            return _FakeResponse({"state": "delivered"})
+            return _FakeResponse({"state": "done",
+                                  "legacy_task_state": "delivered"})
         if "/deliverables?" in url:
+            # The real API returns the path RELATIVE TO THE WORKSPACE.
+            # A fake that returned a bare name would hide the bug where
+            # the runner joins the folder onto an already-joined path.
             return _FakeResponse({"files": [
-                {"name": "acme-pricing-page.md"},
+                {"path": "jobs/job-1/acme-pricing-page.md", "size": 1234},
             ]})
         if "/deliverables/raw?" in url:
+            self.raw_paths.append(url.split("path=")[-1])
             return _FakeResponse(self.content)
         raise AssertionError(f"unexpected request: {method} {url}")
 
@@ -252,6 +258,25 @@ class TestTheLiveMode(unittest.TestCase):
         self.assertTrue(result["passed"],
                         f"the delivered file should pass: {result['issues']}")
         self.assertEqual(result["scores"]["contract"], 1.0)
+
+    def test_the_deliverable_is_fetched_at_the_path_the_api_returned(self) -> None:
+        """The API returns a workspace-relative path, and it is already
+        the path to fetch. Joining the job folder onto it again asks for a
+        file that does not exist, and the runner then waits out its whole
+        timeout with an empty deliverable."""
+        import asyncio
+        from unittest.mock import patch
+
+        async def go():
+            with patch("urllib.request.urlopen", self._fake_urlopen):
+                return await asyncio.get_event_loop().run_in_executor(
+                    None, lambda: run_eval.run_live(self.brief, timeout_s=5.0))
+
+        asyncio.run(go())
+        self.assertTrue(self.raw_paths, "the deliverable was never fetched")
+        for p in self.raw_paths:
+            self.assertEqual(p, "jobs/job-1/acme-pricing-page.md")
+            self.assertNotIn("jobs/job-1/jobs/job-1", p)
 
     def test_the_live_mode_never_calls_a_model_directly(self) -> None:
         src = (EVALS_DIR / "run_eval.py").read_text(encoding="utf-8")

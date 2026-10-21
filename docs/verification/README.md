@@ -41,3 +41,34 @@ kernel fixes in `v2.2.20`–`v2.2.31` was to make that loop *work*.
   `typography` / `on-asset text` sections that the assignment never
   mentioned — the kernel now puts the role card's required sections in the
   assignment. Round 3 passed.
+
+## The eval set
+
+The six deliverables above are the **reference outputs** for six of the
+twenty briefs in the eval set (`evals/`). The other fourteen are reference
+outputs written to the same standard, and every one of the twenty passes
+its own rubric:
+
+```sh
+python evals/run_eval.py --mode fixture
+```
+
+Two of the briefs have since been run through the **live** product path and
+scored with the same rubric:
+
+| Brief | Task | Words | Rubric |
+|---|---|---|---|
+| `acme-pricing-page` | `92993163` | 1 175 | 1.00 on every dimension, all gates pass |
+| `juniper-release-notes` | `56488f6c` | 479 | 1.00 on every dimension, all gates pass |
+
+Both were delivered. The reports are `evals/live-report-acme.json` and
+`evals/live-report-juniper.json`.
+
+The recalibration story is in those two jobs. The first one ran under a
+240 s per-model-call timeout, which was too tight for a 1 175-word
+deliverable: two calls were wasted on timeouts and the job needed **11**
+kernel interventions to get through. The second ran under the recalibrated
+420 s timeout, needed **2**, and had no timeout at all. The number came
+from a measurement, not a guess — `scripts/measure_model_latency.py` times
+a real generation, and a raw call for the same prompt takes ~20 s against
+the agentic turn's four minutes.
