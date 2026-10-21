@@ -64,3 +64,9 @@ _dbg_*.py
 _patch_*.py
 submitted_jobs.json
 
+# Build/run artifacts that must never be committed (v2.2.10 cleanup)
+.home/
+.v030-live/
+*.zip
+*.tar.gz
+

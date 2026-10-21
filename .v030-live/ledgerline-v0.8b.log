@@ -1,4 +1,0 @@
-
-========== company 11/10: Ledgerline Bookkeeping ==========
-  type: bookkeeping
-  job:  Categorize the transactions in bank_feed.csv, reconcile against the expected totals, and write a one-page monthly summary for the client. Flag any anomalies for the human accountant to review.

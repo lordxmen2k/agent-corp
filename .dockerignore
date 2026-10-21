@@ -8,6 +8,7 @@
 
 # Local dev artifacts
 .v030-live/
+.home/
 __pycache__/
 *.pyc
 *.pyo

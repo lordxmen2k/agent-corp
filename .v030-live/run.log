@@ -1,4 +1,0 @@
-Traceback (most recent call last):
-  File "/run/csi/mount-root/nas/eab0d61a99b6696edb3d2aff87b585e8/.v030-live/run_all.py", line 21, in <module>
-    from tests.run_chunk import run_one_company
-ModuleNotFoundError: No module named 'tests.run_chunk'
