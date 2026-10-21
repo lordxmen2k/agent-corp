@@ -518,6 +518,8 @@ class MessageBus:
             "role_turn_end_on_send": 0,      # turn ended after the role sent its contribution
             "ceo_task_id_corrected": 0,      # CEO sent a stale task id; corrected to the current task
             "duplicate_write_blocked": 0,    # worker tried to re-draft a file it already wrote this turn
+            "backward_phase_blocked": 0,     # model tried to drag a task back down the phase ladder
+            "stale_task_id_corrected": 0,    # a non-CEO role named a finished task instead of the current one
         }
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.
@@ -1569,23 +1571,55 @@ class MessageBus:
 
     # ---- replay (used by the dashboard's log view) ----
 
-    def replay(self, limit: int = 200) -> list[Message]:
+    def replay(self, limit: int = 200, task_id: str | None = None) -> list[Message]:
+        """Return recent messages, newest last.
+
+        v2.2.12: ``task_id`` scopes the replay to ONE task.
+
+        The agent loop rebuilds its context from this on EVERY model
+        turn. Without a task filter the window filled with whatever
+        traffic happened to be last on the bus -- including other
+        jobs' briefs. Live failure on the six-job verification run:
+        the CEO woke for the FlowSync brief (50d7dde7) and, because the
+        log tail still held the PREVIOUS batch's messages, asked Sales
+        and CFO to price "BRIEF A - Tico Coffee Roasters" and "BRIEF B
+        - Bolt Bicycle Co." instead. The advisors answered the wrong
+        brief, the barrier opened on the wrong content, and the job went
+        nowhere.
+
+        An agent working on task X must only ever see task X's
+        messages. Messages with no task id are company-wide and are
+        kept; STATUS messages are dropped because every role emits
+        them on every tool call and they are pure noise.
+        """
         if not self.log_path.exists():
             return []
         # v2.2.4: read the TAIL only. The log can reach hundreds of MB,
         # and this is called on EVERY model turn to rebuild the agent's
         # cross-agent context. Reading the whole file made each turn
         # take ~19 s.
-        lines = _read_tail_lines(self.log_path, max_lines=limit, max_bytes=4_000_000)
+        # v2.2.12: when scoping to a task, read a wider window so the
+        # task's own earlier messages (its brief, the advisor replies)
+        # are still in range even when other jobs are interleaved.
+        read_lines = limit if not task_id else max(limit, 1200)
+        lines = _read_tail_lines(self.log_path, max_lines=read_lines, max_bytes=4_000_000)
         msgs: list[Message] = []
         for line in lines:
             line = line.strip()
             if not line:
                 continue
             try:
-                msgs.append(Message.from_jsonl(line))
+                m = Message.from_jsonl(line)
             except Exception:
                 continue
+            # STATUS messages are per-tool-call noise from every role.
+            if m.kind == MessageKind.STATUS:
+                continue
+            if task_id and (m.task_id or "") not in ("", task_id):
+                continue
+            msgs.append(m)
+        if task_id:
+            return msgs[-limit:]
         return msgs
 
     def close(self) -> None:

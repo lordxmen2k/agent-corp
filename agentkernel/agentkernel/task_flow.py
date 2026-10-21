@@ -198,3 +198,39 @@ def on_shipped(tasks: Any, task_id: str | None, by: str = "CEO") -> str | None:
 def is_sales_verdict(value: Any) -> bool:
     """True when ``value`` looks like a Sales verdict."""
     return str(value or "").strip().lower() in _SALES_VERDICTS
+
+
+# The states that claim forward progress. A move between two of these
+# is only legal forwards. Everything else (awaiting_user_approval is a
+# parking state, declined/failed/retired are outcomes, submitted is the
+# start) is outside the progress ladder and is never blocked by it.
+_PROGRESS: tuple[TaskState, ...] = (
+    TaskState.QUOTING,
+    TaskState.QUOTED,
+    TaskState.SALES_REVIEW,
+    TaskState.COO_ASSIGNED,
+    TaskState.IN_PROGRESS,
+    TaskState.QC_REVIEW,
+    TaskState.CUSTOMER_SIM,
+    TaskState.CEO_REVIEW,
+    TaskState.DELIVERED,
+)
+
+
+def is_backward(current: Any, target: Any) -> bool:
+    """True when moving from ``current`` to ``target`` slides backwards.
+
+    The lifecycle is a ladder: a task that is already in progress does
+    not go back to quoting. The kernel drives the ladder (see
+    :func:`advance`), but a model can also call ``update_task`` with a
+    phase name it invented. Live run: the CEO called
+    ``update_task(status="quoted")`` while the task was already
+    ``in_progress``, and the dashboard slid backwards.
+    """
+    cur = _coerce(current)
+    tgt = _coerce(target)
+    if cur is None or tgt is None:
+        return False
+    if cur not in _PROGRESS or tgt not in _PROGRESS:
+        return False
+    return rank(tgt) < rank(cur)

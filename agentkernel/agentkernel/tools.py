@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -100,6 +101,33 @@ class ToolContext:
 
 
 # ---- built-in tools (every agent gets these) ----
+
+def _is_finished_task(tasks: Any, task_id: str | None) -> bool:
+    """True when ``task_id`` names a task that has already finished.
+
+    Used to spot a STALE task id: a model that names a task which is
+    retired, delivered, declined or failed is quoting an old brief, not
+    the one it was woken for. The check is deliberately conservative --
+    an unknown id, or a store that cannot answer, is NOT treated as
+    stale.
+    """
+    if not task_id:
+        return False
+    getter = getattr(tasks, "get", None)
+    if getter is None:
+        return False
+    try:
+        t = getter(task_id)
+    except Exception:  # noqa: BLE001
+        return False
+    if t is None:
+        return False
+    state = getattr(t, "state", None)
+    try:
+        return state in TaskState.terminal()
+    except Exception:  # noqa: BLE001
+        return False
+
 
 @tool(
     name="send_message",
@@ -205,6 +233,32 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         )
         ctx.bus.crutch_counters["ceo_task_id_corrected"] = (
             ctx.bus.crutch_counters.get("ceo_task_id_corrected", 0) + 1
+        )
+        effective_task_id = ctx.current_task_id
+    # v2.2.12: the same protection for the other roles, but only when
+    # the id the model named is a FINISHED task.
+    #
+    # Live failure on the six-job run: Sales was woken for the FlowSync
+    # job (50d7dde7) but answered with task_id=3a709d48, a task from the
+    # previous batch. The reply was recorded against the wrong task, so
+    # the barrier for the live task never saw a Sales response and the
+    # job stalled.
+    #
+    # The rule is narrow on purpose: a worker legitimately uses the
+    # PARENT task id while its own current task is a subtask, and an
+    # agent may reference another task in the message body. Only an id
+    # that names an already-finished task is treated as stale.
+    elif (ctx.role != "CEO" and ctx.current_task_id
+            and effective_task_id
+            and effective_task_id != ctx.current_task_id
+            and _is_finished_task(ctx.tasks, effective_task_id)):
+        log.warning(
+            "%s send_message task_id mismatch: model named the finished "
+            "task %s while working on %s; using the current task.",
+            ctx.role, str(effective_task_id)[:8], str(ctx.current_task_id)[:8],
+        )
+        ctx.bus.crutch_counters["stale_task_id_corrected"] = (
+            ctx.bus.crutch_counters.get("stale_task_id_corrected", 0) + 1
         )
         effective_task_id = ctx.current_task_id
     msg = Message.new(
@@ -646,6 +700,34 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     except ValueError:
         return {"error": f"update_task: invalid status {status!r}, must be one of: " + ", ".join(s.value for s in TaskState)}
     old = t.state
+    # v2.2.12: the phase ladder is forward-only. The kernel drives the
+    # phase (see agentkernel.task_flow), but a model can also call
+    # update_task with a phase name and slide the task backwards. Live
+    # run: the CEO called update_task(status="quoted") while the task
+    # was already "in_progress", and the dashboard went back to quoting
+    # while the worker was still writing the file.
+    if task_flow.is_backward(old, new_state):
+        t.history.append({
+            "at": time.time(),
+            "from": old.value,
+            "to": new_state.value,
+            "by": ctx.role,
+            "note": (f"REJECTED: {new_state.value} is behind {old.value}; "
+                     "the lifecycle only moves forward"),
+        })
+        ctx.tasks.save(t)
+        ctx.bus.crutch_counters["backward_phase_blocked"] = (
+            ctx.bus.crutch_counters.get("backward_phase_blocked", 0) + 1
+        )
+        return {
+            "error": (
+                f"task {task_id[:8]} is already {old.value}; it does not go "
+                f"back to {new_state.value}. The lifecycle only moves "
+                "forward. Do not set a phase by hand -- the kernel sets it."
+            ),
+            "task_id": task_id,
+            "state": old.value,
+        }
     if not t.transition(new_state, by=ctx.role, note=note):
         # v2.2.8: the task is already terminal (delivered / declined /
         # retired / failed) and does not move back. Tell the model

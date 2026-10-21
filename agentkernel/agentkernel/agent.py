@@ -1347,9 +1347,11 @@ class Agent:
         #      Wake-up barriers (task_id matches the current task) keep
         #      the same task_id so the model can resume the workflow.
         new_tid = event.task_id or (event.body.get("task_id") if isinstance(event.body, dict) else None)
+        switched = False
         if not self.current_task_id:
             if new_tid:
                 self.current_task_id = new_tid
+                switched = True
         elif new_tid and new_tid != self.current_task_id:
             log.info(
                 "agent %s: switching current_task_id %s -> %s (new event)",
@@ -1360,6 +1362,22 @@ class Agent:
             # agent picks up a different task so the force-progress gate
             # doesn't carry stale counts across unrelated events.
             self._model_iters_on_task = 0
+            switched = True
+        # v2.2.12: the agent's own history belongs to the PREVIOUS task.
+        #
+        # The history holds the assistant messages (with reasoning and
+        # tool calls) the provider requires us to preserve. Left alone,
+        # the CEO carried every brief it had ever seen in its context,
+        # and on a fresh job it picked a brief out of that history
+        # instead of the one it was just woken for. Live failure: the
+        # CEO woke for the FlowSync brief and quoted the previous
+        # batch's Tico and Bolt briefs back to Sales and CFO.
+        #
+        # The brief is not lost: the task-scoped replay below still
+        # carries this task's OWNER request, and the wake-up event
+        # itself carries the spec.
+        if switched:
+            self.history = []
         sys = build_system_prompt(self.config.role, _company_from_agent(self))
         # CEO: inject a one-line "state" reminder so the model can resume
         # the workflow on a long run. Cheap, no model call.
@@ -1391,10 +1409,12 @@ class Agent:
         for h in self.history:
             msgs.append(dict(h))  # shallow copy
         # 2) bus replay as plain user/assistant text for cross-agent visibility
-        recent = self.bus.replay(limit=30)
+        #
+        # v2.2.12: scope the replay to THIS task. An agent working on
+        # task X must not see task Y's briefs -- the model picks them
+        # up and answers the wrong job. See MessageBus.replay.
+        recent = self.bus.replay(limit=30, task_id=self.current_task_id)
         for m in recent[-20:]:
-            if m.from_role == self.config.role and m.kind == MessageKind.STATUS:
-                continue
             role = "assistant" if m.from_role == self.config.role else "user"
             content = f"[{m.from_role} → {m.to_role}] {m.kind.value}: {json.dumps(m.body)[:2000]}"
             msgs.append({"role": role, "content": content})
