@@ -478,6 +478,10 @@ class MessageBus:
         agc = os.environ.get("AGENT_CORP_DATA", "/data")
         stall_seconds = float(os.environ.get("AGENT_STALL_SECONDS", "420"))
         tick = float(os.environ.get("AGENT_STALL_TICK", "30"))
+        # v2.2.22: back off between re-asks. Without it a task that is
+        # abandoned for hours generated a message every 30 s forever,
+        # which floods the role's queue and starves the live work.
+        again_seconds = float(os.environ.get("AGENT_STALL_REASK_SECONDS", "900"))
 
         def _resolve(cid: str):
             for base in (
@@ -509,6 +513,12 @@ class MessageBus:
                 for item in stalled:
                     task_id = item["task_id"]
                     role = item["role"]
+                    # v2.2.22: do not re-ask the same task twice inside
+                    # the backoff window.
+                    last = self._stall_reasked.get(task_id, 0.0)
+                    if _time.time() - last < again_seconds:
+                        continue
+                    self._stall_reasked[task_id] = _time.time()
                     self.crutch_counters["stall_recovery_redelegate"] = (
                         self.crutch_counters.get("stall_recovery_redelegate", 0) + 1
                     )
@@ -852,6 +862,10 @@ class MessageBus:
         # advance the phase. Without it the bus simply does not touch
         # task state (the tools still do).
         self._task_store: Any = None
+
+        # v2.2.22: when the stall watchdog last re-asked about a task,
+        # so it can back off instead of asking every tick.
+        self._stall_reasked: dict[str, float] = {}
 
         # v2.2.19: restore the persisted kernel state LAST, so every
         # dictionary it writes into already exists. See the note at
