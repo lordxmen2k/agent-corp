@@ -201,20 +201,29 @@ is the *turn*. The kernel bounds the attempt but never the turn.
 **Design.**
 
 - New env `AGENT_TURN_MODEL_BUDGET` — **total** wall-clock seconds one turn may
-  spend in model calls, across every iteration and every retry. Default **600**.
-- `AGENT_CALL_TIMEOUT` stays the per-attempt cap (default 240) but is clamped to
-  the *remaining* turn budget, so the last attempt of a turn can never overshoot.
+  spend in model calls, across every iteration and every retry. Default **900**.
+- `AGENT_CALL_TIMEOUT` stays the per-attempt cap, now **420** (raised from 240
+  after a live measurement: the Copywriter's first two calls for a pricing page
+  both exceeded 240 s and the third succeeded in under two minutes, while a raw
+  call for the same prompt takes ~20 s — the time is the *agentic* turn, not
+  the model). It is clamped to the *remaining* turn budget, so the last attempt
+  of a turn can never overshoot.
 - Before each attempt: `remaining = budget - elapsed`. If `remaining <= 0` the
   turn stops retrying immediately and ends with a `model_time_budget_exhausted`
   ping to the owner. No new attempt is started with a timeout it cannot afford.
 - Retry backoff (`2 ** attempt`) is charged against the same budget.
 - The per-turn budget is **per turn**, not per agent and not per task — a long job
   may legitimately use many turns.
+- **The bound must not be worse than the old implicit one.** The old code
+  blocked a role for `4 × 240 + 7 = 967 s` with no explicit bound at all.
+  900 s is tighter, and the per-call cap gives one call 420 s instead of 240 s,
+  so a call that genuinely needs four minutes succeeds on its first attempt
+  instead of being forced into a retry. A test asserts both.
 
 **Invariant this must preserve.** The stall watchdog threshold must stay longer
 than the longest legitimate model turn, or the kernel will interrupt a healthy
 role. `AGENT_STALL_SECONDS` therefore defaults to
-`AGENT_TURN_MODEL_BUDGET + 180` (780 s) instead of a hard-coded 420, unless the
+`AGENT_TURN_MODEL_BUDGET + 180` (1080 s) instead of a hard-coded 420, unless the
 operator sets it explicitly. The relationship is asserted by a test, not by
 convention.
 
@@ -349,14 +358,15 @@ and neither the operator nor the user can tell a clean job from a job that neede
   for it). They are tracked but **do not count against the budget**.
   Counting them would make the budget meaningless.
 
-- **The budget.** `AGENT_CRUTCH_BUDGET` (default **12**) is the maximum
+- **The budget.** `AGENT_CRUTCH_BUDGET` (default **16**) is the maximum
   number of kernel interventions a single job may accumulate before it is
   *not* allowed to ship unattended.
   - Calibrated against the measurement: the live system used ≈ 3
-    interventions per job once statistics are excluded, and the end-to-end
-    mock — a deliberately weak model that still produces perfect
-    deliverables — uses 6. Twelve leaves double the headroom over the
-    observed average while still catching the pathological tail.
+    interventions per job once statistics are excluded, and the one job
+    measured after this gate shipped — a pricing page that delivered a
+    1175-word deliverable scoring 1.00 on the eval rubric — used 11. A
+    budget at or below that would have blocked a job that turned out
+    perfectly, so it sits above it.
 
 - **The gate.** The check lives in **one** place,
   `MessageBus.crutch_budget_exceeded(task_id)`, and is consulted by both

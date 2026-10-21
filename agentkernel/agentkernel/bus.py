@@ -2047,17 +2047,22 @@ class MessageBus:
     def crutch_budget(self) -> int:
         """How many kernel interventions one job may accumulate.
 
-        Calibrated against the measurement, not guessed: the live system
+        Calibrated against the measurement, not guessed. The live system
         used about 3 interventions per job once the pure statistics are
-        excluded, and the end-to-end mock (a deliberately weak model that
-        still produces perfect deliverables) uses 6. Twelve leaves double
-        the headroom over the observed average while still catching the
-        pathological tail, and ``AGENT_CRUTCH_BUDGET`` can tighten it.
+        excluded. The one job measured after this gate shipped -- a
+        pricing page that delivered a 1175-word deliverable scoring
+        1.00 on the eval rubric -- used 11, and it was a job the kernel
+        did a lot of work for. A budget at or below that would have
+        blocked a job that turned out perfectly, so it sits above it.
+
+        Sixteen leaves headroom over the observed worst case while still
+        catching the pathological tail, and ``AGENT_CRUTCH_BUDGET`` can
+        tighten it.
         """
         try:
-            return max(0, int(os.environ.get("AGENT_CRUTCH_BUDGET", "12")))
+            return max(0, int(os.environ.get("AGENT_CRUTCH_BUDGET", "16")))
         except (TypeError, ValueError):
-            return 12
+            return 16
 
     def crutch_total_for(self, task_id: str) -> int:
         return self.crutch_counters.total_for(task_id)

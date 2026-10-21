@@ -635,7 +635,17 @@ class Agent:
         # asked for max_iterations=2 still got 80 iterations.
         max_iters = role_max_iterations(self.config.role, self.config.max_iterations)
         token_budget = role_budget(self.config.role)
-        per_call_timeout = float(os.environ.get("AGENT_CALL_TIMEOUT", "240"))   # bumped for M3.1-Flash max thinking
+        # v2.2.33: the per-ATTEMPT timeout, clamped below to what is left
+        # of the turn budget.
+        #
+        # It was 240 s, and a live job showed that is a coin flip for a
+        # long deliverable: the Copywriter's first two calls for a
+        # pricing page both exceeded it, and the third succeeded in
+        # under two minutes. A raw call for the same prompt takes ~20 s,
+        # so the time is the agentic turn -- adaptive thinking, the tool
+        # schema, and a ~1700-token document coming out -- not the
+        # model being slow. 420 s gives one call the room it needs.
+        per_call_timeout = float(os.environ.get("AGENT_CALL_TIMEOUT", "420"))
         max_retries = int(os.environ.get("AGENT_CALL_RETRIES", "4"))
         # v2.2.33: bound the TURN, not the attempt.
         #

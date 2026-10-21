@@ -1,0 +1,51 @@
+{
+  "summary": {
+    "briefs": 1,
+    "passed": 0,
+    "pass_rate": 0.0,
+    "mean_total": 0.35,
+    "dimensions": {
+      "contract": 1.0,
+      "structure": 0.0,
+      "substance": 0.0,
+      "fidelity": 1.0,
+      "completeness": 0.0
+    }
+  },
+  "results": [
+    {
+      "id": "acme-pricing-page",
+      "title": "Write the pricing page copy for Acme Analytics",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 1.0,
+        "completeness": 0.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": false,
+        "substance": false,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "structure",
+        "substance"
+      ],
+      "total": 0.35,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "missing section(s): Overview, Starter, Growth, Scale, FAQ",
+        "0 words, the brief asked for at least 260",
+        "missing field(s): 29, 99, 299"
+      ],
+      "words": 0,
+      "state": "working:delivered",
+      "thread_id": "15f11fcfc019",
+      "task_id": ""
+    }
+  ]
+}

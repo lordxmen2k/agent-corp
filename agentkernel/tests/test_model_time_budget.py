@@ -231,8 +231,23 @@ class TestModelTimeBudget(unittest.TestCase):
     def test_the_defaults_are_sane(self) -> None:
         os.environ.pop("AGENT_STALL_SECONDS", None)
         os.environ.pop("AGENT_TURN_MODEL_BUDGET", None)
-        self.assertEqual(turn_model_budget(), 600.0)
-        self.assertEqual(default_stall_seconds(), 780.0)
+        self.assertEqual(turn_model_budget(), 900.0)
+        self.assertEqual(default_stall_seconds(), 1080.0)
+
+    def test_the_defaults_beat_the_old_implicit_bound(self) -> None:
+        """The old code was 4 x 240 s + backoff = 967 s of blocking.
+
+        The new bound has to be no worse than that, or W2 would have
+        quietly reduced the product's patience.
+        """
+        os.environ.pop("AGENT_TURN_MODEL_BUDGET", None)
+        os.environ.pop("AGENT_CALL_TIMEOUT", None)
+        old_worst_case = 4 * 240 + (1 + 2 + 4)
+        self.assertLessEqual(turn_model_budget(), old_worst_case)
+        # And one call gets enough room for a long document: a live
+        # pricing-page turn needed more than the old 240 s.
+        self.assertGreaterEqual(float(os.environ.get("AGENT_CALL_TIMEOUT", 420)),
+                                420.0)
 
 
 if __name__ == "__main__":

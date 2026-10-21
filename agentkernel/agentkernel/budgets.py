@@ -156,7 +156,7 @@ def effective_cap(bus, role: str, task_id: str | None) -> int:
 # functions rather than module constants so the env var is read at call
 # time and a test can change it.
 
-_DEFAULT_TURN_BUDGET = 600.0
+_DEFAULT_TURN_BUDGET = 900.0
 _DEFAULT_STALL_MARGIN = 180.0
 
 
@@ -166,6 +166,11 @@ def turn_model_budget() -> float:
     Spans every iteration and every retry of the turn, and includes the
     retry backoff. A long job may legitimately use many turns; this bounds
     one of them.
+
+    The default allows two full per-call attempts (2 x 420 s) plus a
+    short third one, so a call that genuinely needs four minutes gets one
+    clean attempt, and the turn's total worst case (900 s) is still
+    tighter than the old implicit bound (4 x 240 s + backoff = 967 s).
     """
     try:
         return float(os.environ.get("AGENT_TURN_MODEL_BUDGET",

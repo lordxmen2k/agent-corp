@@ -742,9 +742,9 @@ CEO receives the brief
 - **Fan-out barrier timeout**: 30s for Sales+CFO replies
 - **Per-tool call timeout**: 90s (configurable via `AGENT_CALL_TIMEOUT`)
 - **Per-agent-run token budget**: 200K tokens (configurable via `AGENT_RUN_TOKEN_BUDGET`)
-- **Per-model-call timeout**: 240s (configurable via `AGENT_CALL_TIMEOUT`)
-- **Per-turn model budget**: 600s total (configurable via `AGENT_TURN_MODEL_BUDGET`) — one turn can never spend more than this in model calls, no matter how the retries fall
-- **Stall watchdog**: 780s in the same phase (configurable via `AGENT_STALL_SECONDS`; defaults to the turn budget + 180s so a healthy slow turn is never interrupted)
+- **Per-model-call timeout**: 420s (configurable via `AGENT_CALL_TIMEOUT`)
+- **Per-turn model budget**: 900s total (configurable via `AGENT_TURN_MODEL_BUDGET`) — one turn can never spend more than this in model calls, no matter how the retries fall
+- **Stall watchdog**: 1080s in the same phase (configurable via `AGENT_STALL_SECONDS`; defaults to the turn budget + 180s so a healthy slow turn is never interrupted)
 - **Job-level timeout**: 1800s default (30 min)
 - **Auto-deliver watchdog**: scans every 15s. If all final subtasks have `output_path` files on disk + task is 60s+ old, auto-deliver.
 
@@ -918,14 +918,14 @@ agent-corp/
 | `GOOGLE_API_KEY` | — | Same for Google (gemini, imagen, veo) |
 | `CUSTOM_API_KEY` | — | Same for custom OpenAI-compat endpoints |
 | `AGENT_RUN_TOKEN_BUDGET` | `200000` | Per-agent-run token cap (kernel aborts if exceeded) |
-| `AGENT_CALL_TIMEOUT` | `240` | Per-model-call timeout in seconds (clamped to the turn's remaining model budget) |
+| `AGENT_CALL_TIMEOUT` | `420` | Per-model-call timeout in seconds (clamped to the turn's remaining model budget) |
 | `AGENT_CALL_RETRIES` | `4` | Number of retries on transient HTTP errors (429/5xx) |
-| `AGENT_TURN_MODEL_BUDGET` | `600` | Total seconds one turn may spend in model calls — across every iteration, retry and backoff |
-| `AGENT_STALL_SECONDS` | `780` | Stall watchdog threshold. Defaults to `AGENT_TURN_MODEL_BUDGET + 180` so it never interrupts a healthy slow turn |
+| `AGENT_TURN_MODEL_BUDGET` | `900` | Total seconds one turn may spend in model calls — across every iteration, retry and backoff |
+| `AGENT_STALL_SECONDS` | `1080` | Stall watchdog threshold. Defaults to `AGENT_TURN_MODEL_BUDGET + 180` so it never interrupts a healthy slow turn |
 | `AGENT_MAX_DRAFT_ATTEMPTS` | `3` | Rewrites of one deliverable per turn, allowed only after keep-the-best rejected the previous draft |
 | `WORKER_CONCURRENCY` | `3` | Instances per worker role (Copywriter, Designer, ...) |
 | `QC_CONCURRENCY` | `2` | Instances of the QC. Reviews are independent per subtask, so they run in parallel. The other orchestrators stay at 1 — their chain is serial |
-| `AGENT_CRUTCH_BUDGET` | `12` | Kernel interventions one job may accumulate before it is refused *unattended* delivery. The owner is pinged and can release it |
+| `AGENT_CRUTCH_BUDGET` | `16` | Kernel interventions one job may accumulate before it is refused *unattended* delivery. The owner is pinged and can release it |
 
 The env-var-per-provider convention is auto-detected by the kernel: each agent's ModelClient checks `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `MINIMAX_API_KEY`, etc., based on the model name prefix. The model catalog in the dashboard tells you which env var each model needs.
 
