@@ -81,22 +81,48 @@ def stalled_tasks(
     subs: list[dict[str, Any]],
     now: float | None = None,
     stall_seconds: float = 420.0,
+    running_stall_seconds: float = 2400.0,
 ) -> list[dict[str, Any]]:
     """Return the tasks that are waiting for a role that stopped.
 
-    Each entry is ``{"task_id", "phase", "role", "waited"}``.
+    Each entry is ``{"task_id", "phase", "role", "reason", "waited"}``.
     """
     now = time.time() if now is None else now
     out: list[dict[str, Any]] = []
     for t in tasks:
         phase = str(t.get("state") or "")
         role = PHASE_OWNER.get(phase)
-        if not role:
-            continue
         state = str(t.get("state") or "")
         if state in ("delivered", "declined", "retired", "failed"):
             continue
         parent_subs = _subtask_states(subs, str(t.get("id") or ""))
+
+        # v2.2.28: a task in progress whose worker never produced a file.
+        #
+        # A worker can drop its assignment (the stuck-on-errors guard
+        # used to swallow it) and the subtask stays "running" forever:
+        # the job can neither finish nor fail. The threshold is
+        # deliberately generous -- 40 minutes -- because a real worker
+        # can legitimately spend half an hour on a long document.
+        if phase == "in_progress":
+            live = [s for s in parent_subs if str(s.get("state")) != "superseded"]
+            if live and all(str(s.get("state")) == "running" for s in live):
+                if not any(s.get("deliverable_path") for s in live):
+                    changed = phase_changed_at(t)
+                    waited = now - changed if changed else 0.0
+                    if changed and waited >= running_stall_seconds:
+                        out.append({
+                            "task_id": str(t.get("id") or ""),
+                            "phase": phase,
+                            "role": str(live[0].get("assigned_to") or "") or "COO",
+                            "reason": "the worker never produced a file",
+                            "waited": waited,
+                            "redispatch_subtask": True,
+                        })
+            continue
+
+        if not role:
+            continue
         if phase == "coo_assigned" and parent_subs:
             # The COO already planned. Not a stall.
             continue

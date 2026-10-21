@@ -360,6 +360,40 @@ class TestStallRoutesRevisionsToTheCoo(unittest.TestCase):
         self.assertEqual(out[0]["role"], "QC")
 
 
+class TestWorkerThatNeverProducedAFile(unittest.TestCase):
+    """v2.2.28: a subtask whose worker dropped the assignment."""
+
+    def test_a_running_subtask_with_no_file_is_stalled(self) -> None:
+        tasks = [_task("in_progress", at=1000.0)]
+        subs = [{"id": "s1", "parent_id": "t1", "state": "running",
+                 "deliverable_path": "", "assigned_to": "Designer",
+                 "final": True}]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 3000,
+                            running_stall_seconds=2400)
+        self.assertEqual(len(out), 1)
+        self.assertTrue(out[0]["redispatch_subtask"])
+        self.assertEqual(out[0]["role"], "Designer")
+
+    def test_a_healthy_long_worker_is_not_disturbed(self) -> None:
+        """A real worker can legitimately spend half an hour."""
+        tasks = [_task("in_progress", at=1000.0)]
+        subs = [{"id": "s1", "parent_id": "t1", "state": "running",
+                 "deliverable_path": "", "assigned_to": "Designer",
+                 "final": True}]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 1200,
+                            running_stall_seconds=2400)
+        self.assertEqual(out, [])
+
+    def test_a_running_subtask_that_has_a_file_is_not_stalled(self) -> None:
+        tasks = [_task("in_progress", at=1000.0)]
+        subs = [{"id": "s1", "parent_id": "t1", "state": "running",
+                 "deliverable_path": "jobs/t1/x.md", "assigned_to": "Designer",
+                 "final": True}]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 3000,
+                            running_stall_seconds=2400)
+        self.assertEqual(out, [])
+
+
 class TestStallWatchdogIsWired(unittest.TestCase):
     """The watchdog must actually run, and the boot must re-delegate."""
 

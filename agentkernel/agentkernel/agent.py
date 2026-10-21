@@ -490,6 +490,25 @@ class Agent:
         # reply, plan again, send reply, ...".
         self._turn_stopped = False
         self._turn_stop_reason: str | None = None
+        # v2.2.27: the consecutive-error counter is PER TURN.
+        #
+        # It was only ever cleared when a tool call SUCCEEDED, so an
+        # agent that ended a previous turn on a bad streak stayed
+        # poisoned forever: the next event's first tool call pushed the
+        # count to 4 and the guard broke the turn immediately, so the
+        # event was consumed and dropped without the work being done.
+        #
+        # Live symptom: the Designer received the Tico logo REVISION
+        # dispatch at 02:45:19 and the log read
+        #   "v3 stuck-on-errors: Designer got 4 consecutive error
+        #    results. Breaking the loop"
+        # one second later. The revision subtask was left "running"
+        # forever and the job could neither finish nor fail.
+        #
+        # The counter measures "the model is not reading the errors",
+        # which is a statement about THIS turn. A new event is a new
+        # turn, so the counter starts empty.
+        self._consecutive_errors = []
         # v3.6: per-turn tool call counter (for the hard cap)
         self._tool_calls_this_turn = 0
         # v2.2.2 per-run budgets. These are MODULE-LEVEL helpers from
