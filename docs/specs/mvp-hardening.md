@@ -328,26 +328,40 @@ and neither the operator nor the user can tell a clean job from a job that neede
 
 - **Attribution.** `bus.crutch_counters` becomes a `CrutchCounters` dict subclass
   that mirrors every increment into a per-task bucket. Attribution is by
-  **task scope**: the kernel sets the scope around a tool dispatch
-  (`bus.crutch_scope(task_id)`), so all ~20 increment sites are attributed
-  correctly **without touching any of them**. A bulk mode suspends recording
-  during state restore, so a restart does not manufacture 300 interventions.
+  **scope**: the kernel sets the scope around a turn, so all ~20 increment
+  sites are attributed correctly **without touching any of them**. The scope
+  is a `ContextVar`, not a plain attribute — two agents running concurrently
+  never charge each other's interventions to the wrong job. A bulk mode
+  suspends recording during state restore, so a restart does not manufacture
+  300 interventions.
   - `CrutchCounters.per_task: dict[str, dict[str, int]]`
   - `CrutchCounters.total_for(task_id) -> int`
   - `CrutchCounters.by_name(task_id) -> dict[str, int]`
-  - `bus.count_crutch(name, task_id=None)` — the explicit API for new sites.
+  - `bus.count_crutch(name, task_id=None)` — the explicit API for the few
+    sites that run outside a turn (the bus's own watchdogs).
   - `bus.crutch_scope(task_id)` — a context manager.
 
-- **The budget.** `AGENT_CRUTCH_BUDGET` (default **8**) is the maximum number of
-  kernel interventions a single job may accumulate before it is *not* allowed to
-  ship unattended.
-  - The observed average is ≈ 3 interventions/job; the worst offenders are far
-    above. 8 is generous enough that a healthy job is never blocked and tight
-    enough that a pathological one is caught.
+- **Statistics are not interventions.** Some counters describe normal work
+  rather than a place where the model needed help: `deterministic_qc_check`
+  (how many checks we ran), `draft_replaced` / `draft_rejected` (the
+  keep-the-best bookkeeping), `role_turn_end_on_send` and
+  `ceo_fanout_turn_end` (the role did its job and the kernel ended the turn
+  for it). They are tracked but **do not count against the budget**.
+  Counting them would make the budget meaningless.
 
-- **The gate.** The check lives in **one** place, `_delivery_is_allowed`
-  (`tools.py`), which already gates the CEO's own `update_task(delivered)` call —
-  and is reused by the auto-deliver watchdog. Over budget means:
+- **The budget.** `AGENT_CRUTCH_BUDGET` (default **12**) is the maximum
+  number of kernel interventions a single job may accumulate before it is
+  *not* allowed to ship unattended.
+  - Calibrated against the measurement: the live system used ≈ 3
+    interventions per job once statistics are excluded, and the end-to-end
+    mock — a deliberately weak model that still produces perfect
+    deliverables — uses 6. Twelve leaves double the headroom over the
+    observed average while still catching the pathological tail.
+
+- **The gate.** The check lives in **one** place,
+  `MessageBus.crutch_budget_exceeded(task_id)`, and is consulted by both
+  delivery paths: the CEO's own `update_task(delivered)` and the
+  auto-deliver watchdog. Over budget means:
   - delivery is **refused**;
   - the owner is pinged with the breakdown (`crutch_budget_exceeded`);
   - the job stays in its current phase, so it can still be inspected and fixed.

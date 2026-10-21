@@ -62,6 +62,9 @@ class TestCrutchCounters(unittest.TestCase):
             "model_time_budget_exhausted",
             # v2.2.34
             "all_final_passed_duplicate_blocked",
+            # v2.2.35
+            "crutch_budget_exceeded",
+            "delivery_blocked_by_budget",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

@@ -142,6 +142,42 @@ async def _sleep_against_budget(seconds: float, turn_budget: float,
     return time.monotonic() - started
 
 
+def _crutch_scoped(fn):
+    """Charge every kernel intervention inside a turn to that turn's job.
+
+    v2.2.35. The kernel counts every time it has to cover for the model.
+    Those counts are only useful per JOB: a job that needed 40
+    interventions is a different job from one that needed 2, and only the
+    first one should be looked at.
+
+    The scope is a ContextVar, so two agents running concurrently never
+    charge each other's interventions to the wrong job.
+    """
+    import functools
+
+    @functools.wraps(fn)
+    async def wrapper(self, *args, **kwargs):
+        bus = getattr(self, "bus", None)
+        scope = getattr(bus, "crutch_scope", None)
+        if scope is None:
+            return await fn(self, *args, **kwargs)
+        task_id = getattr(self, "current_task_id", None)
+        if not task_id:
+            for arg in args:
+                candidate = getattr(arg, "task_id", None)
+                if candidate:
+                    task_id = str(candidate)
+                    break
+                body = getattr(arg, "body", None)
+                if isinstance(body, dict) and body.get("task_id"):
+                    task_id = str(body["task_id"])
+                    break
+        with scope(task_id):
+            return await fn(self, *args, **kwargs)
+
+    return wrapper
+
+
 @dataclass
 class AgentConfig:
     role: str
@@ -494,6 +530,7 @@ class Agent:
         except Exception:
             pass
 
+    @_crutch_scoped
     async def think_and_act(self, event: Message | None = None) -> "_ActResult":
         """Run a think-act loop on the given event until the model
         either emits a tool call (we execute it and loop), or returns

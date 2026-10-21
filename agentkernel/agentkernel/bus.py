@@ -10,11 +10,13 @@ fires a single wake-up event once all N replies land.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import time
 import uuid
 from collections import defaultdict
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -102,6 +104,125 @@ class Barrier:
             "completed": self.completed,
             "timed_out": self.timed_out,
         }
+
+
+# Counters that are STATISTICS, not interventions.
+#
+# They describe normal work -- how many deterministic checks we ran, how
+# many drafts were replaced -- rather than a place where the model needed
+# the kernel to step in. Counting them against the quality budget would
+# make the budget meaningless.
+STATISTIC_COUNTERS = frozenset({
+    "deterministic_qc_check",   # how many checks we ran
+    "draft_replaced",           # a candidate took the pinned deliverable path
+    "draft_rejected",           # a candidate was parked in a sidecar
+    # The role did its job and the kernel ended the turn for it. That is
+    # the DESIGNED flow, not a rescue: it says the prompt could be
+    # clearer, not that the deliverable is at risk.
+    "role_turn_end_on_send",
+    "ceo_fanout_turn_end",      # the CEO's fan-out completed normally
+})
+
+
+class CrutchCounters(dict):
+    """The kernel's intervention counters, with per-job attribution.
+
+    v2.2.35. A counter that is never read is a log line, not a control.
+    These now feed a per-job QUALITY BUDGET: a job that needed too many
+    kernel interventions is not allowed to ship unattended, because every
+    intervention is a place where the model did not do the thing the
+    kernel had to do for it.
+
+    Attribution works by **scope**, not by editing the ~20 increment
+    sites: the kernel sets the current task around a tool dispatch and
+    every counter that moves inside that scope is charged to that task.
+
+    The scope is a ``ContextVar``, not a plain attribute, because two
+    agents run concurrently. Each asyncio task carries its own context,
+    so agent A's counters can never be charged to agent B's job.
+
+    A bulk mode suspends attribution, which matters when state is
+    restored: replaying a saved counter total is not an intervention.
+    """
+
+    _scope: ContextVar = ContextVar("agentkernel_crutch_scope", default=None)
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # task_id -> {counter name: count}
+        self.per_task: dict[str, dict[str, int]] = {}
+
+    # -- scope -----------------------------------------------------------
+
+    @contextlib.contextmanager
+    def scope(self, task_id: str | None):
+        """Charge every counter that moves inside this block to ``task_id``."""
+        token = CrutchCounters._scope.set(task_id or None)
+        try:
+            yield self
+        finally:
+            CrutchCounters._scope.reset(token)
+
+    @contextlib.contextmanager
+    def bulk(self):
+        """Suspend attribution (used while restoring persisted state)."""
+        token = CrutchCounters._scope.set(None)
+        try:
+            yield self
+        finally:
+            CrutchCounters._scope.reset(token)
+
+    # -- recording -------------------------------------------------------
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        old = self.get(key, 0)
+        super().__setitem__(key, value)
+        task_id = CrutchCounters._scope.get()
+        if not task_id:
+            return
+        try:
+            delta = int(value) - int(old)
+        except (TypeError, ValueError):
+            return
+        if delta <= 0:
+            return
+        bucket = self.per_task.setdefault(task_id, {})
+        bucket[key] = bucket.get(key, 0) + delta
+
+    def record(self, name: str, task_id: str | None = None,
+               amount: int = 1) -> int:
+        """Increment a counter, attributing it to ``task_id``.
+
+        Use this from code that runs OUTSIDE an agent turn (the bus's
+        watchdogs), where there is no scope to rely on.
+        """
+        if task_id:
+            with self.scope(task_id):
+                self[name] = self.get(name, 0) + amount
+        else:
+            self[name] = self.get(name, 0) + amount
+        return int(self.get(name, 0))
+
+    # -- reading ---------------------------------------------------------
+
+    def total_for(self, task_id: str) -> int:
+        """How many kernel interventions this job needed.
+
+        Pure STATISTICS are excluded: they describe normal work (how
+        many checks we ran) rather than a place where the model needed
+        the kernel to step in. Counting them would make the budget
+        meaningless.
+        """
+        bucket = self.per_task.get(task_id, {})
+        return int(sum(count for name, count in bucket.items()
+                       if name not in STATISTIC_COUNTERS))
+
+    def by_name(self, task_id: str) -> dict[str, int]:
+        """The breakdown of interventions for this job."""
+        return dict(self.per_task.get(task_id, {}))
+
+    def task_ids(self) -> list[str]:
+        return sorted(self.per_task.keys())
 
 
 class MessageBus:
@@ -304,8 +425,46 @@ class MessageBus:
                         if workspace_files_for_task
                         else sum(1 for _ in parent_subs)
                     )
+                    # v2.2.35: the per-job QUALITY BUDGET.
+                    #
+                    # The watchdog ships jobs the CEO forgot about. It
+                    # must not ship a job that needed a lot of kernel
+                    # interventions: that is precisely the job a human
+                    # should look at. The same rule the CEO's own
+                    # update_task(delivered) path follows.
+                    over, detail = self.crutch_budget_exceeded(t["id"])
+                    if over:
+                        self.count_crutch("crutch_budget_exceeded", t["id"])
+                        self.count_crutch("delivery_blocked_by_budget", t["id"])
+                        log.warning(
+                            "auto-deliver: task %s is over its quality budget "
+                            "(%s); not shipping it unattended",
+                            t["id"][:8], detail,
+                        )
+                        try:
+                            await self.publish(Message.new(
+                                from_role="kernel",
+                                to_role=OWNER,
+                                kind=MessageKind.PING_USER,
+                                body={
+                                    "reason": "quality budget exceeded",
+                                    "task_id": t["id"],
+                                    "detail": detail,
+                                    "suggested_action": (
+                                        "The kernel had to intervene unusually "
+                                        "often on this job, so it will not ship "
+                                        "unattended. Review the deliverable, "
+                                        "then release the job by setting its "
+                                        "state to delivered."
+                                    ),
+                                },
+                                task_id=t["id"],
+                            ))
+                        except Exception:  # noqa: BLE001
+                            pass
+                        continue
                     # Auto-deliver!
-                    self.crutch_counters["auto_delivered_slow_ceo"] += 1
+                    self.count_crutch("auto_delivered_slow_ceo", t["id"])
                     log.warning(
                         "auto-deliver: task %s has all %d deliverable file(s) on disk "
                         "and is %ds old; CEO hasn't called update_task(delivered). "
@@ -537,9 +696,7 @@ class MessageBus:
                     if _time.time() - last < again_seconds:
                         continue
                     self._stall_reasked[task_id] = _time.time()
-                    self.crutch_counters["stall_recovery_redelegate"] = (
-                        self.crutch_counters.get("stall_recovery_redelegate", 0) + 1
-                    )
+                    self.count_crutch("stall_recovery_redelegate", task_id)
                     log.warning(
                         "stall watchdog: task %s has been in %s for %ds "
                         "with nobody acting -- re-asking %s",
@@ -812,7 +969,7 @@ class MessageBus:
         # cover for the model. High counts mean the prompts are
         # not carrying their share. See tests/test_eval_set.py
         # for the eval set that reads these.
-        self.crutch_counters: dict[str, int] = {
+        self.crutch_counters: CrutchCounters = CrutchCounters({
             "auto_delegate": 0,           # kernel auto-sent CEO→COO
             "planning_dedupe_block": 0,   # kernel blocked a second delegation
             "sales_red_decline": 0,       # kernel auto-declined on Sales red
@@ -842,7 +999,9 @@ class MessageBus:
             "draft_replaced": 0,              # a candidate took the pinned deliverable path
             "draft_rejected": 0,              # a candidate was parked in a sidecar
             "model_time_budget_exhausted": 0,  # a turn used its whole model-time budget
-        }
+            "crutch_budget_exceeded": 0,      # a job used more kernel interventions than its budget allows
+            "delivery_blocked_by_budget": 0,  # a delivery was refused because of the quality budget
+        })
         # v2.2.34: the tasks whose ``all_final_passed`` event has already
         # been emitted, mapped to the final-subtask ids that were passed
         # at the time.
@@ -1234,7 +1393,7 @@ class MessageBus:
             self._auto_delegated[b.task_id] = True
             self._task_ceo_phase[b.task_id] = "free"
             self.mark_planning_active(b.task_id)
-            self.crutch_counters["auto_delegate"] += 1
+            self.count_crutch("auto_delegate", b.task_id)
             self._save_state()
             reply_summary = []
             for r in b.received:
@@ -1763,7 +1922,7 @@ class MessageBus:
         import logging
         log = logging.getLogger("agentkernel")
         self._task_abandoned[b.task_id] = True
-        self.crutch_counters["task_abandoned_barrier_cap"] += 1
+        self.count_crutch("task_abandoned_barrier_cap", b.task_id)
         self._save_state()
         log.warning(
             "v3.7 task abandoned: task=%s barrier=%s timeouts=%d >= cap; "
@@ -1835,6 +1994,12 @@ class MessageBus:
                 self._barrier_timeout_count[k] = v
             for k, v in (state.get("all_final_passed_emitted") or {}).items():
                 self._all_final_passed_emitted[k] = list(v or [])
+            # v2.2.35: the per-job intervention breakdown. Restoring it
+            # must not look like an intervention, so it is loaded in bulk
+            # mode (no attribution).
+            with self.crutch_counters.bulk():
+                for task_id, counts in (state.get("crutch_per_task") or {}).items():
+                    self.crutch_counters.per_task[str(task_id)] = dict(counts or {})
         except Exception as e:
             import logging
             logging.getLogger("agentkernel").warning(
@@ -1856,6 +2021,7 @@ class MessageBus:
                 "task_abandoned": self._task_abandoned,
                 "barrier_timeout_count": self._barrier_timeout_count,
                 "all_final_passed_emitted": self._all_final_passed_emitted,
+                "crutch_per_task": self.crutch_counters.per_task,
             }
             tmp = self._state_path.with_suffix(".tmp")
             with open(tmp, "w", encoding="utf-8") as f:
@@ -1866,6 +2032,51 @@ class MessageBus:
             logging.getLogger("agentkernel").warning(
                 "_save_state: failed to save %s: %s", self._state_path, e,
             )
+
+    # ---- v2.2.35: the per-job quality budget ----
+
+    def crutch_scope(self, task_id: str | None):
+        """Charge every counter that moves inside the block to ``task_id``."""
+        return self.crutch_counters.scope(task_id)
+
+    def count_crutch(self, name: str, task_id: str | None = None,
+                     amount: int = 1) -> int:
+        """Increment a counter, attributing it to a task when we know it."""
+        return self.crutch_counters.record(name, task_id=task_id, amount=amount)
+
+    def crutch_budget(self) -> int:
+        """How many kernel interventions one job may accumulate.
+
+        Calibrated against the measurement, not guessed: the live system
+        used about 3 interventions per job once the pure statistics are
+        excluded, and the end-to-end mock (a deliberately weak model that
+        still produces perfect deliverables) uses 6. Twelve leaves double
+        the headroom over the observed average while still catching the
+        pathological tail, and ``AGENT_CRUTCH_BUDGET`` can tighten it.
+        """
+        try:
+            return max(0, int(os.environ.get("AGENT_CRUTCH_BUDGET", "12")))
+        except (TypeError, ValueError):
+            return 12
+
+    def crutch_total_for(self, task_id: str) -> int:
+        return self.crutch_counters.total_for(task_id)
+
+    def crutch_budget_exceeded(self, task_id: str) -> tuple[bool, str]:
+        """Is this job over its quality budget?
+
+        Returns ``(over, detail)``. The detail names the budget and the
+        top counters, so the message is actionable rather than a number.
+        """
+        total = self.crutch_total_for(task_id)
+        budget = self.crutch_budget()
+        if total <= budget:
+            return False, ""
+        breakdown = sorted(self.crutch_counters.by_name(task_id).items(),
+                           key=lambda kv: (-kv[1], kv[0]))
+        top = ", ".join(f"{name}={count}" for name, count in breakdown[:3])
+        return True, (f"{total} kernel interventions (budget {budget}"
+                      + (f": {top}" if top else "") + ")")
 
     # ---- v2.2.34: the all_final_passed event fires once per task ----
 
@@ -1898,7 +2109,7 @@ class MessageBus:
         from .task import TaskState
         import logging
         log = logging.getLogger("agentkernel")
-        self.crutch_counters["sales_red_decline"] += 1
+        self.count_crutch("sales_red_decline", task_id)
         log.warning("kernel-decline: Sales red on task %s — declining before COO", task_id)
         # Build a decline summary from the Sales reply
         sales_msg = next((r for r in received if r.from_role == "Sales"), None)

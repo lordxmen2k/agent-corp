@@ -1126,6 +1126,31 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 "task_id": task_id,
                 "state": old.value,
             }
+        # v2.2.35: the per-job QUALITY BUDGET.
+        #
+        # Every kernel intervention is a place where the model did not do
+        # the thing the kernel had to do for it. A job that needed a lot
+        # of them is a job a human should look at before it ships.
+        #
+        # The gate ESCALATES, it does not abandon: the job stays where it
+        # is, the owner is told exactly what happened, and the operator
+        # can release it explicitly.
+        over, detail = ctx.bus.crutch_budget_exceeded(task_id)
+        if over:
+            ctx.bus.count_crutch("crutch_budget_exceeded", task_id)
+            ctx.bus.count_crutch("delivery_blocked_by_budget", task_id)
+            await _ping_owner_about_quality_budget(ctx, task_id, detail)
+            return {
+                "error": (
+                    f"task {task_id[:8]} is over its quality budget: {detail}. "
+                    "The kernel had to intervene unusually often on this job, "
+                    "so it will NOT ship unattended. It has been reported to "
+                    "the owner, who can release it. End your turn."
+                ),
+                "task_id": task_id,
+                "state": old.value,
+                "blocked_by": "quality_budget",
+            }
     # v2.2.12: the phase ladder is forward-only. The kernel drives the
     # phase (see agentkernel.task_flow), but a model can also call
     # update_task with a phase name and slide the task backwards. Live
@@ -2079,6 +2104,37 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 def _norm_rel(path: str) -> str:
     """Normalise a workspace-relative path for comparison."""
     return str(path or "").replace("\\", "/").strip().lstrip("/")
+
+
+async def _ping_owner_about_quality_budget(ctx: Any, task_id: str,
+                                            detail: str) -> None:
+    """Tell the owner that a job is over its quality budget.
+
+    v2.2.35. The budget ESCALATES, it does not abandon: the job stays in
+    its phase, the owner is told what happened, and the operator can
+    release it explicitly (``POST /api/tasks/{id}/state`` with
+    ``{"state": "delivered"}``).
+    """
+    try:
+        await ctx.bus.publish(Message.new(
+            from_role=str(getattr(ctx, "role", "") or "kernel"),
+            to_role="OWNER",
+            kind=MessageKind.PING_USER,
+            body={
+                "reason": "quality budget exceeded",
+                "task_id": task_id,
+                "detail": detail,
+                "suggested_action": (
+                    "The kernel had to intervene unusually often on this job, "
+                    "so it will not ship unattended. Review the deliverable, "
+                    "then release the job by setting its state to delivered."
+                ),
+            },
+            task_id=task_id,
+            company_id=ctx.company_id,
+        ))
+    except Exception:  # noqa: BLE001
+        log.exception("could not notify the owner about the quality budget")
 
 
 def _pinned_output_path(ctx: Any) -> str:
