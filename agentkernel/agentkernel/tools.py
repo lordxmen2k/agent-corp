@@ -1456,20 +1456,87 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         and str(it["spec"].get("revision_of") or "")
     }
 
+    # v2.2.24: INFER the revision from the task, not from the model.
+    #
+    # The kernel knows which subtasks failed and why. The COO prompt
+    # says a replacement subtask must carry spec.revision_of, but a
+    # model that omits it produced a plan the plan lock then refused:
+    # no revision, and the job sat in qc_review with a failed subtask
+    # (task e0674fb2). The kernel must not depend on the model
+    # remembering a field.
+    #
+    # The signal is the output_path: a replacement subtask MUST target
+    # the same file as the subtask it replaces. So if this plan has an
+    # item whose output_path matches a FAILED subtask's output path,
+    # it IS a revision -- whatever the model wrote in the spec.
+    if not is_revision:
+        try:
+            failed_subs = [
+                s for s in ctx.tasks.all_subtasks(parent_id=task_id)
+                if s.state == "failed"     # SubtaskState is a str Enum
+            ]
+        except Exception:  # noqa: BLE001
+            failed_subs = []
+        for item in (plan_items or []):
+            if not isinstance(item, dict):
+                continue
+            ispec = item.get("spec") or {}
+            if not isinstance(ispec, dict):
+                continue
+            out_path = str(ispec.get("output_path") or "")
+            if not out_path:
+                continue
+            for fs in failed_subs:
+                fs_path = str((fs.spec or {}).get("output_path") or ""
+                              or fs.deliverable_path or "")
+                if fs_path and fs_path == out_path:
+                    is_revision = True
+                    revision_targets.add(fs.id)
+                    # Stamp it on the item so the rest of the flow
+                    # (and the worker) sees it too.
+                    ispec["revision_of"] = fs.id
+                    if not ispec.get("qc_feedback"):
+                        ispec["qc_feedback"] = fs.last_notes
+                    log.info(
+                        "submit_plan: inferred a revision of subtask %s "
+                        "(the plan reuses its output_path)",
+                        fs.id[:8],
+                    )
+                    break
+            if is_revision:
+                break
+
     # Idempotency: if a plan is already locked for this task, return
     # the existing plan ids. A revision plan is exempt: it is a
     # deliberate re-plan, not a duplicate.
     if ctx.bus.is_plan_locked(task_id) and not is_revision:
         existing = ctx.bus.get_existing_plan(task_id) or []
+        # v2.2.24: if this task has a failed subtask, the model is
+        # probably trying to plan a REVISION and simply forgot
+        # spec.revision_of. Say so, instead of the bare "already
+        # submitted" note that leaves the model with nothing to do.
+        try:
+            failed_here = [s.id for s in ctx.tasks.all_subtasks(parent_id=task_id)
+                           if s.state == "failed"]
+        except Exception:  # noqa: BLE001
+            failed_here = []
+        note = (f"plan already locked for task {task_id}: "
+                f"{len(existing)} subtasks. Do NOT call submit_plan again.")
+        if failed_here:
+            note += (
+                " This task has a failed subtask "
+                f"({', '.join(i[:8] for i in failed_here)}). If you are "
+                "planning a REVISION, each replacement subtask MUST set "
+                "spec.revision_of to the failed subtask id and "
+                "spec.qc_feedback to the QC notes, and MUST reuse that "
+                "subtask's output_path."
+            )
         return {
             "task_id": task_id,
             "already_submitted": True,
             "subtask_ids": [p.get("subtask_id") for p in existing],
             "subtasks": existing,
-            "note": (
-                f"plan already locked for task {task_id}: "
-                f"{len(existing)} subtasks. Do NOT call submit_plan again."
-            ),
+            "note": note,
         }
 
     # Clear planning_active so the CEO can re-delegate if the plan

@@ -173,6 +173,48 @@ class TestRevisionIsPlannable(unittest.TestCase):
         self.assertTrue(new_sub.spec.get("qc_feedback"))
         self.assertEqual(new_sub.spec.get("revision_of"), old_id)
 
+    def test_a_revision_is_inferred_when_the_model_forgets_revision_of(self) -> None:
+        """v2.2.24: the kernel must not depend on the model remembering
+        a field.
+
+        Live symptom: task e0674fb2 (Tico logo). The COO planned a
+        revision but left spec.revision_of empty, so the plan lock
+        refused the plan, no replacement subtask was created, and the
+        job sat in qc_review with a failed subtask.
+
+        The signal is the output_path: a replacement subtask must
+        target the same file as the subtask it replaces.
+        """
+        first = self._first_plan()
+        old_id = first["subtask_ids"][0]
+        old = self.store.get_subtask(old_id)
+        old.transition(SubtaskState.FAILED, by="QC", note="fix the licence")
+        old.last_verdict = "fail"
+        old.last_notes = "fix the licence"
+        self.store.save_subtask(old)
+
+        out = self._plan([{
+            "title": "Translate the manual excerpt",
+            "assigned_to": "Copywriter",
+            "depends_on": [],
+            "final": True,
+            "spec": {
+                "brief": "b", "assignment": "a",
+                "output_path": f"jobs/{self.task.id}/miratent-translation.md",
+                # the model forgot revision_of and qc_feedback
+                "revision_of": None,
+                "qc_feedback": None,
+            },
+        }])
+        self.assertFalse(out.get("already_submitted"),
+                         "the revision must not be refused by the plan lock")
+        self.assertNotIn(old_id, out["subtask_ids"])
+        new_sub = self.store.get_subtask(out["subtask_ids"][0])
+        self.assertEqual(new_sub.supersedes, old_id)
+        self.assertEqual(new_sub.spec.get("qc_feedback"), "fix the licence")
+        self.assertEqual(self.store.get_subtask(old_id).state,
+                         SubtaskState.SUPERSEDED)
+
 
 if __name__ == "__main__":
     unittest.main()
