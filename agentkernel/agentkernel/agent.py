@@ -32,11 +32,44 @@ from .tools import (
 
 log = logging.getLogger("agentkernel")
 
-# v2.2.13: the largest event body rendered into a prompt. A worker's
+# v2.2.14: the largest event body rendered into a prompt. A worker's
 # assignment (title + spec + subtask id) routinely runs past 4000
 # chars, and truncating it cut the subtask id -- the one field the
 # worker needs to update its own subtask instead of the parent task.
 _MAX_EVENT_CHARS = 24000
+
+
+def _same_call(a, b) -> bool:
+    """Do two tool-call entries describe the same call?"""
+    return a[0] == b[0] and a[1] == b[1]
+
+
+def _repeat_call_detected(entries, names: set[str], times: int) -> bool:
+    """True when the same call repeated across SEPARATE model iterations.
+
+    v2.2.14. ``entries`` is a list of ``(tool_name, args_json, iteration)``.
+
+    The distinction matters: a single model response can contain several
+    tool calls, and MiniMax sometimes returns three IDENTICAL
+    ``read_file`` calls in one response. That is redundancy, not a loop.
+    The old guard did not carry the iteration, so it counted them as
+    three repeats and ended the turn -- before the QC could send its
+    verdict, so the job could never ship.
+
+    A real loop is the same call coming back iteration after iteration
+    (the CFO called read_file("meter.json") 423 times that way). Only
+    that must trip the guard.
+    """
+    if len(entries) < times:
+        return False
+    window = entries[-times:]
+    if window[0][0] not in names:
+        return False
+    for a, b in zip(window, window[1:]):
+        if not _same_call(a, b):
+            return False
+    # Every repeat must come from its own model iteration.
+    return len({e[2] for e in window}) == len(window)
 
 # v2.2.2: per-role budgets live in .budgets so that agent.py (enforcement)
 # and tools.py (request_budget_extension) share one table. Previously the
@@ -125,10 +158,18 @@ class Agent:
     # and verdicts (dict of subtask_id -> "pass"|"fail"). Injected
     # into the system prompt on every wake-up so the CEO can resume.
     _task_state: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # Stuck detection: track the last N (tool_name, json(args)) tuples
-    # so we can break the loop if the model is calling the same tool
-    # with the same args 3 times in a row.
-    _recent_tool_calls: list[tuple[str, str]] = field(default_factory=list)
+    # Stuck detection: track the last N (tool_name, json(args), iteration)
+    # tuples so we can break the loop if the model is calling the same
+    # tool with the same args 3 times in a row.
+    #
+    # v2.2.14: the iteration is part of the key. A single model response
+    # can contain several tool calls, and MiniMax does sometimes return
+    # three IDENTICAL read_file calls in one response. That is
+    # redundancy, not a loop -- and the old key counted it as one, so
+    # the guard killed the turn before the QC could send its verdict.
+    # The guard must only fire when the same call comes back across
+    # SEPARATE model iterations.
+    _recent_tool_calls: list[tuple[str, str, int]] = field(default_factory=list)
     # v3 stuck-on-errors: track consecutive tool calls that returned an
     # `error` result. If 3 in a row have the same (tool, args) signature,
     # break the loop — the model isn't reading the error and won't stop
@@ -647,9 +688,22 @@ class Agent:
             # Stuck detection
             if resp.has_tool_calls:
                 for tc in resp.tool_calls:
-                    self._recent_tool_calls.append((tc.name, json.dumps(tc.arguments, sort_keys=True)))
-                if len(self._recent_tool_calls) > 5:
-                    self._recent_tool_calls = self._recent_tool_calls[-5:]
+                    self._recent_tool_calls.append(
+                        (tc.name, json.dumps(tc.arguments, sort_keys=True), i))
+                if len(self._recent_tool_calls) > 8:
+                    self._recent_tool_calls = self._recent_tool_calls[-8:]
+                # v2.2.14: a repeat only counts when the calls come from
+                # SEPARATE model iterations.
+                #
+                # A single model response can contain several tool calls,
+                # and MiniMax does sometimes return three IDENTICAL
+                # read_file calls in one response. That is redundancy,
+                # not a loop. The old key did not carry the iteration, so
+                # the guard counted them as three repeats and ended the
+                # turn -- before the QC could send its verdict, so the
+                # job could never ship. Live failure: the QC read the
+                # Bolt brand voice file three times in one response and
+                # the turn was killed with no verdict.
                 # v3.8: read_file and run_python are LEGITIMATELY re-callable
                 # (re-read after a write, re-run after a state change).
                 # Don't trip the stuck detector on them. Only fire on
@@ -657,9 +711,8 @@ class Agent:
                 # send_message).
                 non_repeatable = {"write_file", "update_task", "send_message",
                                   "submit_plan", "create_subtask", "ping_user"}
-                if (len(self._recent_tool_calls) >= 2
-                        and self._recent_tool_calls[-1] == self._recent_tool_calls[-2]
-                        and self._recent_tool_calls[-1][0] in non_repeatable):
+                if _repeat_call_detected(self._recent_tool_calls,
+                                          non_repeatable, 2):
                     log.warning("stuck detection: %s called the same tool 3x in a row: %s",
                                 self.config.role, self._recent_tool_calls[-1][0])
                     self._set_state("waiting", f"stuck: same tool call 3x ({self._recent_tool_calls[-1][0]})")
@@ -676,9 +729,8 @@ class Agent:
                 # without ever sending its quote — the CEO's barrier then
                 # timed out 3x and the job was ABANDONED.
                 repeat_prone = {"read_file", "read_messages", "run_python"}
-                if (len(self._recent_tool_calls) >= 3
-                        and self._recent_tool_calls[-1] == self._recent_tool_calls[-2] == self._recent_tool_calls[-3]
-                        and self._recent_tool_calls[-1][0] in repeat_prone):
+                if _repeat_call_detected(self._recent_tool_calls,
+                                          repeat_prone, 3):
                     log.warning("stuck detection: %s called the same read tool 3x in a row: %s",
                                 self.config.role, self._recent_tool_calls[-1][0])
                     self.bus.crutch_counters["repeat_prone_guard"] = (

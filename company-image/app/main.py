@@ -331,6 +331,49 @@ async def _start_agents() -> None:
             )
             await s.bus.publish(wake)
             log.info("replayed wake-up for submitted task %s", t.id)
+    # v2.2.14: re-notify QC about deliverables that were already handed
+    # over when the process stopped.
+    #
+    # A subtask in IN_QC means "the file is on disk and QC has the
+    # request". If the company subprocess restarts, that request is
+    # gone -- the QC's inbox is in memory -- and the subtask waits for
+    # a verdict that can never arrive. The job then sits in qc_review
+    # forever and the auto-deliver watchdog correctly refuses to ship
+    # it ("has a subtask QC has not ruled on yet; skipping").
+    #
+    # Live failure: the QC's turn was killed by the repeat guard before
+    # it could rule, the runtime was restarted to pick up the fix, and
+    # four finished deliverables sat unreviewed.
+    try:
+        from agentkernel.task import SubtaskState as _SS
+        for sub in s.tasks.all_subtasks():
+            if sub.state != _SS.IN_QC:
+                continue
+            path = getattr(sub, "deliverable_path", "") or ""
+            if not path:
+                continue
+            spec = sub.spec if isinstance(sub.spec, dict) else {}
+            body = {
+                "text": f"Deliverable ready for review: {getattr(sub, 'title', '')}",
+                "deliverable_path": path,
+                "subtask_id": sub.id,
+                "brief": spec.get("brief") or spec.get("assignment") or "",
+                "replayed_qc_request": True,
+            }
+            if spec.get("requirements"):
+                body["requirements"] = spec["requirements"]
+            await s.bus.publish(Message.new(
+                from_role="harness",
+                to_role="QC",
+                kind=MessageKind.REQUEST,
+                body=body,
+                task_id=sub.parent_id,
+                company_id=COMPANY_ID,
+            ))
+            log.info("replayed QC request for subtask %s (task %s)",
+                     sub.id[:8], sub.parent_id[:8])
+    except Exception as _e:  # noqa: BLE001
+        log.warning("could not replay QC requests: %s", _e)
     s.model_client = RealModelClient()
     s.agents = {}
     s.agent_tasks = {}

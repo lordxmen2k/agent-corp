@@ -63,8 +63,12 @@ def main() -> int:
                 if not t:
                     continue
                 hist = t.get("history", []) or []
+                # v2.2.12: a refused backward move is recorded in the
+                # history with a REJECTED note. It is NOT a transition
+                # and must not be reported as one.
                 phases = [f"{h.get('from')}->{h.get('to')}" for h in hist
-                          if h.get("to") and not str(h.get("to")).startswith("REJECTED")]
+                          if h.get("to")
+                          and not str(h.get("note", "")).startswith("REJECTED")]
                 if phases != seen.get(j):
                     new = phases[len(seen.get(j, [])):]
                     if new:

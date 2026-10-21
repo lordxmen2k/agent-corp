@@ -1721,13 +1721,34 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         return {"error": f"file not found: {p}"}
     content = p.read_text(encoding="utf-8")
     if ctx._read_counts[key] > 1:
+        # v2.2.14: the hint names the NEXT action for the role. A
+        # generic "stop reading" made the QC re-read the deliverable
+        # three times in one response and then stall.
+        if ctx.role == "QC":
+            nxt = (
+                "You already have the file. Judge it against the brief now "
+                "and send your verdict: send_message(to=\"CEO\", "
+                "kind=\"response\", body={\"verdict\": \"pass\"|\"fail\", "
+                "\"deliverable_path\": \"<path>\", \"notes\": \"<why>\"}). "
+                "Do not read the file again."
+            )
+        elif ctx.role == "CEO":
+            nxt = (
+                "You already have the brief. Act on it now -- ask Sales and "
+                "CFO for a quote, or delegate the plan to the COO. Do not "
+                "read the file again."
+            )
+        else:
+            nxt = (
+                "Stop reading and proceed to the next step. Call send_message "
+                "to delegate to the next agent in the workflow."
+            )
         return {
             "path": str(p),
             "content": content,
             "_hint": (
                 f"You have already read this file {ctx._read_counts[key]-1} time(s). "
-                "Stop reading and proceed to the next step. Call send_message "
-                "to delegate to the next agent in the workflow."
+                f"{nxt}"
             ),
         }
     return {"path": str(p), "content": content}
