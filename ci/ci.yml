@@ -1,5 +1,27 @@
 name: CI
 
+# ---------------------------------------------------------------------------
+# This file is the CI workflow. It lives in `ci/` rather than in
+# `.github/workflows/` because pushing a file under `.github/workflows/`
+# needs a git token with the `workflow` scope, and the token configured
+# for this repo does not have it.
+#
+# To activate it on GitHub:
+#
+#   1. create a token with the `workflow` scope (a classic PAT with
+#      `workflow`, or a fine-grained token with "Workflows: write"), OR
+#      copy this file into `.github/workflows/ci.yml` and push with such
+#      a token;
+#   2. push.
+#
+# Everything it runs can be run locally, with no key and no network:
+#
+#   python scripts/ci_run.py
+#
+# The steps below are exactly what that script runs, so a green local run
+# means a green CI run.
+# ---------------------------------------------------------------------------
+
 on:
   push:
     branches: [main]

@@ -436,11 +436,14 @@ never built.
     model calls; the orchestrator is never bypassed.
   - Output: a JSON report + a human-readable summary, and a non-zero exit code
     when a brief falls below its threshold.
-- **`.github/workflows/ci.yml`** — on every push and PR: install the test
-  dependencies, run the kernel suite, run `evals/run_eval.py --mode fixture`,
-  and run the deploy-manifest check. **No secret required.** The live eval is
-  a manually triggered workflow (`workflow_dispatch`) with the MiniMax key
-  from secrets.
+- **`ci/ci.yml`** — on every push and PR: install the test dependencies, run
+  the kernel suite, run `evals/run_eval.py --mode fixture`, and run the
+  deploy-manifest check. **No secret required.** The live eval is a manually
+  triggered workflow (`workflow_dispatch`) with the MiniMax key from secrets.
+  The file lives in `ci/` rather than `.github/workflows/` because pushing a
+  workflow file needs a git token with the `workflow` scope, which the
+  configured token does not have; `scripts/ci_run.py` runs exactly the same
+  steps locally, so the pipeline is verifiable either way.
 - **`scripts/deploy_manifest.py`** — the ONE list of files that ship to the
   container, imported by both `deploy_to_container.py` and `check_drift.py`.
   The two used to have separate lists, and a kernel module could be changed on
@@ -482,7 +485,7 @@ code (`tools.py` is touched by W1, W3 and W4).
 | v2.2.33 | W2 model-time budget | `agent.py` retry loop, `stall.py` threshold, `test_model_time_budget.py` |
 | v2.2.34 | W3 QC pool | `main.py` pool sizing, `bus.py` emit guard, `test_qc_pool.py` |
 | v2.2.35 | W4 crutch budget | `bus.py` counters + gate, `tools.py` delivery gate, `test_crutch_budget.py` |
-| v2.2.36 | W5 eval + CI | `evals/*`, `.github/workflows/ci.yml`, `scripts/deploy_manifest.py`, `test_eval_harness.py` |
+| v2.2.36 | W5 eval + CI | `evals/*`, `ci/ci.yml`, `scripts/deploy_manifest.py`, `scripts/ci_run.py`, `test_eval_harness.py` |
 
 **Global release gate** (every version, and at the end):
 

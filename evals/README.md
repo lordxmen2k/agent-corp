@@ -17,7 +17,16 @@ number, and does not survive a rewrite of the kernel. The eval set makes
 | `evals/expected/` | The reference deliverable for each brief. Six of them are the **real, QC-passed** deliverables from the end-to-end verification run; the other fourteen are reference outputs written to the same standard. |
 | `evals/rubric.py` | The scorer. Five dimensions, every one objectively checkable. |
 | `evals/run_eval.py` | The runner. Two modes: `fixture` and `live`. |
-| `.github/workflows/ci.yml` | CI. Runs the kernel suite, the fixture eval, and the deploy-manifest check. |
+| `ci/ci.yml` | The CI workflow. It runs the kernel suite, the fixture eval and the deploy-manifest check on every push. It needs no secret. |
+| `scripts/ci_run.py` | Runs exactly what CI runs, locally. A green local run means a green CI run. |
+
+> **The CI workflow lives in `ci/`, not in `.github/workflows/`.** Pushing a
+> file under `.github/workflows/` needs a git token with the `workflow`
+> scope, and the token configured for this repo does not have it. To turn
+> it on, copy `ci/ci.yml` to `.github/workflows/ci.yml` and push with a
+> token that has the scope (a classic PAT with `workflow`, or a
+> fine-grained token with "Workflows: write"). Until then, run
+> `python scripts/ci_run.py`.
 
 ## The rubric
 
