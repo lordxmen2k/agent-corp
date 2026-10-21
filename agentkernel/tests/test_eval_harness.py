@@ -1,0 +1,266 @@
+"""Regression tests: the eval set, the rubric, and the runner.
+
+v2.2.36. Quality was never given a definition, so "did the company do the
+job well?" was answered by a human reading a file and deciding. This
+adds an objective measure: 20 briefs, a deterministic rubric, a runner,
+and CI.
+
+The rules these tests pin down:
+
+* the eval set is 20 briefs, each with a rubric and a reference
+  deliverable;
+* the reference deliverable for every brief PASSES its own rubric --
+  otherwise the rubric is unsatisfiable and the whole set is theatre;
+* the rubric is a real test: a corrupted deliverable FAILS it;
+* the rubric and the kernel agree, because they share the same check
+  code. A file the kernel's deterministic QC would reject cannot score
+  above the pass threshold on the matching brief;
+* the live runner drives the REAL product path. It must not bypass the
+  orchestrator.
+"""
+import importlib.util
+import json
+import sys
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+EVALS_DIR = REPO_ROOT / "evals"
+
+sys.path.insert(0, str(REPO_ROOT / "agentkernel"))
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+rubric = _load("eval_rubric", EVALS_DIR / "rubric.py")
+run_eval = _load("eval_run_eval", EVALS_DIR / "run_eval.py")
+
+
+class TestTheEvalSet(unittest.TestCase):
+    def setUp(self) -> None:
+        self.briefs = rubric.load_briefs()
+
+    def test_there_are_twenty_briefs(self) -> None:
+        self.assertEqual(len(self.briefs), 20)
+
+    def test_the_brief_ids_are_unique(self) -> None:
+        ids = [b["id"] for b in self.briefs]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_every_brief_is_complete(self) -> None:
+        for b in self.briefs:
+            for field in ("id", "title", "role", "output_path", "brief",
+                          "rubric"):
+                self.assertTrue(b.get(field),
+                                f"brief {b.get('id')} is missing {field}")
+            self.assertIsInstance(b.get("requirements"), list)
+            self.assertTrue(b["requirements"],
+                            f"brief {b['id']} has no requirements")
+            self.assertIn("required_sections", b["rubric"])
+            self.assertGreater(int(b["rubric"].get("min_words", 0)), 0)
+            self.assertIn("no_banned_phrases", b["rubric"])
+
+    def test_the_roles_are_spread_across_the_roster(self) -> None:
+        roles = {b["role"] for b in self.briefs}
+        self.assertGreaterEqual(len(roles), 6,
+                                "the eval set must cover more than one role")
+
+    def test_the_output_paths_are_unique(self) -> None:
+        paths = [b["output_path"] for b in self.briefs]
+        self.assertEqual(len(paths), len(set(paths)))
+
+    def test_every_brief_has_a_reference_deliverable(self) -> None:
+        for b in self.briefs:
+            path = rubric.expected_path(b)
+            self.assertTrue(path.exists(),
+                            f"brief {b['id']} has no reference deliverable")
+            self.assertGreater(path.stat().st_size, 400,
+                               f"the reference deliverable for {b['id']} "
+                               f"is too small to be real content")
+
+    def test_the_reference_file_name_matches_the_contract(self) -> None:
+        for b in self.briefs:
+            self.assertEqual(rubric.expected_path(b).name,
+                             f"{b['id']}.md")
+            self.assertTrue(b["output_path"].endswith(".md"))
+
+
+class TestTheFixtureMode(unittest.TestCase):
+    def test_every_reference_deliverable_passes_its_own_rubric(self) -> None:
+        """If this fails, the rubric is unsatisfiable and the set is
+        theatre."""
+        results = run_eval.run_fixture(rubric.load_briefs())
+        self.assertEqual(len(results), 20)
+        failed = [(r["id"], r["issues"]) for r in results if not r["passed"]]
+        self.assertEqual(failed, [],
+                         f"these reference deliverables fail their own "
+                         f"rubric: {failed}")
+
+    def test_the_summary_is_complete(self) -> None:
+        results = run_eval.run_fixture(rubric.load_briefs())
+        summary = rubric.aggregate(results)
+        self.assertEqual(summary["briefs"], 20)
+        self.assertEqual(summary["passed"], 20)
+        self.assertEqual(summary["pass_rate"], 1.0)
+        for d in rubric.DIMENSIONS:
+            self.assertIn(d, summary["dimensions"])
+
+    def test_a_corrupted_deliverable_fails(self) -> None:
+        """The rubric has to be able to fail, or it measures nothing."""
+        brief = rubric.brief_by_id("codeforge-readme")
+        good = rubric.expected_path(brief).read_text(encoding="utf-8")
+        self.assertTrue(rubric.score(brief, good, path="codeforge-readme.md")
+                        ["passed"])
+        broken = good.replace("## Installation", "## Something Else")
+        broken = broken.replace("pip install", "pip get")
+        result = rubric.score(brief, broken, path="codeforge-readme.md")
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["issues"])
+
+    def test_a_placeholder_is_caught(self) -> None:
+        brief = rubric.brief_by_id("acme-pricing-page")
+        content = ("# Pricing\n\n## Overview\nTODO: fill this in later.\n"
+                   * 40)
+        result = rubric.score(brief, content, path="acme-pricing-page.md")
+        self.assertFalse(result["passed"])
+        self.assertIn("banned phrase", " ".join(result["issues"]).lower())
+
+    def test_a_missing_section_is_a_hard_gate(self) -> None:
+        """The kernel does not score a missing section, it FAILS the
+        subtask. The rubric must not be more forgiving than the QC."""
+        brief = rubric.brief_by_id("codeforge-readme")
+        content = rubric.expected_path(brief).read_text(encoding="utf-8")
+        content = content.replace("## Troubleshooting", "## Notes")
+        result = rubric.score(brief, content, path="codeforge-readme.md")
+        self.assertLess(result["scores"]["structure"], 1.0)
+        self.assertIn("structure", result["failed_gates"])
+        self.assertFalse(result["passed"],
+                         "a missing required section must not pass, however "
+                         "high the weighted total is")
+
+    def test_the_gates_are_the_kernel_checks(self) -> None:
+        brief = rubric.brief_by_id("acme-pricing-page")
+        good = rubric.expected_path(brief).read_text(encoding="utf-8")
+        result = rubric.score(brief, good, path="acme-pricing-page.md")
+        self.assertEqual(sorted(result["gates"]), ["contract", "fidelity",
+                                                   "structure", "substance"])
+        self.assertEqual(result["failed_gates"], [])
+
+    def test_the_wrong_file_name_is_caught(self) -> None:
+        brief = rubric.brief_by_id("acme-pricing-page")
+        content = rubric.expected_path(brief).read_text(encoding="utf-8")
+        result = rubric.score(brief, content, path="something-else.md")
+        self.assertLess(result["scores"]["contract"], 1.0)
+        self.assertIn("asked for", " ".join(result["issues"]))
+
+
+class TestTheRubricAgreesWithTheKernel(unittest.TestCase):
+    def test_a_file_the_kernel_rejects_scores_below_the_threshold(self) -> None:
+        """The rubric and the QC share their check code, so they cannot
+        disagree about what is acceptable."""
+        from agentkernel.drafts import check_text
+        brief = rubric.brief_by_id("tico-logo")
+        broken = "# Logo\n\nTODO: add the palette.\n"
+        failures = check_text(broken, {
+            "min_words": brief["rubric"]["min_words"],
+            "required_sections": brief["rubric"]["required_sections"],
+            "no_banned_phrases": brief["rubric"]["no_banned_phrases"],
+        }, path="tico-logo.md")
+        self.assertTrue(failures, "the kernel should reject this file")
+        result = rubric.score(brief, broken, path="tico-logo.md")
+        self.assertFalse(result["passed"])
+
+    def test_the_rubric_uses_the_kernel_check_code(self) -> None:
+        import inspect
+        from agentkernel.drafts import check_text
+        src = inspect.getsource(rubric)
+        self.assertIn("check_text", src,
+                      "the rubric must use the kernel's own check code")
+
+
+class _FakeResponse:
+    def __init__(self, data):
+        self._data = data
+
+    def read(self):
+        if isinstance(self._data, bytes):
+            return self._data
+        return json.dumps(self._data).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class TestTheLiveMode(unittest.TestCase):
+    """The live runner must drive the REAL product path."""
+
+    def setUp(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.brief = rubric.brief_by_id("acme-pricing-page")
+        self.content = rubric.expected_path(self.brief).read_text(
+            encoding="utf-8")
+
+    def _fake_urlopen(self, req, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        method = getattr(req, "method", "GET")
+        self.calls.append((method, url))
+        if url.endswith("/dispatch"):
+            return _FakeResponse({"legacy_company_id": "co-1",
+                                  "legacy_task_id": "job-1",
+                                  "legacy_task_state": "delivered"})
+        if "/api/v2/threads" in url and method == "POST":
+            return _FakeResponse({"id": "th-1",
+                                  "deliverable_filename": "acme-pricing-page.md"})
+        if url.endswith("/live"):
+            return _FakeResponse({"state": "delivered"})
+        if "/deliverables?" in url:
+            return _FakeResponse({"files": [
+                {"name": "acme-pricing-page.md"},
+            ]})
+        if "/deliverables/raw?" in url:
+            return _FakeResponse(self.content)
+        raise AssertionError(f"unexpected request: {method} {url}")
+
+    def test_the_live_mode_uses_the_product_path(self) -> None:
+        import urllib.request
+        from unittest.mock import patch
+
+        async def go():
+            with patch("urllib.request.urlopen", self._fake_urlopen):
+                return await __import__("asyncio").get_event_loop().run_in_executor(
+                    None, lambda: run_eval.run_live(self.brief, timeout_s=5.0))
+
+        import asyncio
+        result = asyncio.run(go())
+        methods = {m for m, _ in self.calls}
+        urls = " ".join(u for _, u in self.calls)
+        # It opens a thread, dispatches it, and reads the deliverable
+        # back -- the real path, not a direct model call.
+        self.assertIn("POST", methods)
+        self.assertIn("/api/v2/threads", urls)
+        self.assertIn("/dispatch", urls)
+        self.assertIn("/deliverables/raw?", urls)
+        self.assertTrue(result["passed"],
+                        f"the delivered file should pass: {result['issues']}")
+        self.assertEqual(result["scores"]["contract"], 1.0)
+
+    def test_the_live_mode_never_calls_a_model_directly(self) -> None:
+        src = (EVALS_DIR / "run_eval.py").read_text(encoding="utf-8")
+        for banned in ("minimax", "MINIMAX_API_KEY", "model_client",
+                       "openai", "anthropic"):
+            self.assertNotIn(banned, src,
+                             f"the live runner must not bypass the "
+                             f"orchestrator ({banned})")
+
+
+if __name__ == "__main__":
+    unittest.main()

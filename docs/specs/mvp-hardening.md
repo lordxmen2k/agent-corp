@@ -402,34 +402,51 @@ never built.
 **Design.**
 
 - **`evals/briefs.json`** — 20 briefs. Each has: `id`, `title`, `role`, `brief`,
-  `shared_brief`, `requirements`, `output_path` (the expected file name),
-  `rubric` (the checks), and `expectations` (the per-dimension minimums). The
-  briefs span the roles that actually ship work — Copywriter, Designer,
-  Integrator, Programmer, Researcher, Reconciler — and cover the deliverable
-  types the product sells: landing pages, brand voice guides, logo specs,
-  translation, reconciliation reports, email sequences, API clients, audits.
-- **`evals/rubric.py`** — the deterministic scorer. Given a brief and the produced
-  file, it returns a per-dimension score (0–1) and a weighted total. The
-  dimensions are all objectively checkable:
-  `structure` (required sections present), `substance` (word count vs minimum),
-  `fidelity` (banned/placeholder phrases absent), `contract` (correct file name,
-  correct path), `completeness` (required fields present).
-  It reuses `drafts.score_content` — the same check semantics the kernel uses —
-  so the rubric and the kernel can never disagree about what "good" means.
+  `requirements`, `output_path` (the expected file name), and `rubric` (the
+  checks, the minimum word count, the banned phrases, the required fields).
+  The briefs span the roles that actually ship work — Copywriter, Designer,
+  Integrator, Programmer, Researcher, Reconciler, Writer, Marketer, Engineer —
+  and cover the deliverable types the product sells: landing pages, brand voice
+  guides, logo specs, translation, reconciliation reports, email sequences, API
+  clients, READMEs, content calendars, case studies, dashboard specs, course
+  outlines, press kits, compliance checklists, workflow docs, pricing pages,
+  API references, integration guides and release notes.
+- **`evals/expected/<id>.md`** — the reference deliverable for each brief. Six
+  of them are the **real, QC-passed** deliverables from the end-to-end
+  verification run (`docs/verification/`); the other fourteen are reference
+  outputs written to the same standard. Real content only.
+- **`evals/rubric.py`** — the deterministic scorer. Given a brief and the
+  produced file, it returns a per-dimension score (0–1) and a weighted total.
+  The dimensions are all objectively checkable:
+  `contract` (the right file), `structure` (required sections present),
+  `substance` (word count vs minimum), `fidelity` (no placeholder phrases),
+  `completeness` (required fields present).
+  The content rules come from `agentkernel.drafts.check_text` — the same
+  function the QC path uses — so the rubric and the kernel can never disagree
+  about what "good" means.
+  **The first four dimensions are GATES, not scores**: the kernel does not
+  score a missing section, it fails the subtask, so the rubric must not be more
+  forgiving than the QC. A file the kernel would reject cannot pass here.
 - **`evals/run_eval.py`** — the runner. Two modes:
   - `--mode fixture` (default, **no API key needed**): scores the committed
-    expected deliverables in `evals/expected/` against the briefs. This proves
-    the rubric is satisfiable and that the scorer is correct. This is what CI
-    runs.
-  - `--mode live`: drives the **real product path** — submit a task through the
-    kernel API, let the orchestrators run, collect the deliverable, score it.
-    No direct model calls; the orchestrator is never bypassed.
+    reference deliverables against the briefs. This proves the rubric is
+    satisfiable and that the scorer is correct. This is what CI runs.
+  - `--mode live`: drives the **real product path** — `POST /api/v2/threads` →
+    dispatch → the company → the deliverable — and scores the result. No direct
+    model calls; the orchestrator is never bypassed.
   - Output: a JSON report + a human-readable summary, and a non-zero exit code
-    when the pass rate falls below the threshold.
-- **`.github/workflows/ci.yml`** — on every push and PR: install the package,
-  run the kernel suite, run `evals/run_eval.py --mode fixture`, run the drift
-  check. **No secret required.** The live eval is available as a manually
-  triggered workflow (`workflow_dispatch`) with the MiniMax key from secrets.
+    when a brief falls below its threshold.
+- **`.github/workflows/ci.yml`** — on every push and PR: install the test
+  dependencies, run the kernel suite, run `evals/run_eval.py --mode fixture`,
+  and run the deploy-manifest check. **No secret required.** The live eval is
+  a manually triggered workflow (`workflow_dispatch`) with the MiniMax key
+  from secrets.
+- **`scripts/deploy_manifest.py`** — the ONE list of files that ship to the
+  container, imported by both `deploy_to_container.py` and `check_drift.py`.
+  The two used to have separate lists, and a kernel module could be changed on
+  the host, pass every test, and never reach the container — which is exactly
+  how `budgets.py` was missed for a whole release. `check_drift.py
+  --source-only` (what CI runs) proves every kernel module is in the manifest.
 
 **Acceptance criteria**
 
@@ -448,8 +465,8 @@ never built.
 
 **Regression tests:** `agentkernel/tests/test_eval_harness.py`
 (`twenty_briefs_present`, `every_brief_has_a_fixture`, `fixture_mode_scores_all`,
-`fixture_mode_detects_a_bad_fixture`, `rubric_agrees_with_kernel_checks`,
-`live_mode_uses_the_product_path`).
+`a_missing_section_is_a_hard_gate`, `fixture_mode_detects_a_bad_fixture`,
+`rubric_agrees_with_kernel_checks`, `live_mode_uses_the_product_path`).
 
 ---
 
@@ -465,7 +482,7 @@ code (`tools.py` is touched by W1, W3 and W4).
 | v2.2.33 | W2 model-time budget | `agent.py` retry loop, `stall.py` threshold, `test_model_time_budget.py` |
 | v2.2.34 | W3 QC pool | `main.py` pool sizing, `bus.py` emit guard, `test_qc_pool.py` |
 | v2.2.35 | W4 crutch budget | `bus.py` counters + gate, `tools.py` delivery gate, `test_crutch_budget.py` |
-| v2.2.36 | W5 eval + CI | `evals/*`, `.github/workflows/ci.yml`, `test_eval_harness.py` |
+| v2.2.36 | W5 eval + CI | `evals/*`, `.github/workflows/ci.yml`, `scripts/deploy_manifest.py`, `test_eval_harness.py` |
 
 **Global release gate** (every version, and at the end):
 

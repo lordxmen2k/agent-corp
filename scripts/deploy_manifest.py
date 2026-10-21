@@ -1,0 +1,64 @@
+"""The ONE list of files that ship to the container.
+
+The deploy script and the drift check MUST agree on this list. When they
+had two separate lists, a kernel module could be changed on the host,
+pass every test, and never reach the container -- the live runtime kept
+running the old code while the repo said otherwise. That is exactly the
+class of bug this project keeps hitting, so there is now one list and
+both scripts import it.
+
+``scripts/check_drift.py --source-only`` uses this manifest to prove that
+every kernel module is actually shipped, so a NEW module cannot be
+forgotten the way ``budgets.py`` was.
+"""
+from __future__ import annotations
+
+KERNEL = "/usr/local/lib/python3.12/site-packages/agentkernel"
+
+# (repo-relative source, path inside the container)
+PAIRS: list[tuple[str, str]] = [
+    ("agentkernel/agentkernel/agent.py", f"{KERNEL}/agent.py"),
+    ("agentkernel/agentkernel/bus.py", f"{KERNEL}/bus.py"),
+    ("agentkernel/agentkernel/budgets.py", f"{KERNEL}/budgets.py"),
+    ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
+    ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
+    ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),
+    ("agentkernel/agentkernel/prompts.py", f"{KERNEL}/prompts.py"),
+    ("agentkernel/agentkernel/tools.py", f"{KERNEL}/tools.py"),
+    ("agentkernel/agentkernel/task_flow.py", f"{KERNEL}/task_flow.py"),
+    ("agentkernel/agentkernel/stall.py", f"{KERNEL}/stall.py"),
+    ("agentkernel/agentkernel/task_store.py", f"{KERNEL}/task_store.py"),
+    ("agentkernel/agentkernel/task.py", f"{KERNEL}/task.py"),
+    ("agentkernel/agentkernel/message.py", f"{KERNEL}/message.py"),
+    ("agentkernel/agentkernel/meter.py", f"{KERNEL}/meter.py"),
+    ("agentkernel/agentkernel/state.py", f"{KERNEL}/state.py"),
+    ("agentkernel/agentkernel/secrets_loader.py", f"{KERNEL}/secrets_loader.py"),
+    ("agentkernel/agentkernel/triage.py", f"{KERNEL}/triage.py"),
+    ("agentkernel/agentkernel/__init__.py", f"{KERNEL}/__init__.py"),
+    # The role cards are DATA the kernel reads at import time. A card
+    # that is edited on the host but not shipped means the live runtime
+    # judges the deliverable against the old criteria.
+    ("agentkernel/agentkernel/role_cards/copywriter.yaml", f"{KERNEL}/role_cards/copywriter.yaml"),
+    ("agentkernel/agentkernel/role_cards/designer.yaml", f"{KERNEL}/role_cards/designer.yaml"),
+    ("agentkernel/agentkernel/role_cards/integrator.yaml", f"{KERNEL}/role_cards/integrator.yaml"),
+    ("agentkernel/agentkernel/role_cards/programmer.yaml", f"{KERNEL}/role_cards/programmer.yaml"),
+    ("agentkernel/agentkernel/role_cards/report_writer.yaml", f"{KERNEL}/role_cards/report_writer.yaml"),
+    ("agentkernel/agentkernel/role_cards/reconciler.yaml", f"{KERNEL}/role_cards/reconciler.yaml"),
+    ("agentkernel/agentkernel/role_cards/categorizer.yaml", f"{KERNEL}/role_cards/categorizer.yaml"),
+    ("control-plane/app/main.py", "/app/app/main.py"),
+    ("control-plane/app/v2_api.py", "/app/app/v2_api.py"),
+    ("control-plane/app/thread_dispatch.py", "/app/app/thread_dispatch.py"),
+    ("control-plane/app/bot_models.py", "/app/app/bot_models.py"),
+    ("control-plane/app/docker_ops.py", "/app/app/docker_ops.py"),
+    ("company-image/app/main.py", "/company-image/app/main.py"),
+]
+
+# The kernel package directory, relative to the repo root. Every .py file
+# directly inside it must appear in PAIRS, or it will not reach the
+# container and the live runtime will run stale code.
+KERNEL_PACKAGE_DIR = "agentkernel/agentkernel"
+
+# Files that legitimately live in the package but are not shipped as
+# modules: ``_catalog_compat`` is a private shim, ``agent.py.bak`` is a
+# leftover backup, and ``__pycache__`` is noise.
+KERNEL_PACKAGE_EXCLUDE = {"__init__.py", "agent.py.bak", "_catalog_compat.py"}

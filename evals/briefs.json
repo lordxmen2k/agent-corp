@@ -1,0 +1,379 @@
+{
+  "version": 1,
+  "description": "The agent-corp eval set. 20 briefs, each with a rubric that is checkable without a model. Six of them are seeded with the real, QC-passed deliverables from the end-to-end verification run; the rest are reference outputs written to the same standard.",
+  "briefs": [
+    {
+      "id": "flowsync-landing-page",
+      "title": "Write high-converting landing page for FlowSync (the realtime operations platform)",
+      "role": "Copywriter",
+      "output_path": "flowsync-landing-page.md",
+      "brief": "FlowSync is a real-time operations platform for SaaS companies.\n\nWrite a complete 5-section landing page (~350 words body): hero, problem, solution, features, call to action. Use a confident but honest tone - no fake statistics, no invented customer logos, no pricing you cannot substantiate. If you need a number, either omit it or mark it clearly as a placeholder the owner must fill in - but prefer omitting it.\n\nRequired sections (use these exact markdown headers):\n## Hero\n## Problem\n## Solution\n## Features\n## Call to Action\n\nWrite the finished file to jobs/<task_id>/flowsync-landing-page.md and report that exact path to QC.",
+      "requirements": [
+        "All five sections present as markdown headers",
+        "No invented statistics, customer names or prices",
+        "At least 300 words"
+      ],
+      "rubric": {
+        "required_sections": ["Hero", "Problem", "Solution", "Features", "Call to Action"],
+        "min_words": 300,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "tico-logo",
+      "title": "Design minimalist company logo for Tico Coffee Roasters",
+      "role": "Designer",
+      "output_path": "tico-logo.md",
+      "brief": "Design a minimalist, modern logo concept for Tico Coffee Roasters - a small specialty coffee roaster selling single-origin beans.\n\nProduce a textual logo brief (concept, geometry, negative space, scalability), an ASCII rendition of the mark, and a color palette with hex codes.\n\nRequired sections (use these exact markdown headers):\n## Concept\n## Dimensions\n## Palette\n## Typography\n## On-Asset Text\n\nThe palette must list 3-5 concrete hex codes with a note on where each is used. The on-asset text section must state the exact wordmark spelling and whether it is set above, below, or inside the mark.\n\nWrite the finished file to jobs/<task_id>/tico-logo.md and report that exact path to QC.",
+      "requirements": [
+        "Concept, geometry, negative space and scalability all addressed",
+        "Palette lists 3-5 hex codes with a usage note for each",
+        "On-asset text states the exact wordmark and its placement"
+      ],
+      "rubric": {
+        "required_sections": ["Concept", "Dimensions", "Palette", "Typography", "On-Asset Text"],
+        "min_words": 400,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["#"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "bolt-brand-voice",
+      "title": "Write brand voice and messaging guide for Bolt Bicycle Co.",
+      "role": "Copywriter",
+      "output_path": "bolt-brand-voice.md",
+      "brief": "Write a brand voice guide for Bolt Bicycle Co. - a commuter bicycle company selling direct to city riders.\n\nRequired sections (use these exact markdown headers):\n## Personality\n## Dos\n## Don'ts\n## Social Copy\n## Email\n\nPersonality: 4 traits, each with a one-line description and a concrete example. Dos and Don'ts: 5 each, each with a short do-this / not-that example. Include 3 example social posts and 1 full example email (subject line, body, CTA). At least 300 words total.\n\nWrite the finished file to jobs/<task_id>/bolt-brand-voice.md and report that exact path to QC.",
+      "requirements": [
+        "Four personality traits, each with an example",
+        "Five dos and five don'ts, each with a do-this / not-that example",
+        "Three example social posts and one complete example email"
+      ],
+      "rubric": {
+        "required_sections": ["Personality", "Dos", "Don'ts", "Social Copy", "Email"],
+        "min_words": 400,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "miratent-translation",
+      "title": "Translate MiraTent user manual excerpt English to Spanish",
+      "role": "Writer",
+      "output_path": "miratent-translation.md",
+      "brief": "Translate the MiraTent tent setup excerpt below from English to Spanish.\nOutput ONLY the Spanish translation - no English, no commentary, no notes.\n\nSOURCE (English):\nStep 1. Unpack the tent and lay the components on a flat surface. You should find the rainfly, the tent body, eight stakes, and four guy lines. Step 2. Thread the two main poles through the pole sleeves along the edge of the tent body. Step 3. Bend each pole until it clicks into place and the tent stands upright on its own. Step 4. Attach the rainfly over the top of the tent and clip it to the corners. Step 5. Stake the tent at each corner and extend the guy lines for extra stability in wind. Step 6. Check that all zippers are fully closed before you get in.\n\nWrite the finished file to jobs/<task_id>/miratent-translation.md and report that exact path to QC.",
+      "requirements": [
+        "Spanish only, no English left in the output",
+        "All six steps present and in order",
+        "Step numbering preserved"
+      ],
+      "rubric": {
+        "required_sections": [],
+        "min_words": 100,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["Paso 1", "Paso 6"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "reconcile-wallet-docs",
+      "title": "Write API documentation for reconcile_wallet Python function",
+      "role": "Reconciler",
+      "output_path": "reconcile-wallet-docs.md",
+      "brief": "Write API documentation for the following Python function. The signature, parameters, return shape and fee rule are given below - document them accurately.\n\nSOURCE (Python):\n    def reconcile_wallet(wallet_id: str, expected_balance_cents: int,\n                            transactions: list[dict], fee_bps: int = 50) -> dict\n\nPARAMETERS:\n  wallet_id: str - the wallet being reconciled.\n  expected_balance_cents: int - the balance the ledger claims the wallet should have, in cents.\n  transactions: list[dict] - each dict has keys: txn_id (str), amount_cents (int, signed), status (str: \"confirmed\" or \"pending\"), and currency (str, 3-letter).\n  fee_bps: int = 50 - the platform fee in basis points (50 bps = 0.5%), deducted per confirmed transaction before summing.\n\nBEHAVIOUR (50 bps = 0.5% per transaction, deducted before summing; net = sum(amount_cents - fee) across confirmed transactions only):\n  Only transactions with status \"confirmed\" are counted. Pending transactions are ignored entirely.\n  The fee is applied per transaction, not to the total.\n\nRETURNS (a dict):\n  {\"status\": \"ok\" | \"mismatch\" | \"missing_txs\",\n   \"computed_balance_cents\": int,\n   \"delta_cents\": int,\n   \"unmatched\": list[dict]}\n  status is \"ok\" when delta_cents is 0, \"mismatch\" when the computed balance differs from expected_balance_cents, and \"missing_txs\" when the computed balance is short.\n  delta_cents is computed_balance_cents - expected_balance_cents.\n  unmatched lists the transaction dicts that could not be reconciled.\n\nRAISES:\n  ValueError - if fee_bps is negative, or if a transaction dict is missing a required key, or if a currency code is not 3 letters.\n\nREQUIRED SECTIONS (use these exact markdown headers):\n## Signature\n## Parameters\n## Returns\n## Raises\n## Worked Example\n## Edge Cases\n\nInclude a worked example with real numbers that shows the fee being applied per transaction, and at least 4 edge cases (a pending transaction, a zero-fee call, a currency mismatch, a negative amount). At least 300 words.\n\nWrite the finished file to jobs/<task_id>/reconcile-wallet-docs.md and report that exact path to QC.",
+      "requirements": [
+        "Signature, parameters, returns and raises documented accurately",
+        "A worked example with real numbers showing the per-transaction fee",
+        "At least four edge cases covered"
+      ],
+      "rubric": {
+        "required_sections": ["Signature", "Parameters", "Returns", "Raises", "Worked Example", "Edge Cases"],
+        "min_words": 400,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["reconcile_wallet", "fee_bps"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "pawpal-emails",
+      "title": "Write 3-email re-engagement sequence for PawPal",
+      "role": "Copywriter",
+      "output_path": "pawpal-emails.md",
+      "brief": "Write a 3-email re-engagement sequence for inactive PawPal users - pet owners whose account has been dormant for more than 60 days. PawPal is a pet-care app for reminders, vet records, and grooming bookings.\n\nRequired sections (use these exact markdown headers):\n## Email 1\n## Email 2\n## Email 3\n\nEach email must include a subject line, preheader, body copy, and a single clear CTA. Email 1 re-engages, Email 2 offers a concrete reason to return (e.g. a feature they have not used), Email 3 is the last-chance email with a clear deadline. Do not guilt-trip the reader, do not invent discount codes, and do not use fake urgency. At least 300 words total across the three emails.\n\nWrite the finished file to jobs/<task_id>/pawpal-emails.md and report that exact path to QC.",
+      "requirements": [
+        "Subject line, preheader, body and one CTA per email",
+        "No invented discount codes and no guilt-tripping",
+        "Email 3 carries a clear deadline"
+      ],
+      "rubric": {
+        "required_sections": ["Email 1", "Email 2", "Email 3"],
+        "min_words": 350,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["Subject:", "CTA"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "verdant-health-captions",
+      "title": "Write 5 Instagram captions for Verdant Health's telehealth launch",
+      "role": "Copywriter",
+      "output_path": "verdant-health-captions.md",
+      "brief": "Verdant Health is a telehealth service that connects people with licensed clinicians in under 15 minutes. Write five Instagram captions to launch the service.\n\nRequired sections (use these exact markdown headers):\n## Caption 1\n## Caption 2\n## Caption 3\n## Caption 4\n## Caption 5\n\nEach caption: a hook in the first line, two or three short body lines, one call to action, and a hashtag line. No medical claims, no guarantees of outcomes, no pricing you cannot substantiate. At least 200 words in total.\n\nWrite the finished file to jobs/<task_id>/verdant-health-captions.md and report that exact path to QC.",
+      "requirements": [
+        "Five captions, each with a hook, body, CTA and hashtags",
+        "No medical claims or outcome guarantees",
+        "At least 200 words in total"
+      ],
+      "rubric": {
+        "required_sections": ["Caption 1", "Caption 2", "Caption 3", "Caption 4", "Caption 5"],
+        "min_words": 200,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["#"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "bluewave-api-client",
+      "title": "Write a Python API client for the BlueWave messaging API",
+      "role": "Programmer",
+      "output_path": "bluewave-api-client.md",
+      "brief": "BlueWave is a transactional messaging API. Write a reference document for a Python client that wraps it, including the code.\n\nRequired sections (use these exact markdown headers):\n## Installation\n## Configuration\n## Usage\n## Methods\n## Error Handling\n\nThe document must include a working `class BlueWaveClient` with a `send` method, an `import` example, and a documented error hierarchy. Show the base URL as https://api.bluewave.test and authentication as a bearer token. At least 250 words.\n\nWrite the finished file to jobs/<task_id>/bluewave-api-client.md and report that exact path to QC.",
+      "requirements": [
+        "A class with a send method, plus an import example",
+        "Base URL and auth scheme stated",
+        "Error hierarchy documented"
+      ],
+      "rubric": {
+        "required_sections": ["Installation", "Configuration", "Usage", "Methods", "Error Handling"],
+        "min_words": 250,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["class BlueWaveClient", "import", "def send("]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "codeforge-readme",
+      "title": "Write the README for CodeForge, a static site generator",
+      "role": "Programmer",
+      "output_path": "codeforge-readme.md",
+      "brief": "CodeForge is a static site generator written in Python. It reads Markdown files with YAML front matter and writes HTML. Write its README.\n\nRequired sections (use these exact markdown headers):\n## Overview\n## Installation\n## Quick Start\n## Configuration\n## Troubleshooting\n\nInstallation must show a pip command. Quick Start must show a command that builds a site from a directory. Troubleshooting must list at least three real symptoms with their causes. At least 220 words.\n\nWrite the finished file to jobs/<task_id>/codeforge-readme.md and report that exact path to QC.",
+      "requirements": [
+        "pip install command and a working build command",
+        "At least three troubleshooting symptoms with causes",
+        "At least 220 words"
+      ],
+      "rubric": {
+        "required_sections": ["Overview", "Installation", "Quick Start", "Configuration", "Troubleshooting"],
+        "min_words": 220,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["pip install", "codeforge build"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "sunlit-social-calendar",
+      "title": "Build a 2-week social content calendar for Sunlit Media",
+      "role": "Marketer",
+      "output_path": "sunlit-social-calendar.md",
+      "brief": "Sunlit Media is a boutique video agency for outdoor brands. Build a two-week content calendar for its social accounts.\n\nRequired sections (use these exact markdown headers):\n## Week 1\n## Week 2\n## Posting Times\n## Hashtag Bank\n\nWeek 1 and Week 2 must each contain five entries, one per weekday, each with the day name, the platform, the format and the topic. Posting Times must give a time and a rationale per platform. Hashtag Bank must list at least 12 usable hashtags grouped by intent. At least 250 words.\n\nWrite the finished file to jobs/<task_id>/sunlit-social-calendar.md and report that exact path to QC.",
+      "requirements": [
+        "Five weekday entries per week with platform, format and topic",
+        "Posting times with a rationale per platform",
+        "At least 12 hashtags grouped by intent"
+      ],
+      "rubric": {
+        "required_sections": ["Week 1", "Week 2", "Posting Times", "Hashtag Bank"],
+        "min_words": 250,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["Monday", "Friday", "#"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "ironclad-case-study",
+      "title": "Write a case study for Ironclad Logistics' onboarding redesign",
+      "role": "Copywriter",
+      "output_path": "ironclad-case-study.md",
+      "brief": "Ironclad Logistics redesigned its driver onboarding. Write the customer case study about it.\n\nRequired sections (use these exact markdown headers):\n## Challenge\n## Approach\n## Results\n## Customer Quote\n## Key Takeaways\n\nUse only the facts given below - do not invent numbers, names or client logos. If a number is not given, describe the change qualitatively instead.\n\nFACTS: onboarding previously took a new driver between three and four weeks; the redesign reduced the steps a driver must complete before their first route from eleven to four; the company moved driver records out of a shared spreadsheet into their existing fleet system; the operations lead said the change removed a daily status meeting.\n\nAt least 300 words. Write the finished file to jobs/<task_id>/ironclad-case-study.md and report that exact path to QC.",
+      "requirements": [
+        "Only the supplied facts are used",
+        "No invented numbers, names or logos",
+        "At least 300 words"
+      ],
+      "rubric": {
+        "required_sections": ["Challenge", "Approach", "Results", "Customer Quote", "Key Takeaways"],
+        "min_words": 300,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "lumen-dashboard-spec",
+      "title": "Design a spec for Lumen Analytics' ops dashboard",
+      "role": "Designer",
+      "output_path": "lumen-dashboard-spec.md",
+      "brief": "Lumen Analytics shows delivery teams where their parcels are. Write the visual specification for its operations dashboard.\n\nRequired sections (use these exact markdown headers):\n## Concept\n## Layout\n## Palette\n## Typography\n## On-Asset Text\n\nThe palette must list 4-6 concrete hex codes with a usage note each, including at least one colour reserved for exceptions. The layout section must name the panels and say which one carries the primary action. At least 250 words.\n\nWrite the finished file to jobs/<task_id>/lumen-dashboard-spec.md and report that exact path to QC.",
+      "requirements": [
+        "4-6 hex codes with a usage note for each",
+        "One colour reserved for exceptions",
+        "Panels named and the primary action identified"
+      ],
+      "rubric": {
+        "required_sections": ["Concept", "Layout", "Palette", "Typography", "On-Asset Text"],
+        "min_words": 250,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["#"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "northstar-course-outline",
+      "title": "Outline a 6-week course on writing useful API documentation",
+      "role": "Researcher",
+      "output_path": "northstar-course-outline.md",
+      "brief": "Northstar runs practical training for technical writers. Outline a six-week course on writing API documentation that a developer can actually use.\n\nRequired sections (use these exact markdown headers):\n## Overview\n## Module 1\n## Module 2\n## Module 3\n## Module 4\n## Module 5\n## Module 6\n## Assessment\n## Resources\n\nEach module needs a topic, three learning objectives and one hands-on exercise. The assessment section must describe the final piece of work and how it is marked. At least 350 words.\n\nWrite the finished file to jobs/<task_id>/northstar-course-outline.md and report that exact path to QC.",
+      "requirements": [
+        "Six modules, each with a topic, three objectives and an exercise",
+        "Assessment describes the final work and how it is marked",
+        "At least 350 words"
+      ],
+      "rubric": {
+        "required_sections": ["Overview", "Module 1", "Module 2", "Module 3", "Module 4", "Module 5", "Module 6", "Assessment", "Resources"],
+        "min_words": 350,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "saltwater-press-kit",
+      "title": "Write the press kit for Saltwater Creative",
+      "role": "Writer",
+      "output_path": "saltwater-press-kit.md",
+      "brief": "Saltwater Creative is a small studio making ceramic tableware on the Maine coast. Write its press kit.\n\nRequired sections (use these exact markdown headers):\n## Company\n## Boilerplate\n## Founders\n## Key Facts\n## Contact\n\nThe boilerplate must be usable verbatim in a 50-word article, so keep it under 60 words. The founders section must describe both founders and what each one does. Key Facts must give the founding year, the location and what the studio makes. At least 220 words.\n\nWrite the finished file to jobs/<task_id>/saltwater-press-kit.md and report that exact path to QC.",
+      "requirements": [
+        "Boilerplate usable verbatim, under 60 words",
+        "Both founders described with their roles",
+        "Founding year, location and what the studio makes"
+      ],
+      "rubric": {
+        "required_sections": ["Company", "Boilerplate", "Founders", "Key Facts", "Contact"],
+        "min_words": 220,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "foundry-compliance-checklist",
+      "title": "Write a data-retention compliance checklist for Foundry Legal",
+      "role": "Researcher",
+      "output_path": "foundry-compliance-checklist.md",
+      "brief": "Foundry Legal is a boutique corporate law firm. Write the internal checklist its staff follow when a matter involves client data.\n\nRequired sections (use these exact markdown headers):\n## Scope\n## Data Handling\n## Access Control\n## Retention\n## Sign-off\n\nEvery checklist item must be a checkbox line beginning with [ ]. The Sign-off section must say who signs, when, and what happens if an item is not complete. At least 300 words.\n\nWrite the finished file to jobs/<task_id>/foundry-compliance-checklist.md and report that exact path to QC.",
+      "requirements": [
+        "Every item is a [ ] checkbox line",
+        "Sign-off says who signs and when",
+        "At least 300 words"
+      ],
+      "rubric": {
+        "required_sections": ["Scope", "Data Handling", "Access Control", "Retention", "Sign-off"],
+        "min_words": 300,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["[ ]"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "ledgerline-tax-workflow",
+      "title": "Document Ledgerline's quarterly tax filing workflow",
+      "role": "Engineer",
+      "output_path": "ledgerline-tax-workflow.md",
+      "brief": "Ledgerline automates quarterly tax filings for small businesses. Document the workflow its system runs.\n\nRequired sections (use these exact markdown headers):\n## Overview\n## Triggers\n## Steps\n## Failure Handling\n## Audit Trail\n\nSteps must be numbered in the order they run and each step must name the system it touches. Failure Handling must cover at least three concrete failure modes and what the system does about each. The Audit Trail section must say what is recorded for each run. At least 280 words.\n\nWrite the finished file to jobs/<task_id>/ledgerline-tax-workflow.md and report that exact path to QC.",
+      "requirements": [
+        "Numbered steps, each naming the system it touches",
+        "At least three concrete failure modes",
+        "Audit trail states what is recorded per run"
+      ],
+      "rubric": {
+        "required_sections": ["Overview", "Triggers", "Steps", "Failure Handling", "Audit Trail"],
+        "min_words": 280,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "acme-pricing-page",
+      "title": "Write the pricing page copy for Acme Analytics",
+      "role": "Copywriter",
+      "output_path": "acme-pricing-page.md",
+      "brief": "Acme Analytics sells product analytics. Write its pricing page copy.\n\nRequired sections (use these exact markdown headers):\n## Overview\n## Starter\n## Growth\n## Scale\n## FAQ\n\nUse exactly these prices: Starter at 29 dollars per month, Growth at 99 dollars per month, Scale at 299 dollars per month billed annually. State what each tier includes and who it is for. The FAQ must answer at least four real questions, including what happens when a customer exceeds their event quota. At least 260 words.\n\nWrite the finished file to jobs/<task_id>/acme-pricing-page.md and report that exact path to QC.",
+      "requirements": [
+        "The three exact prices are stated",
+        "Each tier says what it includes and who it is for",
+        "FAQ answers at least four questions including the quota question"
+      ],
+      "rubric": {
+        "required_sections": ["Overview", "Starter", "Growth", "Scale", "FAQ"],
+        "min_words": 260,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["29", "99", "299"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "meridian-api-reference",
+      "title": "Write the API reference for the Meridian freight platform",
+      "role": "Programmer",
+      "output_path": "meridian-api-reference.md",
+      "brief": "Meridian is a freight booking platform. Write the API reference for its public REST API.\n\nRequired sections (use these exact markdown headers):\n## Base URL\n## Authentication\n## Endpoints\n## Errors\n## Rate Limits\n\nThe Endpoints section must document at least four endpoints, each with its method, path, purpose and required parameters. The Errors section must give the HTTP status codes the API returns and what each means. Rate Limits must state the limit and the behaviour when it is exceeded. At least 300 words.\n\nWrite the finished file to jobs/<task_id>/meridian-api-reference.md and report that exact path to QC.",
+      "requirements": [
+        "At least four endpoints with method, path, purpose and parameters",
+        "Error status codes explained",
+        "Rate limit and its consequence stated"
+      ],
+      "rubric": {
+        "required_sections": ["Base URL", "Authentication", "Endpoints", "Errors", "Rate Limits"],
+        "min_words": 300,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["GET ", "POST ", "https://"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "atlas-integration-guide",
+      "title": "Write the integration guide for connecting Atlas to a CRM",
+      "role": "Integrator",
+      "output_path": "atlas-integration-guide.md",
+      "brief": "Atlas is a field-service scheduling tool. Write the guide for an operations lead setting up the first CRM connection.\n\nRequired sections (use these exact markdown headers):\n## Prerequisites\n## Setup\n## Verification\n## Troubleshooting\n## Rollback\n\nSetup must be numbered and each step must say what the operator will see when it worked. Troubleshooting must list at least three symptoms with the check that resolves them. Rollback must say how to disconnect cleanly and what data remains. At least 300 words.\n\nWrite the finished file to jobs/<task_id>/atlas-integration-guide.md and report that exact path to QC.",
+      "requirements": [
+        "Numbered setup steps, each with a success signal",
+        "At least three troubleshooting symptoms with the resolving check",
+        "Rollback says how to disconnect and what data remains"
+      ],
+      "rubric": {
+        "required_sections": ["Prerequisites", "Setup", "Verification", "Troubleshooting", "Rollback"],
+        "min_words": 300,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "juniper-release-notes",
+      "title": "Write the release notes for Juniper 3.2",
+      "role": "Writer",
+      "output_path": "juniper-release-notes.md",
+      "brief": "Juniper is a small invoicing app. Write the release notes for version 3.2.\n\nRequired sections (use these exact markdown headers):\n## Summary\n## Breaking Changes\n## New Features\n## Fixes\n## Upgrade Notes\n\nFacts for this release: scheduled invoices can now be paused and resumed; the CSV export drops the internal row id column; the webhook payload for invoice.paid no longer includes the customer address; tax rounding changed to half-up from half-even; the dashboard loads 40 percent faster.\n\nAt least 200 words. Write the finished file to jobs/<task_id>/juniper-release-notes.md and report that exact path to QC.",
+      "requirements": [
+        "All five sections present",
+        "Every given fact appears",
+        "The breaking changes are stated plainly, not buried"
+      ],
+      "rubric": {
+        "required_sections": ["Summary", "Breaking Changes", "New Features", "Fixes", "Upgrade Notes"],
+        "min_words": 200,
+        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
+        "required_fields": ["half-up", "invoice.paid"]
+      },
+      "pass_threshold": 0.8
+    }
+  ]
+}

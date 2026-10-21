@@ -4,8 +4,14 @@ The host checkout is CRLF on Windows; the container runs LF. Python
 handles both, but keeping the deployed copy byte-identical to a
 normalized checkout makes the drift check meaningful.
 
+The file list comes from ``scripts/deploy_manifest.py``, which the drift
+check imports too. The two used to have separate lists, and a kernel
+module could be changed on the host, pass every test, and never reach
+the container -- the live runtime kept running the old code while the
+repo said otherwise.
+
 Usage:  python scripts/deploy_to_container.py [file ...]
-With no arguments it deploys the full v2.2.11 set.
+With no arguments it deploys the whole manifest.
 """
 from __future__ import annotations
 
@@ -14,22 +20,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from deploy_manifest import PAIRS  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 CONTAINER = "agent-corp-control-plane"
-KERNEL = "/usr/local/lib/python3.12/site-packages/agentkernel"
 
-DEFAULT_SET = [
-    ("agentkernel/agentkernel/agent.py", f"{KERNEL}/agent.py"),
-    ("agentkernel/agentkernel/task_flow.py", f"{KERNEL}/task_flow.py"),
-    ("agentkernel/agentkernel/tools.py", f"{KERNEL}/tools.py"),
-    ("agentkernel/agentkernel/bus.py", f"{KERNEL}/bus.py"),
-    ("agentkernel/agentkernel/prompts.py", f"{KERNEL}/prompts.py"),
-    ("agentkernel/agentkernel/stall.py", f"{KERNEL}/stall.py"),
-    ("agentkernel/agentkernel/task.py", f"{KERNEL}/task.py"),
-    ("agentkernel/agentkernel/task_store.py", f"{KERNEL}/task_store.py"),
-    ("agentkernel/agentkernel/__init__.py", f"{KERNEL}/__init__.py"),
-    ("company-image/app/main.py", "/company-image/app/main.py"),
-]
+DEFAULT_SET = PAIRS
 
 
 def deploy(rel: str, remote: str) -> bool:
@@ -38,10 +36,18 @@ def deploy(rel: str, remote: str) -> bool:
         print(f"MISSING {rel}")
         return False
     data = src.read_bytes().replace(b"\r\n", b"\n")
-    with tempfile.NamedTemporaryFile(suffix=".py", delete=False) as fh:
+    suffix = ".py" if remote.endswith(".py") else ("".join(Path(remote).suffixes))
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as fh:
         fh.write(data)
         staged = fh.name
     try:
+        # The remote directory has to exist before docker cp can write
+        # into it. The role cards live in a subdirectory that the image
+        # may not have.
+        remote_dir = str(Path(remote).parent)
+        subprocess.run(
+            ["docker", "exec", CONTAINER, "mkdir", "-p", remote_dir],
+            capture_output=True, check=False)
         subprocess.run(["docker", "cp", staged, f"{CONTAINER}:{remote}"],
                        check=True, capture_output=True)
         print(f"OK  {rel:<44} -> {remote}")

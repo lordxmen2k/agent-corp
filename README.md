@@ -1040,9 +1040,40 @@ If Docker isn't available, the control plane falls back to subprocess mode: each
 
 ```bash
 cd agentkernel
-python3 -m unittest discover -s tests
-# → 11 tests (parseval, norm overflow, embedder determinism, stopword extractor, ...)
+python3 -m pytest tests -q
+# → 383 passed, 5 skipped
 ```
+
+The kernel is pure standard library. The only test dependencies are
+`pytest` and `pytest-asyncio`.
+
+### The eval set (20 briefs, a rubric, CI)
+
+```bash
+python evals/run_eval.py --mode fixture
+# → all 20 reference deliverables pass their own rubric
+```
+
+The eval set gives "did the company do the job well?" an objective
+answer. Each brief carries a rubric that is checkable without a model:
+the right file, the required sections, the minimum word count, no
+placeholder filler, every required field.
+
+The first four of those are **gates**, not scores — they are the
+kernel's own deterministic checks, and the kernel does not score a
+missing section, it fails the subtask. A file the QC would reject
+cannot pass the rubric.
+
+- `--mode fixture` (the default, and what CI runs) scores the committed
+  reference deliverables. No API key, no network, no container.
+- `--mode live` runs the briefs through the **real product path**
+  (`POST /api/v2/threads` → dispatch → the deliverable) and scores what
+  came out. The orchestrator is never bypassed.
+
+Six of the twenty reference deliverables are the real, QC-passed
+outputs from the end-to-end verification run in `docs/verification/`.
+
+See `evals/README.md` for the full set and how to add a brief.
 
 ### Online tests (require real model keys + network)
 

@@ -4,32 +4,32 @@ The repo is the source of truth, but the running container holds baked-in
 copies. Any drift means the live behaviour does not match what the tests
 exercise -- which is exactly the class of bug that keeps biting this
 project. This script prints SHA256 for both sides.
+
+The file list comes from ``scripts/deploy_manifest.py``, which the deploy
+script imports too -- the two used to have separate lists, and a module
+could be changed on the host and never reach the container.
+
+Usage:
+  python scripts/check_drift.py            compare host vs container
+  python scripts/check_drift.py --source-only
+                                           check the manifest only (no
+                                           Docker needed -- this is what
+                                           CI runs)
 """
 import hashlib
 import json
 import sys
+from pathlib import Path
 
-PAIRS = [
-    ("agentkernel/agentkernel/agent.py", "/usr/local/lib/python3.12/site-packages/agentkernel/agent.py"),
-    ("agentkernel/agentkernel/bus.py", "/usr/local/lib/python3.12/site-packages/agentkernel/bus.py"),
-    ("agentkernel/agentkernel/budgets.py", "/usr/local/lib/python3.12/site-packages/agentkernel/budgets.py"),
-    ("agentkernel/agentkernel/model_client.py", "/usr/local/lib/python3.12/site-packages/agentkernel/model_client.py"),
-    ("agentkernel/agentkernel/prompts.py", "/usr/local/lib/python3.12/site-packages/agentkernel/prompts.py"),
-    ("agentkernel/agentkernel/tools.py", "/usr/local/lib/python3.12/site-packages/agentkernel/tools.py"),
-    ("agentkernel/agentkernel/task_flow.py", "/usr/local/lib/python3.12/site-packages/agentkernel/task_flow.py"),
-    ("agentkernel/agentkernel/stall.py", "/usr/local/lib/python3.12/site-packages/agentkernel/stall.py"),
-    ("agentkernel/agentkernel/task_store.py", "/usr/local/lib/python3.12/site-packages/agentkernel/task_store.py"),
-    ("agentkernel/agentkernel/task.py", "/usr/local/lib/python3.12/site-packages/agentkernel/task.py"),
-    ("agentkernel/agentkernel/__init__.py", "/usr/local/lib/python3.12/site-packages/agentkernel/__init__.py"),
-    ("control-plane/app/main.py", "/app/app/main.py"),
-    ("control-plane/app/v2_api.py", "/app/app/v2_api.py"),
-    ("control-plane/app/thread_dispatch.py", "/app/app/thread_dispatch.py"),
-    ("control-plane/app/bot_models.py", "/app/app/bot_models.py"),
-    ("control-plane/app/docker_ops.py", "/app/app/docker_ops.py"),
-    ("company-image/app/main.py", "/company-image/app/main.py"),
-]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-root = sys.argv[1] if len(sys.argv) > 1 else "."
+from deploy_manifest import (  # noqa: E402
+    KERNEL_PACKAGE_DIR,
+    KERNEL_PACKAGE_EXCLUDE,
+    PAIRS,
+)
+
+root = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else "."
 
 
 def sha(data: bytes) -> str:
@@ -42,7 +42,63 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()[:12]
 
 
+def source_only() -> int:
+    """Check the manifest without touching Docker.
+
+    Two things can go wrong here, and both mean the live runtime runs
+    different code than the repo:
+
+    1. a file in the manifest does not exist on the host;
+    2. a kernel module exists on the host but is NOT in the manifest, so
+       it never reaches the container.
+
+    The second one is how ``budgets.py`` was left behind for a whole
+    release: the host had a new function, the tests passed, and the
+    container was still running the old module.
+    """
+    problems: list[str] = []
+    shipped = set()
+    for rel, remote in PAIRS:
+        shipped.add(rel)
+        path = Path(root) / rel
+        if not path.exists():
+            problems.append(f"in the manifest but missing on disk: {rel}")
+            continue
+        if rel.endswith(".py"):
+            import py_compile
+            import tempfile
+            with tempfile.TemporaryDirectory() as tmp:
+                try:
+                    py_compile.compile(str(path), doraise=True,
+                                       cfile=str(Path(tmp) / "check.pyc"))
+                except py_compile.PyCompileError as e:
+                    problems.append(f"does not compile: {rel}: {e}")
+
+    pkg = Path(root) / KERNEL_PACKAGE_DIR
+    if pkg.is_dir():
+        for p in sorted(pkg.glob("*.py")):
+            rel = f"{KERNEL_PACKAGE_DIR}/{p.name}"
+            if p.name in KERNEL_PACKAGE_EXCLUDE:
+                continue
+            if rel not in shipped:
+                problems.append(
+                    f"kernel module is NOT in the deploy manifest, so it "
+                    f"would never reach the container: {rel}")
+
+    print(f"manifest: {len(PAIRS)} files")
+    if problems:
+        print("\nPROBLEMS:")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    print("MANIFEST OK: every file exists, compiles, and every kernel "
+          "module is shipped")
+    return 0
+
+
 def main() -> int:
+    if "--source-only" in sys.argv:
+        return source_only()
     mismatched = []
     for rel, remote in PAIRS:
         try:
