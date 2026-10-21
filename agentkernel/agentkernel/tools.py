@@ -21,6 +21,37 @@ from .task import Task, TaskState
 log = logging.getLogger("agentkernel")
 
 
+def _pin_deliverable_filename(spec: dict[str, Any], parent_task: Any,
+                              parent_id: str, final: bool) -> dict[str, Any]:
+    """Pin the task's declared deliverable file name onto a final subtask.
+
+    v2.2.9: the task spec can declare ``deliverable_filename``
+    (e.g. "tico-logo.md"). The kernel tells the COO about it, but the
+    COO was inconsistent: on live task 5441bfc7 it used
+    "flowsync-landing-page.md", on 195759d4 it fell back to
+    "deliverable.md". The user asked for a specific deliverable, so the
+    kernel pins it rather than trusting the plan.
+
+    Only the FINAL subtask is pinned -- the intermediate pieces
+    (copy, design) keep their own output paths.
+    """
+    if not final or parent_task is None:
+        return spec
+    tspec = getattr(parent_task, "spec", None)
+    if not isinstance(tspec, dict):
+        return spec
+    want = str(tspec.get("deliverable_filename") or "").strip()
+    if not want:
+        return spec
+    wanted_path = f"jobs/{parent_id}/{want}"
+    current = str(spec.get("output_path") or "")
+    if current == wanted_path:
+        return spec
+    spec = dict(spec)
+    spec["output_path"] = wanted_path
+    return spec
+
+
 @dataclass
 class Tool:
     name: str
@@ -60,6 +91,11 @@ class ToolContext:
     # HARNESS had asked it to plan for 18e69e9b, silently redirecting
     # all subsequent work to the wrong task.
     current_task_id: str | None = None
+    # v2.2.9: files this agent has already written in the CURRENT turn.
+    # The Agent owns the set and resets it when a turn starts, so a
+    # revision (a new turn with spec.qc_feedback) can rewrite the file
+    # while a same-turn re-draft cannot.
+    turn_written_paths: set[str] | None = None
 
 
 # ---- built-in tools (every agent gets these) ----
@@ -644,6 +680,7 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     if not parent_id:
         return {"error": "create_subtask requires 'parent_id'"}
     if not assigned_to:
+
         return {"error": "create_subtask requires 'assigned_to' (role name)"}
     # v3.8: reject subtask-as-parent. If parent_id matches a known
     # subtask but NOT a known task, the model is creating nested
@@ -718,6 +755,10 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     # (or all deps are passed), mark it READY and dispatch the
     # assigned worker immediately by publishing a REQUEST to the role.
     from .task import Subtask, SubtaskState
+    # v2.2.9: pin the task's declared deliverable file name onto the
+    # final subtask so the promised file name is the one produced.
+    spec = _pin_deliverable_filename(
+        spec, ctx.tasks.get(parent_id), parent_id, final)
     sub = Subtask.new(
         parent_id=parent_id,
         assigned_to=assigned_to,
@@ -974,7 +1015,14 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             parent_id=task_id,
             assigned_to=item["assigned_to"],
             title=item["title"],
-            spec=item.get("spec") or {},
+            # v2.2.9: pin the task's declared deliverable file name onto
+            # the final subtask.
+            spec=_pin_deliverable_filename(
+                item.get("spec") or {},
+                ctx.tasks.get(task_id),
+                task_id,
+                bool(item.get("final", False)),
+            ),
             final=bool(item.get("final", False)),
             depends_on=item.get("depends_on") or [],
         )
@@ -1160,7 +1208,38 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         path = f"jobs/{ctx.current_task_id}/{path}"
     p = base / path
     p.parent.mkdir(parents=True, exist_ok=True)
+    # v2.2.9: a worker writes its deliverable ONCE.
+    #
+    # Every worker prompt says "Write the file ONCE. Your first draft IS
+    # the deliverable. Do NOT rewrite the file." The model did not
+    # comply: on live task 5441bfc7 the Copywriter called write_file SIX
+    # times with six different drafts before finally reporting to QC.
+    # Each rewrite is a full document generation, so the job spent
+    # minutes and thousands of tokens re-drafting a file that was
+    # already fine.
+    #
+    # A second write to the same path in the same turn is refused. A
+    # genuine revision is a NEW turn (a revision subtask carries
+    # spec.qc_feedback), so this never blocks a legitimate rewrite.
+    _wrote = ctx.turn_written_paths
+    if _wrote is None:
+        _wrote = set()
+    if path in _wrote:
+        ctx.bus.crutch_counters["duplicate_write_blocked"] = (
+            ctx.bus.crutch_counters.get("duplicate_write_blocked", 0) + 1
+        )
+        return {
+            "error": (
+                f"you already wrote {path} in this turn. Do not rewrite it. "
+                f"Call update_task(task_id=<subtask_id>, status=\"delivered\") "
+                f"then send_message(to=\"QC\", kind=\"request\", body={{...}}) "
+                f"with deliverable_path=\"{path}\"."
+            ),
+            "path": str(p),
+            "already_written": True,
+        }
     p.write_text(content, encoding="utf-8")
+    _wrote.add(path)
     return {"path": str(p)}
 
 

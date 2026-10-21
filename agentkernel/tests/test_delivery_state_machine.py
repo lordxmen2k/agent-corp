@@ -145,5 +145,55 @@ class TestTerminalTaskDoesNotMoveBack(unittest.TestCase):
         self.assertEqual(self.task.state, TaskState.QUOTED)
 
 
+class TestDeliverableFilenameIsPinned(unittest.TestCase):
+    """The task's declared deliverable file name must be the one produced.
+
+    Live: the COO used "flowsync-landing-page.md" on task 5441bfc7 but
+    fell back to "deliverable.md" on 195759d4. The kernel now pins the
+    name on the final subtask instead of trusting the plan.
+    """
+
+    def test_final_subtask_gets_the_declared_filename(self) -> None:
+        from agentkernel.tools import _pin_deliverable_filename
+
+        class _Task:
+            spec = {"text": "write it", "deliverable_filename": "tico-logo.md"}
+
+        spec = _pin_deliverable_filename(
+            {"output_path": "deliverable.md"}, _Task(), "t-123", final=True)
+        self.assertEqual(spec["output_path"], "jobs/t-123/tico-logo.md")
+
+    def test_non_final_subtask_keeps_its_own_path(self) -> None:
+        from agentkernel.tools import _pin_deliverable_filename
+
+        class _Task:
+            spec = {"deliverable_filename": "tico-logo.md"}
+
+        spec = _pin_deliverable_filename(
+            {"output_path": "deliverable_copy.md"}, _Task(), "t-123", final=False)
+        self.assertEqual(spec["output_path"], "deliverable_copy.md")
+
+    def test_no_declared_filename_is_a_no_op(self) -> None:
+        from agentkernel.tools import _pin_deliverable_filename
+
+        class _Task:
+            spec = {"text": "write it"}
+
+        spec = _pin_deliverable_filename(
+            {"output_path": "deliverable.md"}, _Task(), "t-123", final=True)
+        self.assertEqual(spec["output_path"], "deliverable.md")
+
+    def test_idempotent(self) -> None:
+        from agentkernel.tools import _pin_deliverable_filename
+
+        class _Task:
+            spec = {"deliverable_filename": "tico-logo.md"}
+
+        once = _pin_deliverable_filename(
+            {"output_path": "x.md"}, _Task(), "t-123", final=True)
+        twice = _pin_deliverable_filename(once, _Task(), "t-123", final=True)
+        self.assertEqual(once["output_path"], twice["output_path"])
+
+
 if __name__ == "__main__":
     unittest.main()

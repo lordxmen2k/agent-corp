@@ -124,6 +124,10 @@ class Agent:
     # v2.2.5: advisors the CEO has already asked in the current turn.
     # When it covers Sales+CFO the fan-out is complete and the turn ends.
     _turn_fanout_targets: set[str] = field(default_factory=set)
+    # v2.2.9: files already written in the current turn. A worker drafts
+    # its deliverable once; a same-turn re-draft of the same path is
+    # refused.
+    _turn_written_paths: set[str] = field(default_factory=set)
     # Cumulative token spend for this agent's current run (used by the
     # budget guard in think_and_act).
     _run_input_tokens: int = 0
@@ -167,8 +171,17 @@ class Agent:
                 # back to the originator so any open barrier can
                 # complete. Without this, the barrier times out and
                 # the CEO sits idle for the full timeout.
+                #
+                # v2.2.9: this must NOT fire when the turn actually
+                # succeeded. The COO's submit_plan dispatches the
+                # workers directly (no new messages) and then force-ends
+                # the turn, so the old condition published a false
+                # "COO could not make progress / auto-fail" to the CEO
+                # on a perfectly good plan. The CEO would then escalate
+                # a healthy job to the OWNER.
                 if (not result.task_complete
                         and not result.new_messages
+                        and not result.made_progress
                         and event.kind.value == "request"
                         and event.from_role in ("CEO", "COO", "HARNESS", "OWNER")):
                     stuck_resp = Message.new(
@@ -383,6 +396,9 @@ class Agent:
         new_messages: list[Message] = []
         task_complete = False
         last_text = ""
+        # v2.2.9: did any tool call in this turn succeed? Used to decide
+        # whether the run loop should auto-publish a "stuck" response.
+        made_progress = False
         REAL_WORK_TOOLS = {"write_file", "run_python", "send_message", "update_task", "create_subtask"}
         real_work_done = 0
         # v2.1.6: per-task iteration tracking. The model is supposed to do
@@ -465,6 +481,11 @@ class Agent:
         # When the set covers Sales+CFO the fan-out is done and the turn
         # ends (see the ceo_fanout_turn_end check in the tool loop).
         self._turn_fanout_targets: set[str] = set()
+        # v2.2.9: files written in THIS turn. A worker drafts its
+        # deliverable once; re-drafting the same path in the same turn
+        # is refused. Reset per turn so a revision (new turn, new
+        # qc_feedback) can rewrite the file.
+        self._turn_written_paths: set[str] = set()
         # v3: track fan-out requests the CEO is making this turn. When
         # the turn ends with >1 outstanding request, we open a barrier.
         self._fan_out_reqs: list[tuple[str, str, str]] = []  # (barrier_id, recipient, task_id)
@@ -697,6 +718,11 @@ class Agent:
                     if tc.name in REAL_WORK_TOOLS:
                         real_work_done += 1
                     out = await self._execute_tool(tc, event)
+                    # v2.2.9: a successful tool call means the turn made
+                    # progress, even if the turn is force-ended afterwards
+                    # (submit_plan ends the turn without new messages).
+                    if not (isinstance(out, dict) and out.get("error")):
+                        made_progress = True
                     # v3.6: increment per-turn tool call counter
                     tool_calls_this_turn += 1
                     self._tool_calls_this_turn = tool_calls_this_turn
@@ -889,6 +915,7 @@ class Agent:
                             return _ActResult(
                                 new_messages=new_messages,
                                 task_complete=False,
+                                made_progress=made_progress,
                             )
                     else:
                         self._consecutive_errors = []
@@ -938,6 +965,8 @@ class Agent:
                         ToolCall(name=action["name"], arguments=action.get("args", {})),
                         event,
                     )
+                    if not (isinstance(out, dict) and out.get("error")):
+                        made_progress = True
                     if isinstance(out, dict) and out.get("new_message"):
                         new_messages.append(Message.new(
                             from_role=self.config.role,
@@ -1134,7 +1163,11 @@ class Agent:
                 task_complete = True
                 self._set_state("waiting", "force-progress: COO submitted default plan")
 
-        return _ActResult(new_messages=new_messages, task_complete=task_complete)
+        return _ActResult(
+            new_messages=new_messages,
+            task_complete=task_complete,
+            made_progress=made_progress,
+        )
 
     def _build_fallback_deliverable(self, role: str, brief: str, output_path: str | None) -> str:
             """Compose a STRUCTURED deliverable when the worker has stalled.
@@ -1394,6 +1427,9 @@ class Agent:
             model_client=self.model_client,
             on_ping_user=self._ping_user,
             current_task_id=self.current_task_id,
+            # v2.2.9: shared per-turn set of files already written, so a
+            # worker cannot re-draft the same file over and over.
+            turn_written_paths=self._turn_written_paths,
         )
         available = self._available_tools()
         available_names = {t.name for t in available}
@@ -1439,6 +1475,18 @@ class Agent:
 class _ActResult:
     new_messages: list[Message]
     task_complete: bool
+    # v2.2.9: did the turn actually accomplish something?
+    #
+    # The run loop auto-publishes a "could not make progress / auto-fail"
+    # response when think_and_act exits with task_complete=False and no
+    # new messages. But a turn can end that way AFTER SUCCEEDING: the
+    # COO's submit_plan dispatches the workers directly (no new
+    # messages) and then force-ends the turn, so the run loop saw
+    # "not complete, no messages" and published a false auto-fail to
+    # the CEO. The COO had planned the job correctly.
+    #
+    # This flag is set whenever a tool call in the turn succeeded.
+    made_progress: bool = False
 
 
 # ---- helpers ----
