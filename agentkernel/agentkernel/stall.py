@@ -1,0 +1,116 @@
+"""Stall recovery: a task must never be stranded by a role that stopped.
+
+v2.2.18. Live symptom on the six-job verification run: task
+``cb1b3337`` (PawPal email sequence) sat in ``coo_assigned`` with ZERO
+subtasks for more than ten minutes. The COO had received the delegation,
+but its model call hit the 240 s per-call timeout and the turn was
+retried; when the turn finally gave up the event was gone and nobody
+ever asked the COO again. The auto-deliver watchdog only looks for
+deliverables, so the job sat there forever -- a job that can never
+finish and can never fail.
+
+The kernel already owns the task lifecycle (``task_flow``), so the
+kernel must also own the recovery. This module is the pure decision
+logic: given the task table and the subtask table, which tasks are
+waiting for a role that has stopped working?
+
+The rules are deliberately conservative:
+
+* only the phases that mean "somebody owes this task a reply" are
+  considered -- a job in ``in_progress`` is a job with a worker on it;
+* a task needs to have been in the SAME phase for ``stall_seconds``
+  before anybody is disturbed, so a slow-but-healthy role is never
+  interrupted;
+* ``coo_assigned`` additionally requires that no subtask exists yet,
+  because a COO that already planned has done its job.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+# Which role owes a reply in which phase.
+PHASE_OWNER: dict[str, str] = {
+    "quoting": "CEO",        # the CEO is fanning out to Sales/CFO
+    "sales_review": "CEO",   # the CEO is waiting for the advisors
+    "coo_assigned": "COO",   # the COO owes a plan
+    "qc_review": "QC",       # the QC owes a verdict
+    "ceo_review": "CEO",     # the CEO owes the shipment
+}
+
+# Phases where a stalled task is only a problem if a subtask is
+# actually waiting on a reviewer.
+NEEDS_REVIEWABLE_SUBTASK = {"qc_review"}
+
+
+def phase_changed_at(task: dict[str, Any]) -> float:
+    """When did this task last change phase?
+
+    The task's history is the authoritative record: the last entry is
+    the transition into the current phase. Fall back to ``updated_at``
+    for a task that has never transitioned.
+    """
+    hist = task.get("history") or []
+    if hist:
+        try:
+            return float(hist[-1].get("at") or 0.0)
+        except (TypeError, ValueError):
+            pass
+    try:
+        return float(task.get("updated_at") or task.get("created_at") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _subtask_states(subs: list[dict[str, Any]], task_id: str) -> list[dict[str, Any]]:
+    return [s for s in subs if s.get("parent_id") == task_id]
+
+
+def stalled_tasks(
+    tasks: list[dict[str, Any]],
+    subs: list[dict[str, Any]],
+    now: float | None = None,
+    stall_seconds: float = 420.0,
+) -> list[dict[str, Any]]:
+    """Return the tasks that are waiting for a role that stopped.
+
+    Each entry is ``{"task_id", "phase", "role", "waited"}``.
+    """
+    now = time.time() if now is None else now
+    out: list[dict[str, Any]] = []
+    for t in tasks:
+        phase = str(t.get("state") or "")
+        role = PHASE_OWNER.get(phase)
+        if not role:
+            continue
+        state = str(t.get("state") or "")
+        if state in ("delivered", "declined", "retired", "failed"):
+            continue
+        parent_subs = _subtask_states(subs, str(t.get("id") or ""))
+        if phase == "coo_assigned" and parent_subs:
+            # The COO already planned. Not a stall.
+            continue
+        if phase in NEEDS_REVIEWABLE_SUBTASK:
+            # Only re-notify the QC when a deliverable is actually
+            # waiting for a verdict. A subtask that is still ``running``
+            # means the worker has not handed the file over yet.
+            reviewable = [
+                s for s in parent_subs
+                if str(s.get("state")) == "in_qc" and s.get("deliverable_path")
+            ]
+            if not reviewable and parent_subs:
+                continue
+        changed = phase_changed_at(t)
+        if not changed:
+            continue
+        waited = now - changed
+        if waited < stall_seconds:
+            continue
+        out.append({
+            "task_id": str(t.get("id") or ""),
+            "phase": phase,
+            "role": role,
+            "waited": waited,
+        })
+    return out

@@ -480,6 +480,71 @@ async def _replay_pending_wakeups() -> None:
                      sub.id[:8], sub.parent_id[:8])
     except Exception as _e:  # noqa: BLE001
         log.warning("could not replay QC requests: %s", _e)
+    # v2.2.17: re-dispatch subtasks that were RUNNING when the process
+    # stopped. The worker never finished them and nothing else will
+    # pick them up: the deliverable is not on disk, the subtask is not
+    # READY (so the harness does not dispatch it), and the QC has no
+    # request. The job would sit in in_progress forever.
+    try:
+        from agentkernel.task import SubtaskState as _SS2
+        for sub in s.tasks.all_subtasks():
+            if sub.state != _SS2.RUNNING:
+                continue
+            spec = sub.spec if isinstance(sub.spec, dict) else {}
+            await s.bus.publish(Message.new(
+                from_role="harness",
+                to_role=sub.assigned_to,
+                kind=MessageKind.REQUEST,
+                body={
+                    "subtask_id": sub.id,
+                    "task_id": sub.parent_id,
+                    "title": sub.title,
+                    "spec": spec,
+                    "replayed_dispatch": True,
+                },
+                task_id=sub.parent_id,
+                company_id=COMPANY_ID,
+            ))
+            log.info("re-dispatched running subtask %s to %s",
+                     sub.id[:8], sub.assigned_to)
+    except Exception as _e:  # noqa: BLE001
+        log.warning("could not re-dispatch running subtasks: %s", _e)
+    # v2.2.18: re-delegate a task the COO never planned.
+    #
+    # The COO's delegation is a message on the bus. If the COO's model
+    # call died (240 s timeout, a retry that gave up) the event was
+    # gone and nobody asked again: the task sat in "coo_assigned" with
+    # zero subtasks forever. Live symptom: task cb1b3337 sat there for
+    # more than ten minutes. The COO gets the brief again so it can
+    # plan.
+    try:
+        from agentkernel.task import TaskState as _TS3
+        for t in s.tasks.all():
+            if t.state != _TS3.COO_ASSIGNED:
+                continue
+            if s.tasks.all_subtasks(parent_id=t.id):
+                # The COO already planned. Not orphaned.
+                continue
+            spec = t.spec if isinstance(t.spec, dict) else {"text": str(t.spec or "")}
+            body = s.bus._build_coo_delegation_body(
+                task_id=t.id,
+                barrier_id="",
+                reason="boot recovery (no plan after the restart)",
+                received=[],
+                reply_summary=[],
+            )
+            body["stall_recovery"] = True
+            await s.bus.publish(Message.new(
+                from_role="harness",
+                to_role="COO",
+                kind=MessageKind.REQUEST,
+                body=body,
+                task_id=t.id,
+                company_id=COMPANY_ID,
+            ))
+            log.info("re-delegated unplanned task %s to the COO", t.id[:8])
+    except Exception as _e:  # noqa: BLE001
+        log.warning("could not re-delegate unplanned tasks to the COO: %s", _e)
 
 
 async def _stop_agents() -> None:

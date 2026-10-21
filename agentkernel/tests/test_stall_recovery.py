@@ -1,0 +1,261 @@
+"""v2.2.18: a task must never be stranded, and a QC verdict is final.
+
+Two live defects on the six-job verification run:
+
+1. Task ``cb1b3337`` (PawPal email sequence) sat in ``coo_assigned``
+   with ZERO subtasks for more than ten minutes. The COO's model call
+   hit the 240 s per-call timeout, the turn gave up, the event was
+   gone, and nobody asked the COO again. The job could never finish
+   and could never fail.
+
+2. Task ``5f811c3b`` (MiraTent translation) was ruled on NINE times by
+   the QC on a file nobody had changed -- fail, passed, fail, fail ...
+   The auto-deliver watchdog shipped the job in the window where the
+   verdict happened to read ``pass``, so the task ended up DELIVERED
+   with a subtask whose final verdict was ``fail``: a false delivery.
+"""
+import asyncio
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from agentkernel.bus import MessageBus  # noqa: E402
+from agentkernel.message import Message, MessageKind  # noqa: E402
+from agentkernel.stall import PHASE_OWNER, phase_changed_at, stalled_tasks  # noqa: E402
+from agentkernel.task import Subtask, SubtaskState, Task, TaskState  # noqa: E402
+from agentkernel.task_store import TaskStore  # noqa: E402
+from agentkernel.tools import ToolContext  # noqa: E402
+
+
+def _task(state: str, task_id: str = "t1", at: float = 1000.0) -> dict[str, Any]:
+    return {
+        "id": task_id,
+        "title": "Write something",
+        "state": state,
+        "spec": {},
+        "created_at": at,
+        "updated_at": at,
+        "history": [{"at": at, "from": "submitted", "to": state, "by": "kernel"}],
+    }
+
+
+class _StubState:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+
+class TestStallDetection(unittest.TestCase):
+    """The pure decision logic: which tasks are waiting for a dead role."""
+
+    def test_a_task_in_coo_assigned_with_no_subtasks_is_stalled(self) -> None:
+        tasks = [_task("coo_assigned", at=1000.0)]
+        out = stalled_tasks(tasks, [], now=1000.0 + 500, stall_seconds=420)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["role"], "COO")
+        self.assertEqual(out[0]["phase"], "coo_assigned")
+
+    def test_a_task_that_moved_recently_is_not_stalled(self) -> None:
+        tasks = [_task("coo_assigned", at=1000.0)]
+        out = stalled_tasks(tasks, [], now=1000.0 + 100, stall_seconds=420)
+        self.assertEqual(out, [])
+
+    def test_a_coo_assigned_task_with_a_plan_is_not_stalled(self) -> None:
+        tasks = [_task("coo_assigned", at=1000.0)]
+        subs = [{
+            "id": "s1", "parent_id": "t1", "state": "running",
+            "deliverable_path": "jobs/t1/x.md", "final": True,
+        }]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 900, stall_seconds=420)
+        self.assertEqual(out, [], "the COO already planned -- not a stall")
+
+    def test_a_terminal_task_is_never_stalled(self) -> None:
+        for state in ("delivered", "declined", "retired", "failed"):
+            tasks = [_task(state, at=1000.0)]
+            out = stalled_tasks(tasks, [], now=1000.0 + 900, stall_seconds=420)
+            self.assertEqual(out, [], state)
+
+    def test_in_progress_is_not_a_waiting_phase(self) -> None:
+        tasks = [_task("in_progress", at=1000.0)]
+        out = stalled_tasks(tasks, [], now=1000.0 + 900, stall_seconds=420)
+        self.assertEqual(out, [], "a worker owns an in_progress task")
+
+    def test_qc_review_is_only_stalled_when_a_deliverable_is_waiting(self) -> None:
+        tasks = [_task("qc_review", at=1000.0)]
+        running = [{"id": "s1", "parent_id": "t1", "state": "running",
+                    "deliverable_path": "", "final": True}]
+        out = stalled_tasks(tasks, running, now=1000.0 + 900, stall_seconds=420)
+        self.assertEqual(out, [], "the worker has not handed the file over yet")
+
+        in_qc = [{"id": "s1", "parent_id": "t1", "state": "in_qc",
+                  "deliverable_path": "jobs/t1/x.md", "final": True}]
+        out = stalled_tasks(tasks, in_qc, now=1000.0 + 900, stall_seconds=420)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["role"], "QC")
+
+    def test_every_waiting_phase_has_an_owner(self) -> None:
+        self.assertEqual(PHASE_OWNER["coo_assigned"], "COO")
+        self.assertEqual(PHASE_OWNER["qc_review"], "QC")
+        self.assertEqual(PHASE_OWNER["ceo_review"], "CEO")
+
+    def test_phase_changed_at_uses_the_last_transition(self) -> None:
+        t = _task("qc_review", at=500.0)
+        t["history"].append({"at": 900.0, "from": "in_progress",
+                             "to": "qc_review", "by": "kernel"})
+        self.assertEqual(phase_changed_at(t), 900.0)
+
+    def test_a_task_with_no_history_uses_updated_at(self) -> None:
+        t = _task("qc_review", at=500.0)
+        t["history"] = []
+        self.assertEqual(phase_changed_at(t), 500.0)
+
+
+class TestVerdictIsFinal(unittest.TestCase):
+    """A QC verdict stands until the deliverable changes."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        # The kernel resolves workspace files under
+        # AGENT_CORP_DATA/companies/<cid>/workspace.
+        self._old_env = os.environ.get("AGENT_CORP_DATA")
+        os.environ["AGENT_CORP_DATA"] = str(self.root)
+        self.store = TaskStore(self.root / "tasks.json")
+        self.task = Task.new("job", spec={}, created_by="test")
+        self.store.save(self.task)
+        self.sub = Subtask.new(
+            parent_id=self.task.id, assigned_to="Copywriter",
+            title="Write the copy", spec={}, final=True,
+        )
+        self.sub.transition(SubtaskState.RUNNING, by="harness")
+        self.store.save_subtask(self.sub)
+        # A real file for the kernel to hash.
+        ws = (self.root / "companies" / "c1" / "workspace"
+              / "jobs" / self.task.id)
+        ws.mkdir(parents=True, exist_ok=True)
+        self.file = ws / "deliverable.md"
+        self.file.write_text("the deliverable body\n", encoding="utf-8")
+        self.sub.deliverable_path = f"jobs/{self.task.id}/deliverable.md"
+        self.store.save_subtask(self.sub)
+
+        self.bus = MessageBus(self.root / "messages.jsonl")
+        self.ctx = ToolContext(
+            role="QC", company_id="c1", bus=self.bus, tasks=self.store,
+            state=_StubState(), meter=None, current_task_id=self.task.id,
+            current_subtask_id=self.sub.id,
+        )
+
+    def tearDown(self) -> None:
+        self.bus.close()
+        self.tmp.cleanup()
+        if self._old_env is None:
+            os.environ.pop("AGENT_CORP_DATA", None)
+        else:
+            os.environ["AGENT_CORP_DATA"] = self._old_env
+
+    def _verdict(self, verdict: str, notes: str = "n") -> dict[str, Any]:
+        from agentkernel.tools import _qc_verdict
+        return asyncio.new_event_loop().run_until_complete(
+            _qc_verdict.fn({"verdict": verdict, "notes": notes,
+                             "subtask_id": self.sub.id}, self.ctx)
+        )
+
+    def test_the_first_verdict_is_recorded(self) -> None:
+        out = self._verdict("pass")
+        self.assertNotIn("error", out)
+        self.assertTrue(out.get("verdict"))
+        self.assertFalse(out.get("already_ruled"))
+        sub = self.store.get_subtask(self.sub.id)
+        self.assertEqual(sub.state, SubtaskState.PASSED)
+        self.assertEqual(sub.last_verdict, "pass")
+
+    def test_a_second_verdict_on_an_unchanged_file_is_refused(self) -> None:
+        self._verdict("fail")
+        sub = self.store.get_subtask(self.sub.id)
+        self.assertEqual(sub.state, SubtaskState.FAILED)
+
+        out = self._verdict("pass", "on second thought it is fine")
+        self.assertTrue(out.get("already_ruled"),
+                        "the second opinion must be refused")
+        self.assertEqual(out.get("verdict"), "fail")
+        sub = self.store.get_subtask(self.sub.id)
+        self.assertEqual(sub.state, SubtaskState.FAILED,
+                         "the verdict must not flip on an unchanged file")
+        self.assertEqual(sub.last_verdict, "fail")
+
+    def test_a_pass_cannot_be_flipped_to_a_fail_after_delivery(self) -> None:
+        """The false-delivery bug: pass -> shipped -> fail."""
+        self._verdict("pass")
+        sub = self.store.get_subtask(self.sub.id)
+        self.assertEqual(sub.state, SubtaskState.PASSED)
+        # The watchdog ships it.
+        self.task.transition(TaskState.CEO_REVIEW, by="kernel")
+        self.task.transition(TaskState.DELIVERED, by="kernel")
+        self.store.save(self.task)
+
+        out = self._verdict("fail", "actually no it is wrong")
+        self.assertTrue(out.get("already_ruled"))
+        sub = self.store.get_subtask(self.sub.id)
+        self.assertEqual(sub.state, SubtaskState.PASSED)
+        self.assertEqual(self.store.get(self.task.id).state, TaskState.DELIVERED)
+
+    def test_a_changed_file_may_be_ruled_on_again(self) -> None:
+        """A genuine revision writes a new file -- that may be re-ruled."""
+        self._verdict("fail")
+        sub = self.store.get_subtask(self.sub.id)
+        self.assertEqual(sub.state, SubtaskState.FAILED)
+
+        # The worker revised the deliverable.
+        self.file.write_text("the revised deliverable body\n", encoding="utf-8")
+
+        out = self._verdict("pass", "the revision fixes it")
+        self.assertFalse(out.get("already_ruled"))
+        sub = self.store.get_subtask(self.sub.id)
+        self.assertEqual(sub.state, SubtaskState.PASSED)
+
+    def test_the_blocked_duplicate_is_counted(self) -> None:
+        self._verdict("fail")
+        before = self.bus.crutch_counters.get("duplicate_qc_verdict_blocked", 0)
+        self._verdict("pass")
+        after = self.bus.crutch_counters.get("duplicate_qc_verdict_blocked", 0)
+        self.assertEqual(after, before + 1)
+
+
+class TestStallWatchdogIsWired(unittest.TestCase):
+    """The watchdog must actually run, and the boot must re-delegate."""
+
+    def test_the_bus_starts_the_stall_watchdog(self) -> None:
+        import inspect
+
+        from agentkernel.bus import MessageBus
+        src = inspect.getsource(MessageBus.start_watchdog)
+        self.assertIn("_stall_watchdog", src)
+
+    def test_the_stall_watchdog_publishes_a_recovery_message(self) -> None:
+        import inspect
+
+        from agentkernel.bus import MessageBus
+        src = inspect.getsource(MessageBus._stall_watchdog)
+        self.assertIn("_publish_stall_recovery", src)
+        self.assertIn("stalled_tasks", src)
+
+    def test_the_company_image_re_delegates_unplanned_tasks(self) -> None:
+        src = (Path(__file__).resolve().parents[2]
+               / "company-image" / "app" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("re-delegated unplanned task", src)
+        self.assertIn("COO_ASSIGNED", src)
+        self.assertIn("_build_coo_delegation_body", src)
+
+    def test_the_stall_module_ships_with_the_package(self) -> None:
+        import agentkernel
+        pkg = Path(agentkernel.__file__).parent
+        self.assertTrue((pkg / "stall.py").exists(),
+                        "stall.py must be installed with the kernel")
+
+
+if __name__ == "__main__":
+    unittest.main()

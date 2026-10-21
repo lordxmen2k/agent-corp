@@ -23,6 +23,7 @@ from .model_client import ModelClient, ModelResponse, ToolCall, MockModelClient,
 from .tools import Tool, tool, BUILTIN_TOOLS
 from . import prompts
 from . import task_flow
+from . import stall
 
 __version__ = "0.1.0"
 
@@ -36,4 +37,6 @@ __all__ = [
     "ModelClient", "ModelResponse", "ToolCall", "MockModelClient", "RealModelClient",
     "Tool", "tool", "BUILTIN_TOOLS",
     "prompts",
+    "task_flow",
+    "stall",
 ]

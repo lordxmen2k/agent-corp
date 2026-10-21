@@ -452,6 +452,163 @@ class MessageBus:
                 log.debug("deadline_watchdog: %s", e)
                 continue
 
+    async def _stall_watchdog(self) -> None:
+        """v2.2.18: re-ask a role that stopped working on a task.
+
+        Live symptom: task ``cb1b3337`` sat in ``coo_assigned`` with
+        ZERO subtasks for more than ten minutes. The COO had received
+        the delegation, but its model call hit the 240 s per-call
+        timeout; when the turn gave up the event was gone and nobody
+        asked the COO again. The job could never finish and could
+        never fail -- it just sat there.
+
+        The kernel owns the task lifecycle, so the kernel must own the
+        recovery. Every tick this watchdog looks for a task that has
+        been in the SAME phase for longer than ``AGENT_STALL_SECONDS``
+        (default 420 s, comfortably longer than the 240 s model-call
+        timeout so a slow-but-healthy role is never interrupted) and
+        re-publishes the request to the role that owes the reply.
+        """
+        import asyncio
+        import json
+        import os
+        import time as _time
+        from . import stall as _stall
+
+        agc = os.environ.get("AGENT_CORP_DATA", "/data")
+        stall_seconds = float(os.environ.get("AGENT_STALL_SECONDS", "420"))
+        tick = float(os.environ.get("AGENT_STALL_TICK", "30"))
+
+        def _resolve(cid: str):
+            for base in (
+                f"{agc}/companies/{cid}",
+                f"{agc}/companies/companies/{cid}",
+                f"{agc}/{cid}",
+            ):
+                tp = Path(base) / "tasks.json"
+                sp = Path(base) / "subtasks.json"
+                if tp.exists() and sp.exists():
+                    return tp, sp
+            return None, None
+
+        while True:
+            try:
+                await asyncio.sleep(tick)
+            except Exception:
+                return
+            try:
+                cid = self._company_id or ""
+                tasks_path, subtasks_path = _resolve(cid)
+                if tasks_path is None or not tasks_path.exists():
+                    continue
+                tasks = json.loads(tasks_path.read_text()).get("tasks", [])
+                subs = json.loads(subtasks_path.read_text()).get("subtasks", [])
+                stalled = _stall.stalled_tasks(tasks, subs,
+                                               now=_time.time(),
+                                               stall_seconds=stall_seconds)
+                for item in stalled:
+                    task_id = item["task_id"]
+                    role = item["role"]
+                    self.crutch_counters["stall_recovery_redelegate"] = (
+                        self.crutch_counters.get("stall_recovery_redelegate", 0) + 1
+                    )
+                    log.warning(
+                        "stall watchdog: task %s has been in %s for %ds "
+                        "with nobody acting -- re-asking %s",
+                        task_id[:8], item["phase"], int(item["waited"]), role,
+                    )
+                    try:
+                        await self._publish_stall_recovery(task_id, role)
+                    except Exception:  # noqa: BLE001
+                        log.exception("stall watchdog: could not re-ask %s for %s",
+                                      role, task_id[:8])
+            except Exception as e:
+                log.debug("stall_watchdog: %s", e)
+                continue
+
+    async def _publish_stall_recovery(self, task_id: str, role: str) -> None:
+        """Ask ``role`` to pick ``task_id`` up again."""
+        from .message import Message, MessageKind
+
+        task = None
+        getter = getattr(self, "_task_lookup_fn", None)
+        if getter is not None:
+            try:
+                task = getter(task_id)
+            except Exception:  # noqa: BLE001
+                task = None
+        if task is None:
+            return
+        spec = task.spec if isinstance(task.spec, dict) else {"text": str(task.spec or "")}
+
+        if role == "COO":
+            body = self._build_coo_delegation_body(
+                task_id=task_id,
+                barrier_id="",
+                reason="stall recovery (no plan after the wait)",
+                received=[],
+                reply_summary=[],
+            )
+            body["stall_recovery"] = True
+            await self.publish(Message.new(
+                from_role="HARNESS", to_role="COO", kind=MessageKind.REQUEST,
+                body=body, task_id=task_id,
+                company_id=self._company_id_for(task_id) or "",
+            ))
+            return
+
+        if role == "QC":
+            # Re-notify the QC about the deliverable that is waiting.
+            path = ""
+            sub_id = ""
+            try:
+                for s in self._task_store.all_subtasks(parent_id=task_id):
+                    if str(s.state.value) == "in_qc" and s.deliverable_path:
+                        path = s.deliverable_path
+                        sub_id = s.id
+                        break
+            except Exception:  # noqa: BLE001
+                pass
+            if not path:
+                return
+            body = {
+                "text": (f"Deliverable ready for review: {getattr(task, 'title', '')}"),
+                "deliverable_path": path,
+                "subtask_id": sub_id,
+                "brief": spec.get("brief") or spec.get("assignment") or "",
+                "stall_recovery": True,
+            }
+            if spec.get("requirements"):
+                body["requirements"] = spec["requirements"]
+            try:
+                from .tools import _resolve_workspace_file
+                p = _resolve_workspace_file(self._company_id or "", path, task_id)
+                if p is not None and p.exists():
+                    body["deliverable_content"] = p.read_text(
+                        encoding="utf-8", errors="replace")[:16000]
+            except Exception:  # noqa: BLE001
+                pass
+            await self.publish(Message.new(
+                from_role="HARNESS", to_role="QC", kind=MessageKind.REQUEST,
+                body=body, task_id=task_id,
+                company_id=self._company_id_for(task_id) or "",
+            ))
+            return
+
+        # CEO
+        await self.publish(Message.new(
+            from_role="HARNESS", to_role="CEO", kind=MessageKind.REQUEST,
+            body={
+                "title": getattr(task, "title", ""),
+                "spec": spec,
+                "task_id": task_id,
+                "title_short": getattr(task, "title", ""),
+                "stall_recovery": True,
+            },
+            task_id=task_id,
+            company_id=self._company_id_for(task_id) or "",
+        ))
+
     def start_watchdog(self, company_id: str) -> None:
         """Start the auto-deliver watchdog. Call once at company startup."""
         import asyncio
@@ -480,6 +637,12 @@ class MessageBus:
             # Without this, tasks sit past their deadline forever if
             # the CEO never wakes up to notice.
             loop.create_task(self._deadline_watchdog())
+            log.info("start_watchdog: started deadline watchdog (company=%s)", company_id[:8])
+            # v2.2.18: the stall watchdog. A task waiting for a role
+            # that stopped working (a dead model call, a lost event)
+            # is re-asked instead of sitting there forever.
+            loop.create_task(self._stall_watchdog())
+            log.info("start_watchdog: started stall watchdog (company=%s)", company_id[:8])
             log.info("start_watchdog: started deadline watchdog (company=%s)", company_id[:8])
         except Exception as e:
             log.warning("start_watchdog: failed to create task: %s", e)
@@ -553,6 +716,8 @@ class MessageBus:
             "duplicate_write_blocked": 0,    # worker tried to re-draft a file it already wrote this turn
             "backward_phase_blocked": 0,     # model tried to drag a task back down the phase ladder
             "stale_task_id_corrected": 0,    # a non-CEO role named a finished task instead of the current one
+            "duplicate_qc_verdict_blocked": 0,  # QC re-ruled on an unchanged deliverable
+            "stall_recovery_redelegate": 0,  # the stall watchdog re-asked a role that stopped working
         }
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.

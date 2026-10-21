@@ -173,6 +173,10 @@ class Subtask:
     last_verdict: str = ""               # "pass" | "fail" | ""
     last_notes: str = ""
     deliverable_path: str = ""           # path written by the worker
+    # v2.2.18: the content hash of the deliverable the QC last ruled
+    # on. A verdict is final for the content it judged: the QC may
+    # rule again only when the file actually changed (a revision).
+    qc_content_hash: str = ""
     history: list[dict[str, Any]] = field(default_factory=list)
 
     @staticmethod

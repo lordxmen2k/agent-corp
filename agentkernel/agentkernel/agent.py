@@ -862,6 +862,24 @@ class Agent:
                     #
                     # The CEO is unaffected: its fan-out is kind="request"
                     # to Sales/CFO and is handled by the rule above.
+                    # v2.2.15: qc_verdict is the QC's contribution, so it
+                    # ends the QC's turn the same way a response does.
+                    # Without this the QC called qc_verdict three times
+                    # in a row (each with slightly different notes) and
+                    # the CEO got three verdicts for one deliverable.
+                    if (tc.name == "qc_verdict"
+                            and isinstance(out, dict)
+                            and not out.get("error")
+                            and out.get("verdict")):
+                        if os.environ.get("AGENT_TURN_END_ON_SEND", "1") != "0":
+                            log.info("turn complete: %s recorded a verdict; ending turn.",
+                                     self.config.role)
+                            self.bus.crutch_counters["role_turn_end_on_send"] = (
+                                self.bus.crutch_counters.get(
+                                    "role_turn_end_on_send", 0) + 1
+                            )
+                            self._turn_stopped = True
+                            self._turn_stop_reason = "role contribution sent (verdict -> CEO)"
                     if (tc.name == "send_message"
                             and isinstance(out, dict) and out.get("sent")
                             and not out.get("error")

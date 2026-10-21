@@ -19,9 +19,14 @@ CONTAINER = "agent-corp-control-plane"
 KERNEL = "/usr/local/lib/python3.12/site-packages/agentkernel"
 
 DEFAULT_SET = [
+    ("agentkernel/agentkernel/agent.py", f"{KERNEL}/agent.py"),
     ("agentkernel/agentkernel/task_flow.py", f"{KERNEL}/task_flow.py"),
     ("agentkernel/agentkernel/tools.py", f"{KERNEL}/tools.py"),
     ("agentkernel/agentkernel/bus.py", f"{KERNEL}/bus.py"),
+    ("agentkernel/agentkernel/prompts.py", f"{KERNEL}/prompts.py"),
+    ("agentkernel/agentkernel/stall.py", f"{KERNEL}/stall.py"),
+    ("agentkernel/agentkernel/task.py", f"{KERNEL}/task.py"),
+    ("agentkernel/agentkernel/task_store.py", f"{KERNEL}/task_store.py"),
     ("agentkernel/agentkernel/__init__.py", f"{KERNEL}/__init__.py"),
     ("company-image/app/main.py", "/company-image/app/main.py"),
 ]

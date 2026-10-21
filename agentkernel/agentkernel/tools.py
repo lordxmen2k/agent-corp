@@ -9,6 +9,7 @@ A Tool is just (name, description, parameters schema, async callable).
 from __future__ import annotations
 
 import inspect
+import hashlib
 import logging
 import os
 import time
@@ -198,14 +199,66 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
 
 
 async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
-                              deliverable_path: str, ctx: Any) -> None:
+                              deliverable_path: str, ctx: Any) -> dict[str, Any]:
     """Record a QC verdict on a subtask and release the dependents.
 
     v2.2.15: extracted from the send_message path so the dedicated
     ``qc_verdict`` tool and the legacy "send_message(kind=response)"
     path do exactly the same thing.
+
+    v2.2.18: A VERDICT IS FINAL FOR THE CONTENT IT JUDGED.
+
+    Live symptom: on task ``5f811c3b`` (MiraTent translation) the QC
+    ruled NINE times on a file nobody had changed --
+    fail, passed, fail, fail, fail, fail, fail, fail, fail -- and the
+    auto-deliver watchdog shipped the job in the window where the
+    verdict happened to read ``pass``. The task ended up DELIVERED with
+    a subtask whose final verdict was ``fail``: a false delivery.
+
+    The rule is simple and structural: a subtask that already has a
+    verdict keeps it until the deliverable's CONTENT changes. A
+    revision writes a new file, so a genuine re-review is still
+    allowed -- and it happens on a revision subtask anyway.
     """
     from .task import SubtaskState
+
+    # v2.2.18: hash the deliverable so we can tell a re-review of a
+    # CHANGED file from a second opinion on an UNCHANGED one.
+    content_hash = ""
+    path = str(deliverable_path or getattr(sub, "deliverable_path", "") or "")
+    if path:
+        try:
+            p = _resolve_workspace_file(ctx.company_id, path, ctx.current_task_id)
+        except Exception:  # noqa: BLE001
+            p = None
+        if p is not None and p.exists():
+            try:
+                content_hash = hashlib.sha256(
+                    p.read_bytes()
+                ).hexdigest()[:32]
+            except Exception:  # noqa: BLE001
+                content_hash = ""
+
+    # The verdict already stands and the file has not changed: keep it.
+    if (sub.state in (SubtaskState.PASSED, SubtaskState.FAILED)
+            and sub.last_verdict
+            and content_hash
+            and getattr(sub, "qc_content_hash", "") == content_hash):
+        ctx.bus.crutch_counters["duplicate_qc_verdict_blocked"] = (
+            ctx.bus.crutch_counters.get("duplicate_qc_verdict_blocked", 0) + 1
+        )
+        log.info(
+            "qc_verdict: keeping the existing %s verdict on subtask %s "
+            "(the deliverable has not changed since it was judged)",
+            sub.last_verdict, sub.id[:8],
+        )
+        return {
+            "recorded": False,
+            "already_ruled": True,
+            "verdict": sub.last_verdict,
+            "notes": sub.last_notes,
+        }
+
     if verdict == "pass":
         sub.transition(SubtaskState.PASSED, by="QC", note=notes)
     else:
@@ -243,6 +296,8 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
     sub.last_notes = notes
     if deliverable_path:
         sub.deliverable_path = deliverable_path
+    if content_hash:
+        sub.qc_content_hash = content_hash
     ctx.tasks.save_subtask(sub)
     if verdict == "pass":
         await _release_dependents(sub, ctx)
@@ -250,6 +305,12 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
         # wake the CEO with all_final_passed.
         if ctx.tasks.all_finals_passed(sub.parent_id):
             _emit_all_final_passed(sub.parent_id, ctx)
+    return {
+        "recorded": True,
+        "already_ruled": False,
+        "verdict": verdict,
+        "notes": notes,
+    }
 
 
 @tool(
@@ -345,7 +406,24 @@ async def _qc_verdict(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
             except Exception:  # noqa: BLE001
                 pass
 
-    await _record_qc_verdict(sub, verdict, notes, path, ctx)
+    # v2.2.18: the kernel decides whether this is a NEW verdict or a
+    # second opinion on an unchanged deliverable. One choke point, so
+    # the qc_verdict tool and the legacy send_message path cannot
+    # disagree.
+    recorded = await _record_qc_verdict(sub, verdict, notes, path, ctx)
+
+    if not recorded.get("recorded"):
+        # The verdict already stood and the file has not changed.
+        return {
+            "verdict": recorded.get("verdict", verdict),
+            "notes": recorded.get("notes", notes),
+            "subtask_id": sub.id,
+            "task_id": sub.parent_id,
+            "already_ruled": True,
+            "note": ("your verdict on this deliverable already stands and the "
+                     "file has not changed. End your turn; do not call any "
+                     "more tools."),
+        }
 
     # Tell the CEO. The kernel publishes it so the verdict is not lost
     # if the model forgets to.
