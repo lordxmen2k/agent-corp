@@ -438,12 +438,43 @@ async def _replay_pending_wakeups() -> None:
         )
         await s.bus.publish(wake)
         log.info("replayed wake-up for submitted task %s", t.id)
+    # v2.2.29: only replay work whose task is still ALIVE.
+    #
+    # The boot replay used to re-dispatch EVERY running subtask and
+    # re-notify the QC about EVERY in_qc subtask -- including the ones
+    # belonging to tasks that were delivered, declined or retired long
+    # ago. The worker's inbox filled with abandoned work: the Designer
+    # had four stale assignments queued ahead of the live Tico logo
+    # revision, each costing a full model turn, so the live job was
+    # starved.
+    #
+    # A dead task needs no work. Only a task that is still open gets
+    # its subtasks replayed.
+    try:
+        from agentkernel.task import TaskState as _TS_ALIVE
+        _DEAD = {_TS_ALIVE.DELIVERED, _TS_ALIVE.DECLINED,
+                 _TS_ALIVE.RETIRED, _TS_ALIVE.FAILED}
+
+        def _task_alive(task_id: str) -> bool:
+            try:
+                t = s.tasks.get(task_id)
+            except Exception:  # noqa: BLE001
+                return False
+            if t is None:
+                return False
+            return t.state not in _DEAD
+    except Exception:  # noqa: BLE001
+        def _task_alive(task_id: str) -> bool:
+            return True
+
     # v2.2.14: re-notify QC about deliverables that were already handed
     # over when the process stopped.
     try:
         from agentkernel.task import SubtaskState as _SS
         for sub in s.tasks.all_subtasks():
             if sub.state != _SS.IN_QC:
+                continue
+            if not _task_alive(sub.parent_id):
                 continue
             path = getattr(sub, "deliverable_path", "") or ""
             if not path:
@@ -490,18 +521,41 @@ async def _replay_pending_wakeups() -> None:
         for sub in s.tasks.all_subtasks():
             if sub.state != _SS2.RUNNING:
                 continue
+            # v2.2.29: a subtask of a dead task needs no work.
+            if not _task_alive(sub.parent_id):
+                continue
             spec = sub.spec if isinstance(sub.spec, dict) else {}
+            body = {
+                "subtask_id": sub.id,
+                "task_id": sub.parent_id,
+                "title": sub.title,
+                "spec": spec,
+                "replayed_dispatch": True,
+            }
+            # v2.2.29: hand the worker the draft it is revising, so it
+            # never has to call read_file (and never loops on it).
+            rev_of = str(spec.get("revision_of") or "")
+            if rev_of:
+                try:
+                    from agentkernel.tools import _resolve_workspace_file
+                    old = s.tasks.get_subtask(rev_of)
+                    old_path = str(getattr(old, "deliverable_path", "") or "")
+                    if old_path:
+                        _p = _resolve_workspace_file(COMPANY_ID or "",
+                                                     old_path, sub.parent_id)
+                        if _p is not None and _p.exists():
+                            body["previous_draft"] = _p.read_text(
+                                encoding="utf-8", errors="replace")[:24000]
+                            body["previous_draft_path"] = old_path
+                            body["qc_feedback"] = str(
+                                getattr(old, "last_notes", "") or "")[:4000]
+                except Exception:  # noqa: BLE001
+                    pass
             await s.bus.publish(Message.new(
                 from_role="harness",
                 to_role=sub.assigned_to,
                 kind=MessageKind.REQUEST,
-                body={
-                    "subtask_id": sub.id,
-                    "task_id": sub.parent_id,
-                    "title": sub.title,
-                    "spec": spec,
-                    "replayed_dispatch": True,
-                },
+                body=body,
                 task_id=sub.parent_id,
                 company_id=COMPANY_ID,
             ))

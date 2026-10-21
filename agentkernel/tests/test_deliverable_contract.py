@@ -114,9 +114,8 @@ class TestEventIsNotTruncated(unittest.TestCase):
             src = inspect.getsource(fn)
             self.assertIn('"subtask_id": sub.id', src)
             # the ids must come before the bulky spec in the body dict
-            body = src[src.index('body={'):]
-            self.assertLess(body.index('"subtask_id": sub.id'),
-                            body.index('"spec": sub.spec'))
+            self.assertLess(src.index('"subtask_id": sub.id'),
+                            src.index('"spec": sub.spec'))
 
 
 class TestPinnedOutputPath(unittest.TestCase):

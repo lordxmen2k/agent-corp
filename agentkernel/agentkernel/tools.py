@@ -2415,17 +2415,60 @@ async def _dispatch(sub, ctx) -> None:
     """Send the worker a REQUEST to start its READY subtask."""
     from .task import SubtaskState
     from .message import Message, MessageKind
+    body: dict[str, Any] = {
+        # v2.2.13: ids first -- see the note in _submit_plan.
+        "subtask_id": sub.id,
+        "task_id": sub.parent_id,
+        "title": sub.title,
+        "spec": sub.spec,
+    }
+
+    # v2.2.29: hand the worker the DRAFT IT IS REVISING.
+    #
+    # A revision subtask carries spec.revision_of and spec.qc_feedback.
+    # The worker has to see the previous draft to revise it, but the
+    # worker prompt says not to call read_file, and a worker that
+    # ignores that loops on the read: the repeat guard ended the turn
+    # with nothing written.
+    #
+    # Live symptom: the Designer received the Tico logo revision and
+    # the log read "stuck detection: Designer called the same read
+    # tool 3x in a row: read_file". The revision was never written and
+    # the job could neither finish nor fail.
+    #
+    # So the kernel reads the previous draft and puts it in the
+    # assignment. The worker never has to read anything.
+    rev_of = ""
+    spec = sub.spec if isinstance(sub.spec, dict) else {}
+    rev_of = str(spec.get("revision_of") or "")
+    if rev_of:
+        try:
+            old = ctx.tasks.get_subtask(rev_of)
+        except Exception:  # noqa: BLE001
+            old = None
+        if old is not None:
+            old_path = str(getattr(old, "deliverable_path", "") or "")
+            if old_path:
+                try:
+                    p = _resolve_workspace_file(ctx.company_id, old_path,
+                                                sub.parent_id)
+                except Exception:  # noqa: BLE001
+                    p = None
+                if p is not None and p.exists():
+                    try:
+                        body["previous_draft"] = p.read_text(
+                            encoding="utf-8", errors="replace")[:24000]
+                        body["previous_draft_path"] = old_path
+                        body["qc_feedback"] = str(
+                            getattr(old, "last_notes", "") or "")[:4000]
+                    except Exception:  # noqa: BLE001
+                        pass
+
     await ctx.bus.publish(Message.new(
         from_role="harness",
         to_role=sub.assigned_to,
         kind=MessageKind.REQUEST,
-        body={
-            # v2.2.13: ids first -- see the note in _submit_plan.
-            "subtask_id": sub.id,
-            "task_id": sub.parent_id,
-            "title": sub.title,
-            "spec": sub.spec,
-        },
+        body=body,
         task_id=sub.parent_id,
         company_id=ctx.company_id,
     ))
