@@ -91,7 +91,15 @@ class TestToolAllowlists(unittest.TestCase):
         self.assertIn("write_file", ROLE_TOOL_ALLOWLIST["Copywriter"])
         self.assertIn("write_file", ROLE_TOOL_ALLOWLIST["Writer"])
         self.assertIn("write_file", ROLE_TOOL_ALLOWLIST["Integrator"])
-        self.assertIn("read_file", ROLE_TOOL_ALLOWLIST["QC"])
+        # v2.2.15: the QC's job is to RULE, and it rules with qc_verdict.
+        # read_file is deliberately gone: on the live run the QC read
+        # the same deliverable three times in three model iterations
+        # and the repeat guard ended the turn before it could rule, so
+        # five of six jobs sat in qc_review with a finished deliverable
+        # and no verdict. The kernel hands the QC the content
+        # (deliverable_content) and checks the file itself.
+        self.assertIn("qc_verdict", ROLE_TOOL_ALLOWLIST["QC"])
+        self.assertNotIn("read_file", ROLE_TOOL_ALLOWLIST["QC"])
         self.assertIn("send_message", ROLE_TOOL_ALLOWLIST["Sales"])
 
     def test_workers_that_must_produce_output_can_write(self):

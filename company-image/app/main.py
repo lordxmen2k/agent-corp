@@ -305,75 +305,15 @@ async def _start_agents() -> None:
     # marks the task DELIVERED on the kernel's behalf.
     s.bus.start_watchdog(COMPANY_ID or "")
 
-    # v2.1.9: re-publish OWNER->CEO wake-up events for any submitted
-    # tasks that survived the restart. Without this, the CEO loop just
-    # sits idle waiting for an inbox message that never arrives, and
-    # the tasks stay in 'submitted' forever. The CEO reads the
-    # brief from the message body and starts the normal Sales+CFO
-    # fan-out / COO plan / worker pipeline.
-    for t in s.tasks.all():
-        if t.state.value == "submitted":
-            spec = t.spec if isinstance(t.spec, dict) else {"text": str(t.spec or "")}
-            wake = Message.new(
-                from_role="OWNER",
-                to_role="CEO",
-                kind=MessageKind.REQUEST,
-                body={
-                    "title": t.title,
-                    "spec": spec,
-                    "task_id": t.id,
-                    "title_short": t.title,
-                    "deadline_at": t.deadline_at,
-                    "replayed_wakeup": True,
-                },
-                task_id=t.id,
-                company_id=COMPANY_ID,
-            )
-            await s.bus.publish(wake)
-            log.info("replayed wake-up for submitted task %s", t.id)
-    # v2.2.14: re-notify QC about deliverables that were already handed
-    # over when the process stopped.
+    # v2.2.14: the wake-up replays run AFTER the agents are started --
+    # see _replay_pending_wakeups() at the end of this function.
     #
-    # A subtask in IN_QC means "the file is on disk and QC has the
-    # request". If the company subprocess restarts, that request is
-    # gone -- the QC's inbox is in memory -- and the subtask waits for
-    # a verdict that can never arrive. The job then sits in qc_review
-    # forever and the auto-deliver watchdog correctly refuses to ship
-    # it ("has a subtask QC has not ruled on yet; skipping").
-    #
-    # Live failure: the QC's turn was killed by the repeat guard before
-    # it could rule, the runtime was restarted to pick up the fix, and
-    # four finished deliverables sat unreviewed.
-    try:
-        from agentkernel.task import SubtaskState as _SS
-        for sub in s.tasks.all_subtasks():
-            if sub.state != _SS.IN_QC:
-                continue
-            path = getattr(sub, "deliverable_path", "") or ""
-            if not path:
-                continue
-            spec = sub.spec if isinstance(sub.spec, dict) else {}
-            body = {
-                "text": f"Deliverable ready for review: {getattr(sub, 'title', '')}",
-                "deliverable_path": path,
-                "subtask_id": sub.id,
-                "brief": spec.get("brief") or spec.get("assignment") or "",
-                "replayed_qc_request": True,
-            }
-            if spec.get("requirements"):
-                body["requirements"] = spec["requirements"]
-            await s.bus.publish(Message.new(
-                from_role="harness",
-                to_role="QC",
-                kind=MessageKind.REQUEST,
-                body=body,
-                task_id=sub.parent_id,
-                company_id=COMPANY_ID,
-            ))
-            log.info("replayed QC request for subtask %s (task %s)",
-                     sub.id[:8], sub.parent_id[:8])
-    except Exception as _e:  # noqa: BLE001
-        log.warning("could not replay QC requests: %s", _e)
+    # They used to run here, BEFORE the agents subscribed. The bus
+    # delivers a message to the queues of its CURRENT subscribers, so
+    # a message published before the QC exists is written to the log
+    # and never reaches anybody. The replay looked like it worked (the
+    # log said "replayed QC request for subtask ...") but the QC sat
+    # with an empty inbox forever.
     s.model_client = RealModelClient()
     s.agents = {}
     s.agent_tasks = {}
@@ -445,6 +385,101 @@ async def _start_agents() -> None:
             key = role if instance == 0 else f"{role}-{instance}"
             s.agents[key] = agent
             s.agent_tasks[key] = asyncio.create_task(agent.run(), name=f"agent-{key}")
+
+    # v2.2.14: replay the wake-ups that the restart swallowed.
+    #
+    # This MUST run after the agents exist. The bus delivers a message
+    # to the queues of its current subscribers; a message published
+    # before the QC (or the CEO) subscribes is written to the log and
+    # delivered to nobody. The replay used to run earlier in this
+    # function, and it looked like it worked -- the log said "replayed
+    # QC request for subtask ..." -- while the QC sat with an empty
+    # inbox and the job stayed in qc_review forever.
+    await _replay_pending_wakeups()
+
+
+async def _replay_pending_wakeups() -> None:
+    """Re-publish the wake-ups a restart swallowed.
+
+    Two cases:
+
+    * a task still in ``submitted`` -- the CEO never started it, so it
+      gets the OWNER->CEO wake-up again and runs the normal Sales+CFO
+      fan-out / COO plan / worker pipeline.
+
+    * a subtask in ``IN_QC`` -- "the file is on disk and QC has the
+      request". The QC's inbox is in memory, so a restart lost the
+      request and the subtask waited for a verdict that could never
+      arrive. The job then sat in ``qc_review`` forever while the
+      auto-deliver watchdog correctly refused to ship it ("has a
+      subtask QC has not ruled on yet; skipping").
+    """
+    s = _state()
+    # v2.1.9: re-publish OWNER->CEO wake-up events for any submitted
+    # tasks that survived the restart.
+    for t in s.tasks.all():
+        if t.state.value != "submitted":
+            continue
+        spec = t.spec if isinstance(t.spec, dict) else {"text": str(t.spec or "")}
+        wake = Message.new(
+            from_role="OWNER",
+            to_role="CEO",
+            kind=MessageKind.REQUEST,
+            body={
+                "title": t.title,
+                "spec": spec,
+                "task_id": t.id,
+                "title_short": t.title,
+                "deadline_at": t.deadline_at,
+                "replayed_wakeup": True,
+            },
+            task_id=t.id,
+            company_id=COMPANY_ID,
+        )
+        await s.bus.publish(wake)
+        log.info("replayed wake-up for submitted task %s", t.id)
+    # v2.2.14: re-notify QC about deliverables that were already handed
+    # over when the process stopped.
+    try:
+        from agentkernel.task import SubtaskState as _SS
+        for sub in s.tasks.all_subtasks():
+            if sub.state != _SS.IN_QC:
+                continue
+            path = getattr(sub, "deliverable_path", "") or ""
+            if not path:
+                continue
+            spec = sub.spec if isinstance(sub.spec, dict) else {}
+            body = {
+                "text": f"Deliverable ready for review: {getattr(sub, 'title', '')}",
+                "deliverable_path": path,
+                "subtask_id": sub.id,
+                "brief": spec.get("brief") or spec.get("assignment") or "",
+                "replayed_qc_request": True,
+            }
+            if spec.get("requirements"):
+                body["requirements"] = spec["requirements"]
+            # v2.2.15: the QC has no read_file any more -- the kernel
+            # hands it the text it has to judge.
+            try:
+                from agentkernel.tools import _resolve_workspace_file
+                _p = _resolve_workspace_file(COMPANY_ID or "", path, sub.parent_id)
+                if _p is not None and _p.exists():
+                    body["deliverable_content"] = _p.read_text(
+                        encoding="utf-8", errors="replace")[:16000]
+            except Exception:  # noqa: BLE001
+                pass
+            await s.bus.publish(Message.new(
+                from_role="harness",
+                to_role="QC",
+                kind=MessageKind.REQUEST,
+                body=body,
+                task_id=sub.parent_id,
+                company_id=COMPANY_ID,
+            ))
+            log.info("replayed QC request for subtask %s (task %s)",
+                     sub.id[:8], sub.parent_id[:8])
+    except Exception as _e:  # noqa: BLE001
+        log.warning("could not replay QC requests: %s", _e)
 
 
 async def _stop_agents() -> None:

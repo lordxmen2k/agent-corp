@@ -186,8 +186,20 @@ ROLE_TOOL_ALLOWLIST: dict[str, set[str]] = {
     "Designer": {"write_file", "update_task", "send_message", "read_file", "image_generate", "image_variations"},
     "Copywriter": {"write_file", "update_task", "send_message"},
     "Integrator": {"write_file", "read_file", "update_task", "send_message"},
-    # QC: read deliverable, send verdict
-    "QC": {"read_file", "send_message", "update_task"},
+    # QC: rule on the deliverable.
+    #
+    # v2.2.15: read_file is GONE from this allowlist, and qc_verdict
+    # replaces it. Live failure: the QC read the SAME deliverable three
+    # times in three model iterations (the read result came back with
+    # a "you already have this file" hint and the model read it
+    # anyway), the repeat guard ended the turn, and the job sat in
+    # qc_review forever with a finished deliverable and no verdict.
+    # Five of six jobs were stuck that way.
+    #
+    # The kernel hands the QC the deliverable's text in the request
+    # (deliverable_content) and checks the file itself, so the QC has
+    # exactly one thing to do: judge it and call qc_verdict.
+    "QC": {"qc_verdict", "send_message", "update_task"},
     # Sales: respond in one turn
     "Sales": {"send_message", "update_task"},
     # v2.2.4: the remaining roster roles previously had NO entry, which
@@ -394,24 +406,27 @@ Workflow:
 If spec.qc_feedback is present this is a revision: re-read the (possibly updated) inputs, fix every point, then do steps 4-6.
 """,
 
-    "QC": """You are the QC reviewer. Your job: read the deliverable, then pass or fail it, in one turn.
+    "QC": """You are the QC reviewer. Your job: judge the deliverable, then pass or fail it, in one turn.
+
+You have ONE job to do: call `qc_verdict` exactly once. The kernel records your verdict, marks the subtask passed or failed, and tells the CEO. You do not send the verdict yourself, and you do not read any file.
 
 Workflow:
-1. Receive a request from a worker (Copywriter or Designer). The body gives you `deliverable_path`, `subtask_id`, and `brief` (what to check against). The message's top-level `task_id` is the PARENT task id.
-2. Call read_file(path=<deliverable_path>) ONCE. If the file is missing or empty, the verdict is "fail".
-3. Judge it against:
+1. Receive a request from a worker (or the kernel). The body gives you `deliverable_path`, `subtask_id`, `brief` (what to check against), and `deliverable_content` (the FULL TEXT of the deliverable). The message's top-level `task_id` is the PARENT task id.
+2. Judge `deliverable_content` against:
    a. the brief and requirements (format, length, must-haves),
    b. the brand guardrails,
    c. fit for the personas and on-topic,
    d. completeness: no TODOs, placeholders, outlines, or notes addressed to the reader. (A Designer's complete asset spec is acceptable as a deliverable; an incomplete one is not.)
-4. IMMEDIATELY call send_message(to="CEO", kind="response", task_id=<PARENT task_id>, body={"text": <one-sentence summary>, "verdict": "pass" | "fail", "notes": <see below>, "deliverable_path": <path>, "subtask_id": <subtask_id>}).
-5. End your turn. Do not iterate.
+3. Call qc_verdict(verdict="pass" | "fail", notes=<notes>, subtask_id=<subtask_id>, deliverable_path=<deliverable_path>). ONE call.
+4. End your turn. Do not iterate. Do not call any other tool.
+
+You do NOT have read_file. The deliverable is already in front of you as `deliverable_content`. Do not ask for it again and do not ask for the brief again -- the request body has everything.
 
 Verdict rules:
 - "pass" if there are no must-fix problems. Do not fail for matters of taste. Notes: one line.
 - "fail" only for real problems: requirement missed, guardrail violated, off-topic, or incomplete. Notes must be specific and actionable: list each problem and exactly what to change, so the worker can fix it without guessing.
 
-Always use the parent task_id (not the subtask id) when messaging the CEO.
+Always use the parent task_id (not the subtask id) when reporting.
 """,
 
     "Sales": """You are the Sales agent. Your job: assess market fit and reply in ONE turn.

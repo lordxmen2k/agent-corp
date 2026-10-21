@@ -171,6 +171,212 @@ def _delivery_is_allowed(tasks: Any, task_id: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any]:
+    """Put the deliverable's text into a QC request.
+
+    v2.2.15: the QC has no read_file any more (it looped on it), so
+    the kernel hands it the content it has to judge. The file is read
+    once, here, by code that cannot loop.
+    """
+    path = body.get("deliverable_path")
+    if not path or body.get("deliverable_content"):
+        return body
+    try:
+        p = _resolve_workspace_file(ctx.company_id, str(path),
+                                    ctx.current_task_id)
+    except Exception:  # noqa: BLE001
+        p = None
+    if p is None or not p.exists():
+        return body
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return body
+    out = dict(body)
+    out["deliverable_content"] = text[:16000]
+    return out
+
+
+async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
+                              deliverable_path: str, ctx: Any) -> None:
+    """Record a QC verdict on a subtask and release the dependents.
+
+    v2.2.15: extracted from the send_message path so the dedicated
+    ``qc_verdict`` tool and the legacy "send_message(kind=response)"
+    path do exactly the same thing.
+    """
+    from .task import SubtaskState
+    if verdict == "pass":
+        sub.transition(SubtaskState.PASSED, by="QC", note=notes)
+    else:
+        sub.transition(SubtaskState.FAILED, by="QC", note=notes)
+        # v3.7: increment revision counter on fail. Cap=2.
+        # If exceeded, escalate to OWNER instead of auto-retrying.
+        sub.revision_count = (sub.revision_count or 0) + 1
+        if sub.revision_count >= 3:
+            ctx.bus.crutch_counters["revision_cap_escalation"] += 1
+            log.warning(
+                "revision cap hit: subtask %s (%s) has %d revisions; "
+                "escalating to OWNER instead of retrying",
+                sub.id[:8], sub.title, sub.revision_count,
+            )
+            try:
+                await ctx.bus.publish(Message.new(
+                    from_role="QC",
+                    to_role="OWNER",
+                    kind=MessageKind.PING_USER,
+                    body={
+                        "action": "subtask_revision_cap",
+                        "subtask_id": sub.id,
+                        "title": sub.title,
+                        "assigned_to": sub.assigned_to,
+                        "revision_count": sub.revision_count,
+                        "qc_notes": sub.last_notes,
+                        "task_id": sub.parent_id,
+                    },
+                    task_id=sub.parent_id,
+                    company_id=ctx.company_id,
+                ))
+            except Exception:  # noqa: BLE001
+                pass
+    sub.last_verdict = verdict
+    sub.last_notes = notes
+    if deliverable_path:
+        sub.deliverable_path = deliverable_path
+    ctx.tasks.save_subtask(sub)
+    if verdict == "pass":
+        await _release_dependents(sub, ctx)
+        # Check all_final_passed: if every final subtask is passed,
+        # wake the CEO with all_final_passed.
+        if ctx.tasks.all_finals_passed(sub.parent_id):
+            _emit_all_final_passed(sub.parent_id, ctx)
+
+
+@tool(
+    name="qc_verdict",
+    description=(
+        "Record your verdict on the deliverable you were asked to review. "
+        "This is the ONLY way to finish a QC review. The kernel records the "
+        "verdict, marks the subtask passed or failed, and notifies the CEO. "
+        "The deliverable's full text is in the request you received "
+        "(deliverable_content) -- you do not need to read any file."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "verdict": {"type": "string", "enum": ["pass", "fail"]},
+            "notes": {
+                "type": "string",
+                "description": ("One line for a pass. For a fail: every "
+                                "problem and exactly what to change."),
+            },
+            "deliverable_path": {"type": "string"},
+            "subtask_id": {"type": "string"},
+        },
+        "required": ["verdict", "notes"],
+    },
+)
+async def _qc_verdict(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
+    """The QC's way to rule on a deliverable.
+
+    v2.2.15: the QC used to review a deliverable with
+    ``read_file`` + ``send_message(kind="response")``. On the live run
+    the QC read the SAME file three times in three model iterations and
+    the repeat guard ended the turn before it could rule. Five of six
+    jobs sat in ``qc_review`` with a finished deliverable and no
+    verdict, and the auto-deliver watchdog correctly refused to ship
+    them.
+
+    The QC now has one action: rule. The kernel does the rest, and it
+    checks the deliverable file itself so the QC never has to read it.
+    """
+    from .task import SubtaskState
+
+    verdict = str(args.get("verdict") or "").strip().lower()
+    if verdict not in ("pass", "fail"):
+        return {"error": "qc_verdict requires verdict='pass' or 'fail'"}
+    notes = str(args.get("notes") or "").strip()
+
+    # Which subtask is this verdict about?
+    sub = None
+    for cand in (args.get("subtask_id"),
+                 getattr(ctx, "current_subtask_id", None)):
+        if cand:
+            try:
+                sub = ctx.tasks.get_subtask(cand)
+            except Exception:  # noqa: BLE001
+                sub = None
+            if sub is not None:
+                break
+    if sub is None and ctx.current_task_id:
+        # Fall back to the one subtask that is waiting for QC.
+        try:
+            waiting = [s for s in ctx.tasks.all_subtasks(parent_id=ctx.current_task_id)
+                       if s.state == SubtaskState.IN_QC]
+        except Exception:  # noqa: BLE001
+            waiting = []
+        if len(waiting) == 1:
+            sub = waiting[0]
+    if sub is None:
+        return {
+            "error": ("no subtask to rule on. Pass subtask_id, or make sure "
+                      "the subtask you are reviewing is in 'in_qc'."),
+            "task_id": ctx.current_task_id,
+        }
+
+    path = str(args.get("deliverable_path")
+               or getattr(sub, "deliverable_path", "") or "")
+
+    # The kernel checks the file, so the QC never has to read it.
+    if path:
+        try:
+            p = _resolve_workspace_file(ctx.company_id, path,
+                                        ctx.current_task_id)
+        except Exception:  # noqa: BLE001
+            p = None
+        if p is None or not p.exists():
+            verdict = "fail"
+            notes = (notes + " | the deliverable file is missing").strip(" |")
+        else:
+            try:
+                if not p.read_text(encoding="utf-8").strip():
+                    verdict = "fail"
+                    notes = (notes + " | the deliverable file is empty").strip(" |")
+            except Exception:  # noqa: BLE001
+                pass
+
+    await _record_qc_verdict(sub, verdict, notes, path, ctx)
+
+    # Tell the CEO. The kernel publishes it so the verdict is not lost
+    # if the model forgets to.
+    try:
+        await ctx.bus.publish(Message.new(
+            from_role="QC",
+            to_role="CEO",
+            kind=MessageKind.RESPONSE,
+            body={
+                "text": (f"QC verdict on {sub.title}: {verdict}."),
+                "verdict": verdict,
+                "notes": notes,
+                "deliverable_path": path,
+                "subtask_id": sub.id,
+            },
+            task_id=sub.parent_id,
+            company_id=ctx.company_id,
+        ))
+    except Exception:  # noqa: BLE001
+        log.exception("qc_verdict could not notify the CEO")
+
+    return {
+        "verdict": verdict,
+        "notes": notes,
+        "subtask_id": sub.id,
+        "task_id": sub.parent_id,
+        "note": ("Verdict recorded and the CEO notified. End your turn -- "
+                 "do not call any more tools."),
+    }
+
+
 @tool(
     name="send_message",
     description="Send a message to another agent (or to the user via OWNER).",
@@ -317,6 +523,14 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
             ctx.bus.crutch_counters.get("stale_task_id_corrected", 0) + 1
         )
         effective_task_id = ctx.current_task_id
+    # v2.2.15: hand the QC the deliverable's text.
+    #
+    # The QC no longer has read_file -- it looped on it (three identical
+    # reads, turn killed, no verdict) -- so the kernel puts the content
+    # the QC has to judge straight into the request.
+    if (to_norm == "QC" and kind_enum == MessageKind.REQUEST
+            and isinstance(body, dict)):
+        body = _attach_deliverable_content(body, ctx)
     msg = Message.new(
         from_role=ctx.role,
         to_role=to_norm,
@@ -609,52 +823,10 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         if verdict in ("pass", "fail") and sub_id:
             sub = ctx.tasks.get_subtask(sub_id)
             if sub is not None:
-                from .task import SubtaskState
-                if verdict == "pass":
-                    sub.transition(SubtaskState.PASSED, by="QC", note=str(body.get("notes", "")))
-                else:
-                    sub.transition(SubtaskState.FAILED, by="QC", note=str(body.get("notes", "")))
-                    # v3.7: increment revision counter on fail. Cap=2.
-                    # If exceeded, escalate to OWNER instead of
-                    # auto-retrying.
-                    sub.revision_count = (sub.revision_count or 0) + 1
-                    if sub.revision_count >= 3:
-                        ctx.bus.crutch_counters["revision_cap_escalation"] += 1
-                        log.warning(
-                            "revision cap hit: subtask %s (%s) has %d revisions; "
-                            "escalating to OWNER instead of retrying",
-                            sub.id[:8], sub.title, sub.revision_count,
-                        )
-                        try:
-                            await ctx.bus.publish(Message.new(
-                                from_role=ctx.role,
-                                to_role="OWNER",
-                                kind=MessageKind.PING_USER,
-                                body={
-                                    "action": "subtask_revision_cap",
-                                    "subtask_id": sub.id,
-                                    "title": sub.title,
-                                    "assigned_to": sub.assigned_to,
-                                    "revision_count": sub.revision_count,
-                                    "qc_notes": sub.last_notes,
-                                    "task_id": sub.parent_id,
-                                },
-                                task_id=sub.parent_id,
-                                company_id=ctx.company_id,
-                            ))
-                        except Exception:
-                            pass
-                sub.last_verdict = verdict
-                sub.last_notes = str(body.get("notes", ""))
-                if body.get("deliverable_path"):
-                    sub.deliverable_path = body["deliverable_path"]
-                ctx.tasks.save_subtask(sub)
-                if verdict == "pass":
-                    await _release_dependents(sub, ctx)
-                    # Check all_final_passed: if every final subtask is
-                    # passed, wake the CEO with all_final_passed.
-                    if ctx.tasks.all_finals_passed(sub.parent_id):
-                        _emit_all_final_passed(sub.parent_id, ctx)
+                await _record_qc_verdict(
+                    sub, verdict, str(body.get("notes", "")),
+                    str(body.get("deliverable_path") or ""), ctx,
+                )
 
     # v2.2.13: handing a deliverable to QC IS the "delivered" step.
     #
@@ -1815,6 +1987,11 @@ BUILTIN_TOOLS: list[Tool] = [
     _send_message, _read_messages, _update_task,
     _create_subtask, _submit_plan,
     _ping_user, _write_file, _read_file, _run_python,
+    # v2.2.15: the QC's dedicated way to rule. The QC used to have to
+    # read_file + send_message(kind="response"); on the live run it
+    # read the same file three times and the turn was killed before it
+    # could rule.
+    _qc_verdict,
 ]
 
 
