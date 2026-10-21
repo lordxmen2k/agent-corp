@@ -28,6 +28,7 @@ from .task import TaskState
 from .tools import (
     BUILTIN_TOOLS, Tool, ToolContext, capability_tools_for, to_openai_tool_schema,
 )
+from . import task_flow
 
 
 log = logging.getLogger("agentkernel")
@@ -508,10 +509,18 @@ class Agent:
         # in the past, auto-decline and end the loop. The CEO is the
         # only role that should care, but every agent must respect it
         # because they all might be in the loop when the deadline hits.
+        #
+        # v2.2.16: a job that has already produced something is NOT
+        # declined. The FlowSync landing page (1ebf26ea) was written,
+        # QC-passed and shipped by the CEO, and then this watchdog
+        # declined it because the default 30-minute deadline had passed
+        # while the job waited its turn in the QC queue. The task ended
+        # "declined" with a finished, reviewed deliverable on disk.
         if self.current_task_id and self.config.role == "CEO":
             cur = self.tasks.get(self.current_task_id)
-            if cur and cur.deadline_at and cur.deadline_at < time.time() \
-                    and cur.state not in TaskState.terminal():
+            if (cur and cur.deadline_at and cur.deadline_at < time.time()
+                    and cur.state not in TaskState.terminal()
+                    and not task_flow.has_progress(self.tasks, cur.id)):
                 reason = f"deadline reached at {cur.deadline_at:.0f} (now={time.time():.0f})"
                 log.warning("deadline watchdog: declining %s — %s", cur.id, reason)
                 cur.transition(TaskState.DECLINED, by="deadline-watchdog", note=reason)

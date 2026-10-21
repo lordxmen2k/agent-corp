@@ -719,8 +719,15 @@ async def submit_job(body: JobIn):
         return {"task_id": existing.id, "state": existing.state.value,
                 "deadline_at": existing.deadline_at, "deduped": True}
     task = Task.new(title=body.title, spec=body.spec, created_by=body.submitted_by)
-    # v3.1: deadline. Default 1800s (30min). 0 means no deadline.
-    deadline_s = body.deadline_seconds if body.deadline_seconds is not None else 1800
+    # v3.1: deadline. 0 means no deadline.
+    #
+    # v2.2.16: the default was 1800s (30min). A real job runs CEO ->
+    # Sales + CFO -> COO -> worker -> QC -> CEO, and with several jobs
+    # queued each model call is 40-110s, so 30 minutes was routinely
+    # not enough. The live run had a QC-passed landing page declined by
+    # the deadline watchdog three minutes after the CEO shipped it.
+    # Four hours is generous but still a real deadline.
+    deadline_s = body.deadline_seconds if body.deadline_seconds is not None else 14400
     if deadline_s > 0:
         import time as _time
         task.deadline_at = _time.time() + deadline_s

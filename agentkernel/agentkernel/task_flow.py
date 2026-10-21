@@ -234,3 +234,55 @@ def is_backward(current: Any, target: Any) -> bool:
     if cur not in _PROGRESS or tgt not in _PROGRESS:
         return False
     return rank(tgt) < rank(cur)
+
+
+# The phases that mean the job has produced something.
+_HAS_PROGRESS_STATES = (
+    TaskState.QC_REVIEW,
+    TaskState.CUSTOMER_SIM,
+    TaskState.CEO_REVIEW,
+    TaskState.DELIVERED,
+)
+
+
+def has_progress(tasks: Any, task_id: str | None) -> bool:
+    """True when the task has produced something and must not be dropped.
+
+    v2.2.16: a deadline must not kill a job that is nearly done.
+
+    Live failure: the FlowSync landing page (1ebf26ea) was written,
+    QC-passed and shipped by the CEO -- and then the deadline watchdog
+    declined it, because the default 30-minute deadline had passed
+    while the job waited its turn in the QC queue. The task ended
+    ``declined`` with a finished, reviewed deliverable on disk.
+
+    A task has progress when it is in a late phase, or when any of its
+    subtasks has a deliverable on record, or when a subtask has passed
+    QC. Such a task is allowed to finish; the deadline only applies to
+    a job that never got going.
+    """
+    if not tasks or not task_id:
+        return False
+    try:
+        t = tasks.get(task_id)
+    except Exception:  # noqa: BLE001
+        return False
+    if t is None:
+        return False
+    state = _coerce(getattr(t, "state", None))
+    if state is not None and state in _HAS_PROGRESS_STATES:
+        return True
+    try:
+        subs = tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001
+        subs = []
+    from .task import SubtaskState
+    for s in subs:
+        if getattr(s, "deliverable_path", ""):
+            return True
+        try:
+            if s.state == SubtaskState.PASSED:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False

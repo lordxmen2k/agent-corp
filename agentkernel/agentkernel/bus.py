@@ -398,22 +398,55 @@ class MessageBus:
                         continue
                     if dl > _time.time():
                         continue
+                    # v2.2.16: a job that has already produced something
+                    # is NOT declined. The FlowSync landing page was
+                    # written, QC-passed and shipped, and then this
+                    # watchdog declined it because the default 30-minute
+                    # deadline had passed while it waited in the QC
+                    # queue. Only a job that never got going is dropped.
+                    if task_flow.has_progress(self._task_store, t.get("id")):
+                        log.info(
+                            "deadline watchdog (periodic): task %s is past its "
+                            "deadline but has progress -- leaving it alone",
+                            str(t.get("id", ""))[:8],
+                        )
+                        continue
                     old = t.get("state")
-                    history = t.setdefault("history", [])
-                    history.append({
-                        "from_state": old, "to_state": TaskState.DECLINED.value,
-                        "by": "deadline-watchdog-periodic",
-                        "at": _time.time(),
-                        "note": f"deadline reached at {dl:.0f}; CEO idle, periodic watchdog declined",
-                    })
-                    t["state"] = TaskState.DECLINED.value
+                    # v2.2.16: mutate through the TaskStore when it is
+                    # attached. The store is the single writer, and
+                    # writing tasks.json from this snapshot could
+                    # clobber a phase change that landed in between.
+                    store = getattr(self, "_task_store", None)
+                    done = False
+                    if store is not None:
+                        try:
+                            obj = store.get(t["id"])
+                        except Exception:  # noqa: BLE001
+                            obj = None
+                        if obj is not None:
+                            obj.transition(
+                                TaskState.DECLINED, by="deadline-watchdog-periodic",
+                                note=f"deadline reached at {dl:.0f}; periodic watchdog declined",
+                            )
+                            store.save(obj)
+                            t["state"] = TaskState.DECLINED.value
+                            done = True
+                    if not done:
+                        history = t.setdefault("history", [])
+                        history.append({
+                            "from_state": old, "to_state": TaskState.DECLINED.value,
+                            "by": "deadline-watchdog-periodic",
+                            "at": _time.time(),
+                            "note": f"deadline reached at {dl:.0f}; CEO idle, periodic watchdog declined",
+                        })
+                        t["state"] = TaskState.DECLINED.value
                     t["updated_at"] = _time.time()
                     declined_count += 1
                     log.warning(
                         "deadline watchdog (periodic): declining task %s — deadline %s passed",
                         t["id"][:8], _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(dl)),
                     )
-                if declined_count:
+                if declined_count and not getattr(self, "_task_store", None):
                     tasks_path.write_text(json.dumps(tasks_data, indent=2, default=str))
             except Exception as e:
                 log.debug("deadline_watchdog: %s", e)
