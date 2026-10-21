@@ -2770,6 +2770,37 @@ def _emit_all_final_passed(task_id: str, ctx) -> None:
     along with the full subtask table. Idempotent.
     """
     from .task import SubtaskState
+    # v2.2.34: the event fires ONCE per set of passed finals.
+    #
+    # With a QC pool, two QC instances can pass the last two finals at
+    # the same time. Both save their subtask, both await
+    # _release_dependents, and both then see "every final has passed" --
+    # and both would wake the CEO for the same task. That is a double
+    # hand-off, a double auto-deliver schedule, and a CEO that thinks
+    # the job is twice as far along as it is.
+    #
+    # The key is the SET of passed final subtask ids, so a genuine
+    # re-emit still works: after a revision the old subtask is
+    # superseded (and therefore excluded) and the new one joins the set.
+    #
+    # The check and the record are both synchronous, so on a single event
+    # loop they cannot interleave with another instance's check.
+    finals = sorted(
+        s.id for s in ctx.tasks.all_subtasks(parent_id=task_id)
+        if s.final and s.state != SubtaskState.SUPERSEDED
+    )
+    if not finals:
+        return
+    if ctx.bus.all_final_passed_already_emitted(task_id, finals):
+        ctx.bus.crutch_counters["all_final_passed_duplicate_blocked"] = (
+            ctx.bus.crutch_counters.get("all_final_passed_duplicate_blocked", 0) + 1
+        )
+        log.info(
+            "all_final_passed for %s was already announced; not waking the "
+            "CEO twice", task_id[:8],
+        )
+        return
+    ctx.bus.mark_all_final_passed_emitted(task_id, finals)
     # v2.2.11: every final passed QC -> the task is in CEO review.
     task_flow.on_all_finals_passed(ctx.tasks, task_id, by="kernel")
     subs = [s.to_dict() for s in ctx.tasks.all_subtasks(parent_id=task_id)]

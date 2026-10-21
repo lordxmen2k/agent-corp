@@ -54,6 +54,14 @@ class TestCrutchCounters(unittest.TestCase):
             "terminal_subtask_backward_blocked",
             # v2.2.26
             "deliverable_path_corrected",
+            # v2.2.32
+            "draft_kept_best",
+            "draft_replaced",
+            "draft_rejected",
+            # v2.2.33
+            "model_time_budget_exhausted",
+            # v2.2.34
+            "all_final_passed_duplicate_blocked",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

@@ -338,12 +338,18 @@ async def _start_agents() -> None:
     # (multiple subscribers per role get round-robin'd to whichever queue
     # is empty). We spawn N copies of each worker role so N tasks can run
     # truly in parallel instead of being serialized on a single agent.
-    # Configurable via WORKER_CONCURRENCY env var (default 3). Orchestrators
-    # stay at 1 (the CEO/Sales/CFO/COO/QC pipeline is naturally serial).
-    import os as _os
-    worker_concurrency = int(_os.environ.get("WORKER_CONCURRENCY", "3"))
+    # Configurable via WORKER_CONCURRENCY env var (default 3).
+    #
+    # v2.2.34: the QC gets a pool of its own (QC_CONCURRENCY, default 2).
+    # The other orchestrators stay at 1 -- the CEO/Sales/CFO/COO chain
+    # really is serial -- but QC reviews are INDEPENDENT per subtask:
+    # three files can be reviewed three ways at once. With one QC, the
+    # review stage of every job was the sum of all its review times.
+    # The sizing policy lives in the kernel (agentkernel.pools) so it can
+    # be unit-tested.
+    from agentkernel import pools as _pools
     for role in roles:
-        n = worker_concurrency if role in {"Copywriter", "Designer", "Engineer", "Marketer", "Writer", "Researcher", "Integrator"} else 1
+        n = _pools.pool_size_for(role)
         # v2.2.4: per-role model chain + preferred model. The agent tries
         # preferred_model FIRST and only falls back through model_chain on
         # failure, so the chain's first entry must BE the preferred model

@@ -25,6 +25,7 @@ from . import prompts
 from . import task_flow
 from . import stall
 from . import drafts
+from . import pools
 
 __version__ = "0.1.0"
 

@@ -837,7 +837,29 @@ class MessageBus:
             "stall_recovery_redelegate": 0,  # the stall watchdog re-asked a role that stopped working
             "terminal_subtask_backward_blocked": 0,  # a late worker call tried to un-ship a ruled subtask
             "deliverable_path_corrected": 0,  # the model reported a path that does not exist
+            "all_final_passed_duplicate_blocked": 0,  # two QC instances tried to wake the CEO for one task
+            "draft_kept_best": 0,             # a worse draft was refused; the better one was kept
+            "draft_replaced": 0,              # a candidate took the pinned deliverable path
+            "draft_rejected": 0,              # a candidate was parked in a sidecar
+            "model_time_budget_exhausted": 0,  # a turn used its whole model-time budget
         }
+        # v2.2.34: the tasks whose ``all_final_passed`` event has already
+        # been emitted, mapped to the final-subtask ids that were passed
+        # at the time.
+        #
+        # With a QC POOL, two QC instances can pass the last two finals
+        # at the same time. ``_record_qc_verdict`` saves the subtask and
+        # THEN awaits ``_release_dependents`` before it checks whether
+        # every final has passed -- so both instances can reach the check
+        # after both saves, and both would wake the CEO for the same
+        # task: a double hand-off, a double auto-deliver schedule, and a
+        # CEO that believes the job is twice as far along as it is.
+        #
+        # The record is the SET OF FINAL SUBTASK IDS, not a bare flag, so
+        # a genuine re-emit still works: after a revision the old subtask
+        # is superseded and the new one is not, so the set changes and
+        # the event fires again.
+        self._all_final_passed_emitted: dict[str, list[str]] = {}
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.
         self._auto_delegate_futures: dict[str, Any] = {}
@@ -1811,6 +1833,8 @@ class MessageBus:
                 self._task_abandoned[k] = v
             for k, v in (state.get("barrier_timeout_count") or {}).items():
                 self._barrier_timeout_count[k] = v
+            for k, v in (state.get("all_final_passed_emitted") or {}).items():
+                self._all_final_passed_emitted[k] = list(v or [])
         except Exception as e:
             import logging
             logging.getLogger("agentkernel").warning(
@@ -1831,6 +1855,7 @@ class MessageBus:
                 "crutch_counters": self.crutch_counters,
                 "task_abandoned": self._task_abandoned,
                 "barrier_timeout_count": self._barrier_timeout_count,
+                "all_final_passed_emitted": self._all_final_passed_emitted,
             }
             tmp = self._state_path.with_suffix(".tmp")
             with open(tmp, "w", encoding="utf-8") as f:
@@ -1841,6 +1866,27 @@ class MessageBus:
             logging.getLogger("agentkernel").warning(
                 "_save_state: failed to save %s: %s", self._state_path, e,
             )
+
+    # ---- v2.2.34: the all_final_passed event fires once per task ----
+
+    def all_final_passed_already_emitted(self, task_id: str,
+                                         finals: list[str]) -> bool:
+        """True when this exact set of finals has already been announced.
+
+        The set of final subtask ids is the key, not a bare flag: after a
+        revision the superseded subtask leaves the set and the new one
+        joins it, so the event fires again -- as it must.
+        """
+        prev = self._all_final_passed_emitted.get(task_id)
+        if not prev:
+            return False
+        return list(prev) == list(finals)
+
+    def mark_all_final_passed_emitted(self, task_id: str,
+                                      finals: list[str]) -> None:
+        """Record that this set of finals has been announced."""
+        self._all_final_passed_emitted[task_id] = list(finals)
+        self._save_state()
 
     # ---- v3.7: kernel-level decline + missing-reply defaults ----
 

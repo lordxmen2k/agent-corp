@@ -923,6 +923,8 @@ agent-corp/
 | `AGENT_TURN_MODEL_BUDGET` | `600` | Total seconds one turn may spend in model calls — across every iteration, retry and backoff |
 | `AGENT_STALL_SECONDS` | `780` | Stall watchdog threshold. Defaults to `AGENT_TURN_MODEL_BUDGET + 180` so it never interrupts a healthy slow turn |
 | `AGENT_MAX_DRAFT_ATTEMPTS` | `3` | Rewrites of one deliverable per turn, allowed only after keep-the-best rejected the previous draft |
+| `WORKER_CONCURRENCY` | `3` | Instances per worker role (Copywriter, Designer, ...) |
+| `QC_CONCURRENCY` | `2` | Instances of the QC. Reviews are independent per subtask, so they run in parallel. The other orchestrators stay at 1 — their chain is serial |
 
 The env-var-per-provider convention is auto-detected by the kernel: each agent's ModelClient checks `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `MINIMAX_API_KEY`, etc., based on the model name prefix. The model catalog in the dashboard tells you which env var each model needs.
 

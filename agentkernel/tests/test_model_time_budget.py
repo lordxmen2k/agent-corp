@@ -183,8 +183,9 @@ class TestModelTimeBudget(unittest.TestCase):
         client, agent, _result = asyncio.run(go())
         self.assertEqual(client.calls, 2,
                          "a 429 must be retried, not surfaced immediately")
-        self.assertNotIn("model_time_budget_exhausted",
-                         agent.bus.crutch_counters)
+        self.assertEqual(
+            agent.bus.crutch_counters.get("model_time_budget_exhausted"), 0,
+            "the turn must not have exhausted its budget")
 
     def test_exhaustion_notifies_the_owner(self) -> None:
         """A turn that gives up must not strand the job in silence."""
