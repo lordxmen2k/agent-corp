@@ -1,0 +1,238 @@
+"""Keep the best draft (v2.2.32).
+
+Why this module exists
+----------------------
+``write_file`` was write-once *per turn*, not per *quality*. A revision is a
+new turn, so a revision could freely overwrite the pinned deliverable with a
+worse draft. Live symptom on the verification run: a 19 003-byte draft that
+passed every deterministic check was replaced by an 887-byte draft that was
+missing required sections -- the job shipped the worse file because it was
+written last.
+
+So the pinned deliverable is not "the file the worker wrote last"; it is
+**the best draft produced so far**. This module owns that decision:
+
+* :func:`score_content` scores a draft against the role card's deterministic
+  checks;
+* :func:`compare` says which of two drafts is better;
+* :func:`check_text` is the single source of truth for the text-level
+  deterministic rules, shared with the QC path so the kernel and the rubric
+  can never disagree about what "good" means.
+
+Design rules
+------------
+1. A candidate that passes every check beats one that does not.
+2. Between two passing candidates the longer one wins.
+3. Between two failing candidates the one with fewer failures wins.
+4. A TIE goes to the incoming candidate. A revision of equal quality must
+   still take effect, otherwise a revision could never replace the draft QC
+   rejected and the job would loop forever.
+5. No draft is ever lost: a rejected candidate is written to a sidecar under
+   ``<job>/.revisions/``.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+# Where rejected candidates and superseded versions are parked, relative to
+# the job folder. It is a DOT directory so it never shows up in a deliverable
+# listing, and it is a directory (not a file) so the auto-deliver watchdog's
+# ``p.is_file()`` scan cannot pick it up as a deliverable.
+REVISIONS_DIRNAME = ".revisions"
+
+# How many times a worker may rewrite the SAME path within one turn.
+#
+# A rewrite is only permitted after keep-the-best REJECTED the previous
+# candidate and told the model exactly what was wrong. That is a
+# fix-your-draft loop with feedback, not the six-blind-rewrites-per-turn hole
+# that v2.2.9 closed.
+MAX_DRAFT_ATTEMPTS = int(os.environ.get("AGENT_MAX_DRAFT_ATTEMPTS", "3"))
+
+
+@dataclass
+class DraftScore:
+    """How good a draft is, by the only objective measure we have."""
+
+    ok: bool = True                  # passed every deterministic check
+    failures: list[str] = field(default_factory=list)
+    words: int = 0
+    bytes: int = 0
+    sections_found: int = 0
+    checks_present: bool = False     # False = the role card defines no checks
+
+    @property
+    def rank(self) -> tuple[int, int, int]:
+        """The sort key. Higher is better."""
+        return (1 if self.ok else 0, -len(self.failures), self.words)
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "failures": list(self.failures),
+            "words": self.words,
+            "bytes": self.bytes,
+            "sections_found": self.sections_found,
+            "checks_present": self.checks_present,
+        }
+
+
+def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str]:
+    """The text-level deterministic checks.
+
+    Returns a list of failure messages; an empty list means everything
+    passed. This is the SINGLE implementation of these rules -- the QC path
+    (``tools._run_deterministic_checks``) reads the file and delegates here,
+    and so does the keep-the-best scorer, so the two can never disagree.
+
+    Supported checks:
+      - ``min_words`` / ``max_words``
+      - ``no_banned_phrases``
+      - ``required_sections``
+      - ``csv_has_columns`` / ``row_count_equals_input`` (CSV only)
+
+    ``file_exists`` is deliberately NOT handled here: this function is handed
+    content that exists by definition.
+    """
+    failures: list[str] = []
+    if not checks:
+        return failures
+    is_csv = str(path or "").lower().endswith(".csv")
+    try:
+        if is_csv:
+            import csv as _csv
+            from io import StringIO
+            reader = _csv.DictReader(StringIO(content))
+            rows = list(reader)
+            cols = reader.fieldnames or []
+            if checks.get("csv_has_columns"):
+                required = checks["csv_has_columns"]
+                missing = [c for c in required if c not in cols]
+                if missing:
+                    failures.append(f"CSV missing columns: {missing}")
+            if checks.get("row_count_equals_input"):
+                expected = checks.get("input_row_count", 0)
+                if expected and len(rows) != expected:
+                    failures.append(
+                        f"CSV row count {len(rows)} != input {expected}"
+                    )
+            text = content.lower()
+        else:
+            text = content.lower()
+        if checks.get("no_banned_phrases"):
+            for phrase in checks["no_banned_phrases"]:
+                # Word boundary so "placeholder" does not match
+                # "no placeholders".
+                if re.search(r"\b" + re.escape(str(phrase).lower()) + r"\b", text):
+                    failures.append(f"contains banned phrase: '{phrase}'")
+        if checks.get("min_words") and not is_csv:
+            word_count = len(content.split())
+            if word_count < checks["min_words"]:
+                failures.append(
+                    f"word count {word_count} < min {checks['min_words']}"
+                )
+        if checks.get("max_words") and not is_csv:
+            word_count = len(content.split())
+            if word_count > checks["max_words"]:
+                failures.append(
+                    f"word count {word_count} > max {checks['max_words']}"
+                )
+        if checks.get("required_sections") and not is_csv:
+            for section in checks["required_sections"]:
+                if str(section).lower() not in content.lower():
+                    failures.append(f"missing required section: '{section}'")
+    except Exception as e:  # noqa: BLE001
+        failures.append(f"check error: {e}")
+    return failures
+
+
+def score_content(content: str, checks: dict[str, Any], path: str = "") -> DraftScore:
+    """Score a draft's content against a role card's deterministic checks."""
+    content = content or ""
+    checks = checks or {}
+    is_csv = str(path or "").lower().endswith(".csv")
+    failures = check_text(content, checks, path=path)
+    sections = 0
+    for section in (checks.get("required_sections") or []):
+        if str(section).lower() in content.lower():
+            sections += 1
+    return DraftScore(
+        ok=not failures,
+        failures=failures,
+        words=0 if is_csv else len(content.split()),
+        bytes=len(content.encode("utf-8", errors="ignore")),
+        sections_found=sections,
+        checks_present=bool(checks),
+    )
+
+
+def compare(a: DraftScore, b: DraftScore) -> int:
+    """Compare two drafts.
+
+    Returns > 0 when ``a`` is better, < 0 when ``a`` is STRICTLY WORSE, and
+    0 when they tie. The caller keeps the existing draft only when the
+    candidate is strictly worse.
+
+    The rule, and why it is this rule:
+
+    * **With deterministic checks**, the checks decide. A candidate that
+      fails a check the existing draft passes is strictly worse, and is
+      refused. Two candidates that are equally contract-valid TIE, and a
+      tie goes to the incoming candidate -- otherwise a revision could
+      never replace the draft QC rejected and the job would loop forever.
+      Length is deliberately NOT part of this comparison: once both drafts
+      satisfy the contract, "longer" is not evidence of quality, and the
+      existing draft may well be one the QC already rejected.
+
+    * **Without deterministic checks** there is no objective signal at all,
+      so the only thing we can protect is the size of the deliverable: a
+      candidate shorter than the existing one is strictly worse.
+    """
+    if a.checks_present and b.checks_present:
+        if a.ok != b.ok:
+            return 1 if a.ok else -1
+        if len(a.failures) != len(b.failures):
+            return 1 if len(a.failures) < len(b.failures) else -1
+        return 0
+    if a.words != b.words:
+        return 1 if a.words > b.words else -1
+    return 0
+
+
+# ---- sidecar paths -------------------------------------------------------
+
+def revisions_dir(base: Any, rel_path: str) -> Any:
+    """The ``.revisions`` directory that belongs to ``rel_path``."""
+    from pathlib import Path
+    p = Path(base) / rel_path
+    return p.parent / REVISIONS_DIRNAME
+
+
+def _sidecar_name(rel_path: str, kind: str, n: int) -> str:
+    """``<stem>.<kind>-<n><suffix>`` next to the deliverable's folder."""
+    from pathlib import Path
+    p = Path(rel_path)
+    suffix = p.suffix or ".md"
+    stem = p.stem or "deliverable"
+    return f"{stem}.{kind}-{n}{suffix}"
+
+
+def next_sidecar(base: Any, rel_path: str, kind: str) -> Any:
+    """The next free sidecar path for ``rel_path``.
+
+    ``kind`` is ``"candidate"`` for a rejected candidate and ``"v"`` for an
+    archived previous version.
+    """
+    d = revisions_dir(base, rel_path)
+    d.mkdir(parents=True, exist_ok=True)
+    for n in range(1, 1000):
+        cand = d / _sidecar_name(rel_path, kind, n)
+        if not cand.exists():
+            return cand
+    return d / _sidecar_name(rel_path, kind, 999)
+
+
+def is_revision_artifact(rel_path: str) -> bool:
+    """True when a path is a sidecar, not a deliverable."""
+    return REVISIONS_DIRNAME in str(rel_path or "").replace("\\", "/").split("/")

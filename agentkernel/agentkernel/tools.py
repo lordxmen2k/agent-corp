@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable
 from .budgets import EXT_LIMIT, EXT_MAX, HARD_CAP, add_task_extra, role_budget
 from .message import Message, MessageKind
 from .task import Task, TaskState
+from . import drafts
 from . import task_flow
 
 log = logging.getLogger("agentkernel")
@@ -105,6 +106,13 @@ class ToolContext:
     # revision (a new turn with spec.qc_feedback) can rewrite the file
     # while a same-turn re-draft cannot.
     turn_written_paths: set[str] | None = None
+    # v2.2.32: how many times the agent has drafted each path in THIS turn,
+    # and which paths were rejected by keep-the-best. A second write to the
+    # same path is refused UNLESS the previous candidate was rejected and
+    # the model was told what was wrong -- that is a fix-your-draft loop
+    # with feedback, not the blind re-draft hole v2.2.9 closed.
+    turn_draft_attempts: dict[str, int] | None = None
+    turn_draft_rejected: set[str] | None = None
 
 
 # ---- built-in tools (every agent gets these) ----
@@ -1879,6 +1887,32 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         path = pinned
     p = base / path
     p.parent.mkdir(parents=True, exist_ok=True)
+    # ---- v2.2.32: keep the best draft ----
+    #
+    # The pinned deliverable is not "the file the worker wrote last"; it is
+    # the BEST draft produced so far. Write-once-per-turn did not protect
+    # it, because a revision is a NEW turn: a live run replaced a
+    # 19 003-byte draft that passed every check with an 887-byte draft
+    # that did not, and the job shipped the worse file.
+    checks = _deterministic_checks_for(ctx)
+    candidate = drafts.score_content(content, checks, path=path)
+    existing_score: drafts.DraftScore | None = None
+    existing_content: str | None = None
+    # Keep-the-best only compares against a previous draft of THIS
+    # deliverable. A sibling subtask's file that happens to share a name
+    # must not gate this write.
+    if _owns_path(ctx, path) and p.exists() and p.is_file():
+        try:
+            existing_content = p.read_text(encoding="utf-8", errors="ignore")
+        except Exception:  # noqa: BLE001
+            existing_content = None
+        if existing_content is not None:
+            existing_score = drafts.score_content(
+                existing_content, checks, path=path)
+    keep_existing = (
+        existing_score is not None
+        and drafts.compare(candidate, existing_score) < 0
+    )
     # v2.2.9: a worker writes its deliverable ONCE.
     #
     # Every worker prompt says "Write the file ONCE. Your first draft IS
@@ -1892,10 +1926,23 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     # A second write to the same path in the same turn is refused. A
     # genuine revision is a NEW turn (a revision subtask carries
     # spec.qc_feedback), so this never blocks a legitimate rewrite.
+    #
+    # v2.2.32: the ONE exception is a draft that keep-the-best REJECTED.
+    # The model was told exactly which checks failed, so a rewrite is a
+    # fix-your-draft loop with feedback -- not the blind re-draft hole
+    # this rule was written to close.
     _wrote = ctx.turn_written_paths
     if _wrote is None:
         _wrote = set()
-    if path in _wrote:
+    _attempts = ctx.turn_draft_attempts
+    if _attempts is None:
+        _attempts = {}
+        ctx.turn_draft_attempts = _attempts
+    _rejected = ctx.turn_draft_rejected
+    if _rejected is None:
+        _rejected = set()
+        ctx.turn_draft_rejected = _rejected
+    if path in _wrote and path not in _rejected:
         ctx.bus.crutch_counters["duplicate_write_blocked"] = (
             ctx.bus.crutch_counters.get("duplicate_write_blocked", 0) + 1
         )
@@ -1920,9 +1967,91 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             "note": note,
             "message": note,
         }
+    if path in _rejected:
+        used = _attempts.get(path, 1)
+        if used >= drafts.MAX_DRAFT_ATTEMPTS:
+            note = (
+                f"You have tried {used} times to replace {path} and every "
+                f"draft was rejected ({'; '.join(candidate.failures) or 'it was not an improvement'}). "
+                "The previous draft was kept. Do NOT call write_file again. "
+                "Send the COO a message explaining what you could not fix "
+                "and end your turn."
+            )
+            return {
+                "path": str(p),
+                "draft_attempts_exhausted": True,
+                "note": note,
+                "message": note,
+            }
+    if keep_existing:
+        # Park the candidate. The pinned file is NOT touched: it is the
+        # better draft and it stays there.
+        sidecar = None
+        try:
+            sidecar = drafts.next_sidecar(base, path, "candidate")
+            sidecar.write_text(content, encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            log.exception("could not write the draft sidecar for %s", path)
+            sidecar = None
+        _attempts[path] = _attempts.get(path, 0) + 1
+        _rejected.add(path)
+        _wrote.add(path)
+        ctx.bus.crutch_counters["draft_kept_best"] = (
+            ctx.bus.crutch_counters.get("draft_kept_best", 0) + 1
+        )
+        ctx.bus.crutch_counters["draft_rejected"] = (
+            ctx.bus.crutch_counters.get("draft_rejected", 0) + 1
+        )
+        if candidate.failures:
+            reasons = "; ".join(candidate.failures)
+        else:
+            reasons = (
+                f"it is shorter than the draft already on disk "
+                f"({candidate.words} words < {existing_score.words} words)"
+            )
+        left = max(0, drafts.MAX_DRAFT_ATTEMPTS - _attempts[path])
+        note = (
+            f"Your draft was NOT accepted as the deliverable for {path}: "
+            f"{reasons}. The previous draft was KEPT -- it is the better "
+            f"draft, and the deliverable on disk was not changed. "
+            f"Fix the problems above and call write_file again with the "
+            f"corrected content ({left} attempt(s) left this turn)."
+        )
+        if sidecar is not None:
+            note += f" Your rejected draft was saved at {sidecar}."
+        log.warning(
+            "kept the best draft for %s: the candidate was worse (%s)",
+            path, reasons,
+        )
+        return {
+            "path": str(p),
+            "kept_existing": True,
+            "candidate_path": str(sidecar) if sidecar else "",
+            "reasons": candidate.failures,
+            "note": note,
+            "message": note,
+        }
+    out: dict[str, Any] = {"path": str(p)}
+    if existing_content is not None:
+        # Archive the version we are replacing. Nothing is ever lost.
+        try:
+            archive = drafts.next_sidecar(base, path, "v")
+            archive.write_text(existing_content, encoding="utf-8")
+            out["previous_version"] = str(archive)
+        except Exception:  # noqa: BLE001
+            log.exception("could not archive the previous draft for %s", path)
     p.write_text(content, encoding="utf-8")
     _wrote.add(path)
-    out: dict[str, Any] = {"path": str(p)}
+    _attempts[path] = _attempts.get(path, 0) + 1
+    if existing_score is not None:
+        ctx.bus.crutch_counters["draft_replaced"] = (
+            ctx.bus.crutch_counters.get("draft_replaced", 0) + 1
+        )
+        if out.get("previous_version"):
+            out["note"] = (
+                "Replaced the previous draft with the better one. The "
+                f"previous version was saved at {out['previous_version']}."
+            )
     if rewritten_to:
         out["written_to_pinned_path"] = str(p)
         out["note"] = (
@@ -1973,6 +2102,76 @@ def _pinned_output_path(ctx: Any) -> str:
         return ""
     out = spec.get("output_path")
     return str(out) if out else ""
+
+
+def _deterministic_checks_for(ctx: Any) -> dict[str, Any]:
+    """The deterministic checks the current subtask's role card defines.
+
+    v2.2.32: keep-the-best scores a draft with the SAME checks the QC
+    path uses, so the kernel and the rubric can never disagree about what
+    "good" means. A role with no card (or a card with no checks) has no
+    objective criteria at all.
+    """
+    sub_id = getattr(ctx, "current_subtask_id", None)
+    if not sub_id:
+        return {}
+    try:
+        sub = ctx.tasks.get_subtask(sub_id)
+    except Exception:  # noqa: BLE001
+        return {}
+    if sub is None:
+        return {}
+    from .role_cards import get_card
+    card = get_card(str(getattr(sub, "assigned_to", "") or "")) or {}
+    checks = card.get("deterministic_checks") or {}
+    return checks if isinstance(checks, dict) else {}
+
+
+def _owns_path(ctx: Any, path: str) -> bool:
+    """True when the file at ``path`` is this subtask's own deliverable.
+
+    v2.2.32: keep-the-best must only compare against a previous draft of
+    THIS deliverable. Two cases count:
+
+    1. the current subtask already produced a file there (it recorded a
+       deliverable path) -- e.g. the stall watchdog re-dispatched it;
+    2. the current subtask DECLARES that path AND a sibling actually
+       produced a file there -- the revision case, where the sibling is
+       the subtask QC rejected.
+
+    A sibling that merely *declares* a different path must not gate this
+    write, or one subtask could freeze another one's deliverable.
+    """
+    sub_id = getattr(ctx, "current_subtask_id", None)
+    if not sub_id:
+        return False
+    try:
+        cur = ctx.tasks.get_subtask(sub_id)
+    except Exception:  # noqa: BLE001
+        return False
+    if cur is None:
+        return False
+    target = _norm_rel(path)
+    if not target:
+        return False
+    recorded = _norm_rel(str(getattr(cur, "deliverable_path", "") or ""))
+    if recorded and recorded == target:
+        return True
+    spec = getattr(cur, "spec", None) or {}
+    declared = _norm_rel(str(spec.get("output_path") or "")) if isinstance(spec, dict) else ""
+    if not declared or declared != target:
+        return False
+    try:
+        siblings = ctx.tasks.all_subtasks(parent_id=cur.parent_id)
+    except Exception:  # noqa: BLE001
+        return False
+    for s in siblings:
+        if s.id == cur.id:
+            continue
+        rec = _norm_rel(str(getattr(s, "deliverable_path", "") or ""))
+        if rec and rec == target:
+            return True
+    return False
 
 
 def _resolve_deliverable_path(ctx: Any, sub: Any, reported: str) -> str:
@@ -2341,55 +2540,14 @@ def _run_deterministic_checks(
     if file_found is None:
         return failures
     try:
-        if deliverable_path.endswith(".csv"):
-            content = file_found.read_text(encoding="utf-8", errors="ignore")
-            import csv as _csv
-            from io import StringIO
-            reader = _csv.DictReader(StringIO(content))
-            rows = list(reader)
-            cols = reader.fieldnames or []
-            if checks.get("csv_has_columns"):
-                required = checks["csv_has_columns"]
-                missing = [c for c in required if c not in cols]
-                if missing:
-                    failures.append(f"CSV missing columns: {missing}")
-            if checks.get("row_count_equals_input"):
-                # The spec should have 'input_row_count' set by the COO
-                expected = checks.get("input_row_count", 0)
-                if expected and len(rows) != expected:
-                    failures.append(
-                        f"CSV row count {len(rows)} != input {expected}"
-                    )
-            # Banned phrases apply to all rows concatenated
-            text = content.lower()
-        else:
-            content = file_found.read_text(encoding="utf-8", errors="ignore")
-            text = content.lower()
-        if checks.get("no_banned_phrases"):
-            import re as _re
-            for phrase in checks["no_banned_phrases"]:
-                # Use word boundary to avoid false positives like
-                # "placeholder" matching inside "no placeholders"
-                if _re.search(r'\b' + _re.escape(phrase.lower()) + r'\b', text):
-                    failures.append(f"contains banned phrase: '{phrase}'")
-        if checks.get("min_words") and not deliverable_path.endswith(".csv"):
-            word_count = len(content.split())
-            if word_count < checks["min_words"]:
-                failures.append(
-                    f"word count {word_count} < min {checks['min_words']}"
-                )
-        if checks.get("max_words") and not deliverable_path.endswith(".csv"):
-            word_count = len(content.split())
-            if word_count > checks["max_words"]:
-                failures.append(
-                    f"word count {word_count} > max {checks['max_words']}"
-                )
-        if checks.get("required_sections") and not deliverable_path.endswith(".csv"):
-            for section in checks["required_sections"]:
-                if section.lower() not in content.lower():
-                    failures.append(f"missing required section: '{section}'")
+        content = file_found.read_text(encoding="utf-8", errors="ignore")
     except Exception as e:
         failures.append(f"check error: {e}")
+        return failures
+    # v2.2.32: the text-level rules live in ``agentkernel.drafts`` so the
+    # keep-the-best scorer and the QC path can never disagree about what
+    # "good" means. One implementation, two callers.
+    failures.extend(drafts.check_text(content, checks, path=deliverable_path))
     return failures
 
 

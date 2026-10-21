@@ -102,9 +102,10 @@ class DraftScore:
     words: int
     bytes: int
     sections_found: int
+    checks_present: bool   # False = the role card defines no checks
 
 def score_content(content: str, checks: dict, path: str = "") -> DraftScore
-def compare(a: DraftScore, b: DraftScore) -> int   # >0 → a is better
+def compare(a: DraftScore, b: DraftScore) -> int   # >0 → a is better, <0 → a is strictly worse
 ```
 
 `score_content` reuses the **same check semantics** as the existing
@@ -113,20 +114,38 @@ is refactored to read the file and delegate the text-level rules to a shared
 `_check_text(content, checks, path)` helper. One source of truth for
 `min_words`, `max_words`, `no_banned_phrases`, `required_sections`.
 
-Ordering (`compare`): `(ok, -len(failures), words)`, compared lexicographically.
-A candidate that passes every check beats one that does not; between two passing
-candidates the longer one wins; between two failing candidates the one with fewer
-failures wins. Ties are a win for the **incoming** candidate — a legitimate
-revision of equal quality must still take effect, otherwise a revision can never
-replace the draft QC rejected.
+**The comparison rule** (this is the part that decides whether the fix works
+or just moves the bug):
+
+- **With deterministic checks**, the checks decide. A candidate that fails a
+  check the existing draft passes is *strictly worse* and is refused. Two
+  candidates that are equally contract-valid **tie**, and a tie goes to the
+  incoming candidate.
+- **Without deterministic checks** there is no objective signal, so the only
+  thing left to protect is size: a candidate shorter than the existing one is
+  strictly worse.
+
+Length is deliberately **not** part of the comparison when the checks exist.
+Once both drafts satisfy the contract, "longer" is not evidence of quality —
+and the draft already on disk is often one the QC just rejected. Comparing on
+length would reject every legitimate shortening revision and loop the job
+forever. The `min_words` floor in the role card is what protects against a
+stub.
 
 Behaviour in `_write_file` when the pinned path **already exists**:
 
+
 | candidate vs existing | action |
 |---|---|
-| no deterministic checks exist for the role | compare on `words` only |
+| the role card defines no checks | compare on `words` only — a shorter draft is refused |
 | candidate is **not worse** | archive existing → `jobs/<task>/.revisions/<name>.v<N>.md`, write candidate to the pinned path |
 | candidate is **strictly worse** | write candidate to `jobs/<task>/.revisions/<name>.candidate-<N>.md`, **do not touch the pinned file** |
+
+The comparison only applies to a file that **is this subtask's own
+deliverable**: the current subtask recorded it, or the current subtask
+declares that path *and* a sibling actually produced a file there (the
+revision case). A sibling that merely declares a different path must never
+gate this write, or one subtask could freeze another's deliverable.
 
 The sidecar write always happens, so no draft is ever lost. The return value tells
 the model exactly what happened and what to do next.
@@ -143,8 +162,11 @@ hole that v2.2.9 closed, because that hole had no feedback loop.
 from the auto-deliver file scan and from the "deliverable exists" check, so a
 sidecar can never be mistaken for a deliverable.
 
-**New counter:** `draft_kept_best` (pinned file kept), `draft_replaced` (candidate
-won), `draft_rejected` (candidate lost and was written to a sidecar).
+**New counters:** `draft_kept_best` (the kernel refused to let a worse draft
+replace a better one — this is the one that counts against the W4 budget),
+`draft_replaced` (a candidate took the pinned path — a statistic, not an
+intervention), `draft_rejected` (a candidate was parked in a sidecar — a
+statistic).
 
 **Acceptance criteria**
 
@@ -155,6 +177,7 @@ won), `draft_rejected` (candidate lost and was written to a sidecar).
 - [ ] A revision whose candidate is *equal* in score replaces the pinned file.
 - [ ] The first write to an empty path still produces the deliverable (no
       regression: a job with no checks still gets a file).
+- [ ] A sibling subtask's deliverable never gates another subtask's write.
 - [ ] Sidecar files are never treated as deliverables by the auto-deliver watchdog.
 - [ ] The QC reviews the pinned file (the best draft), not the sidecar.
 

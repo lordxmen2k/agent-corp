@@ -24,6 +24,7 @@ from .tools import Tool, tool, BUILTIN_TOOLS
 from . import prompts
 from . import task_flow
 from . import stall
+from . import drafts
 
 __version__ = "0.1.0"
 
@@ -39,4 +40,5 @@ __all__ = [
     "prompts",
     "task_flow",
     "stall",
+    "drafts",
 ]

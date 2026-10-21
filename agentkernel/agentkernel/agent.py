@@ -221,6 +221,11 @@ class Agent:
     # its deliverable once; a same-turn re-draft of the same path is
     # refused.
     _turn_written_paths: set[str] = field(default_factory=set)
+    # v2.2.32: keep-the-best state for the current turn. A path may be
+    # drafted again only if the previous candidate was rejected as worse
+    # than the draft already on disk.
+    _turn_draft_attempts: dict[str, int] = field(default_factory=dict)
+    _turn_draft_rejected: set[str] = field(default_factory=set)
     # Cumulative token spend for this agent's current run (used by the
     # budget guard in think_and_act).
     _run_input_tokens: int = 0
@@ -623,6 +628,13 @@ class Agent:
         # is refused. Reset per turn so a revision (new turn, new
         # qc_feedback) can rewrite the file.
         self._turn_written_paths: set[str] = set()
+        # v2.2.32: keep-the-best. How many times each path was drafted in
+        # this turn, and which drafts were rejected because they were
+        # worse than the draft already on disk. A rejected draft may be
+        # rewritten (the model was told what was wrong); a draft that was
+        # accepted may not.
+        self._turn_draft_attempts: dict[str, int] = {}
+        self._turn_draft_rejected: set[str] = set()
         # v3: track fan-out requests the CEO is making this turn. When
         # the turn ends with >1 outstanding request, we open a barrier.
         self._fan_out_reqs: list[tuple[str, str, str]] = []  # (barrier_id, recipient, task_id)
@@ -1663,6 +1675,9 @@ class Agent:
             # v2.2.9: shared per-turn set of files already written, so a
             # worker cannot re-draft the same file over and over.
             turn_written_paths=self._turn_written_paths,
+            # v2.2.32: keep-the-best state for this turn.
+            turn_draft_attempts=self._turn_draft_attempts,
+            turn_draft_rejected=self._turn_draft_rejected,
         )
         available = self._available_tools()
         available_names = {t.name for t in available}
