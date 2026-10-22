@@ -1700,6 +1700,18 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     if note:
         t.add_note(ctx.role, note)
     ctx.tasks.save(t)
+    # v2.2.71: the package is rebuilt when the job SHIPS.
+    #
+    # The package was built at hand-off, and a worker may have written a
+    # better draft since then. The archive the customer downloads has to
+    # describe the files that are actually in the job folder at the
+    # moment the job ships -- not the ones that were there when the QC
+    # was called.
+    if new_state == TaskState.DELIVERED:
+        try:
+            refresh_task_package(ctx, task_id)
+        except Exception:  # noqa: BLE001
+            log.exception("could not refresh the package for %s", task_id[:8])
     # broadcast (dashboard-only, not all agents — task state changes are
     # coordination-relevant, not inbox-flood)
     await ctx.bus.publish(Message.new(
@@ -3023,6 +3035,30 @@ def _settled_deliverable_path(ctx: Any, task_id: str, path: str) -> str:
         spec = getattr(sub, "spec", None)
         if isinstance(spec, dict):
             candidates.append(str(spec.get("output_path") or ""))
+        # v2.2.71: the SET is protected, not just its ENTRY.
+        #
+        # A landing page is index.html + styles.css + app.js, and the
+        # subtask records only the ENTRY as its deliverable path (a set
+        # has exactly one deliverable path -- its entry). So the guard
+        # above protected one file out of three, and the other two could
+        # be overwritten after the job had shipped.
+        #
+        # Live proof: job 690829a3. The QC passed at 20:51:16 and the
+        # CEO told the owner "Shipped" at 20:51:50. The Programmer then
+        # rewrote styles.css at 20:53:40 and app.js at 20:54:54 -- both
+        # AFTER the shipment, both refused for index.html only because
+        # index.html happened to be the entry. The customer received an
+        # archive that did not match the files.
+        try:
+            spec_obj = getattr(sub, "spec", None)
+            spec_obj = spec_obj if isinstance(spec_obj, dict) else {}
+            pinned = str(spec_obj.get("output_path")
+                         or getattr(sub, "deliverable_path", "") or "")
+            declared, _entry = _declared_set(ctx, pinned, sub)
+        except Exception:  # noqa: BLE001
+            declared = set()
+        for path_in_set in declared or set():
+            candidates.append(str(path_in_set))
         for cand in candidates:
             if cand and _norm_rel(cand) == target:
                 return target
@@ -3745,6 +3781,84 @@ def _package_job(ctx: Any, sub: Any, parent_id: str,
         log.warning("the package for %s did not verify: %s",
                     parent_id[:8], problems)
     rel = f"jobs/{parent_id}/{archive.name}"
+    return rel, manifest.as_dict(), problems
+
+
+def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], list[str]]:
+    """Rebuild the package for a job so it describes the files as they are NOW.
+
+    v2.2.71. The package is built at HAND-OFF -- when the worker gives
+    the file to the QC. A worker may then find a better draft and rewrite
+    it. The QC rules on the NEW file, but the archive still holds the OLD
+    one, so the customer downloads a zip that is not the deliverable, and
+    the manifest's sha256 disagrees with the file next to it.
+
+    Live proof: job 690829a3. The package was built at 20:49:27; the
+    worker rewrote index.html at 20:50:58; the QC passed at 20:51:16 and
+    the job shipped at 20:51:27. All three files' sha256 in the manifest
+    disagreed with the files on disk, and so did the archive.
+
+    So the package is rebuilt at DELIVERY: the moment a job ships is the
+    moment the archive must describe the final files. The individual
+    files are still the contract -- this only makes the archive agree
+    with them.
+
+    The archive it rebuilds is the one the kernel ALREADY built for this
+    job, found by its own ``.manifest.json`` sidecar. Recomputing the
+    name from the spec would be a second source of truth, and a job with
+    two archives is a job whose customer cannot tell which one to open.
+    """
+    from pathlib import Path as _P
+    from . import package as _pkg
+
+    folder = _job_folder(ctx, task_id)
+    if not folder.is_dir():
+        return "", {}, []
+
+    archive = None
+    try:
+        for sidecar in sorted(folder.glob("*.manifest.json")):
+            candidate = folder / sidecar.name[: -len(".manifest.json")]
+            if candidate.is_file():
+                archive = candidate
+                break
+    except Exception:  # noqa: BLE001
+        archive = None
+
+    if archive is None:
+        # No package yet: name it the way the hand-off would have.
+        subs: list[Any] = []
+        try:
+            subs = list(ctx.tasks.all_subtasks(parent_id=task_id) or [])
+        except Exception:  # noqa: BLE001
+            subs = []
+        sub = next((s for s in subs if getattr(s, "deliverable_path", "")), None)
+        spec = dict(getattr(sub, "spec", None) or {}) if sub is not None else {}
+        primary = str(getattr(sub, "deliverable_path", "") or "") if sub is not None else ""
+        try:
+            fmt = _pkg.normalise_format(spec.get("package_format"))
+        except Exception:  # noqa: BLE001
+            fmt = _pkg.DEFAULT_PACKAGE_FORMAT
+        ext = {"zip": ".zip", "tar": ".tar", "tar.gz": ".tar.gz"}[fmt]
+        archive = folder / f"{_package_target_name(spec, primary)}{ext}"
+    else:
+        low = archive.name.lower()
+        fmt = ("tar.gz" if (low.endswith(".tar.gz") or low.endswith(".tgz"))
+               else "tar" if low.endswith(".tar") else "zip")
+
+    try:
+        manifest = _pkg.package_directory(
+            folder, archive, fmt,
+            exclude=[archive.name, archive.name + ".manifest.json"])
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not refresh the package for %s: %s",
+                    task_id[:8], e)
+        return "", {}, [f"the deliverable could not be packed: {e}"]
+    ok, problems = _pkg.verify_package(archive, manifest, folder=folder)
+    if not ok:
+        log.warning("the refreshed package for %s did not verify: %s",
+                    task_id[:8], problems)
+    rel = f"jobs/{task_id}/{archive.name}"
     return rel, manifest.as_dict(), problems
 
 
@@ -4496,6 +4610,11 @@ def _schedule_auto_deliver(task_id: str, ctx) -> None:
         t.transition(TaskState.DELIVERED, by="kernel",
                      note="auto-delivered by kernel: CEO too slow")
         ctx.tasks.save(t)
+        # v2.2.71: the package describes the files as they are NOW.
+        try:
+            refresh_task_package(ctx, task_id)
+        except Exception:  # noqa: BLE001
+            log.exception("could not refresh the package for %s", task_id[:8])
         # Wake the CEO with a status event so it can react if still around
         try:
             ctx.bus.get_wakeup_queue("CEO").put_nowait({

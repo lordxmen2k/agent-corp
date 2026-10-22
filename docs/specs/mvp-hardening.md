@@ -2179,6 +2179,79 @@ mistaken for a revision.
 
 ---
 
+### 10.70 A shipped job is final: the archive, the files, and the worker agree
+
+Found by measuring the live product instead of trusting it. Job
+`690829a3` (the Tico Coffee landing page) shipped at **20:51:27** -- the
+CEO told the owner *"Shipped: ... QC passed on all four must-fixes"*. The
+Programmer's turn was still running, and it kept writing until **20:54:52**.
+
+Three things were wrong, and all three are customer-facing.
+
+#### 1. The archive was stale, and the manifest was a lie about it
+
+The package is built at **hand-off** -- when the worker gives the file to
+the QC. The worker may then find a better draft and rewrite it. The QC
+rules on the NEW file, but the archive still holds the OLD one.
+
+| file | manifest sha256 vs disk | archive vs disk |
+|------|------------------------|-----------------|
+| `index.html` | MISMATCH | MISMATCH |
+| `styles.css`  | MISMATCH | MISMATCH |
+| `app.js`      | MISMATCH | MISMATCH |
+
+The package was built at 20:49:27; the worker rewrote `index.html` at
+20:50:58; the QC passed at 20:51:16; the job shipped at 20:51:27. The
+customer could download a zip that was not the deliverable, and a manifest
+whose hashes did not match the files sitting next to it.
+
+**The package is rebuilt when the job SHIPS.** The moment a job ships is
+the moment the archive must describe the final files. The individual files
+are still the contract -- this only makes the archive agree with them.
+
+#### 2. Only the ENTRY of a shipped set was protected
+
+`_settled_deliverable_path` refused a write to a file whose subtask had
+PASSED -- but it only knew about `deliverable_path` and `spec.output_path`,
+and a set has exactly ONE deliverable path: its ENTRY (`v2.2.64`). So the
+guard protected `index.html` and let `styles.css` and `app.js` through.
+The live writes that got through:
+
+* `styles.css` at **20:53:40** -- after the customer was told "Shipped".
+* `app.js` at **20:54:54** -- after the customer was told "Shipped".
+
+The guard now covers every file of the declared SET.
+
+#### 3. A worker kept working on a job that was already finished
+
+The subtask was PASSED at 20:51:16. The Programmer's turn ran for another
+3.5 minutes, 134 messages, 37 `run_python` calls and 7 `write_file` calls.
+The company's workers are a **shared pool**, so that is wall-clock time
+stolen from every other job.
+
+A worker whose own subtask is settled -- the QC ruled on it, or a revision
+replaced it -- has nothing left to do, and its turn now ends **before the
+model is called again**.
+
+The check is on the subtask the agent **owns**, not on the subtask id it
+happens to be holding. An agent adopts the `subtask_id` from whatever event
+wakes it, so the CEO inherits the QC's subtask id from the QC's reply --
+and that subtask is PASSED by then. The first version of this fix stopped
+the CEO from ever shipping, and the 7-agent end-to-end test caught it.
+The rule is now: *my subtask, and it is settled*.
+
+#### Tests
+
+`agentkernel/tests/test_shipped_is_final.py` -- 11 tests. **Six fail on the
+old code**: the three turn-stop tests, the sibling-of-the-entry write, and
+the two package-at-delivery tests. The five that pass on both are the
+guards that the ordinary case still works -- a live subtask does not stop
+the turn, an agent with no subtask is unaffected, another agent's settled
+subtask does not stop this one, the entry is still protected, and a
+revision may still rewrite a rejected file.
+
+---
+
 ## 11. The MVP score, measured
 
 ### 11.1 Which instrument is which

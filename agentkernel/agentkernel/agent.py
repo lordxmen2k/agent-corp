@@ -819,6 +819,30 @@ class Agent:
         ctx = self._build_context(event)
 
         for i in range(max_iters):
+            # v2.2.71: a worker whose subtask is SETTLED has nothing left
+            # to do on it. The check is BEFORE the model call, so a
+            # finished job costs no tokens and no worker time.
+            #
+            # Live proof: job 690829a3 shipped at 20:51:27 and the
+            # Programmer kept writing until 20:54:52, overwriting the
+            # shipped styles.css and app.js.
+            settled = self._current_subtask_settled()
+            if settled:
+                log.info(
+                    "turn complete: %s's subtask %s is %s; ending turn.",
+                    self.config.role, (self.current_subtask_id or "")[:8],
+                    settled,
+                )
+                self.bus.crutch_counters["subtask_settled_turn_end"] = (
+                    self.bus.crutch_counters.get(
+                        "subtask_settled_turn_end", 0) + 1
+                )
+                self._turn_stopped = True
+                self._turn_stop_reason = (
+                    f"your subtask is {settled}; there is nothing left to do "
+                    f"on it"
+                )
+                break
             # v2.1.9: track the MODEL's inner-loop iteration count for
             # this task. Multiple think_and_act calls may run, and each
             # one resets the local `i` — accumulating at this point lets
@@ -1191,6 +1215,45 @@ class Agent:
                         except Exception:
                             pass
                         continue
+                    # v2.2.71: a worker whose subtask is SETTLED has
+                    # nothing left to do on it.
+                    #
+                    # The subtask is settled when the QC has ruled on it
+                    # (passed, failed) or it was replaced by a revision
+                    # (superseded). A worker that keeps working after
+                    # that is not doing the job -- it is rewriting files
+                    # nobody will read, burning the shared worker pool,
+                    # and, worst of all, writing into a job that has
+                    # ALREADY SHIPPED.
+                    #
+                    # Live proof: job 690829a3. The QC passed the
+                    # Programmer's file at 20:51:16 and the job shipped
+                    # at 20:51:27. The Programmer kept writing until
+                    # 20:54:52 -- it overwrote styles.css and app.js
+                    # AFTER the customer had been told "Shipped", and the
+                    # archive stopped matching the files on disk.
+                    #
+                    # The check is on the SUBTASK, not on the task: the
+                    # CEO ships a task and then sends the owner the
+                    # "Shipped" message, and a task-level check would
+                    # stop that message from ever being sent.
+                    settled = self._current_subtask_settled()
+                    if settled:
+                        log.info(
+                            "turn complete: %s's subtask %s is %s; ending turn.",
+                            self.config.role, (self.current_subtask_id or "")[:8],
+                            settled,
+                        )
+                        self.bus.crutch_counters["subtask_settled_turn_end"] = (
+                            self.bus.crutch_counters.get(
+                                "subtask_settled_turn_end", 0) + 1
+                        )
+                        self._turn_stopped = True
+                        self._turn_stop_reason = (
+                            f"your subtask is {settled}; there is nothing left "
+                            f"to do on it"
+                        )
+                        break
                     self._set_state("calling_tool", f"tool: {tc.name}")
                     if tc.name in REAL_WORK_TOOLS:
                         real_work_done += 1
@@ -2143,6 +2206,54 @@ class Agent:
             out = [t for t in BUILTIN_TOOLS if t.name in allowlist]
         out.extend(capability_tools_for(self.config.role, self.config.capabilities))
         return out
+
+    def _current_subtask_settled(self) -> str:
+        """The state of this agent's own subtask, when it is settled.
+
+        v2.2.71. "Settled" means the QC has ruled on it (passed, failed)
+        or it was replaced by a revision (superseded) -- the subtask
+        states in ``SubtaskState.terminal()``.
+
+        A worker whose subtask is settled has nothing left to do on it.
+        Continuing burns the shared worker pool and can mutate a job
+        that has already shipped.
+
+        The check is deliberately on the SUBTASK and not on the task: the
+        CEO delivers a task and THEN sends the owner the "Shipped"
+        message, so a task-level check would silence the shipment.
+
+        And it is on the subtask THIS AGENT OWNS. An agent adopts the
+        ``subtask_id`` from whatever event it wakes up on, so the CEO
+        inherits the QC's subtask id from the QC's reply -- and that
+        subtask is PASSED by then. Checking "is the subtask id I am
+        holding settled?" would therefore stop the CEO from ever
+        shipping. The agent must be the one ASSIGNED the subtask.
+
+        Returns the state as a string, or "" when there is no settled
+        subtask of this agent's own (it has no subtask, or it is still
+        live, or it belongs to somebody else).
+        """
+        sub_id = getattr(self, "current_subtask_id", None)
+        if not sub_id:
+            return ""
+        try:
+            sub = self.tasks.get_subtask(sub_id)
+        except Exception:  # noqa: BLE001
+            return ""
+        if sub is None:
+            return ""
+        assigned = str(getattr(sub, "assigned_to", "") or "").strip().lower()
+        mine = str(getattr(self.config, "role", "") or "").strip().lower()
+        if not assigned or not mine or assigned != mine:
+            return ""
+        try:
+            from .task import SubtaskState
+            state = getattr(sub, "state", None)
+            if state is not None and state in SubtaskState.terminal():
+                return str(getattr(state, "value", state))
+        except Exception:  # noqa: BLE001
+            return ""
+        return ""
 
     async def _execute_tool(self, tc: ToolCall, event: Message) -> Any:
         ctx = ToolContext(

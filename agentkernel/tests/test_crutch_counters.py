@@ -88,6 +88,8 @@ class TestCrutchCounters(unittest.TestCase):
             "worker_guidance_cap_blocked",
             # v2.2.68
             "deliverable_inconsistent",
+            # v2.2.71
+            "subtask_settled_turn_end",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

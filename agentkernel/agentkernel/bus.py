@@ -839,6 +839,25 @@ class MessageBus:
                             note="auto-delivered by kernel watchdog: deliverable files exist",
                         )
                         store.save(task_obj)
+                        # v2.2.71: rebuild the package so the archive the
+                        # customer downloads describes the files as they
+                        # are at the moment the job SHIPS. The package was
+                        # built at hand-off, and a worker may have written
+                        # a better draft since then.
+                        try:
+                            from types import SimpleNamespace
+                            from .tools import refresh_task_package
+                            refresh_task_package(
+                                SimpleNamespace(
+                                    company_id=self._company_id or "",
+                                    tasks=store,
+                                ),
+                                t["id"],
+                            )
+                        except Exception:  # noqa: BLE001
+                            log.exception(
+                                "auto-deliver: could not refresh the package "
+                                "for %s", t["id"][:8])
                         t["state"] = TaskState.DELIVERED.value
                         t["updated_at"] = _time.time()
                         continue
@@ -892,6 +911,24 @@ class MessageBus:
                             }],
                         })
                     tasks_path.write_text(json.dumps({"tasks": fresh}, indent=2, default=str))
+                    # v2.2.71: the fallback path delivers too, so the
+                    # package is refreshed here as well -- the archive
+                    # must describe the files at the moment the job
+                    # ships on EITHER path.
+                    try:
+                        from types import SimpleNamespace
+                        from .tools import refresh_task_package
+                        refresh_task_package(
+                            SimpleNamespace(
+                                company_id=self._company_id or "",
+                                tasks=store,
+                            ),
+                            t["id"],
+                        )
+                    except Exception:  # noqa: BLE001
+                        log.exception(
+                            "auto-deliver: could not refresh the package "
+                            "for %s", t["id"][:8])
             except Exception as e:
                 log.exception("auto_deliver_watchdog: %s", e)
                 continue
@@ -1898,6 +1935,7 @@ class MessageBus:
             "duplicate_fanout_blocked": 0,    # CEO re-asked an advisor that already replied
             "ceo_fanout_turn_end": 0,        # CEO turn ended after asking Sales+CFO
             "role_turn_end_on_send": 0,      # turn ended after the role sent its contribution
+            "subtask_settled_turn_end": 0,   # a worker's own subtask was ruled on; the turn ended
             "ceo_task_id_corrected": 0,      # CEO sent a stale task id; corrected to the current task
             "duplicate_write_blocked": 0,    # worker tried to re-draft a file it already wrote this turn
             "backward_phase_blocked": 0,     # model tried to drag a task back down the phase ladder
