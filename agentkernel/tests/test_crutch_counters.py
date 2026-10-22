@@ -69,8 +69,44 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.35
             "crutch_budget_exceeded",
             "delivery_blocked_by_budget",
+            # v2.2.44
+            "stale_subtask_pin_refused",
+            "terminal_subtask_pin_refused",
+            "cross_job_write_refused",
+            "settled_write_refused",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
+
+    def test_the_pin_refusals_are_statistics_not_interventions(self):
+        """v2.2.45: one behaviour, one counter.
+
+        A pin that named a ruled subtask and a duplicate write are the
+        SAME behaviour seen from two sides: the worker wrote a file it
+        had already written. The live PawPal job hit 20 interventions
+        (budget 16) instead of 15 because both were counted, was parked
+        for a human -- and its deliverable then scored 1.000 on every
+        rubric dimension. A threshold that blocks good work is worse
+        than no threshold.
+        """
+        from agentkernel.bus import STATISTIC_COUNTERS
+        self.assertIn("terminal_subtask_pin_refused", STATISTIC_COUNTERS)
+        self.assertIn("stale_subtask_pin_refused", STATISTIC_COUNTERS)
+        # These two ARE interventions: the worker aimed at a file it had
+        # no business writing.
+        self.assertNotIn("cross_job_write_refused", STATISTIC_COUNTERS)
+        self.assertNotIn("settled_write_refused", STATISTIC_COUNTERS)
+
+    def test_the_budget_counts_the_duplicate_writes_only(self):
+        with self.bus.crutch_scope("t-1"):
+            for _ in range(7):
+                self.bus.crutch_counters["duplicate_write_blocked"] = (
+                    self.bus.crutch_counters["duplicate_write_blocked"] + 1)
+            for _ in range(5):
+                self.bus.crutch_counters["terminal_subtask_pin_refused"] = (
+                    self.bus.crutch_counters["terminal_subtask_pin_refused"] + 1)
+        self.assertEqual(self.bus.crutch_total_for("t-1"), 7)
+        over, detail = self.bus.crutch_budget_exceeded("t-1")
+        self.assertFalse(over, detail)
 
     def test_crutches_persist_to_kernel_state(self):
         self.bus.crutch_counters["auto_delegate"] = 5

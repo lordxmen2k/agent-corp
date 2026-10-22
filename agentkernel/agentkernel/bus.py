@@ -122,6 +122,23 @@ STATISTIC_COUNTERS = frozenset({
     # clearer, not that the deliverable is at risk.
     "role_turn_end_on_send",
     "ceo_fanout_turn_end",      # the CEO's fan-out completed normally
+    # v2.2.45: the deliverable contract noticing something, rather than
+    # the model needing a rescue.
+    #
+    # A stale pin means the CONTEXT was stale -- the kernel was holding a
+    # subtask id from another task. The model did nothing wrong, and
+    # charging it for the kernel's bookkeeping would make the quality
+    # budget a measure of the kernel's housekeeping.
+    "stale_subtask_pin_refused",
+    # A pin that named a ruled subtask means the worker wrote to a file
+    # the QC had already ruled. That IS a model behaviour -- and it is
+    # ALREADY counted, as "duplicate_write_blocked", which is the same
+    # behaviour seen from the contract's side. Counting both charged one
+    # behaviour twice: the live PawPal job hit 20 interventions (budget
+    # 16) instead of 15, was parked for a human, and its deliverable
+    # then scored 1.000 on every rubric dimension. One behaviour, one
+    # counter.
+    "terminal_subtask_pin_refused",
 })
 
 
@@ -1214,6 +1231,13 @@ class MessageBus:
             "model_time_budget_exhausted": 0,  # a turn used its whole model-time budget
             "crutch_budget_exceeded": 0,      # a job used more kernel interventions than its budget allows
             "delivery_blocked_by_budget": 0,  # a delivery was refused because of the quality budget
+            # v2.2.44: the deliverable contract's own guards. A counter
+            # that is never read is a log line, not a control, so these
+            # are registered rather than invented at the call site.
+            "stale_subtask_pin_refused": 0,   # a pin named a subtask of another task
+            "terminal_subtask_pin_refused": 0,  # a pin named a subtask the QC had ruled
+            "cross_job_write_refused": 0,     # a write aimed at another job's folder
+            "settled_write_refused": 0,       # a write aimed at a shipped deliverable
         })
         # v2.2.34: the tasks whose ``all_final_passed`` event has already
         # been emitted, mapped to the final-subtask ids that were passed
