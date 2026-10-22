@@ -54,7 +54,11 @@ class _Stub:
 class _SetHarness:
     """A subtask whose deliverable is a SET of three files."""
 
-    def __init__(self, tmp: str, *, declare: bool = True):
+    def __init__(self, tmp: str, *, declare: bool = True, pin: bool = True):
+        """``pin`` is whether the SUBTASK's spec carries an
+        ``output_path``. A REVISION subtask usually does not: the COO
+        writes the plan item and it carries the QC's feedback, not the
+        original file name. That is the live shape."""
         self.root = Path(tmp)
         self._old_env = os.environ.get("AGENT_CORP_DATA")
         os.environ["AGENT_CORP_DATA"] = str(self.root)
@@ -63,8 +67,9 @@ class _SetHarness:
         self.store.save(self.task)
         spec: dict[str, Any] = {
             "brief": "Build the landing page.",
-            "output_path": f"jobs/{self.task.id}/index.html",
         }
+        if pin:
+            spec["output_path"] = f"jobs/{self.task.id}/index.html"
         if declare:
             spec["deliverable_spec"] = {
                 "required_files": ["index.html", "styles.css", "app.js"],
@@ -253,6 +258,101 @@ class TestTheKernelAsksForTheMissingFiles(unittest.TestCase):
         self.assertLessEqual(asks, MAX_SET_ASKS,
                              "the kernel asked for the missing files more "
                              "than the cap allows")
+
+
+class TestTheSetHasOneDeliverablePath(unittest.TestCase):
+    """v2.2.64: a SET's deliverable path is its ENTRY, always.
+
+    The live failure: the Engineer handed the QC
+    ``jobs/<task>/styles.css`` and the QC reviewed the CSS FILE instead
+    of the page -- and rejected the hand-off for misreporting the entry
+    the brief had named in as many words. The customer would have been
+    given a stylesheet.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.h = _SetHarness(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.h.close()
+        self.tmp.cleanup()
+
+    def _write_the_whole_set(self) -> None:
+        self.h.write("index.html", "<html><body>Shop the Roast</body></html>")
+        self.h.write("styles.css", "body{color:#2b1b12}")
+        self.h.write("app.js", "console.log('Tico');")
+
+    def _resolve(self, reported: str) -> str:
+        from agentkernel.tools import _resolve_deliverable_path
+        return _resolve_deliverable_path(self.h.ctx(), self.h.sub, reported)
+
+    def test_a_non_entry_file_is_corrected_to_the_entry(self) -> None:
+        self._write_the_whole_set()
+        got = self._resolve(f"jobs/{self.h.task.id}/styles.css")
+        self.assertEqual(
+            got, f"jobs/{self.h.task.id}/index.html",
+            f"the deliverable of a set is its ENTRY, not a member of it "
+            f"(got {got})")
+
+    def test_the_entry_resolves_to_itself(self) -> None:
+        self._write_the_whole_set()
+        got = self._resolve(f"jobs/{self.h.task.id}/index.html")
+        self.assertEqual(got, f"jobs/{self.h.task.id}/index.html")
+
+    def test_the_correction_is_counted(self) -> None:
+        self._write_the_whole_set()
+        before = self.h.bus.crutch_counters.get("deliverable_path_corrected", 0)
+        self._resolve(f"jobs/{self.h.task.id}/app.js")
+        after = self.h.bus.crutch_counters.get("deliverable_path_corrected", 0)
+        self.assertGreater(after, before,
+                           "the correction was not counted, so the behaviour "
+                           "is invisible")
+
+    def test_a_single_file_deliverable_is_not_corrected(self) -> None:
+        """The nineteen document briefs must not be affected."""
+        h2 = _SetHarness(self.tmp.name, declare=False)
+        try:
+            from agentkernel.tools import _resolve_deliverable_path
+            h2.write("index.html", "<html><body>hi</body></html>")
+            got = _resolve_deliverable_path(
+                h2.ctx(), h2.sub, f"jobs/{h2.task.id}/index.html")
+            self.assertEqual(got, f"jobs/{h2.task.id}/index.html")
+        finally:
+            h2.close()
+
+
+class TestTheRevisionSubtaskFindsTheEntryInTheBrief(unittest.TestCase):
+    """v2.2.64: the live shape.
+
+    The COO's REVISION subtask carries the QC's feedback, not the
+    original file name -- so there is no pin. The resolver then fell
+    through to whatever path the worker happened to report, and the QC
+    was handed the CSS FILE to review instead of the page.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.h = _SetHarness(self.tmp.name, pin=False)
+
+    def tearDown(self) -> None:
+        self.h.close()
+        self.tmp.cleanup()
+
+    def _write_the_whole_set(self) -> None:
+        self.h.write("index.html", "<html><body>Shop the Roast</body></html>")
+        self.h.write("styles.css", "body{color:#2b1b12}")
+        self.h.write("app.js", "console.log('Tico');")
+
+    def test_the_entry_comes_from_the_brief_not_the_plan(self) -> None:
+        from agentkernel.tools import _resolve_deliverable_path
+        self._write_the_whole_set()
+        got = _resolve_deliverable_path(
+            self.h.ctx(), self.h.sub, f"jobs/{self.h.task.id}/styles.css")
+        self.assertEqual(
+            got, f"jobs/{self.h.task.id}/index.html",
+            f"the brief declares the entry; the plan does not, and the "
+            f"customer must still get the page (got {got})")
 
 
 class TestTheOtherNineteenBriefsAreUnaffected(unittest.TestCase):

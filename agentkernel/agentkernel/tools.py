@@ -3202,6 +3202,17 @@ def _resolve_deliverable_path(ctx: Any, sub: Any, reported: str) -> str:
     """
     candidates: list[str] = []
     pinned = _pinned_output_path(ctx)
+    # v2.2.64: a SET deliverable has ONE deliverable path -- its ENTRY.
+    #
+    # The live failure: the Engineer handed the QC
+    # ``jobs/<task>/styles.css`` and the QC reviewed the CSS file
+    # instead of the page. The brief had said, in as many words, "the
+    # entry point index.html" -- and the QC rejected the hand-off for
+    # misreporting it. So the kernel resolves the entry itself instead
+    # of letting a worker pick a member of the set.
+    set_paths, set_entry = _declared_set(ctx, pinned)
+    if set_entry:
+        candidates.append(set_entry)
     if pinned:
         candidates.append(pinned)
     existing = str(getattr(sub, "deliverable_path", "") or "")
@@ -3226,6 +3237,20 @@ def _resolve_deliverable_path(ctx: Any, sub: Any, reported: str) -> str:
                     "corrected the reported deliverable path: %s -> %s",
                     reported, cand,
                 )
+            # v2.2.64: and if the path that won is a MEMBER of the set
+            # but not the entry, the entry is the deliverable. The
+            # customer opens the entry; the QC must review it; the
+            # delivery gate must find it.
+            if (set_entry and _norm_rel(cand) != _norm_rel(set_entry)
+                    and _norm_rel(cand) in set_paths):
+                ctx.bus.crutch_counters["deliverable_path_corrected"] = (
+                    ctx.bus.crutch_counters.get("deliverable_path_corrected", 0) + 1
+                )
+                log.warning(
+                    "the deliverable is a SET: %s is not the entry; "
+                    "using %s", cand, set_entry,
+                )
+                return set_entry
             return cand
     return reported or existing or ""
 
@@ -3353,38 +3378,69 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, A
     return {"handed": bool(out and out.get("sent")), "missing": []}
 
 
-def _declared_set_paths(ctx: Any, pinned: str) -> set[str]:
-    """The paths a SET deliverable may be written to.
+def _declared_set(ctx: Any, pinned: str) -> tuple[set[str], str]:
+    """The paths a SET deliverable may be written to, and its ENTRY.
 
     v2.2.58. When the brief declares a set of files, the pinned path
     is only the ENTRY of that set, not the whole contract. The set is
     the declared file names, each in the job folder of the task.
 
-    Returns an empty set when the brief declares no set, which keeps
-    the old behaviour exactly: one path, everything else rewritten
-    onto it.
+    v2.2.64. The ENTRY is returned as well, and the CONTRACT comes from
+    the TASK's spec, not the subtask's.
+
+    The task's spec is the brief of record (v2.2.50); the subtask's
+    spec is the COO's composition of it, and a composition is a second
+    copy -- copies drift. The live proof: the COO's REVISION subtask
+    carried no ``output_path``, so the pin was empty, so the resolver
+    fell through to whatever path the worker happened to report -- and
+    the QC was handed the CSS file to review instead of the page. The
+    brief had named the entry in as many words ("entry: index.html")
+    and nobody read it, because nobody asked the BRIEF.
+
+    The folder is the JOB's folder -- ``jobs/<task id>`` -- which does
+    not depend on a pin, a plan or a composition.
     """
-    if not pinned:
-        return set()
     try:
         sub_id = getattr(ctx, "current_subtask_id", None)
         if not sub_id:
-            return set()
+            return set(), ""
         sub = ctx.tasks.get_subtask(sub_id)
         if sub is None:
-            return set()
-        spec = getattr(sub, "spec", None)
-        if not isinstance(spec, dict):
-            return set()
-        from . import brief as brief_contract
-        contract = brief_contract.contract_for(spec)
-        required = contract.get("required_files") or []
-        if not isinstance(required, (list, tuple)) or len(required) < 2:
-            return set()
+            return set(), ""
         parent_id = str(getattr(sub, "parent_id", "") or "")
-        folder = _norm_rel(pinned).rsplit("/", 1)[0] if "/" in _norm_rel(pinned) else ""
+        from . import brief as brief_contract
+
+        # The brief of record first, the composition second.
+        specs: list[Any] = []
+        if parent_id:
+            try:
+                task = ctx.tasks.get(parent_id)
+                if task is not None:
+                    specs.append(getattr(task, "spec", None))
+            except Exception:  # noqa: BLE001
+                pass
+        specs.append(getattr(sub, "spec", None))
+
+        required: list[Any] = []
+        entry_name = ""
+        for spec in specs:
+            contract = brief_contract.contract_for(spec)
+            got = contract.get("required_files") or []
+            if isinstance(got, (list, tuple)) and len(got) >= 2:
+                required = list(got)
+                entry_name = str(contract.get("entry") or "")
+                break
+        if not required:
+            return set(), ""
+
+        folder = ""
+        if pinned and "/" in _norm_rel(pinned):
+            folder = _norm_rel(pinned).rsplit("/", 1)[0]
         if not folder and parent_id:
             folder = f"jobs/{parent_id}"
+        if not folder:
+            return set(), ""
+
         out: set[str] = set()
         for raw in required:
             name = str(raw or "").strip()
@@ -3392,11 +3448,36 @@ def _declared_set_paths(ctx: Any, pinned: str) -> set[str]:
                 continue
             if name.startswith("jobs/"):
                 out.add(_norm_rel(name))
-            elif folder:
+            else:
                 out.add(_norm_rel(f"{folder}/{name}"))
-        return out if len(out) >= 2 else set()
+        if len(out) < 2:
+            return set(), ""
+
+        # The entry: the name the brief declared. If the brief declared
+        # none, the pinned path is the contract's own word for where the
+        # deliverable lands -- but only if it is a member of the set.
+        entry = ""
+        if entry_name:
+            if entry_name.startswith("jobs/"):
+                entry = _norm_rel(entry_name)
+            else:
+                entry = _norm_rel(f"{folder}/{entry_name}")
+            if entry and entry not in out:
+                entry = ""
+        if not entry and pinned and _norm_rel(pinned) in out:
+            entry = _norm_rel(pinned)
+        return out, entry
     except Exception:  # noqa: BLE001
-        return set()
+        return set(), ""
+
+
+def _declared_set_paths(ctx: Any, pinned: str) -> set[str]:
+    """The paths a SET deliverable may be written to.
+
+    v2.2.58. See ``_declared_set`` -- this is the write-side view.
+    """
+    paths, _entry = _declared_set(ctx, pinned)
+    return paths
 
 
 def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> list[str]:
