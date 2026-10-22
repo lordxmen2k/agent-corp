@@ -304,6 +304,39 @@ def list_roles(kind: str | None = None) -> list[str]:
     return [r for r, c in catalog.items() if c.get("kind") == kind]
 
 
+def _tools_for(role: str, card: dict[str, Any]) -> list[str]:
+    """The tools this role may actually call.
+
+    v2.2.43: the ALLOWLIST is the source of truth -- it is what
+    ``Agent._available_tools`` hands the model -- and the role card's
+    own ``tools`` list is a second copy of it that had drifted.
+
+    The drift was not cosmetic. The Programmer's card listed ``shell``,
+    ``apply_patch`` and ``submit_plan`` (none of which it has) and
+    omitted ``update_task``, ``send_message`` and ``run_python`` (all
+    of which it does have), and the rendered prompt says "You may use
+    only: ..." -- so the prompt told the model to call three tools the
+    kernel would reject while hiding the three its own workflow steps
+    require. Six cards also listed ``read_messages``, a tool that does
+    not exist.
+
+    Two copies of one list is a bug waiting to happen -- the copy that
+    is missing an entry is the one nobody checks. So the prompt reads
+    the allowlist, and the cards' lists are kept in step with it.
+
+    A role with no allowlist entry falls back to its card, so a card
+    for a role nobody has wired up still renders something sensible.
+    """
+    try:
+        from .prompts import ROLE_TOOL_ALLOWLIST
+        allowed = ROLE_TOOL_ALLOWLIST.get(role)
+    except Exception:  # noqa: BLE001
+        allowed = None
+    if allowed:
+        return sorted(allowed)
+    return sorted(str(t) for t in (card.get("tools") or []))
+
+
 def render_worker_prompt(card: dict[str, Any]) -> str:
     """Render the generic worker prompt template with a role card's
     fields. The result is the system prompt for that worker role."""
@@ -311,14 +344,36 @@ def render_worker_prompt(card: dict[str, Any]) -> str:
     description = card.get("description", "").strip()
     deliverable_standard = card.get("deliverable_standard", "").strip()
     output = card.get("output", {}) or {}
-    output_format = output.get("format", "md")
-    output_fields = output.get("required_fields") or []
+    # v2.2.43: a role card may describe its output as a MAPPING
+    # ({format: md}) or as prose (the programmer card's original
+    # style). The renderer assumed the mapping and died on the prose:
+    #
+    #   AttributeError: 'str' object has no attribute 'get'
+    #   at render_worker_prompt, agent.py _build_context
+    #
+    # which killed the Programmer's turn on its FIRST message, every
+    # time. The role had never worked. The coercion helper already
+    # existed for the COO's roster block; the worker prompt just never
+    # used it.
+    output_format = "md"
+    output_fields = []
+    output_notes = ""
+    if isinstance(output, dict):
+        output_format = str(output.get("format") or "md").strip() or "md"
+        output_fields = output.get("required_fields") or []
+    elif isinstance(output, str):
+        text = output.strip()
+        # A bare format name ("md") is a format; a paragraph is guidance.
+        if text and ("\n" not in text) and (" " not in text):
+            output_format = text
+        else:
+            output_notes = text
     guidance_lines = card.get("guidance", "")
     if isinstance(guidance_lines, list):
         guidance_text = "\n".join(f"- {g.strip()}" for g in guidance_lines if g.strip())
     else:
         guidance_text = str(guidance_lines).strip()
-    tools = card.get("tools") or []
+    tools = _tools_for(role, card)
     approval = card.get("approval", "none")
     output_fields_text = ""
     if output_fields:
@@ -332,6 +387,11 @@ def render_worker_prompt(card: dict[str, Any]) -> str:
             "\n\nYour deliverable is held for human approval before "
             "it is released. Still complete your work normally."
         )
+    output_notes_text = ""
+    if output_notes:
+        output_notes_text = (
+            f"\n\nAbout the output:\n{output_notes}"
+        )
     return f"""You are a {role}. Your job: {description}
 
 You handle ONE subtask at a time, then notify QC. Other {role} instances
@@ -343,7 +403,7 @@ consistent with it.
 
 {deliverable_standard}
 
-Required output format: {output_format}{output_fields_text}.
+Required output format: {output_format}{output_fields_text}.{output_notes_text}
 
 # HOW YOU WORK
 

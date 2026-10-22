@@ -24,7 +24,7 @@ deterministic_checks:
   file_exists: true
   min_words: 30
   no_banned_phrases: [TODO, FIXME, placeholder, TBD]
-tools: [read_file, write_file, update_task, send_message, read_messages]
+tools: [read_file, send_message, update_task, write_file]
 approval: none
 thinking: false
 guidance: |

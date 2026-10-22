@@ -28,7 +28,7 @@ deterministic_checks:
   min_words: 80
   required_sections: [concept, dimensions, palette, typography, on-asset text]
   no_banned_phrases: [TODO, FIXME, placeholder, TBD, lorem ipsum]
-tools: [write_file, update_task, send_message, read_messages]
+tools: [image_generate, read_file, send_message, update_task, write_file]
 approval: none
 thinking: false
 guidance: |

@@ -183,9 +183,26 @@ ROLE_TOOL_ALLOWLIST: dict[str, set[str]] = {
     # COO: create subtasks, read company.json
     "COO": {"create_subtask", "submit_plan", "read_file", "send_message", "update_task"},
     # Workers: write the deliverable
-    "Designer": {"write_file", "update_task", "send_message", "read_file", "image_generate", "image_variations"},
+    #
+    # v2.2.43: `image_variations` was here and does not exist -- not a
+    # builtin and not a capability tool. It was in the allowlist and in
+    # the Designer's card, so the prompt advertised a tool the model
+    # could never call. `image_generate` is real, but it only exists
+    # when the company has the image capability, so the prompt may name
+    # a tool the kernel will not hand over; the model finds out in one
+    # call. A tool that CANNOT exist is different: it is a lie.
+    "Designer": {"write_file", "update_task", "send_message", "read_file", "image_generate"},
     "Copywriter": {"write_file", "update_task", "send_message"},
     "Integrator": {"write_file", "read_file", "update_task", "send_message"},
+    # v2.2.43: these three had NO entry, and a role with no entry gets
+    # EVERY tool ("unknown role: give it everything"). A worker that
+    # can call every tool is a worker that can do another role's job --
+    # and the CEO's structural guarantee ("the CEO cannot do the work
+    # itself") only holds because every role IS listed. Their cards
+    # said what they needed; the list simply never got updated here.
+    "Categorizer": {"write_file", "update_task", "send_message", "read_file", "run_python"},
+    "Reconciler": {"write_file", "update_task", "send_message", "read_file", "run_python"},
+    "Report Writer": {"write_file", "update_task", "send_message", "read_file"},
     # QC: rule on the deliverable.
     #
     # v2.2.15: read_file is GONE from this allowlist, and qc_verdict

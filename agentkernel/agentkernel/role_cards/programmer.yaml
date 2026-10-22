@@ -23,12 +23,8 @@ input_expectations: |
   must be self-contained), expected artifacts (one file vs many), and
   a definition of done. If the spec is vague, ask for clarification
   through Coordinator before starting.
-output: |
-  Always write a file at the workspace. For multi-file work, follow
-  the convention in the spec. Run any self-test the spec demands
-  (e.g. `python -m unittest` if a tests/ dir is in scope). The
-  final Coordinator message should include: the deliverable's path,
-  the test result, and any deviations from the spec.
+output:
+  format: md
 deliverable_standard: |
   - Type hints where the language supports them
   - Docstrings / module-level comments explaining WHY not WHAT
@@ -40,15 +36,15 @@ deterministic_checks:
   - imports resolve (run `python -c "import x"` if non-stdlib)
   - no TODO / FIXME / raise NotImplementedError in shipped code
   - file size under 2000 lines unless the spec demands otherwise
-tools:
-  - read_file
-  - write_file
-  - shell
-  - apply_patch
-  - submit_plan
+tools: [read_file, run_python, send_message, update_task, write_file]
 approval: never
 thinking: required
 guidance: |
+  Always write a file at the workspace. For multi-file work, follow
+  the convention in the spec. Run any self-test the spec demands
+  (e.g. `python -m unittest` if a tests/ dir is in scope). The
+  final Coordinator message should include: the deliverable's path,
+  the test result, and any deviations from the spec.
   Lean toward shipping a small, correct thing over designing a
   comprehensive system. If the spec is missing a key detail,
   pick the simplest reasonable default and call it out in your

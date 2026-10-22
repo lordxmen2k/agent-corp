@@ -20,7 +20,7 @@ deliverable_standard: >
   Every discrepancy is itemized and the differences sum to the
   stated total difference. Nothing is marked "matched" without a
   matching amount and date.
-tools: [read_file, run_python, write_file, update_task, send_message, read_messages]
+tools: [read_file, run_python, send_message, update_task, write_file]
 approval: none
 thinking: false
 guidance: |
