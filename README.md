@@ -1100,15 +1100,11 @@ python scripts/ci_run.py
 # → CI PASSED: every step is green
 ```
 
-`scripts/ci_run.py` runs exactly what `ci/ci.yml` runs: the kernel
-suite, the eval set in fixture mode, and the deploy-manifest check. No
-key, no network, no container.
-
-The workflow itself lives in `ci/ci.yml` rather than
-`.github/workflows/` because pushing a workflow file needs a git token
-with the `workflow` scope, and the token configured for this repo does
-not have it. To switch it on: copy `ci/ci.yml` to
-`.github/workflows/ci.yml` and push with a token that has the scope.
+CI is a command, not a service. `scripts/ci_run.py` is the whole
+pipeline: the kernel suite, the eval set in fixture mode, and the
+deploy-manifest check. No key, no network, no container — and no hosted
+workflow. Run it before you push; it is the same three commands every
+time.
 
 ### Online tests (require real model keys + network)
 

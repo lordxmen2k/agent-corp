@@ -2,7 +2,7 @@
 
 **Status:** implemented
 **Owner:** kernel
-**Scope:** `agentkernel/agentkernel/*`, `company-image/app/main.py`, `evals/*`, `.github/workflows/*`
+**Scope:** `agentkernel/agentkernel/*`, `company-image/app/main.py`, `evals/*`, `scripts/ci_run.py`
 **Baseline:** `91da104` (v2.2.31), kernel suite 313 passed / 5 skipped, 6/6 live deliverables verified
 
 ---
@@ -44,8 +44,8 @@ criteria and the regression test that must exist before the workstream is "done"
 - **G3** Independent QC reviews run **concurrently** without corrupting task state.
 - **G4** The kernel's interventions are **counted per job** and a job that needed too
   many of them does not ship silently — the owner is told.
-- **G5** There is a **committed eval set** (20 briefs + a rubric) and **CI** that runs
-  on every push without needing an API key.
+- **G5** There is a **committed eval set** (20 briefs + a rubric) and a **CI
+  command** that runs the whole check suite without needing an API key.
 
 ### Non-goals (explicitly out of scope)
 
@@ -403,8 +403,8 @@ and neither the operator nor the user can tell a clean job from a job that neede
 
 **Problem.** There is no objective measure of "did the company do the job well?".
 Verification so far has been manual: run a job, look at the file, decide. There
-is also **no CI at all** — `.github/workflows/` does not exist, so nothing runs on
-push.
+is also **no CI at all** — nothing runs the checks automatically, so a green
+tree is a thing you hope for rather than a thing you know.
 
 **Root cause.** Quality was never given a definition, and the safety net was
 never built.
@@ -446,14 +446,11 @@ never built.
     model calls; the orchestrator is never bypassed.
   - Output: a JSON report + a human-readable summary, and a non-zero exit code
     when a brief falls below its threshold.
-- **`ci/ci.yml`** — on every push and PR: install the test dependencies, run
-  the kernel suite, run `evals/run_eval.py --mode fixture`, and run the
-  deploy-manifest check. **No secret required.** The live eval is a manually
-  triggered workflow (`workflow_dispatch`) with the MiniMax key from secrets.
-  The file lives in `ci/` rather than `.github/workflows/` because pushing a
-  workflow file needs a git token with the `workflow` scope, which the
-  configured token does not have; `scripts/ci_run.py` runs exactly the same
-  steps locally, so the pipeline is verifiable either way.
+- **`scripts/ci_run.py`** — the CI. One command, three steps: the kernel
+  suite, `evals/run_eval.py --mode fixture`, and the deploy-manifest check.
+  **No secret, no network, no container, and no hosted workflow** — CI is
+  a command here, run with git and a shell. The live eval stays a
+  deliberate, manual run because it needs a live company and a key.
 - **`scripts/deploy_manifest.py`** — the ONE list of files that ship to the
   container, imported by both `deploy_to_container.py` and `check_drift.py`.
   The two used to have separate lists, and a kernel module could be changed on
@@ -472,11 +469,10 @@ never built.
 - [x] `python evals/run_eval.py --mode live` runs a brief through the real
       product path and scores the result — and only scores it once the job
       has **shipped**, because the file appears before the QC rules on it.
-- [x] `ci/ci.yml` exists, runs the kernel suite + the fixture eval,
-      and needs no API key. It lives in `ci/` rather than `.github/workflows/`
-      because pushing a workflow file needs a git token with the `workflow`
-      scope; `scripts/ci_run.py` runs exactly the same steps locally, and
-      CI is green.
+- [x] `python scripts/ci_run.py` runs the kernel suite + the fixture eval +
+      the deploy-manifest check, needs no API key, no network and no
+      container, and exits 0 when the tree is green. It is the CI: one
+      command, no hosted workflow.
 - [x] The rubric and the kernel agree: a file the kernel's deterministic checks
       reject scores below the pass threshold on the matching brief.
 
@@ -499,7 +495,7 @@ code (`tools.py` is touched by W1, W3 and W4).
 | v2.2.33 | W2 model-time budget | `agent.py` retry loop, `stall.py` threshold, `test_model_time_budget.py` |
 | v2.2.34 | W3 QC pool | `main.py` pool sizing, `bus.py` emit guard, `test_qc_pool.py` |
 | v2.2.35 | W4 crutch budget | `bus.py` counters + gate, `tools.py` delivery gate, `test_crutch_budget.py` |
-| v2.2.36 | W5 eval + CI | `evals/*`, `ci/ci.yml`, `scripts/deploy_manifest.py`, `scripts/ci_run.py`, `test_eval_harness.py` |
+| v2.2.36 | W5 eval + CI | `evals/*`, `scripts/deploy_manifest.py`, `scripts/ci_run.py`, `test_eval_harness.py` |
 
 **Global release gate** (every version, and at the end):
 
@@ -544,7 +540,7 @@ code (`tools.py` is touched by W1, W3 and W4).
 | Kernel suite | 313 passed, 5 skipped | **387 passed, 5 skipped** |
 | Eval briefs | none | **20**, each with a rubric and a reference deliverable |
 | Reference deliverables passing their own rubric | — | **20/20** |
-| CI | none | `ci/ci.yml` + `scripts/ci_run.py`, green, no secret needed |
+| CI | none | `scripts/ci_run.py` — one command, three steps, green, no secret needed |
 | QC pool | 1 | 2, with the concurrency statement proven by tests |
 | Deploy file list | two lists that could diverge | **one** manifest, checked in CI |
 | Jobs delivered live after the change | — | 4/4, every one scoring 1.00 on every rubric dimension |

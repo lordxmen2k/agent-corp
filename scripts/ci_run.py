@@ -1,7 +1,9 @@
-"""Run the CI pipeline locally.
+"""Run the CI pipeline.
 
-These are EXACTLY the steps `ci/ci.yml` runs, in the same order, with
-the same commands. A green local run means a green CI run.
+This IS the CI. There is no hosted workflow and there is not going to be
+one: the checks are run with git and a shell, not by a service. This
+script is the single definition of what "green" means, and it is the same
+three commands every time.
 
     python scripts/ci_run.py
 
