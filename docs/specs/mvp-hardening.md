@@ -619,4 +619,97 @@ evidence for 9.2. W5's rubric is only worth what it can see, which is why
 the rubric and the kernel now share one implementation of "what a template
 is" — the same rule W1 and the QC path already shared.
 
+## 10. What the twenty-brief live run found (v2.2.40 – v2.2.42)
+
+The first full live run over all twenty briefs was not a formality. It found
+three defects that the unit tests could not, because each of them needed a
+real container, a real network and a real model to show up.
+
+### 10.1 The watchdog re-asked a retired job every 15 seconds, forever (v2.2.40)
+
+The auto-deliver watchdog's terminal-state guard read the state from the raw
+JSON snapshot the loop had just read from disk, while the transition itself
+used the `TaskStore` object — the authoritative copy. A task the operator had
+**retired** was still `in_progress` in the snapshot, so the watchdog tried to
+auto-deliver it every 15 s, `Task.transition` refused each time, and every
+refusal appended a REJECTED history entry and rewrote `tasks.json`.
+
+The live company had accumulated **958 of them — 87% of every refused
+transition in the task history** — for jobs that were never going to ship.
+The guard and the subtask guards now read from the store, and the fallback
+write re-reads the file and changes **only that task** instead of clobbering
+the whole snapshot.
+
+### 10.2 The tool advertised nine states a model must not set (v2.2.41)
+
+The CEO called `update_task` with a phase name and the kernel refused it —
+**46 times** sliding a `qc_review` task back to `in_progress`, **36 times**
+sliding an `in_progress` task back to `coo_assigned`. Sales tried to set
+`quoted` on jobs that were already delivered or retired. All **139** were
+refused transitions, and each one cost a model turn to learn nothing.
+
+The refusal was not the bug; it was the kernel doing its job. The bug was
+upstream: `update_task` advertised all fourteen `TaskState` values as legal
+`status` values, and **nine of them are kernel-owned phase names**. The model
+was offered a phase, picked one, and was told no.
+
+So the contract is split in the kernel, not in a prompt:
+
+* `MODEL_SETTABLE_STATES` — the outcomes a model may set: delivered,
+  declined, failed, retired, awaiting_user_approval.
+* `PHASE_STATES` — the ladder only the kernel advances. The kernel moves a
+  task when it observes the event that proves the phase happened.
+
+`DELIVERED` is on the ladder *and* is a decision the model makes, so the
+phase set is the ladder **minus** the outcomes. The first cut of this got
+that wrong and the crutch-budget tests caught it: a job could not be
+delivered at all.
+
+A refusal that only says "no" is a loop; a refusal that names the way out
+is not. The refusal now says where the task is, what the model may set,
+where the task can still go, and "do NOT call update_task again to move the
+phase".
+
+### 10.3 A DNS blip killed a turn, and the watchdog had no cap (v2.2.42)
+
+Brief `tico-logo` ran **60 minutes** and shipped nothing.
+
+* **A connection failure was not transient.** The retry decision was a
+  string match on `"429"`, `"500"`, `"rate"`, `"timeout"`. A DNS failure
+  (`No address associated with hostname`) and a dropped socket
+  (`Connection error`) matched none of them, so the kernel gave up on the
+  **first** one. The container's DNS failed twice while the brief was
+  working; the Designer's turn died on the spot and the subtask never
+  produced a file. The classifier now recognises the SDK's
+  `APIConnectionError` and `APITimeoutError` **by type** (walking the MRO)
+  and keeps the string forms only for the errors that have no type.
+* **The stall watchdog had no cap.** It re-asks every
+  `AGENT_STALL_REASK_SECONDS` and it did it forever. The stuck Designer was
+  re-dispatched at 15 and 30 minutes and the job was still there at 60.
+
+The kernel now gives up **on purpose**: after `AGENT_STALL_MAX_REASKS`
+(default 3, env-configurable because it is a policy) the job is failed, the
+reason is recorded on the job and its subtasks, the owner is told **why**,
+and the watchdog stops. A failed job with a reason is a reportable outcome;
+a job that hangs is a silent one.
+
+Measured effect, live: the tico-logo job was re-dispatched after the
+deploy, the Designer's subtask passed, and the job **delivered** —
+23 minutes after the runner had already given up on it. Briefs that used to
+take 30–90 minutes now take about three.
+
+The same deploy stopped a second waste: a job that had exceeded its quality
+budget was being pinged to the owner **every 15 seconds** — 1 819 pings on
+one parked job. Parking a job for a human now stops the watchdog, and the
+job waits for the operator instead of shouting at them.
+
+### 10.4 The dashboard threw the pinning away (v2.2.41)
+
+The job list re-sorted the API's order by `updated_at` alone, while the API
+returns `pinned DESC, updated_at DESC` and the pagination is built on that
+order. A pinned job stayed on top only until the next job arrived, and then
+sank back into the list — the opposite of what "pin it to the top" means.
+The browser check is what caught it: the API had the pinned job first and
+the screen had it third.
+
 
