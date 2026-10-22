@@ -1,0 +1,224 @@
+/** The live "who is working on this right now" panel.
+ *
+ * A thread used to show one opaque bot doing something. The user asked
+ * to see the whole crew: every agent involved in the job, what each one
+ * is doing, and what they are saying to each other.
+ *
+ * All of it comes from one endpoint, /threads/{id}/activity, which
+ * reconstructs the crew and the conversation from the legacy bus. Nothing
+ * here is inferred from the thread state.
+ */
+import React, { useEffect, useRef, useState } from "react";
+import { api, ActivityAgent, ActivityMessage, ThreadActivity } from "../lib/api";
+import { BotPortrait } from "../BotPortrait";
+
+/** How often to refresh while the job is still in flight. */
+const LIVE_POLL_MS = 4000;
+
+/** States that mean nothing more is going to happen. */
+const FINISHED = ["done", "failed", "abandoned"];
+
+function timeAgo(t: number): string {
+  if (!t) return "";
+  const s = Math.max(0, Date.now() / 1000 - t);
+  if (s < 60) return `${Math.floor(s)}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+function clock(t: number): string {
+  if (!t) return "";
+  const d = new Date(t * 1000);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** What this agent is doing, in a few words. */
+function activityLine(a: ActivityAgent): string {
+  if (a.subtask_state === "running") return "writing";
+  if (a.subtask_state === "in_qc") return "under review";
+  if (a.subtask_state === "passed") return `delivered${a.revision_count ? ` (rev ${a.revision_count})` : ""}`;
+  if (a.subtask_state === "failed") return "rejected";
+  if (a.subtask_state === "superseded") return "replaced by a revision";
+  if (a.state === "active") return "working";
+  if (a.state === "done") return "finished";
+  if (a.state === "blocked") return "blocked";
+  return "waiting";
+}
+
+const DOT: Record<string, string> = {
+  active: "dot-active",
+  working: "dot-active",
+  idle: "dot-idle",
+  done: "dot-idle",
+  blocked: "dot-idle",
+};
+
+const PILL: Record<string, string> = {
+  active: "pill-success",
+  working: "pill-success",
+  idle: "",
+  done: "pill-violet",
+  blocked: "pill-danger",
+};
+
+function AgentChip({ agent }: { agent: ActivityAgent }) {
+  return (
+    <div className="flex items-center gap-2.5 pr-4" title={`${agent.role} — ${activityLine(agent)}`}>
+      <div className="relative shrink-0">
+        <BotPortrait role={agent.role} size={40} />
+        <span
+          className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--card)] ${
+            DOT[agent.state] || "dot-idle"
+          }`}
+        />
+      </div>
+      <div className="min-w-0">
+        <div className="text-[13px] leading-tight text-[var(--text)] font-medium truncate">{agent.role}</div>
+        <div className="text-[11px] leading-tight text-[var(--text-dim)] truncate">
+          {activityLine(agent)}
+          {agent.last_at ? ` · ${timeAgo(agent.last_at)}` : ""}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FeedRow({ m }: { m: ActivityMessage }) {
+  return (
+    <div className="flex gap-3 py-2 border-b border-[var(--border)] last:border-0">
+      <span className="mono shrink-0 w-10 pt-0.5">{clock(m.at)}</span>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <BotPortrait role={m.from} size={18} />
+        <span className="text-[11px] text-[var(--text-dim)]">&rarr;</span>
+        <BotPortrait role={m.to} size={18} />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="text-[11px] text-[var(--text-muted)]">
+          <span className="text-[var(--text)]">{m.from}</span>
+          <span className="text-[var(--text-dim)]"> to </span>
+          <span className="text-[var(--text)]">{m.to}</span>
+        </div>
+        <div className="text-[13px] text-[var(--text)] leading-snug break-words">{m.summary}</div>
+      </div>
+    </div>
+  );
+}
+
+export function WorkPanel({
+  threadId,
+  threadState,
+  onCrew,
+}: {
+  threadId: string;
+  threadState: string;
+  /** How many agents are on the crew. The parent uses it to decide
+   *  whether the single-bot card is still worth showing. */
+  onCrew?: (n: number) => void;
+}) {
+  const [data, setData] = useState<ThreadActivity | null>(null);
+  const [error, setError] = useState<string>("");
+  const [open, setOpen] = useState(true);
+  const alive = useRef(true);
+
+  useEffect(() => {
+    alive.current = true;
+    let timer: number | undefined;
+
+    const load = async () => {
+      try {
+        const a = await api.threadActivity(threadId);
+        if (!alive.current) return;
+        setData(a);
+        setError("");
+        onCrew?.((a.agents || []).length);
+      } catch (e: any) {
+        if (alive.current) setError(e?.message || "could not load the live crew");
+      }
+      // Keep polling while the job is in flight; stop when it is done.
+      if (alive.current && !FINISHED.includes(threadState)) {
+        timer = window.setTimeout(load, LIVE_POLL_MS);
+      }
+    };
+
+    load();
+    return () => {
+      alive.current = false;
+      if (timer) window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadId, threadState]);
+
+  if (error && !data) {
+    return (
+      <div className="card p-4">
+        <div className="text-sm text-[var(--text-muted)]">Live work is unavailable: {error}</div>
+      </div>
+    );
+  }
+  if (!data) {
+    return (
+      <div className="card p-4">
+        <div className="text-sm text-[var(--text-dim)]">Loading the crew…</div>
+      </div>
+    );
+  }
+
+  const agents = data.agents || [];
+  const messages = data.messages || [];
+  const running = !FINISHED.includes(threadState);
+
+  return (
+    <div className="card overflow-hidden">
+      <button
+        className="w-full flex items-center justify-between px-4 py-3 hover:bg-[var(--card-hover)] transition-colors"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <div className="flex items-center gap-2.5">
+          <span className="text-sm font-semibold text-[var(--text)]">Live work</span>
+          {running && <span className="pill pill-success">running</span>}
+          {data.task_state && <span className="pill pill-violet">{data.task_state}</span>}
+          <span className="mono">
+            {agents.length} agent{agents.length === 1 ? "" : "s"}
+          </span>
+        </div>
+        <span className="text-[var(--text-dim)] text-sm">{open ? "▾" : "▸"}</span>
+      </button>
+
+      {open && (
+        <div className="border-t border-[var(--border)]">
+          {agents.length > 0 ? (
+            <div className="flex overflow-x-auto px-4 py-3 gap-1">
+              {agents.map((a) => (
+                <AgentChip key={a.role} agent={a} />
+              ))}
+            </div>
+          ) : (
+            <div className="px-4 py-3 text-sm text-[var(--text-dim)]">
+              No agent has spoken on this job yet.
+            </div>
+          )}
+
+          <div className="border-t border-[var(--border)] px-4 py-2 flex items-center justify-between">
+            <span className="text-[11px] uppercase tracking-wide text-[var(--text-dim)]">Conversation</span>
+            {data.truncated && (
+              <span className="mono">older messages are outside the scanned window</span>
+            )}
+          </div>
+
+          {messages.length > 0 ? (
+            <div className="max-h-72 overflow-y-auto px-4 pb-3">
+              {messages.map((m) => (
+                <FeedRow key={m.id || `${m.at}-${m.from}-${m.to}`} m={m} />
+              ))}
+            </div>
+          ) : (
+            <div className="px-4 pb-4 text-sm text-[var(--text-dim)]">
+              Nothing has been said on this job yet.
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

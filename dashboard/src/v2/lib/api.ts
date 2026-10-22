@@ -51,6 +51,8 @@ export interface Thread {
   thinking_mode_override: ThinkingMode | "inherit_from_bot";
   created_at: number;
   updated_at: number;
+  // Pinned jobs stay at the top of the job list however old they are.
+  pinned?: boolean;
   // Live status (when fetched via /live)
   live?: {
     legacy_job_id?: string | null;
@@ -58,6 +60,53 @@ export interface Thread {
     latest_message?: any;
     events?: any[];
   };
+}
+
+/** One agent on a job, as reported by the legacy runtime. */
+export interface ActivityAgent {
+  role: string;
+  base_role: string;
+  /** idle | working | active | done | blocked */
+  state: string;
+  last_at: number;
+  subtask_state: string;
+  subtask_id: string;
+  final: boolean;
+  revision_count: number;
+  output_path: string;
+}
+
+/** One message in the inter-agent conversation. */
+export interface ActivityMessage {
+  id: string;
+  at: number;
+  from: string;
+  to: string;
+  kind: string;
+  summary: string;
+}
+
+export interface ThreadActivity {
+  thread_id: string;
+  title: string;
+  legacy_company_id: string;
+  legacy_task_id: string;
+  task_state: string | null;
+  thread_state: string;
+  agents: ActivityAgent[];
+  messages: ActivityMessage[];
+  subtasks: any[];
+  scanned: number;
+  matched: number;
+  truncated: boolean;
+  note?: string;
+}
+
+export interface ThreadPage {
+  threads: Thread[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface Routine {
@@ -249,12 +298,23 @@ export const api = {
   toggleBot: (id: string) => http<Bot>(`/api/v2/bots/${id}/toggle`, { method: "POST" }),
 
   // threads
-  listThreads: () => http<{ threads: Thread[] }>("/api/v2/threads"),
+  listThreads: (opts?: { limit?: number; offset?: number }) =>
+    http<ThreadPage>(
+      `/api/v2/threads${opts?.limit ? `?limit=${opts.limit}&offset=${opts.offset || 0}` : ""}`
+    ),
   getThread: (id: string) => http<Thread>(`/api/v2/threads/${id}`),
+  patchThread: (id: string, patch: Partial<Thread>) =>
+    http<Thread>(`/api/v2/threads/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   openThread: (body: { title: string; brief?: string; assigned_bots?: string[]; thinking_mode_override?: ThinkingMode | "inherit_from_bot" }) =>
     http<{ id: string; title: string; brief: string; assigned_bots: string[] }>("/api/v2/threads", { method: "POST", body: JSON.stringify(body) }),
   dispatchThread: (id: string) => http<{ legacy_job_id: string; thread_id: string }>(`/api/v2/threads/${id}/dispatch`, { method: "POST" }),
   threadLive: (id: string) => http<any>(`/api/v2/threads/${id}/live`),
+  threadActivity: (id: string) => http<ThreadActivity>(`/api/v2/threads/${id}/activity`),
+  releaseThread: (id: string, body?: { state?: string; note?: string }) =>
+    http<{ thread_id: string; from: string; to: string; released: boolean }>(
+      `/api/v2/threads/${id}/release`,
+      { method: "POST", body: JSON.stringify(body || {}) },
+    ),
 
   // routines
   listRoutines: () => http<{ routines: Routine[] }>("/api/v2/routines"),
@@ -309,6 +369,11 @@ export const api = {
   // catalog (reuse the v0 surface; reasoning/notes are new in v2)
   catalog: () => http<{ models: CatalogModel[] }>("/api/catalog"),
   catalogByCapability: (cap: string) => http<{ models: CatalogModel[] }>(`/api/catalog?capability=${cap}`),
+
+  // A deliverable's raw bytes. The path is workspace-relative
+  // ("jobs/<task>/<file>") and must be passed through untouched.
+  deliverableUrl: (id: string, filePath: string) =>
+    `/api/companies/${id}/deliverables/raw?path=${encodeURIComponent(filePath)}`,
 };
 
 export function streamUrl(): string {

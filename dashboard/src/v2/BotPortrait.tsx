@@ -6,6 +6,38 @@ import React from "react";
 
 type Props = { role: string; size?: number };
 
+// The legacy company runtime has its own role names, and pools them:
+// "QC" and "QC-1" are the same job on different instances, as are
+// "Integrator-0", "Integrator-1" and "Integrator-2". The pool suffix is
+// dropped so a crew of six shows six people rather than six job titles.
+const POOL_SUFFIX = /-\d+$/;
+
+// The legacy roster -> the portrait that stands for it.
+const LEGACY_ALIAS: Record<string, string> = {
+  "CEO": "CEO",
+  "CFO": "Finance",
+  "COO": "Ops",
+  "Sales": "Sales",
+  "Copywriter": "Copywriter",
+  "QC": "QA",
+  "Report Writer": "Report Writer",
+  "Programmer": "Programmer",
+  "Reconciler": "Reconciler",
+  "Categorizer": "Categorizer",
+  "Integrator": "Integrator",
+  "Marketer": "Marketer",
+  "Designer": "Designer",
+  "Researcher": "Researcher",
+  "Engineer": "Engineer",
+  "Writer": "Writer",
+};
+
+/** Map a runtime role onto the portrait that represents it. */
+export function resolveRole(role: string): string {
+  const base = (role || "").trim().replace(POOL_SUFFIX, "");
+  return LEGACY_ALIAS[base] || base || role;
+}
+
 // Shared palette so portraits feel like a team
 const COLOR = {
   bg: "#0E1212",
@@ -27,13 +59,16 @@ const SHIRT_ROLES = new Set([
 ]);
 
 function Wrap({ children, size }: { children: React.ReactNode; size: number }) {
+  // The clip path needs a unique id: a crew view renders a dozen
+  // portraits on one page, and a repeated DOM id makes every one of
+  // them resolve to the first one.
+  const cid = React.useId().replace(/:/g, "");
   return (
     <svg viewBox="0 0 56 56" width={size} height={size} xmlns="http://www.w3.org/2000/svg" aria-hidden>
       <defs>
-        <clipPath id="frame"><circle cx="28" cy="28" r="27" /></clipPath>
+        <clipPath id={cid}><circle cx="28" cy="28" r="27" /></clipPath>
       </defs>
-      <clipPath id="frame2"><circle cx="28" cy="28" r="27" /></clipPath>
-      <g clipPath="url(#frame2)">
+      <g clipPath={`url(#${cid})`}>
         <rect width="56" height="56" fill={COLOR.bg} />
         {/* soft halo */}
         <circle cx="28" cy="28" r="22" fill="#FFFFFF" fillOpacity="0.025" />
@@ -113,7 +148,7 @@ function Accessory({ children }: { children: React.ReactNode }) {
 }
 
 export function BotPortrait({ role, size = 56 }: Props) {
-  switch (role) {
+  switch (resolveRole(role)) {
     case "Chief of Staff":
       return (
         <Wrap size={size}>
@@ -264,6 +299,108 @@ export function BotPortrait({ role, size = 56 }: Props) {
               <circle r="4.5" fill="#94A3B8" />
               <circle r="2" fill={COLOR.bg} />
             </g>
+          </Accessory>
+        </Wrap>
+      );
+    case "CEO":
+      return (
+        <Wrap size={size}>
+          <Body />
+          <Head hair="short" />
+          <Accessory>
+            {/* gold badge */}
+            <path
+              d="M28 36 L31.2 42.3 L38 43.1 L33.1 47.9 L34.2 54.7 L28 51.5 L21.8 54.7 L22.9 47.9 L18 43.1 L24.8 42.3 Z"
+              fill={COLOR.amber}
+            />
+            <circle cx="28" cy="44.5" r="1.6" fill={COLOR.bg} fillOpacity="0.5" />
+          </Accessory>
+        </Wrap>
+      );
+    case "Sales":
+      return (
+        <Wrap size={size}>
+          <Body color={COLOR.amber} />
+          <Head hair="short" />
+          <Accessory>
+            {/* price tag */}
+            <g transform="rotate(-18 36 42)">
+              <path d="M30 36 L42 36 L46 40 L42 44 L30 44 Z" fill={COLOR.accent} />
+              <circle cx="33" cy="40" r="1.4" fill={COLOR.bg} />
+            </g>
+          </Accessory>
+        </Wrap>
+      );
+    case "Copywriter":
+      return (
+        <Wrap size={size}>
+          <Body suit={false} />
+          <Head hair="long" />
+          <Accessory>
+            {/* fountain pen + ink drop */}
+            <g transform="rotate(38 38 42)">
+              <rect x="36" y="34" width="3.4" height="16" rx="0.6" fill={COLOR.accent2} />
+              <path d="M35.3 50 L37.7 50 L36.5 54 Z" fill="#E5C7A8" />
+            </g>
+            <circle cx="44" cy="47" r="2" fill={COLOR.accent2} fillOpacity="0.8" />
+          </Accessory>
+        </Wrap>
+      );
+    case "Report Writer":
+      return (
+        <Wrap size={size}>
+          <Body />
+          <Head hair="ponytail" />
+          <Accessory>
+            {/* sheet with a bar chart */}
+            <rect x="30" y="36" width="18" height="17" rx="1.5" fill="#FFFFFF" />
+            <rect x="33" y="44" width="3" height="6" fill={COLOR.accent} />
+            <rect x="38" y="40" width="3" height="10" fill={COLOR.accent2} />
+            <rect x="43" y="47" width="3" height="3" fill={COLOR.violet} />
+          </Accessory>
+        </Wrap>
+      );
+    case "Programmer":
+      return (
+        <Wrap size={size}>
+          <Body />
+          <Head hair="short" />
+          <Accessory>
+            {/* terminal window */}
+            <rect x="28" y="37" width="20" height="14" rx="1.5" fill="#0F172A" />
+            <rect x="28" y="37" width="20" height="3" rx="1.5" fill="#334155" />
+            <text x="31" y="49" fontFamily="monospace" fontSize="6" fill={COLOR.accent}>{">_"}</text>
+          </Accessory>
+        </Wrap>
+      );
+    case "Reconciler":
+      return (
+        <Wrap size={size}>
+          <Body />
+          <Head hair="bald" />
+          <Accessory>
+            {/* balance scales */}
+            <rect x="27" y="37" width="2" height="14" fill="#94A3B8" />
+            <rect x="20" y="39" width="16" height="1.6" fill="#94A3B8" />
+            <path d="M16 40 L20 48 L24 40 Z" fill={COLOR.accent} fillOpacity="0.9" />
+            <path d="M32 40 L36 48 L40 40 Z" fill={COLOR.accent2} fillOpacity="0.9" />
+            <rect x="24" y="51" width="8" height="2" rx="1" fill="#94A3B8" />
+          </Accessory>
+        </Wrap>
+      );
+    case "Categorizer":
+      return (
+        <Wrap size={size}>
+          <Body suit={false} />
+          <Head hair="ponytail" />
+          <Accessory>
+            {/* three labelled tags */}
+            <rect x="18" y="38" width="9" height="6" rx="1" fill={COLOR.accent} />
+            <rect x="29" y="38" width="9" height="6" rx="1" fill={COLOR.violet} />
+            <rect x="23" y="46" width="9" height="6" rx="1" fill={COLOR.accent2} />
+            <circle cx="21" cy="41" r="0.9" fill={COLOR.bg} />
+            <circle cx="32" cy="41" r="0.9" fill={COLOR.bg} />
+            <circle cx="26" cy="49" r="0.9" fill={COLOR.bg} />
           </Accessory>
         </Wrap>
       );

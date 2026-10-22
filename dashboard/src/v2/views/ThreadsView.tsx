@@ -2,6 +2,10 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { api, Bot, Thread, ThinkingMode } from "../lib/api";
 import { BotPortrait } from "../BotPortrait";
+import { WorkPanel } from "../components/WorkPanel";
+
+/** How many jobs one page of the list holds. The rest are the archive. */
+const PAGE_SIZE = 20;
 
 function timeAgo(t: number): string {
   const s = Math.max(0, Date.now() / 1000 - t);
@@ -61,6 +65,11 @@ export function ThreadsView() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [filter, setFilter] = useState<"all" | "active" | "done" | "waiting">("all");
   const [searchParams, setSearchParams] = useSearchParams();
+  // The job list is paged: page 0 is the 20 most recent (pinned jobs
+  // sort to the top of it), and the rest are the archive, a page at a
+  // time. 231 jobs in one scrolling list is not a list, it is noise.
+  const [archivePage, setArchivePage] = useState(0);
+  const [total, setTotal] = useState(0);
 
   // v2.1.4: keep the URL `?thread=` in sync when the user clicks a
   // row, so the polling refresh's auto-select-from-URL logic doesn't
@@ -88,10 +97,33 @@ export function ThreadsView() {
     selectedRef.current = selected;
   }, [selected]);
 
+  // Same trick for the archive page: the 4 s poll is defined once, so
+  // it would otherwise keep fetching page 0 after the user turned the
+  // page.
+  const archivePageRef = React.useRef(0);
+  React.useEffect(() => {
+    archivePageRef.current = archivePage;
+  }, [archivePage]);
+
+  const togglePin = async (t: Thread) => {
+    const next = !t.pinned;
+    setThreads((cur) => cur.map((x) => (x.id === t.id ? { ...x, pinned: next } : x)));
+    try {
+      await api.patchThread(t.id, { pinned: next } as any);
+    } catch (e: any) {
+      setThreads((cur) => cur.map((x) => (x.id === t.id ? { ...x, pinned: !next } : x)));
+      setErr(String(e));
+    }
+  };
+
   const refresh = async () => {
     try {
-      const [t, b] = await Promise.all([api.listThreads(), api.listBots()]);
+      const [t, b] = await Promise.all([
+        api.listThreads({ limit: PAGE_SIZE, offset: archivePageRef.current * PAGE_SIZE }),
+        api.listBots(),
+      ]);
       setThreads(t.threads);
+      setTotal(t.total);
       setBots(b.bots);
       // v2.1.4: hydrate live state for the most recent 12 AND for
       // the currently selected thread (if any). The selected thread
@@ -143,6 +175,13 @@ export function ThreadsView() {
     return () => clearInterval(it);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Turning the page fetches that page immediately rather than waiting
+  // for the next poll tick.
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [archivePage]);
 
   // Re-select from query when it changes
   useEffect(() => {
@@ -246,26 +285,74 @@ export function ThreadsView() {
             const lh = listHumanLabel(t, liveMap[t.id]);
             const bot = bots.find((b) => t.assigned_bots.includes(b.id));
             return (
-              <button
+              <div
                 key={t.id}
-                onClick={() => selectThread(t.id)}
                 className={[
-                  "w-full text-left px-5 py-3 border-b border-[var(--border)] transition-colors",
+                  "px-5 py-3 border-b border-[var(--border)] transition-colors",
                   selected === t.id ? "bg-accent-soft" : "hover:bg-card",
                 ].join(" ")}
               >
-                <div className="flex items-center gap-2">
-                  {bot && <BotPortrait role={bot.name} size={20} />}
-                  <span className="font-medium text-sm truncate flex-1">{t.title}</span>
-                  <span className={`text-[10px] uppercase tracking-widest ${lh.tone}`}>{lh.label}</span>
-                </div>
+                <button
+                  onClick={() => selectThread(t.id)}
+                  className="w-full text-left"
+                >
+                  <div className="flex items-center gap-2">
+                    {t.pinned && (
+                      <span className="text-amber text-[11px] leading-none" title="Pinned">★</span>
+                    )}
+                    {bot && <BotPortrait role={bot.name} size={20} />}
+                    <span className="font-medium text-sm truncate flex-1">{t.title}</span>
+                    <span className={`text-[10px] uppercase tracking-widest ${lh.tone}`}>{lh.label}</span>
+                  </div>
+                </button>
                 <div className="flex items-center justify-between mt-1 text-[11px] text-text-dim">
                   <span className="truncate">{bot?.name || "Unassigned"}</span>
-                  <span>{timeAgo(t.updated_at)}</span>
+                  <div className="flex items-center gap-2">
+                    <span>{timeAgo(t.updated_at)}</span>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        togglePin(t);
+                      }}
+                      className="text-text-dim hover:text-amber leading-none"
+                      title={t.pinned ? "Unpin" : "Pin to the top of the list"}
+                      aria-label={t.pinned ? "Unpin job" : "Pin job"}
+                    >
+                      {t.pinned ? "★" : "☆"}
+                    </button>
+                  </div>
                 </div>
-              </button>
+              </div>
             );
           })}
+
+          {/* The list is paged. Page 1 is the 20 most recent (pinned
+              jobs sort to the top of it); the rest live in the archive
+              and are reachable a page at a time. */}
+          <div className="px-5 py-3 flex items-center justify-between text-[11px] text-text-dim">
+            <span>
+              {total > 0 ? `Showing ${sortedThreads.length} of ${total} jobs` : "No jobs yet"}
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setArchivePage((p) => Math.max(0, p - 1))}
+                disabled={archivePage === 0}
+                className="px-2 py-1 rounded border border-[var(--border)] disabled:opacity-30 hover:bg-card"
+              >
+                ‹
+              </button>
+              <span className="px-1">
+                {archivePage === 0 ? "Latest 20" : `Archive ${archivePage + 1}`}
+              </span>
+              <button
+                onClick={() => setArchivePage((p) => p + 1)}
+                disabled={(archivePage + 1) * PAGE_SIZE >= total}
+                className="px-2 py-1 rounded border border-[var(--border)] disabled:opacity-30 hover:bg-card"
+              >
+                ›
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -411,9 +498,29 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
 }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [crewCount, setCrewCount] = useState(0);
+  const [pinned, setPinned] = useState(!!thread.pinned);
+  const [releasing, setReleasing] = useState(false);
 
   const bot_ = bots.find((b) => thread.assigned_bots.includes(b.id));
   const hs = humanState(thread, live);
+
+  // A job can be parked waiting for a human: the Report Writer's card
+  // requires sign-off, or the quality-budget gate refused to ship it
+  // unattended. Releasing it used to mean calling the company
+  // runtime's API by hand.
+  const needsRelease =
+    thread.state === "awaiting_user" ||
+    (live && /awaiting_user_approval/.test(String(live.state || "")));
+
+  // The legacy company that ran this job. The thread carries it in
+  // assigned_bots as "legacy:<company_id>"; the live view knows it too.
+  const companyId =
+    (live && (live as any).legacy_company_id) ||
+    (thread.assigned_bots.find((b) => b.startsWith("legacy:")) || "").replace(
+      /^legacy:/,
+      "",
+    );
 
   const dispatch = async () => {
     setBusy(true);
@@ -428,6 +535,36 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
     }
   };
 
+  const togglePin = async () => {
+    const next = !pinned;
+    setPinned(next); // optimistic; the list refetch is the source of truth
+    try {
+      await api.patchThread(thread.id, { pinned: next } as any);
+    } catch (e: any) {
+      setPinned(!next);
+      setErr(String(e));
+    }
+  };
+
+  // The last mile. A job can be parked waiting for a human -- the
+  // quality-budget gate escalated it, or an agent asked for a
+  // decision. Releasing it used to mean calling the company
+  // runtime's API by hand, which is exactly the kind of thing an
+  // operator should never have to know. The control plane does it in
+  // one call; this is the button.
+  const release = async () => {
+    setReleasing(true);
+    setErr(null);
+    try {
+      await api.releaseThread(thread.id, { state: "delivered" });
+      await refresh();
+    } catch (e: any) {
+      setErr(String(e));
+    } finally {
+      setReleasing(false);
+    }
+  };
+
   return (
     <div className="p-6 max-w-3xl min-w-0 w-full">
       <div className="flex items-center gap-2 mb-1">
@@ -436,11 +573,33 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
         <span className="text-xs text-text-dim">·</span>
         <span className="text-xs text-text-muted">{timeAgo(thread.updated_at)}</span>
       </div>
-      <h2 className="text-2xl font-semibold tracking-tight">{thread.title}</h2>
-      <p className="text-sm text-text-muted mt-1.5">{hs.sub}</p>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-2xl font-semibold tracking-tight">{thread.title}</h2>
+          <p className="text-sm text-text-muted mt-1.5">{hs.sub}</p>
+        </div>
+        <button
+          onClick={togglePin}
+          className="btn shrink-0"
+          title={pinned ? "Unpin this job" : "Pin this job to the top of the list"}
+          aria-pressed={pinned}
+        >
+          {pinned ? "★ Pinned" : "☆ Pin"}
+        </button>
+      </div>
 
-      {/* Bot doing the work */}
-      {bot_ && (
+      {/* Live work: the whole crew on this job and what they are saying
+          to each other. This is the panel the "I only see the Chief of
+          Staff" complaint was about, so it sits directly under the
+          title -- above the brief, because it is the live answer to
+          "what is happening right now". */}
+      <div className="mt-5">
+        <WorkPanel threadId={thread.id} threadState={thread.state} onCrew={setCrewCount} />
+      </div>
+
+      {/* The v2 bot. Only shown when there is no legacy crew to show --
+          otherwise it is the one opaque card the live panel replaces. */}
+      {bot_ && crewCount === 0 && (
         <div className="mt-5 rounded-lg border border-[var(--border)] bg-card p-3 flex items-center gap-3">
           <BotPortrait role={bot_.name} size={40} />
           <div className="flex-1">
@@ -541,6 +700,16 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
 
       {/* Actions */}
       <div className="mt-6 flex flex-wrap items-center gap-2">
+        {needsRelease && (
+          <button
+            disabled={releasing}
+            onClick={release}
+            className="px-4 py-2 rounded-md bg-amber text-bg font-medium text-sm hover:bg-amber/90 disabled:opacity-50"
+            title="Approve this job and ship it"
+          >
+            {releasing ? "Releasing…" : "Approve & ship"}
+          </button>
+        )}
         {!live?.legacy_job_id && (
           <button
             disabled={busy || thread.state === "done"}
