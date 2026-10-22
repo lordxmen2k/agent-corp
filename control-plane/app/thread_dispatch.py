@@ -556,6 +556,12 @@ def poll_thread(thread_id: str) -> dict:
         "delivered": "done",
         "declined": "failed",
         "retired": "done",
+        # v2.1.5: a task PARKED for a human is a state the operator has
+        # to act on. Without this the state fell through to the
+        # "in-flight" branch and the dashboard showed "Working on it"
+        # for a job that was actually waiting for the operator -- and
+        # the release button never appeared.
+        "awaiting_user_approval": "awaiting_user",
     }
     if legacy_task_state in v2_map:
         state = v2_map[legacy_task_state]

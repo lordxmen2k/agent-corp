@@ -245,10 +245,28 @@ def _bot_to_dict(b: Bot, full: bool = False) -> dict[str, Any]:
 # ============================================================
 
 @router.get("/threads")
-def list_threads():
+def list_threads(limit: int = 0, offset: int = 0):
+    """List Threads.
+
+    The list is paged: ``limit``/``offset`` return one page, and the
+    response carries ``total`` so the client can show "page 3 of 9".
+    Pinned threads sort first, so pinning keeps a job at the top of
+    page 1 no matter how old it is. ``limit=0`` means "everything" and
+    is what the old clients expect.
+    """
     with get_bot_session() as s:
-        threads = s.query(Thread).order_by(Thread.updated_at.desc()).all()
-        return {"threads": [_thread_to_dict(t) for t in threads]}
+        q = s.query(Thread)
+        total = q.count()
+        q = q.order_by(Thread.pinned.desc(), Thread.updated_at.desc())
+        if limit and limit > 0:
+            q = q.offset(max(0, offset)).limit(limit)
+        threads = q.all()
+        return {
+            "threads": [_thread_to_dict(t) for t in threads],
+            "total": total,
+            "limit": limit,
+            "offset": max(0, offset),
+        }
 
 
 @router.get("/threads/{thread_id}")
@@ -281,6 +299,8 @@ def patch_thread(thread_id: str, body: dict[str, Any]):
             t.state = body["state"]
         if "workspace_path" in body:
             t.workspace_path = body["workspace_path"]
+        if "pinned" in body:
+            t.pinned = bool(body["pinned"])
         t.updated_at = datetime.now().timestamp()
         s.commit()
         return _thread_to_dict(t, full=True)
@@ -360,6 +380,97 @@ def thread_live_status(thread_id: str):
     return poll_thread(thread_id)
 
 
+@router.get("/threads/{thread_id}/activity")
+def thread_activity_status(thread_id: str):
+    """Return the live CREW and the live CONVERSATION for a thread.
+
+    The thread detail used to show one opaque bot doing something. This
+    returns every agent involved in the job -- the role, what it is
+    doing right now, and the subtask it owns -- plus the inter-agent
+    message flow, reconstructed from the legacy bus.
+
+    The data is the bus itself (``messages.jsonl`` filtered by task id)
+    and the task store. Nothing here is inferred from the thread state.
+    """
+    from app.thread_activity import thread_activity
+    return thread_activity(thread_id)
+
+
+@router.post("/threads/{thread_id}/release")
+async def release_thread(thread_id: str, body: dict[str, Any] | None = None):
+    """Release a job that is waiting for a human to sign it off.
+
+    A job can end up in ``awaiting_user_approval`` -- the Report
+    Writer's card requires a human to release the final report, and the
+    quality-budget gate parks a job that needed too many kernel
+    interventions. Until now, releasing one meant calling the company
+    runtime's API by hand, which is not a thing an operator should have
+    to know.
+
+    This is the operator's explicit override, so it uses the same
+    ``force=True`` transition the company's own release path uses.
+    """
+    from app.db import Company, make_session
+    from app.thread_activity import resolve_legacy_binding
+
+    body = body or {}
+    target_state = (body.get("state") or "delivered").strip()
+    note = (body.get("note")
+            or "released by the operator from the dashboard").strip()
+
+    with get_bot_session() as s:
+        t = s.query(Thread).filter_by(id=thread_id).first()
+        if not t:
+            raise HTTPException(404, "thread not found")
+        thread_state = t.state
+        recorded = (getattr(t, "legacy_job_id", "") or "").strip()
+
+    legacy_id, task_id = resolve_legacy_binding(thread_id)
+    task_id = task_id or recorded
+    if not legacy_id or not task_id:
+        raise HTTPException(409, "this thread has no legacy job to release")
+
+    with make_session() as s:
+        legacy = s.query(Company).filter_by(id=legacy_id).first()
+        if not legacy:
+            raise HTTPException(404, "company not found")
+        base = (legacy.base_url
+                or f"http://localhost:{legacy.container_port}").rstrip("/")
+
+    import httpx
+    url = f"{base}/api/tasks/{task_id}/state"
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(url, json={"state": target_state,
+                                             "note": note})
+    except Exception as e:
+        raise HTTPException(502, f"company runtime unreachable: {e}")
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, r.text)
+
+    # The thread mirrors the legacy task's state, so it has to follow.
+    mapped = {"delivered": "done", "declined": "failed",
+              "retired": "done", "failed": "failed"}.get(target_state)
+    if mapped:
+        try:
+            with make_bot_session() as bs:
+                row = bs.query(Thread).filter_by(id=thread_id).first()
+                if row is not None:
+                    row.state = mapped
+                    row.updated_at = datetime.now().timestamp()
+                    bs.commit()
+        except Exception as e:  # noqa: BLE001
+            log.warning("release_thread: could not update the thread state: %s", e)
+
+    return {
+        "thread_id": thread_id,
+        "legacy_task_id": task_id,
+        "from": thread_state,
+        "to": target_state,
+        "released": True,
+    }
+
+
 @router.get("/threads/{thread_id}/deliverable")
 def thread_deliverable(thread_id: str):
     """Return the latest deliverable file content for a thread.
@@ -434,6 +545,7 @@ def _thread_to_dict(t: Thread, full: bool = False) -> dict[str, Any]:
         "created_at": t.created_at,
         "updated_at": t.updated_at,
         "legacy_job_id": getattr(t, "legacy_job_id", "") or "",
+        "pinned": bool(getattr(t, "pinned", False)),
     }
     if full:
         out["workspace_path"] = t.workspace_path

@@ -51,8 +51,22 @@ class TestV088Recreate(unittest.TestCase):
         # We do this lazily in each test since the imports are heavy
 
     def tearDown(self):
+        # Windows will not delete a SQLite file while an engine still
+        # holds it open, so dispose every engine this test may have
+        # installed before removing the file.
+        import app.db as dbmod
+        for attr in ("_engine", "_SessionLocal", "_ScopedSession"):
+            engine = getattr(dbmod, attr, None)
+            if engine is not None and hasattr(engine, "dispose"):
+                try:
+                    engine.dispose()
+                except Exception:
+                    pass
         if os.path.exists(self.tmp_db.name):
-            os.unlink(self.tmp_db.name)
+            try:
+                os.unlink(self.tmp_db.name)
+            except OSError:
+                pass
         import shutil
         if os.path.exists(self.tmp_data_root):
             shutil.rmtree(self.tmp_data_root, ignore_errors=True)
@@ -79,10 +93,10 @@ class TestV088Recreate(unittest.TestCase):
                 conn.execute(dbmod.__import__("sqlalchemy").text(
                     "INSERT INTO company (id, name, tagline, type, status, "
                     "volume_path, network_alias, container_id, container_port, "
-                    "base_url, personas, guardrails, replaced_by) "
+                    "base_url, personas, guardrails, replaced_by, created_at, updated_at) "
                     "VALUES ('oldco', 'Legacy Co', 'A legacy', 'marketing_agency', "
                     "'running', :vp, 'co-oldco', 'subprocess-99', 43739, '', "
-                    "'[\"foo\"]', '[\"bar\"]', NULL)"
+                    "'[\"foo\"]', '[\"bar\"]', NULL, 0.0, 0.0)"
                 ), {"vp": str(self.tmp_volume_old)})
                 # Add a model with an encrypted API key
                 enc = keys.encrypt("sk-test-1234")
@@ -93,8 +107,8 @@ class TestV088Recreate(unittest.TestCase):
                 ), {"enc": enc})
                 conn.execute(dbmod.__import__("sqlalchemy").text(
                     "INSERT INTO credit_account (company_id, starting_balance, "
-                    "current_balance, total_spent) "
-                    "VALUES ('oldco', 1000000.0, 750000.0, 250000.0)"
+                    "current_balance, total_spent, low_balance_pinged, updated_at) "
+                    "VALUES ('oldco', 1000000.0, 750000.0, 250000.0, 0, 0.0)"
                 ))
         finally:
             dbmod._engine = old_engine
@@ -128,10 +142,10 @@ class TestV088Recreate(unittest.TestCase):
             conn.execute(text(
                 "INSERT INTO company (id, name, tagline, type, status, "
                 "volume_path, network_alias, container_id, container_port, "
-                "base_url, personas, guardrails) "
+                "base_url, personas, guardrails, created_at, updated_at) "
                 "VALUES ('oldco', 'Legacy Co', 'tagline', 'marketing_agency', "
                 "'running', :vp, 'co-oldco', 'subprocess-99', 43739, '', "
-                "'[\"foo\"]', '[\"bar\"]')"
+                "'[\"foo\"]', '[\"bar\"]', 0.0, 0.0)"
             ), {"vp": str(self.tmp_volume_old)})
             enc = keys.encrypt("sk-test-1234")
             conn.execute(text(
@@ -141,8 +155,8 @@ class TestV088Recreate(unittest.TestCase):
             ), {"enc": enc})
             conn.execute(text(
                 "INSERT INTO credit_account (company_id, starting_balance, "
-                "current_balance, total_spent) "
-                "VALUES ('oldco', 1000000.0, 750000.0, 250000.0)"
+                "current_balance, total_spent, low_balance_pinged, updated_at) "
+                "VALUES ('oldco', 1000000.0, 750000.0, 250000.0, 0, 0.0)"
             ))
 
         # Mock docker_ops so no real Docker is involved
@@ -224,14 +238,14 @@ class TestV088Recreate(unittest.TestCase):
             conn.execute(text(
                 "INSERT INTO company (id, name, tagline, type, status, "
                 "volume_path, network_alias, container_id, container_port, "
-                "base_url, personas, guardrails) "
+                "base_url, personas, guardrails, created_at, updated_at) "
                 "VALUES ('oldco', 'X', 't', 'marketing_agency', 'running', "
-                ":vp, 'co-x', 'subprocess-1', 43739, '', '[]', '[]')"
+                ":vp, 'co-x', 'subprocess-1', 43739, '', '[]', '[]', 0.0, 0.0)"
             ), {"vp": str(self.tmp_volume_old)})
             conn.execute(text(
                 "INSERT INTO credit_account (company_id, starting_balance, "
-                "current_balance, total_spent) "
-                "VALUES ('oldco', 1000000.0, 250000.0, 750000.0)"
+                "current_balance, total_spent, low_balance_pinged, updated_at) "
+                "VALUES ('oldco', 1000000.0, 250000.0, 750000.0, 0, 0.0)"
             ))
 
         def fake_stop(v): return True
@@ -240,9 +254,9 @@ class TestV088Recreate(unittest.TestCase):
         def fake_write_company_config(v, c): pass
         def fake_write_providers(v, p): pass
         def fake_find_free_port(): return 7000
-        def fake_spawn(cid, vol, alias, port):
+        def fake_spawn(company_id, volume, network_alias, port):
             from app.docker_ops import ContainerInfo
-            return ContainerInfo(container_id=f"d-{cid}", network_alias=alias, port=port, backend="docker", base_url=f"http://{alias}:{port}")
+            return ContainerInfo(container_id=f"d-{company_id}", network_alias=network_alias, port=port, backend="docker", base_url=f"http://{network_alias}:{port}")
 
         with patch.object(docker_ops, "stop_company_container", fake_stop), \
              patch.object(docker_ops, "create_volume", fake_create_volume), \

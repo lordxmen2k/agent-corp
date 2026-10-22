@@ -45,31 +45,38 @@ class TestV087Backfill(unittest.TestCase):
         # had AFTER the v0.8.5 migration ran)
         Base.metadata.create_all(self.engine)
         # Insert legacy rows: 2 docker-spawned, 1 subprocess-spawned
+        #
+        # created_at / updated_at are included because the model
+        # declares them NOT NULL (SQLAlchemy 2.0 infers that from a
+        # non-Optional Mapped[float]). The rows are simulating a
+        # v0.8.5-era database, and a v0.8.5-era database DID have those
+        # columns populated -- omitting them was a bug in this fixture,
+        # not a property of legacy data.
         with self.engine.begin() as conn:
             conn.execute(text(
                 "INSERT INTO company (id, name, tagline, type, status, "
                 "volume_path, network_alias, container_id, container_port, "
-                "base_url, personas, guardrails) "
+                "base_url, personas, guardrails, created_at, updated_at) "
                 "VALUES ('legacy1234abcd', 'LegacyCo', 'tagline', 'quickstart', "
                 "'running', '/data/co/legacy', 'co-legacy', "
-                "'docker-container-abc123', 43739, '', '[]', '[]')"
+                "'docker-container-abc123', 43739, '', '[]', '[]', 0.0, 0.0)"
             ))
             conn.execute(text(
                 "INSERT INTO company (id, name, tagline, type, status, "
                 "volume_path, network_alias, container_id, container_port, "
-                "base_url, personas, guardrails) "
+                "base_url, personas, guardrails, created_at, updated_at) "
                 "VALUES ('subproc5678ef', 'SubprocCo', 'tagline', 'quickstart', "
                 "'running', '/data/co/subproc', 'co-subproc', "
-                "'subprocess-12345', 43740, '', '[]', '[]')"
+                "'subprocess-12345', 43740, '', '[]', '[]', 0.0, 0.0)"
             ))
             conn.execute(text(
                 "INSERT INTO company (id, name, tagline, type, status, "
                 "volume_path, network_alias, container_id, container_port, "
-                "base_url, personas, guardrails) "
+                "base_url, personas, guardrails, created_at, updated_at) "
                 "VALUES ('fresh0000ab', 'FreshCo', 'tagline', 'quickstart', "
                 "'running', '/data/co/fresh', 'co-fresh', "
                 "'docker-container-xyz789', 43741, "
-                "'http://agent-corp-company-fresh0000ab:43741', '[]', '[]')"
+                "'http://agent-corp-company-fresh0000ab:43741', '[]', '[]', 0.0, 0.0)"
             ))
 
     def tearDown(self):
@@ -135,9 +142,10 @@ class TestV087Backfill(unittest.TestCase):
             conn.execute(text(
                 "INSERT INTO company (id, name, tagline, type, status, "
                 "volume_path, network_alias, container_id, container_port, "
-                "base_url, personas, guardrails) "
+                "base_url, personas, guardrails, created_at, updated_at) "
                 "VALUES ('emptycid000', 'EmptyCo', 'tagline', 'quickstart', "
-                "'running', '/data/co/empty', 'co-empty', NULL, 43742, '', '[]', '[]')"
+                "'running', '/data/co/empty', 'co-empty', NULL, 43742, '', "
+                "'[]', '[]', 0.0, 0.0)"
             ))
         _run_light_migrations(self.engine)
         url = self._get_base_url("emptycid000")

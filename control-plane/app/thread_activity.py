@@ -1,0 +1,348 @@
+"""The live "who is working on this right now" view of a legacy job.
+
+The v2 dashboard showed a thread as one bot (the Chief of Staff) doing
+something opaque. The user asked to see the whole crew: every agent
+involved in the task, what each one is doing, and what they are saying
+to each other.
+
+The legacy runtime already knows all of that -- it is the bus. Every
+message carries ``from_role``, ``to_role``, ``kind`` and ``task_id``, so
+the crew and the conversation can be reconstructed exactly, with no
+guessing and no second source of truth.
+
+Where the data comes from:
+
+* ``tasks.json``     -- the task, its state, and its subtasks (who was
+                        assigned what, and how each one ended).
+* ``messages.jsonl`` -- the bus. Filtered to this task's ``task_id``.
+
+``messages.jsonl`` is append-only and reached 1.59 GB on the long-running
+company, so it is NEVER read whole. The tail is read (see
+``_read_tail_lines``) and filtered. For a task that is still running the
+tail is exactly where its messages are; for an old task the window may
+not reach back far enough, and the response says so rather than
+pretending.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from typing import Any
+
+from app.bot_models import Thread, get_bot_session, make_bot_session
+from app.db import Company, make_session
+
+log = logging.getLogger("agent-corp.thread-activity")
+
+# How much of the message log to scan for one task's conversation.
+#
+# The dashboard polls this endpoint every few seconds for the open
+# thread, so the read has to stay bounded. 8000 lines is roughly a
+# working day of inter-agent chatter on this company.
+TAIL_LINES = 8_000
+TAIL_BYTES = 8_000_000
+
+# An agent counts as "active" if it spoke within this many seconds and
+# the task has not finished. 120 s is comfortably longer than a model
+# call and short enough that the pulse means something.
+ACTIVE_WINDOW_S = 120.0
+
+# The message kinds worth showing in a human-facing feed.
+#
+# ``status`` and ``tool_call`` are the bus's internal telemetry: an agent
+# telling the dashboard it called a tool. They are noise in a feed that
+# is supposed to read like a team talking to each other. The real
+# conversation is in ``request``/``response``, the phase changes are in
+# ``task_event``, and the kernel's "this needs a human" is in
+# ``ping_user``.
+FEED_KINDS = ("request", "response", "task_event", "ping_user",
+              "agent_message")
+
+# Roles that are not people: the kernel, the harness, the dashboard, the
+# owner. They are not part of the crew and get no portrait.
+NON_AGENT_ROLES = {"kernel", "harness", "dashboard", "owner", "system",
+                   "user", "v2-bridge", "barrier"}
+
+
+def _resolve_legacy_file(legacy_id: str, name: str) -> str:
+    """Resolve a legacy company file path. See thread_dispatch's copy --
+    kept here so this module has no import cycle with the dispatcher."""
+    base = os.environ.get("AGENT_CORP_DATA", "/data")
+    candidates = [
+        f"{base}/{legacy_id}/{name}",
+        f"{base}/companies/{legacy_id}/{name}",
+        f"{base}/companies/companies/{legacy_id}/{name}",
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return candidates[-1]
+
+
+def _read_tail_lines(path: str | os.PathLike[str], max_lines: int = TAIL_LINES,
+                     max_bytes: int = TAIL_BYTES) -> list[str]:
+    """The last ``max_lines`` lines of a possibly huge file, without
+    reading the whole thing."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return []
+    try:
+        with open(path, "rb") as f:
+            if size > max_bytes:
+                f.seek(size - max_bytes)
+                f.readline()  # drop the partial line the seek landed in
+            chunk = f.read()
+    except OSError:
+        return []
+    lines = chunk.decode("utf-8", errors="replace").splitlines()
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+    return lines
+
+
+def resolve_legacy_binding(thread_id: str) -> tuple[str, str]:
+    """Return (legacy_company_id, legacy_task_id) for a thread.
+
+    The task id is the one recorded at dispatch time when we have it,
+    because that is the only unambiguous link. Threads dispatched before
+    the column existed fall back to matching the brief in the task spec.
+    """
+    with make_bot_session() as s:
+        t = s.query(Thread).filter_by(id=thread_id).first()
+        if not t:
+            return "", ""
+        legacy_id = ""
+        for b in (t.assigned_bots or []):
+            if isinstance(b, str) and b.startswith("legacy:"):
+                legacy_id = b[len("legacy:"):]
+                break
+        recorded_task = (getattr(t, "legacy_job_id", "") or "").strip()
+        title = (t.title or "").strip()
+        brief = (getattr(t, "brief", "") or "").strip()
+
+    if not legacy_id:
+        return "", recorded_task
+
+    tasks_path = _resolve_legacy_file(legacy_id, "tasks.json")
+    try:
+        with open(tasks_path) as f:
+            tk = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return legacy_id, recorded_task
+
+    if recorded_task:
+        return legacy_id, recorded_task
+
+    chosen = None
+    candidates = []
+    for task in (tk.get("tasks") or []):
+        if task.get("created_by") != "v2-bridge":
+            continue
+        spec = task.get("spec") or {}
+        spec_text = ((spec.get("text") or "").strip()
+                     if isinstance(spec, dict) else str(spec))
+        if brief and brief[:60] in spec_text:
+            candidates.append(task)
+        elif title and title in spec_text:
+            candidates.append(task)
+    if candidates:
+        chosen = candidates[-1]
+    if chosen is not None:
+        return legacy_id, str(chosen.get("id") or "")
+    return legacy_id, ""
+
+
+def _summarise(m: dict[str, Any]) -> str:
+    """A one-line, human-readable summary of a bus message."""
+    kind = m.get("kind")
+    body = m.get("body")
+    if not isinstance(body, dict):
+        body = {}
+    if kind == "task_event":
+        frm = body.get("from") or "?"
+        to = body.get("to") or "?"
+        note = str(body.get("note") or "").strip()
+        return f"{frm} → {to}" + (f" — {note}" if note else "")
+    if kind in ("request", "response", "agent_message"):
+        text = str(body.get("text") or "").strip()
+        verdict = body.get("verdict")
+        # The first non-empty line, with markdown heading marks stripped:
+        # "## SALES READ - Acme pricing page" reads better than "## SALES
+        # READ - Acme pricing page" with the hashes in it.
+        head = ""
+        for line in text.splitlines():
+            line = line.strip().lstrip("#").strip()
+            if line:
+                head = line
+                break
+        if len(head) > 160:
+            head = head[:157] + "..."
+        if verdict and verdict not in ("ok", "pass"):
+            head = f"[{verdict}] {head}"
+        return head or f"({kind})"
+    if kind == "status":
+        action = body.get("action") or ""
+        note = str(body.get("note") or "").strip()
+        return f"{action}" + (f" — {note}" if note else "")
+    if kind == "ping_user":
+        reason = str(body.get("reason") or "").strip()
+        action = str(body.get("suggested_action") or "").strip()
+        return f"{reason}" + (f" — {action}" if action else "")
+    if kind == "tool_call":
+        tool = body.get("tool") or "tool"
+        return f"called {tool}"
+    return kind or "message"
+
+
+def _agent_state(role: str, last_at: float, now: float,
+                 task_state: str, subtask_state: str) -> str:
+    """idle | working | active | done | blocked."""
+    if task_state in ("delivered", "retired", "declined", "failed"):
+        return "done" if subtask_state in ("passed", "superseded", "") else "blocked"
+    if subtask_state in ("running", "in_qc"):
+        return "working"
+    if subtask_state == "failed":
+        return "blocked"
+    if last_at and (now - last_at) <= ACTIVE_WINDOW_S:
+        return "active"
+    return "idle"
+
+
+def thread_activity(thread_id: str) -> dict[str, Any]:
+    """The live crew and the live conversation for one thread."""
+    now = __import__("time").time()
+
+    with get_bot_session() as s:
+        t = s.query(Thread).filter_by(id=thread_id).first()
+        if not t:
+            from fastapi import HTTPException
+            raise HTTPException(404, "thread not found")
+        thread_state = t.state
+        thread_title = t.title
+
+    legacy_id, task_id = resolve_legacy_binding(thread_id)
+    if not legacy_id:
+        return {
+            "thread_id": thread_id, "title": thread_title,
+            "legacy_company_id": "", "legacy_task_id": task_id,
+            "task_state": None, "thread_state": thread_state,
+            "agents": [], "messages": [], "subtasks": [],
+            "scanned": 0, "matched": 0, "truncated": False,
+            "note": "no legacy job dispatched yet",
+        }
+
+    # --- the task and its subtasks ---
+    #
+    # The task and the subtasks live in DIFFERENT files: tasks.json and
+    # subtasks.json. Reading subtasks out of tasks.json finds nothing,
+    # which is how the crew first shipped with "who owns what" empty.
+    task_state = None
+    subtasks: list[dict[str, Any]] = []
+    try:
+        with open(_resolve_legacy_file(legacy_id, "tasks.json")) as f:
+            tk = json.load(f)
+        for task in (tk.get("tasks") or []):
+            if task_id and task.get("id") == task_id:
+                task_state = task.get("state")
+                break
+    except (FileNotFoundError, json.JSONDecodeError):
+        tk = {}
+    try:
+        with open(_resolve_legacy_file(legacy_id, "subtasks.json")) as f:
+            sd = json.load(f)
+        for sub in (sd.get("subtasks") or []):
+            if task_id and sub.get("parent_id") == task_id:
+                spec = sub.get("spec") or {}
+                subtasks.append({
+                    "id": sub.get("id"),
+                    "role": sub.get("assigned_to") or "",
+                    "state": sub.get("state") or "",
+                    "final": bool(sub.get("final")),
+                    "revision_count": int(sub.get("revision_count") or 0),
+                    "output_path": spec.get("output_path") or "",
+                })
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+
+    # --- the conversation ---
+    lines = _read_tail_lines(_resolve_legacy_file(legacy_id, "messages.jsonl"))
+    messages: list[dict[str, Any]] = []
+    last_by_role: dict[str, float] = {}
+    for line in lines:
+        try:
+            m = json.loads(line)
+        except Exception:
+            continue
+        if task_id and m.get("task_id") != task_id:
+            continue
+        kind = m.get("kind")
+        frm = str(m.get("from_role") or "")
+        to = str(m.get("to_role") or "")
+        try:
+            at = float(m.get("timestamp") or 0)
+        except (TypeError, ValueError):
+            at = 0.0
+        for role in (frm, to):
+            if role and role.lower() not in NON_AGENT_ROLES:
+                last_by_role[role] = max(last_by_role.get(role, 0.0), at)
+        if kind in FEED_KINDS:
+            messages.append({
+                "id": m.get("id"),
+                "at": at,
+                "from": frm,
+                "to": to,
+                "kind": kind,
+                "summary": _summarise(m),
+            })
+
+    # The bus logs both directions, so the feed can be long. Keep the
+    # most recent 60 for the panel.
+    messages = messages[-60:]
+    messages.reverse()
+
+    # --- the crew ---
+    # A role is on the crew if it spoke on this task OR it was assigned
+    # a subtask. Both are facts; neither is guessed.
+    roles: dict[str, dict[str, Any]] = {}
+    for sub in subtasks:
+        role = sub["role"]
+        if not role or role.lower() in NON_AGENT_ROLES:
+            continue
+        entry = roles.setdefault(role, {
+            "role": role, "base_role": role.split("-")[0],
+            "last_at": 0.0, "subtask_state": "", "subtask_id": "",
+            "final": False, "revision_count": 0, "output_path": "",
+        })
+        entry["subtask_state"] = sub["state"]
+        entry["subtask_id"] = sub["id"]
+        entry["final"] = entry["final"] or sub["final"]
+        entry["revision_count"] = max(entry["revision_count"],
+                                      sub["revision_count"])
+        entry["output_path"] = sub["output_path"] or entry["output_path"]
+
+    for role, at in last_by_role.items():
+        entry = roles.setdefault(role, {
+            "role": role, "base_role": role.split("-")[0],
+            "last_at": 0.0, "subtask_state": "", "subtask_id": "",
+            "final": False, "revision_count": 0, "output_path": "",
+        })
+        entry["last_at"] = max(entry["last_at"], at)
+
+    agents = []
+    for entry in roles.values():
+        entry["state"] = _agent_state(
+            entry["role"], entry["last_at"], now, task_state or "",
+            entry["subtask_state"])
+        agents.append(entry)
+    agents.sort(key=lambda a: (-(a["last_at"] or 0), a["role"]))
+
+    return {
+        "thread_id": thread_id, "title": thread_title,
+        "legacy_company_id": legacy_id, "legacy_task_id": task_id,
+        "task_state": task_state, "thread_state": thread_state,
+        "agents": agents, "messages": messages, "subtasks": subtasks,
+        "scanned": len(lines), "matched": len(messages),
+        "truncated": len(lines) >= TAIL_LINES,
+    }

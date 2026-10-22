@@ -166,6 +166,11 @@ class Thread(BotBase):
     # thread detail. Set by poll_thread() when the legacy task
     # transitions to failed/delivered.
     brief_failure_reason: Mapped[str] = mapped_column(Text, default="")
+    # v2.1.4: pin a thread so it stays at the top of the job list no
+    # matter how old it is. The list is paged (20 at a time) and the
+    # archive is a long tail, so without this a job you care about
+    # would scroll out of reach.
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 # ---- Routine ----
@@ -313,17 +318,29 @@ def get_bot_engine(data_dir: Path | None = None):
     configured MiniMax-M3.1-Flash primary.
     """
     global _bot_engine, _bot_SessionLocal
+    explicit_db = os.environ.get("AGENT_CORP_BOT_DB")
+    if explicit_db:
+        wanted = Path(explicit_db)
+    else:
+        d = data_dir or default_data_dir()
+        wanted = d / "control-plane.sqlite"
+    if _bot_engine is not None:
+        # Same rule as app.db.get_engine: a singleton that ignores its
+        # argument hands back the wrong database. A different DB path
+        # means a different database, so re-point the engine.
+        existing = _bot_engine.url.database
+        if existing and str(wanted) != str(existing):
+            try:
+                _bot_engine.dispose()
+            except Exception:
+                pass
+            _bot_engine = None
+            _bot_SessionLocal = None
     if _bot_engine is None:
         from app.db import get_engine as _get_v08_engine
         _get_v08_engine(data_dir)  # ensure base tables + light migrations are run
-        explicit_db = os.environ.get("AGENT_CORP_BOT_DB")
-        if explicit_db:
-            db_path = Path(explicit_db)
-            db_path.parent.mkdir(parents=True, exist_ok=True)
-        else:
-            d = data_dir or default_data_dir()
-            d.mkdir(parents=True, exist_ok=True)
-            db_path = d / "control-plane.sqlite"
+        db_path = wanted
+        db_path.parent.mkdir(parents=True, exist_ok=True)
         _bot_engine = create_engine(
             f"sqlite:///{db_path}",
             echo=False,

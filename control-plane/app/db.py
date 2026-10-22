@@ -226,13 +226,53 @@ def _run_light_migrations(_engine) -> None:
                 cid, new_url,
             )
 
+        # v2.1.4: thread.pinned. The job list is paged (20 at a time)
+        # with the rest in an archive, so a job the user cares about
+        # would otherwise scroll out of reach. Additive column, same
+        # shape as the other light migrations.
+        try:
+            thread_cols = _sqlite_columns(conn, "thread")
+        except Exception:
+            thread_cols = set()
+        if thread_cols and "pinned" not in thread_cols:
+            conn.execute(
+                __import__("sqlalchemy").text(
+                    "ALTER TABLE thread ADD COLUMN pinned BOOLEAN DEFAULT 0"
+                )
+            )
+            migrate_log.info(
+                "migration v2.1.4: added thread.pinned column"
+            )
+
 
 def get_engine(data_dir: Path | None = None):
     global _engine, _SessionLocal, _ScopedSession
+    d = data_dir or default_data_dir()
+    db_path = d / "control-plane.sqlite"
+    if _engine is not None:
+        # A singleton that silently IGNORES its argument is a bug.
+        #
+        # get_engine(tmp) used to hand back the engine for a DIFFERENT
+        # database whenever one already existed. The caller would then
+        # read and write the wrong file, and the control-plane test
+        # suite failed in a way that looked like a migration bug: the
+        # v0.8.5 test created a pre-migration schema, called
+        # get_engine(tmp), and the migration ran against somebody
+        # else's database.
+        #
+        # So: a different data dir means a different database. Re-point
+        # the engine instead of lying about which one it is.
+        existing = _engine.url.database
+        if existing and str(db_path) != str(existing):
+            try:
+                _engine.dispose()
+            except Exception:
+                pass
+            _engine = None
+            _SessionLocal = None
+            _ScopedSession = None
     if _engine is None:
-        d = data_dir or default_data_dir()
         d.mkdir(parents=True, exist_ok=True)
-        db_path = d / "control-plane.sqlite"
         _engine = create_engine(
             f"sqlite:///{db_path}",
             echo=False,
