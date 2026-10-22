@@ -561,6 +561,65 @@ class TestAHandOffThatNeverHappened(unittest.TestCase):
         self.assertEqual(out[0]["role"], "COO")
 
 
+class TestARejectedPieceWithNobodyWorkingOnIt(unittest.TestCase):
+    """v2.2.48: a task still in in_progress whose piece was rejected.
+
+    The qc_review branch already knows that a failed subtask means the
+    COO owes a revision. But a task whose phase never reached
+    qc_review never met that rule, and with nothing running the
+    watchdog had no case at all.
+
+    Live symptom: the Lumen job (8a846b78) had a Designer whose
+    deliverable failed a deterministic check ("missing required
+    section: 'dimensions'"). The subtask was failed, nothing was
+    running, and the job could neither finish nor fail.
+    """
+
+    def _subs(self) -> list[dict[str, Any]]:
+        return [{"id": "s1", "parent_id": "t1", "state": "failed",
+                 "last_verdict": "fail",
+                 "deliverable_path": "jobs/t1/x.md", "assigned_to": "Designer",
+                 "final": True}]
+
+    def test_the_coo_is_re_asked_for_a_revision(self) -> None:
+        tasks = [_task("in_progress", at=1000.0)]
+        out = stalled_tasks(tasks, self._subs(), now=1000.0 + 3000,
+                            stall_seconds=420)
+        self.assertEqual(len(out), 1, f"the revision was never asked for: {out}")
+        self.assertEqual(out[0]["role"], "COO")
+        self.assertEqual(out[0]["reason"], "revision needed")
+
+    def test_a_fresh_task_is_left_alone(self) -> None:
+        tasks = [_task("in_progress", at=1000.0)]
+        out = stalled_tasks(tasks, self._subs(), now=1000.0 + 100,
+                            stall_seconds=420)
+        self.assertEqual(out, [])
+
+    def test_a_task_with_a_worker_on_it_is_left_alone(self) -> None:
+        """The COO already re-planned, so the revision is in flight."""
+        tasks = [_task("in_progress", at=1000.0)]
+        subs = self._subs() + [
+            {"id": "s2", "parent_id": "t1", "state": "running",
+             "deliverable_path": "", "assigned_to": "Designer", "final": True},
+        ]
+        # Well inside the 40-minute "the worker never produced a file"
+        # threshold, so only the revision rule could fire.
+        out = stalled_tasks(tasks, subs, now=1000.0 + 1000,
+                            running_stall_seconds=2400)
+        self.assertEqual(out, [])
+
+    def test_a_rejected_piece_with_a_file_being_written_is_left_alone(self) -> None:
+        tasks = [_task("in_progress", at=1000.0)]
+        subs = self._subs() + [
+            {"id": "s2", "parent_id": "t1", "state": "running",
+             "deliverable_path": "jobs/t1/y.md", "assigned_to": "Designer",
+             "final": True},
+        ]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 3000,
+                            running_stall_seconds=2400)
+        self.assertEqual(out, [])
+
+
 class TestStallWatchdogIsWired(unittest.TestCase):
     """The watchdog must actually run, and the boot must re-delegate."""
 

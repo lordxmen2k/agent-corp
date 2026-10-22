@@ -140,6 +140,35 @@ def stalled_tasks(
                         "waited": waited,
                         "redispatch_subtask": True,
                     })
+            elif not running:
+                # v2.2.49: nothing is working on this task and a
+                # subtask was REJECTED, so the COO owes a revision.
+                #
+                # The qc_review branch already has this rule, but a
+                # task whose phase is still in_progress never reached
+                # it. Live symptom: the Lumen job (8a846b78) had a
+                # Designer whose deliverable failed a deterministic
+                # check ("missing required section: 'dimensions'"), so
+                # the subtask was failed -- and with nothing running,
+                # the watchdog had no case at all. The job could
+                # neither finish nor fail.
+                #
+                # "Nothing is running" is the condition: if a subtask
+                # IS running, the COO already re-planned.
+                failed = [s for s in live
+                          if str(s.get("state")) == "failed"
+                          and str(s.get("last_verdict") or "") == "fail"]
+                if failed:
+                    changed = phase_changed_at(t)
+                    waited = now - changed if changed else 0.0
+                    if changed and waited >= stall_seconds:
+                        out.append({
+                            "task_id": str(t.get("id") or ""),
+                            "phase": phase,
+                            "role": "COO",
+                            "reason": "revision needed",
+                            "waited": waited,
+                        })
             continue
 
         if not role:
