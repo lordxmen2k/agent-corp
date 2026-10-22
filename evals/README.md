@@ -84,8 +84,9 @@ what actually came out. The orchestrator is never bypassed: no direct
 model calls, no hand-made files.
 
 It needs a running company and a MiniMax key, so it is never on the
-push path. It is available as a manually triggered GitHub workflow, or
-locally:
+push path. There is no hosted workflow to trigger: CI is a command, not
+a service (see `scripts/ci_run.py`), and the live eval runs locally
+against a running company:
 
 ```bash
 python evals/run_eval.py --mode live --base-url http://localhost:8080
