@@ -2121,6 +2121,62 @@ Against the OLD kernel (the new module dropped in, so the checker runs
 but the kernel does not know about it) the six kernel tests fail and
 the ten checker tests pass. The bug is proven, not asserted.
 
+### 10.69 A revision must be REDONE, and a cap must survive a restart
+
+Two more bugs, both found by watching the live Tico Coffee landing page
+(job `fd52ea79`) fail to ship for two hours. Neither would have been
+found by reading the code.
+
+#### The revision could never complete
+
+The QC rejected the first version. The COO planned a revision (piece
+`02e98658`). The worker never finished it. The stall watchdog kept
+re-dispatching that piece with this note:
+
+> "Your file is already written at that path. The QC was never told
+> about it. Send it to the QC now."
+
+**But the file at that path was the version the QC had already
+failed.** The worker went into verification mode, found the old
+defects, and ended its turn without writing -- and the kernel went on
+telling it to hand over the very file it had been asked to replace. A
+revision that cannot complete is not a slow revision; it is no
+revision at all.
+
+The test is a hash, for the same reason a verdict is tied to a hash
+(v2.2.18): **has the file changed since the QC ruled on it?**
+
+* unchanged -> the work was not redone. Tell the worker to redo it,
+  address every point in the QC's feedback, and write the file again.
+  The rejected file is NOT offered as the hand-off.
+* changed -> the worker wrote a new version and the only thing left is
+  the hand-off.
+
+#### The cap was not a cap
+
+The stall watchdog's re-ask count lived in memory, so **every restart
+reset it**. The old landing-page job (`690829a3`) was re-dispatched at
+20:04 and again at 20:07, and because the company's workers are a
+**shared pool** it pulled the Programmer off the job the customer was
+waiting for. The Programmer burned 25 iterations and its whole 30-call
+tool cap on the zombie while the live job sat idle.
+
+`AGENT_STALL_MAX_REASKS=3` was supposed to close a job that cannot
+finish. It closed nothing, because a restart handed the job a fresh
+budget of re-asks. The count is now persisted in the kernel state
+file, next to the plans and the phase map.
+
+A cap that a restart resets is not a cap.
+
+#### Tests
+
+`agentkernel/tests/test_revision_watchdog.py` -- 8 tests. Six fail on
+the old code with clean assertion failures (the three revision tests
+and the three persistence tests). The two that pass on the old code
+are the guards that the ordinary case still works: a file the worker
+DID rewrite may still be handed over, and a first attempt is not
+mistaken for a revision.
+
 ---
 
 ## 11. The MVP score, measured

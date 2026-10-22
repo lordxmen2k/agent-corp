@@ -1104,6 +1104,16 @@ class MessageBus:
                     # fails, the reason is recorded, the owner is told.
                     tries = self._stall_reask_count.get(task_id, 0) + 1
                     self._stall_reask_count[task_id] = tries
+                    # v2.2.69: persist the count. It was in memory, so a
+                    # restart reset it and the cap was not a cap: a job
+                    # that cannot finish was re-asked forever, and it
+                    # pulled the shared worker pool off the jobs that
+                    # could finish.
+                    try:
+                        self._save_state()
+                    except Exception:  # noqa: BLE001
+                        log.exception("stall watchdog: could not persist the "
+                                      "re-ask count for %s", task_id[:8])
                     if tries > _max_stall_reasks():
                         await self._fail_stalled_task(task_id, role, tries)
                         continue
@@ -1126,6 +1136,70 @@ class MessageBus:
             except Exception as e:
                 log.debug("stall_watchdog: %s", e)
                 continue
+
+    def _revision_still_unchanged(self, task_id: str, sub: Any,
+                                   path: str) -> str | None:
+        """Is this revision's file still the version the QC rejected?
+
+        v2.2.69. Returns the note to send the worker when the file on
+        disk is UNCHANGED since the QC ruled on it (so the revision has
+        not been redone), and ``None`` when the file has changed (so
+        the worker wrote a new version and only the hand-off is left).
+
+        The test is the hash, for the same reason the verdict is tied
+        to a hash: a verdict is about a piece of content, and "did the
+        work change?" is a question about content.
+        """
+        spec = getattr(sub, "spec", None)
+        spec = spec if isinstance(spec, dict) else {}
+        revision_of = str(spec.get("revision_of") or "")
+        if not revision_of:
+            return None
+        old = None
+        try:
+            old = self._task_store.get_subtask(revision_of)
+        except Exception:  # noqa: BLE001
+            old = None
+        if old is None:
+            return None
+        old_hash = str(getattr(old, "qc_content_hash", "") or "")
+        if not old_hash:
+            # The QC never recorded a hash for the piece this revises,
+            # so there is nothing to compare against. Do NOT guess.
+            return None
+        current = self._file_hash(task_id, path)
+        if not current or current != old_hash:
+            # The file changed (or cannot be hashed): the worker has
+            # written a new version.
+            return None
+        return (
+            "This is a REVISION. The file at that path is the version the "
+            "QC REJECTED -- it has not changed since the QC ruled on it. "
+            "Redo the work: address every point in the QC's feedback, write "
+            "the file again, and only then send it to the QC. Do not hand "
+            "over the file that is already there; it is the one that was "
+            "rejected."
+        )
+
+    def _file_hash(self, task_id: str, rel_path: str) -> str:
+        """The sha256 of a deliverable file, or "" if it cannot be read.
+
+        The path is resolved with the SAME helper ``write_file`` used
+        (v2.2.51), so the kernel hashes the file the worker actually
+        wrote -- not a path that merely looks right.
+        """
+        import hashlib
+        if not rel_path:
+            return ""
+        try:
+            from .tools import _resolve_workspace_file
+            p = _resolve_workspace_file(self._company_id or "", rel_path,
+                                        task_id)
+            if p is None or not Path(p).is_file():
+                return ""
+            return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+        except Exception:  # noqa: BLE001
+            return ""
 
     async def _fail_stalled_task(self, task_id: str, role: str,
                                  tries: int) -> None:
@@ -1455,13 +1529,6 @@ class MessageBus:
                 # to fix. Asking for a hand-off without the path asks
                 # the worker to start over on a file it already wrote.
                 path = str(s.deliverable_path or spec.get("output_path") or "")
-                if with_file:
-                    # The hand-off is only worth asking for if the file
-                    # is really there. Asking a worker to hand over a
-                    # file that was never written starts a turn that
-                    # cannot end.
-                    if not path or not self._file_on_disk(task_id, path):
-                        continue
                 body: dict[str, Any] = {
                     "subtask_id": s.id,
                     "task_id": s.parent_id,
@@ -1470,11 +1537,44 @@ class MessageBus:
                     "redispatch": True,
                 }
                 if with_file:
-                    body["deliverable_path"] = path
-                    body["note"] = (
-                        "Your file is already written at that path. The QC "
-                        "was never told about it. Send it to the QC now."
-                    )
+                    # The hand-off is only worth asking for if the file
+                    # is really there. Asking a worker to hand over a
+                    # file that was never written starts a turn that
+                    # cannot end.
+                    if not path or not self._file_on_disk(task_id, path):
+                        continue
+                    # v2.2.69: a REVISION's file on disk is the version
+                    # the QC REJECTED.
+                    #
+                    # The live failure: the Tico Coffee landing page
+                    # (fd52ea79) had a revision piece that the worker
+                    # never finished. The watchdog kept telling it
+                    # "your file is already written at that path, send
+                    # it to the QC now" -- but the file at that path was
+                    # the version the QC had already failed. The worker
+                    # went into verification mode, found the old
+                    # defects, and ended its turn without writing.
+                    # The revision could never complete: the kernel was
+                    # telling the worker to hand over the very file it
+                    # had been asked to replace.
+                    #
+                    # The verdict is tied to the artifact it judged
+                    # (subtask.qc_content_hash), so the test is the same
+                    # one: has the file CHANGED since the QC ruled on it?
+                    # Unchanged -> the work was not redone. Changed ->
+                    # the worker wrote a new version and the only thing
+                    # left is the hand-off.
+                    revision_note = self._revision_still_unchanged(
+                        task_id, s, path)
+                    if revision_note is not None:
+                        body["note"] = revision_note
+                        body["needs_rewrite"] = True
+                    else:
+                        body["deliverable_path"] = path
+                        body["note"] = (
+                            "Your file is already written at that path. The QC "
+                            "was never told about it. Send it to the QC now."
+                        )
                 await self.publish(Message.new(
                     from_role="HARNESS", to_role=s.assigned_to,
                     kind=MessageKind.REQUEST,
@@ -2876,6 +2976,16 @@ class MessageBus:
             with self.crutch_counters.bulk():
                 for task_id, counts in (state.get("crutch_per_task") or {}).items():
                     self.crutch_counters.per_task[str(task_id)] = dict(counts or {})
+            # v2.2.69: the stall watchdog's re-ask count survives a
+            # restart, so the cap is really a cap. A count that a
+            # restart resets lets a job that cannot finish be re-asked
+            # forever -- and because the workers are a shared pool, it
+            # starves the jobs that CAN finish.
+            for task_id, tries in (state.get("stall_reask_count") or {}).items():
+                try:
+                    self._stall_reask_count[str(task_id)] = int(tries)
+                except (TypeError, ValueError):
+                    continue
         except Exception as e:
             import logging
             logging.getLogger("agentkernel").warning(
@@ -2900,6 +3010,20 @@ class MessageBus:
                 "quality_budget_escalated": sorted(self._quality_budget_escalated),
                 "crutch_per_task": self.crutch_counters.per_task,
                 "worker_guidance": self._worker_guidance,
+                # v2.2.69: the stall watchdog's re-ask count survives a
+                # restart.
+                #
+                # It was in memory, so every restart reset it -- and a
+                # job that cannot finish was re-asked FOREVER. The live
+                # proof: the old Tico landing-page job (690829a3) was
+                # re-dispatched at 20:04 and again at 20:07, and because
+                # the company's workers are a shared pool it pulled the
+                # Programmer off the job the customer was waiting for --
+                # the Programmer burned 25 iterations and its whole tool
+                # cap on the zombie while the live job waited.
+                #
+                # A cap that a restart resets is not a cap.
+                "stall_reask_count": self._stall_reask_count,
             }
             tmp = self._state_path.with_suffix(".tmp")
             with open(tmp, "w", encoding="utf-8") as f:
