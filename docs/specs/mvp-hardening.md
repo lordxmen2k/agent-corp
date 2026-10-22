@@ -1672,6 +1672,67 @@ The regression tests fail on the old code: the kernel's reader sees
 10 messages where the live file holds 10 (the retained generation is
 ignored), and the work view loses "the brief went out" and drops the CEO
 from the crew.
+### 10.22 An orchestrator must not interrupt a worker forever (v2.2.63)
+
+The corrected landing-page brief was run live and the job **never
+shipped**. The 40-minute eval timed out with the job in
+`working:delivered`, and the reason was not the deliverable. It was the
+company talking to itself:
+
+```
+1792691202  COO -> Engineer  FINAL CORRECTION + FENCE-OFF CONFIRMED
+1792691209  COO -> Engineer  TWO CORRECTIONS TO MY EARLIER GUIDANCE
+1792691218  COO -> Engineer  CORRECTION + CONFIRMATION
+1792691232  COO -> Engineer  PRIORITY CORRECTION + CLOSEOUT ORDER
+1792691245  COO -> Engineer  CORRECTION + FINAL GREEN LIGHT
+1792691252  COO -> Engineer  CORRECTION TO MY EARLIER INSTRUCTION
+1792691259  COO -> Engineer  PRICE CORRECTION
+1792691266  COO -> Engineer  TWO CORRECTIONS TO MY EARLIER INSTRUCTIONS
+```
+
+Twenty messages in total, about ONE subtask, one every six seconds.
+Each one corrected the previous one: the COO had quoted the
+subscription price as EUR 21, then EUR 15, then EUR 13, and the CEO
+had to send it a correction about its own correction. The Engineer was
+interrupted on every iteration.
+
+**The kernel already had a guard for this and it did not fire.** The
+repeat-call detector stops a role that calls the same tool three times
+in a row -- but it compares the tool NAME, and every correction had a
+different body. Twenty distinct corrections look like twenty different
+acts of work to a name-based detector.
+
+The fix is a bound on the CHANNEL rather than on the call: at most
+`MAX_WORKER_GUIDANCE` (3) messages from one orchestrator to one worker
+about one subtask. Past that the kernel refuses, and the refusal names
+the legal options -- stop and wait, or replace the subtask -- because a
+refusal that ends the conversation with no way forward is a refusal
+that costs a turn.
+
+Three details that decide whether the bound is right:
+
+* **The bound is per SUBTASK, not per task.** A job legitimately has
+  several pieces, and each piece gets its own brief. The kernel
+  resolves which piece a message is about: the subtask the model named,
+  otherwise the RECIPIENT's open piece of work, otherwise a shared
+  bucket -- deliberately conservative, because a kernel that cannot tell
+  which piece this is must not hand the model an unbounded number of
+  allowances.
+* **The refusal does not claim `sent: true`.** The agent loop reads
+  `sent` to decide that a role's contribution is out. A refusal that
+  looks like a delivery is a lie the loop acts on, and the first
+  version of this fix had exactly that bug.
+* **The count is persisted.** Otherwise a restart hands the model a
+  fresh allowance in the middle of the loop.
+
+The counter is an intervention (a model behaviour the kernel had to
+stop) but NOT a deliverable-risk counter: the cap IS the rescue, so
+charging it to the risk set would park a job the kernel is already
+fixing.
+
+The regression tests fail on the old code: the old kernel delivers all
+eight messages; the new one delivers three and refuses the fourth.
+
 
 ---
 

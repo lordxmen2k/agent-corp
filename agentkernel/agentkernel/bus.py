@@ -293,6 +293,24 @@ DELIVERABLE_RISK_COUNTERS = frozenset({
 # spin forever.
 MAX_SET_ASKS = 5
 
+# v2.2.63: how many guidance messages an orchestrator may send to ONE
+# worker about ONE subtask.
+#
+# The live failure this fixes: on the Tico Coffee landing page the COO
+# sent the Engineer TWENTY messages about the same subtask ("CORRECTION
+# TO MY EARLIER INSTRUCTIONS", "PRIORITY CORRECTION", "URGENT --
+# BUDGET DISCIPLINE", ...) inside one turn. It kept finding new things
+# to correct in its own previous messages -- it had quoted the
+# subscription price wrongly (EUR 21) and then corrected itself to EUR
+# 15 and then to EUR 13. The Engineer was interrupted on every
+# iteration, the job never shipped, and the 40-minute eval timed out
+# with the job still in "working:delivered".
+#
+# A healthy flow sends ONE brief and, after a QC rejection, ONE
+# revision instruction. Three leaves room for a correction and a
+# re-send without letting a turn become a conversation with itself.
+MAX_WORKER_GUIDANCE = 3
+
 
 class CrutchCounters(dict):
     """The kernel's intervention counters, with per-job attribution.
@@ -1557,6 +1575,11 @@ class MessageBus:
         # barrier ops for that task. The flag survives state reload
         # because it gets persisted in `_save_state`/`_load_state`.
         self._task_abandoned: dict[str, bool] = {}
+        # v2.2.63: guidance messages an orchestrator has sent to a
+        # worker about a subtask. Keyed by task|sender|recipient|
+        # subtask. Persisted, so a restart does not hand the model a
+        # fresh allowance mid-loop.
+        self._worker_guidance: dict[str, int] = {}
         # v3: crutch counters — log how often the kernel has to
         # cover for the model. High counts mean the prompts are
         # not carrying their share. See tests/test_eval_set.py
@@ -1614,6 +1637,13 @@ class MessageBus:
             "terminal_subtask_pin_refused": 0,  # a pin named a subtask the QC had ruled
             "cross_job_write_refused": 0,     # a write aimed at another job's folder
             "settled_write_refused": 0,       # a write aimed at a shipped deliverable
+            # v2.2.63: the orchestrator tried to interrupt a working
+            # subordinate again, past the guidance cap. It is an
+            # INTERVENTION (a model behaviour the kernel had to stop),
+            # but it is NOT a deliverable-risk counter: the cap is the
+            # rescue, so charging it to the risk set would park a job
+            # the kernel is already fixing.
+            "worker_guidance_cap_blocked": 0,
             # v2.2.58: the worker tried to hand over a deliverable whose
             # SET was not on disk yet. It is a statistic, not a rescue:
             # the kernel refused politely and named the missing files.
@@ -2539,6 +2569,31 @@ class MessageBus:
         (delegated → free) or when the kernel advances the flow."""
         self._task_ceo_phase[task_id] = phase
 
+    def note_worker_guidance(self, task_id: str, sender: str, recipient: str,
+                             subtask_id: str) -> int:
+        """Count one guidance message an orchestrator sent to a worker.
+
+        v2.2.63. Returns how many have been sent for this
+        (task, sender, recipient, subtask) so far, INCLUDING this one.
+
+        The count is per SUBTASK, not per task: a job legitimately has
+        several subtasks, and each one gets its own brief. What must not
+        happen is one subtask collecting an unbounded stream of
+        "corrections" from the orchestrator while the worker is trying
+        to finish it.
+        """
+        key = f"{task_id}|{sender}|{recipient}|{subtask_id}"
+        n = self._worker_guidance.get(key, 0) + 1
+        self._worker_guidance[key] = n
+        self._save_state()
+        return n
+
+    def worker_guidance_count(self, task_id: str, sender: str, recipient: str,
+                              subtask_id: str) -> int:
+        """How many guidance messages have been sent, without counting one."""
+        key = f"{task_id}|{sender}|{recipient}|{subtask_id}"
+        return self._worker_guidance.get(key, 0)
+
     def set_company_id_resolver(self, fn) -> None:
         """Inject a callable that maps task_id → company_id. Used by
         the auto-delegate path when constructing COO messages."""
@@ -2690,6 +2745,14 @@ class MessageBus:
                 self._barrier_timeout_count[k] = v
             for k, v in (state.get("all_final_passed_emitted") or {}).items():
                 self._all_final_passed_emitted[k] = list(v or [])
+            # v2.2.63: the guidance count survives a restart, so a
+            # restart cannot hand the model a fresh allowance in the
+            # middle of a correction loop.
+            for k, v in (state.get("worker_guidance") or {}).items():
+                try:
+                    self._worker_guidance[str(k)] = int(v)
+                except (TypeError, ValueError):
+                    continue
             # v2.2.54: the escalated-quality-budget set survives a restart,
             # so a job that was already parked and pinged is not pinged
             # again when the runtime comes back up.
@@ -2725,6 +2788,7 @@ class MessageBus:
                 "all_final_passed_emitted": self._all_final_passed_emitted,
                 "quality_budget_escalated": sorted(self._quality_budget_escalated),
                 "crutch_per_task": self.crutch_counters.per_task,
+                "worker_guidance": self._worker_guidance,
             }
             tmp = self._state_path.with_suffix(".tmp")
             with open(tmp, "w", encoding="utf-8") as f:

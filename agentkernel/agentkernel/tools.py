@@ -18,8 +18,9 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from .budgets import EXT_LIMIT, EXT_MAX, HARD_CAP, add_task_extra, role_budget
+from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
-from .task import Task, TaskState
+from .task import SubtaskState, Task, TaskState
 from . import brief as brief_contract
 from . import drafts
 from . import roster as role_roster
@@ -725,6 +726,40 @@ async def _qc_verdict(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
     }
 
 
+def _guidance_subject(ctx: Any, task_id: str, to_norm: str,
+                      body: Any) -> str:
+    """Which piece of work is a guidance message about?
+
+    v2.2.63. The bound is per SUBTASK, so this has to answer that
+    question honestly:
+
+    1. the subtask the model NAMED in the message;
+    2. otherwise the RECIPIENT's open piece of work -- a message to a
+       worker is about the work that worker is doing, even when the
+       model does not spell out the id;
+    3. otherwise "" -- a shared bucket for the pair. That is
+       conservative, and deliberately so: if the kernel cannot tell
+       which piece this is about, it must not hand the model an
+       unbounded number of allowances.
+    """
+    if isinstance(body, dict):
+        named = body.get("subtask_id")
+        if named:
+            return str(named)
+    try:
+        subs = ctx.tasks.all_subtasks(task_id)
+    except Exception:
+        subs = []
+    open_for_to = [
+        s for s in subs
+        if (getattr(s, "assigned_to", "") or "").lower() == to_norm.lower()
+        and s.state not in SubtaskState.terminal()
+    ]
+    if len(open_for_to) == 1:
+        return str(open_for_to[0].id)
+    return ""
+
+
 @tool(
     name="send_message",
     description="Send a message to another agent (or to the user via OWNER).",
@@ -879,6 +914,64 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     if (to_norm == "QC" and kind_enum == MessageKind.REQUEST
             and isinstance(body, dict)):
         body = _attach_deliverable_content(body, ctx)
+    # v2.2.63: a guidance channel with a BOUND.
+    #
+    # The live failure: on the Tico Coffee landing page the COO sent the
+    # Engineer TWENTY messages about the SAME subtask inside one turn --
+    # "CORRECTION TO MY EARLIER INSTRUCTIONS", "PRIORITY CORRECTION",
+    # "URGENT -- BUDGET DISCIPLINE", one every six seconds. Each one
+    # corrected the previous one (the COO had quoted the subscription
+    # price as EUR 21, then EUR 15, then EUR 13). The Engineer was
+    # interrupted on every iteration, the job never shipped, and the
+    # 40-minute live eval timed out with the job still in
+    # "working:delivered".
+    #
+    # The worker is the one doing the work. An orchestrator briefs it,
+    # and after a QC rejection it gives it ONE revision instruction. A
+    # stream of corrections is not guidance -- it is the orchestrator
+    # talking to itself, and it starves the worker that has to finish.
+    #
+    # So: at most MAX_WORKER_GUIDANCE messages per (task, sender,
+    # recipient, SUBTASK). Past that the kernel refuses, and the refusal
+    # names the legal options -- a refusal must never end the
+    # conversation with no way forward.
+    if (kind_enum == MessageKind.REQUEST
+            and ctx.role in ("CEO", "COO")
+            and effective_task_id
+            and to_norm not in ("QC", "OWNER", "DASHBOARD", "*", ctx.role)):
+        subject = _guidance_subject(ctx, effective_task_id, to_norm, body)
+        sent = ctx.bus.note_worker_guidance(
+            effective_task_id, ctx.role, to_norm, subject)
+        if sent > MAX_WORKER_GUIDANCE:
+            ctx.bus.crutch_counters["worker_guidance_cap_blocked"] = (
+                ctx.bus.crutch_counters.get("worker_guidance_cap_blocked", 0) + 1)
+            log.warning(
+                "guidance cap reached: %s sent %d messages to %s about "
+                "subtask %s; refusing.",
+                ctx.role, sent, to_norm, subject[:8] or "(unnamed)",
+            )
+            return {
+                "error": (
+                    f"You have already sent {sent - 1} instructions to "
+                    f"{to_norm} about this piece of work, and {to_norm} "
+                    f"has not reported back yet. Sending another one does "
+                    f"not help: it interrupts the work that is already in "
+                    f"flight. STOP sending instructions to {to_norm} for "
+                    f"it and end your turn -- the kernel will wake you "
+                    f"when {to_norm} reports. If the work needs "
+                    f"different instructions, replace the subtask "
+                    f"(submit_plan with a replacement subtask) instead of "
+                    f"correcting the one in flight."
+                ),
+                "guidance_capped": True,
+                # NOT "sent": a refusal must never look like a delivery.
+                # The agent loop reads "sent" to decide whether a turn
+                # is done, and a refusal that claims it was sent is a
+                # lie the loop acts on.
+                "guidance_sent_before_cap": sent - 1,
+                "role": to_norm,
+                "subtask_id": subject,
+            }
     msg = Message.new(
         from_role=ctx.role,
         to_role=to_norm,

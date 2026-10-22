@@ -84,6 +84,8 @@ class TestCrutchCounters(unittest.TestCase):
             "v3_phase_recovery",
             # v2.2.58
             "deliverable_incomplete_blocked",
+            # v2.2.63
+            "worker_guidance_cap_blocked",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 
