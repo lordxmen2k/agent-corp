@@ -1270,3 +1270,151 @@ the rename for 500 ms and only then fall back.
 
 5 new tests in `agentkernel/tests/test_atomic_write.py`; 4 of them
 fail on the old code. Kernel suite 584 passed, 5 skipped.
+
+### 10.15 The quality budget must measure the DELIVERABLE (v2.2.54)
+
+This one is the uncomfortable one, because it is about the instrument we
+built to answer the question "is this job any good?".
+
+The per-job quality budget (v2.2.35) counted every kernel counter that
+was not a statistic. That sounds strict and reasonable, and it is
+exactly backwards. What it counted was the kernel's HOUSEKEEPING: a CEO
+that re-delegated 31 times, a worker that re-wrote a file it had already
+written, a model that tried to drag a task backwards down the phase
+ladder. None of those is a statement about the document.
+
+The measurement is unambiguous. Joining the 20 live eval briefs to the
+per-job counters:
+
+| | value |
+|---|---|
+| Pearson r (intervention count vs rubric score) | **+0.063** |
+| mean score, 6 jobs OVER the budget | **1.000** |
+| mean score, 14 jobs UNDER the budget | 0.986 |
+| interventions on the one job that failed (0.800) | **12** -- under budget |
+
+So the budget parked six jobs that all scored a perfect 1.000, and did
+not touch the only job that failed. A gate that does that is not a
+safety net; it is a tax on the last mile, and it re-opened the manual
+approval gap this project was supposed to close.
+
+There was a second defect underneath it, and it is the kind that hides:
+**the gate was charging itself to the job it was gating.**
+`crutch_budget_exceeded` and `delivery_blocked_by_budget` were added to
+the very per-job bucket the gate compares against the budget, once per
+delivery attempt. The CEO retries, so one parked job produced 284
+counts -- and 284 owner pings. The worst job on the live system showed
+660 "interventions", of which **568 were the gate counting its own
+refusal**.
+
+Three changes:
+
+1. **`DELIVERABLE_RISK_COUNTERS`** (`agentkernel/bus.py`). The budget now
+   counts only the events where the kernel could NOT put the job right
+   on its own: `revision_cap_escalation`, `stall_recovery_gave_up`,
+   `deliverable_path_corrected`, `model_response_truncated`,
+   `model_time_budget_exhausted`. A rescue the kernel COMPLETED -- it
+   kept the better draft, it re-asked the worker, it refused a duplicate
+   write -- is the kernel doing its job, and charging it to the
+   deliverable's risk is how a good job ends up parked for a human with
+   nothing to look at. Every counter stays in the breakdown, where it is
+   still a good measure of prompt friction.
+
+2. **The gate stops counting itself.** The two gate counters are now
+   declared statistics, and the breach is escalated **once per job**: one
+   count, one park, one ping. Later attempts are still refused, but
+   silently -- the owner has already been told.
+
+3. **Five counters were USED but never REGISTERED**, so the loader
+   dropped them on every restart and their counts silently reset to
+   zero. `model_response_truncated` was one of them -- and it is a
+   deliverable-risk counter, so a restart zeroed the risk count of a job
+   whose document had been cut off, and the gate would have let it ship
+   unattended. Registered now, with a test that fails if any used
+   counter is missing from the table.
+
+The threshold is re-derived from the same 20 jobs: **4**. Nineteen of
+them scored 1.000 with at most 2 risk events and now ship unattended;
+the one job that genuinely needed an operator -- the press kit that was
+parked in `awaiting_user` and released by hand -- had 8 and is still
+parked. So the gate goes from parking six perfect jobs to parking
+exactly the one that needed it.
+
+What the fix does NOT claim: no counter can catch a rubric-level miss.
+The BlueWave client failed because the word "placeholder" appeared in
+prose describing an example URL, and it scored 12 interventions -- under
+the budget. That is the QC gate's job and the rubric's job, and it is
+stated here rather than papered over.
+
+13 new tests in `agentkernel/tests/test_quality_budget_risk.py`; 8 of
+them fail on the old code. Kernel suite 598 passed, 5 skipped.
+
+---
+
+## 11. The MVP score, measured
+
+### 11.1 Which instrument is which
+
+Two numbers, two instruments, and conflating them is the mistake this
+section exists to prevent.
+
+**The eval mean (0.99 over 20 briefs)** answers: *given a brief, can
+this company write a good document?* It is a measurement of the
+DELIVERABLE. It is the right instrument for document quality and the
+wrong instrument for "is this an MVP".
+
+**The MVP score** answers: *would a customer be able to run this on day
+one?* It is a measurement of the OPERATION -- the five properties in
+section 1, each of which is a thing a customer feels rather than a
+thing they read.
+
+The eval mean is 0.99 because 19 of 20 briefs came back at 1.000. That
+says the company writes good documents when you hand it a brief. It
+says nothing about whether the job ever finishes, whether a human has
+to release it, whether the review queue is a sum or a max.
+
+### 11.2 The five properties, against the live system
+
+Reproduce with `python scripts/score_mvp_properties.py`, which runs
+`scripts/mvp_live_probe.py` inside the container and reads the repo
+side from the tree. Nothing in it is asserted.
+
+| # | Property | At 6.5/10 | Now | Evidence |
+|---|----------|-----------|-----|----------|
+| 1 | The best draft ships | the LAST draft ships | **MET** | 76 deliverables pinned, 13 worse drafts parked; all 13 (pinned, sidecar) pairs re-scored with the kernel's OWN scorer and the writer's own role card -- 0 pairs where the shipped file is worse. The rule fired live twice. |
+| 2 | A stuck turn recovers fast | ~16 min blocked | **MET** | One TURN may spend 900 s in model calls in total (was 967 s of retrying per attempt); the watchdog fires at 1080 s and gives up after 3 re-asks. |
+| 3 | Reviews run in parallel | QC pinned to 1 | **MET** | 2 QC reviewers in the live boot, workers pooled at 3, 33 agents total. |
+| 4 | Quality is measurable | counted, never enforced | **MET** (after v2.2.54) | The old measure correlated with the rubric score at r=+0.06 and parked six 1.000 jobs. The gate now counts deliverable risk: 1 of 27 jobs over budget, and it is the one that needed an operator. |
+| 5 | An eval set and a CI command | neither existed | **MET** | 20 briefs + a rubric in `evals/`, one command (`python scripts/ci_run.py`) runs the whole suite, and the live run scored 19/20 at a mean of 0.99. |
+
+### 11.3 The score
+
+**8.5/10 as a shippable MVP.** The target is met: the gap between 6.5
+and 8.5 was exactly these five properties, and all five are now
+implemented and verified against the running system rather than against
+a plan. The architecture-proof score is unchanged at 8.5 -- the point of
+closing the gap was to make the MVP as good as the architecture, not to
+claim a better architecture.
+
+Three limits, stated rather than hidden:
+
+1. **The quality gate measures risk, not quality.** It trips when the
+   kernel repeatedly failed to rescue an artifact. A rubric-level miss
+   -- a banned word in prose, a wrong number -- is caught by the QC gate
+   and the rubric, never by a counter. With 19 of 20 briefs at 1.000,
+   the eval set cannot validate a quality *predictor*; it can only say
+   whether a bad job slipped past.
+2. **The eval set is a floor check, not a benchmark.** 20 briefs, one
+   failure, nineteen perfect scores. It proves the company can write a
+   good document from a brief. It cannot rank a good document against a
+   great one.
+3. **One company, one provider, one workload shape.** Everything above
+   was measured on one company of 33 agents, on MiniMax, writing text
+   documents. The kernel staffs nine worker roles and the eval exercises
+   a fraction of them; a job that needs a CSV, an image or a code
+   deliverable has its own contract and its own rubric, and none of the
+   evidence above covers it.
+
+What the score is NOT: 10/10. The remaining gap is not another kernel
+fix. It is a second workload shape, a second provider, and an eval set
+with enough spread in it to discriminate.

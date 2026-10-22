@@ -1259,17 +1259,31 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         # The gate ESCALATES, it does not abandon: the job stays where it
         # is, the owner is told exactly what happened, and the operator
         # can release it explicitly.
+        #
+        # v2.2.54: the budget counts DELIVERABLE-RISK events -- the ones
+        # where the kernel could not put the job right on its own -- not
+        # every intervention. The old measure (intervention count) did not
+        # predict the deliverable: it parked jobs that scored 1.000 and
+        # missed the one that scored 0.800.
+        #
+        # The breach is escalated ONCE per job. The CEO retries, and every
+        # retry used to count, ping the owner and inflate the very number
+        # the gate reads -- 284 counts and 284 owner pings for one parked
+        # job. The delivery is still refused every time; it is just no
+        # longer counted and repeated at the owner.
         over, detail = ctx.bus.crutch_budget_exceeded(task_id)
         if over:
-            ctx.bus.count_crutch("crutch_budget_exceeded", task_id)
-            ctx.bus.count_crutch("delivery_blocked_by_budget", task_id)
-            await _ping_owner_about_quality_budget(ctx, task_id, detail)
+            first = ctx.bus.escalate_quality_budget(task_id)
+            if first:
+                ctx.bus.count_crutch("crutch_budget_exceeded", task_id)
+                ctx.bus.count_crutch("delivery_blocked_by_budget", task_id)
+                await _ping_owner_about_quality_budget(ctx, task_id, detail)
             return {
                 "error": (
                     f"task {task_id[:8]} is over its quality budget: {detail}. "
-                    "The kernel had to intervene unusually often on this job, "
-                    "so it will NOT ship unattended. It has been reported to "
-                    "the owner, who can release it. End your turn."
+                    "The kernel could not put this deliverable right on its "
+                    "own, so it will NOT ship unattended. It has been "
+                    "reported to the owner, who can release it. End your turn."
                 ),
                 "task_id": task_id,
                 "state": old.value,

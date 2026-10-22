@@ -76,8 +76,39 @@ class TestCrutchCounters(unittest.TestCase):
             "settled_write_refused",
             # v2.2.46
             "assignment_refused",
+            # v2.2.54
+            "model_response_truncated",
+            "force_progress_takeover",
+            "budget_auto_extend",
+            "premature_delivery_blocked",
+            "v3_phase_recovery",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
+
+    def test_every_used_counter_is_registered(self):
+        """A counter that is used but not registered is lost on restart.
+
+        v2.2.54. The loader restores only known counter names, so an
+        unregistered counter silently reset to zero on every restart. Five
+        were in that state -- including ``model_response_truncated``, which
+        is a deliverable-risk counter: a restart zeroed the risk count of a
+        job whose document had been cut off, and the gate would have let
+        it ship unattended.
+        """
+        import re
+        from pathlib import Path
+
+        kernel = Path(__file__).resolve().parents[1] / "agentkernel"
+        used = set()
+        for py in sorted(kernel.glob("*.py")):
+            text = py.read_text(encoding="utf-8")
+            used |= set(re.findall(
+                r'crutch_counters\[\s*"([a-z0-9_]+)"\s*\]', text))
+            used |= set(re.findall(
+                r'count_crutch\(\s*"([a-z0-9_]+)"', text))
+        missing = sorted(used - set(self.bus.crutch_counters.keys()))
+        self.assertEqual(missing, [],
+                         f"used but never registered: {missing}")
 
     def test_the_pin_refusals_are_statistics_not_interventions(self):
         """v2.2.45: one behaviour, one counter.

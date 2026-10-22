@@ -152,6 +152,58 @@ STATISTIC_COUNTERS = frozenset({
     # have started. Charging it against the quality budget would make
     # the budget a measure of the prompt's accuracy.
     "assignment_refused",
+    # v2.2.54: the gate's OWN bookkeeping. The model did nothing wrong
+    # here -- the kernel is recording that IT refused a delivery. Counting
+    # the gate as an intervention meant the gate measured its own reaction:
+    # every refusal added to the very total the refusal was reading, and one
+    # parked job ended up with 660 "interventions" of which 568 were the
+    # gate counting itself.
+    "crutch_budget_exceeded",
+    "delivery_blocked_by_budget",
+})
+
+
+# Counters that mean THE DELIVERABLE is at risk.
+#
+# v2.2.54. The quality budget used to count every counter that was not a
+# statistic, so it counted the kernel's HOUSEKEEPING: a CEO that re-delegated
+# 31 times, a worker that re-wrote a file it had already written, a model
+# that tried to drag a task backwards down the phase ladder.
+#
+# The measurement said that number does not predict the deliverable. Over the
+# 20-brief live eval the Pearson correlation between a job's intervention
+# count and its rubric score was +0.06; the six jobs OVER the budget
+# averaged 1.000, and the ONE job that failed (0.800) was UNDER it. So the
+# budget was parking good work and missing the bad one -- which is exactly
+# backwards, and it re-opened the manual last mile the product was supposed
+# to close.
+#
+# So the budget now counts the events where the kernel could NOT put the job
+# right on its own. Those are the ones a human should look at before the job
+# ships. Everything else stays in the breakdown, where it is still a good
+# measure of prompt friction -- it just no longer decides whether a job
+# ships unattended.
+#
+# The rule for membership: the kernel tried, and the job was still in
+# trouble. A rescue the kernel COMPLETED (it kept the better draft, it
+# re-asked the worker, it refused a duplicate write) is the kernel doing its
+# job, and charging it to the deliverable's risk is how a good job ends up
+# parked for a human who has nothing to look at.
+DELIVERABLE_RISK_COUNTERS = frozenset({
+    # The QC rejected the same subtask again and again and the kernel
+    # escalated: the artifact is not converging.
+    "revision_cap_escalation",
+    # The stall watchdog gave up: no progress, no deliverable.
+    "stall_recovery_gave_up",
+    # The model reported a deliverable path that did not exist, so the
+    # artifact may not be where the kernel thinks it is.
+    "deliverable_path_corrected",
+    # The provider cut the response off mid-write (v2.2.52): the file on
+    # disk can be a fragment of the document.
+    "model_response_truncated",
+    # The turn used its whole model-time budget: the work may be
+    # unfinished, and the kernel has already told the owner.
+    "model_time_budget_exhausted",
 })
 
 
@@ -243,10 +295,27 @@ class CrutchCounters(dict):
         many checks we ran) rather than a place where the model needed
         the kernel to step in. Counting them would make the budget
         meaningless.
+
+        This is the DIAGNOSTIC total -- how much friction the kernel had
+        with this job. It is not what the quality budget reads: the budget
+        reads :meth:`deliverable_risk_for`, because the intervention count
+        does not predict the deliverable (see ``DELIVERABLE_RISK_COUNTERS``).
         """
         bucket = self.per_task.get(task_id, {})
         return int(sum(count for name, count in bucket.items()
                        if name not in STATISTIC_COUNTERS))
+
+    def deliverable_risk_for(self, task_id: str) -> int:
+        """How many times the kernel could NOT put this job right.
+
+        This is the number the quality budget is about. Every counter in
+        it means the same thing: the kernel tried to rescue the deliverable
+        and the job was still in trouble, so a human should look before it
+        ships.
+        """
+        bucket = self.per_task.get(task_id, {})
+        return int(sum(count for name, count in bucket.items()
+                       if name in DELIVERABLE_RISK_COUNTERS))
 
     def by_name(self, task_id: str) -> dict[str, int]:
         """The breakdown of interventions for this job."""
@@ -515,13 +584,22 @@ class MessageBus:
                     # update_task(delivered) path follows.
                     over, detail = self.crutch_budget_exceeded(t["id"])
                     if over:
-                        self.count_crutch("crutch_budget_exceeded", t["id"])
-                        self.count_crutch("delivery_blocked_by_budget", t["id"])
-                        log.warning(
-                            "auto-deliver: task %s is over its quality budget "
-                            "(%s); not shipping it unattended",
-                            t["id"][:8], detail,
-                        )
+                        # v2.2.54: escalate ONCE per job.
+                        #
+                        # The breach used to be counted and the owner pinged
+                        # on EVERY tick, and those counts were charged to the
+                        # very budget they were measuring -- so the gate
+                        # inflated the number the gate read, and one parked
+                        # job produced 284 counts and 284 owner pings.
+                        first = self.escalate_quality_budget(t["id"])
+                        if first:
+                            self.count_crutch("crutch_budget_exceeded", t["id"])
+                            self.count_crutch("delivery_blocked_by_budget", t["id"])
+                            log.warning(
+                                "auto-deliver: task %s is over its quality budget "
+                                "(%s); not shipping it unattended",
+                                t["id"][:8], detail,
+                            )
                         # v2.2.41: PARK the job for the human.
                         #
                         # Before this, the job stayed in whatever phase it
@@ -534,7 +612,9 @@ class MessageBus:
                         # shipping unattended.
                         if store is not None and task_obj is not None:
                             try:
-                                if task_obj.state not in TaskState.terminal():
+                                if (task_obj.state not in TaskState.terminal()
+                                        and task_obj.state
+                                        != TaskState.AWAITING_USER_APPROVAL):
                                     task_obj.transition(
                                         TaskState.AWAITING_USER_APPROVAL,
                                         by="kernel",
@@ -549,6 +629,11 @@ class MessageBus:
                                     "auto-deliver: could not park task %s",
                                     t["id"][:8],
                                 )
+                        if not first:
+                            # The owner was told on the first breach. A
+                            # second one is the same message, so it is not
+                            # sent again -- the job stays parked either way.
+                            continue
                         try:
                             await self.publish(Message.new(
                                 from_role="kernel",
@@ -1290,6 +1375,17 @@ class MessageBus:
             "deliverable_path_corrected": 0,  # the model reported a path that does not exist
             "all_final_passed_duplicate_blocked": 0,  # two QC instances tried to wake the CEO for one task
             "draft_kept_best": 0,             # a worse draft was refused; the better one was kept
+            # v2.2.54: these five were USED but never REGISTERED, so the
+            # loader dropped them on every restart and their counts silently
+            # reset. That matters most for "model_response_truncated", which
+            # is a deliverable-risk counter: a restart zeroed the risk count
+            # of a job whose document had been cut off, and the gate would
+            # have let it ship unattended.
+            "model_response_truncated": 0,    # the provider cut the response off mid-write
+            "force_progress_takeover": 0,     # the kernel took over an agent that stopped working
+            "budget_auto_extend": 0,          # the kernel granted the role extra budget
+            "premature_delivery_blocked": 0,  # a model tried to deliver before the QC ruled
+            "v3_phase_recovery": 0,           # the kernel recovered a role stuck in the wrong phase
             "draft_replaced": 0,              # a candidate took the pinned deliverable path
             "assignment_refused": 0,          # a subtask was assigned to a role with no agent
             "draft_rejected": 0,              # a candidate was parked in a sidecar
@@ -1321,6 +1417,10 @@ class MessageBus:
         # is superseded and the new one is not, so the set changes and
         # the event fires again.
         self._all_final_passed_emitted: dict[str, list[str]] = {}
+        # v2.2.54: the jobs whose quality-budget breach has ALREADY been
+        # escalated. The breach is counted, parked and pinged once per job;
+        # every later attempt is refused silently.
+        self._quality_budget_escalated: set[str] = set()
         # v3: keep strong references to the auto-delegate publish
         # futures so they're not garbage-collected before they run.
         self._auto_delegate_futures: dict[str, Any] = {}
@@ -2326,6 +2426,12 @@ class MessageBus:
                 self._barrier_timeout_count[k] = v
             for k, v in (state.get("all_final_passed_emitted") or {}).items():
                 self._all_final_passed_emitted[k] = list(v or [])
+            # v2.2.54: the escalated-quality-budget set survives a restart,
+            # so a job that was already parked and pinged is not pinged
+            # again when the runtime comes back up.
+            self._quality_budget_escalated = {
+                str(t) for t in (state.get("quality_budget_escalated") or [])
+            }
             # v2.2.35: the per-job intervention breakdown. Restoring it
             # must not look like an intervention, so it is loaded in bulk
             # mode (no attribution).
@@ -2353,6 +2459,7 @@ class MessageBus:
                 "task_abandoned": self._task_abandoned,
                 "barrier_timeout_count": self._barrier_timeout_count,
                 "all_final_passed_emitted": self._all_final_passed_emitted,
+                "quality_budget_escalated": sorted(self._quality_budget_escalated),
                 "crutch_per_task": self.crutch_counters.per_task,
             }
             tmp = self._state_path.with_suffix(".tmp")
@@ -2377,43 +2484,86 @@ class MessageBus:
         return self.crutch_counters.record(name, task_id=task_id, amount=amount)
 
     def crutch_budget(self) -> int:
-        """How many kernel interventions one job may accumulate.
+        """How many DELIVERABLE-RISK events one job may accumulate.
 
-        Calibrated against the measurement, not guessed. The live system
-        used about 3 interventions per job once the pure statistics are
-        excluded. The one job measured after this gate shipped -- a
-        pricing page that delivered a 1175-word deliverable scoring
-        1.00 on the eval rubric -- used 11, and it was a job the kernel
-        did a lot of work for. A budget at or below that would have
-        blocked a job that turned out perfectly, so it sits above it.
+        Calibrated against the measurement, not guessed.
 
-        Sixteen leaves headroom over the observed worst case while still
-        catching the pathological tail, and ``AGENT_CRUTCH_BUDGET`` can
-        tighten it.
+        v2.2.35 calibrated sixteen against the live system's intervention
+        count -- a number that turned out not to predict the deliverable
+        (see ``DELIVERABLE_RISK_COUNTERS``), so it parked six jobs that
+        scored 1.000 and missed the one that scored 0.800.
+
+        v2.2.54 recalibrates against the same 20 live jobs, counting only
+        the events where the kernel could not rescue the artifact:
+
+        * 19 of the 20 jobs scored 1.000 and had at most 2 risk events, so
+          they ship unattended;
+        * the ONE job that genuinely needed an operator -- the press kit
+          that was parked in ``awaiting_user`` and released by hand -- had
+          8, so it is still parked and still found;
+        * the one job that failed the rubric had 1, so no counter-based
+          tripwire can catch it. That is what the QC gate and the eval
+          rubric are for, and it is stated here rather than papered over.
+
+        Four is the threshold that produces exactly that outcome. The old
+        measure parked six jobs out of twenty -- all of them 1.000 -- and
+        missed the one that failed. ``AGENT_CRUTCH_BUDGET`` can tighten it.
         """
         try:
-            return max(0, int(os.environ.get("AGENT_CRUTCH_BUDGET", "16")))
+            return max(0, int(os.environ.get("AGENT_CRUTCH_BUDGET", "4")))
         except (TypeError, ValueError):
-            return 16
+            return 4
 
     def crutch_total_for(self, task_id: str) -> int:
+        """The diagnostic intervention total for this job."""
         return self.crutch_counters.total_for(task_id)
 
+    def crutch_risk_total_for(self, task_id: str) -> int:
+        """How many times the kernel could not put this job right."""
+        return self.crutch_counters.deliverable_risk_for(task_id)
+
     def crutch_budget_exceeded(self, task_id: str) -> tuple[bool, str]:
-        """Is this job over its quality budget?
+        """Is this job over its deliverable-risk budget?
 
         Returns ``(over, detail)``. The detail names the budget and the
         top counters, so the message is actionable rather than a number.
         """
-        total = self.crutch_total_for(task_id)
+        total = self.crutch_risk_total_for(task_id)
         budget = self.crutch_budget()
         if total <= budget:
             return False, ""
-        breakdown = sorted(self.crutch_counters.by_name(task_id).items(),
-                           key=lambda kv: (-kv[1], kv[0]))
+        breakdown = sorted(
+            ((name, n) for name, n in self.crutch_counters.by_name(task_id).items()
+             if name in DELIVERABLE_RISK_COUNTERS),
+            key=lambda kv: (-kv[1], kv[0]))
         top = ", ".join(f"{name}={count}" for name, count in breakdown[:3])
-        return True, (f"{total} kernel interventions (budget {budget}"
+        return True, (f"{total} deliverable-risk events (budget {budget}"
                       + (f": {top}" if top else "") + ")")
+
+    def escalate_quality_budget(self, task_id: str) -> bool:
+        """Escalate this job's quality-budget breach -- ONCE.
+
+        v2.2.54. The breach used to be counted and the owner pinged EVERY
+        time the delivery was attempted. The CEO retries, and the watchdog
+        ticks every 15 seconds, so one parked job produced 284 counts and
+        284 owner pings -- and those counts were charged to the very
+        budget they were measuring, so the gate inflated the number the
+        gate read. One job's own gate accounted for 568 of the 660
+        interventions the live system recorded against it.
+
+        Returns True for the FIRST breach of a job -- that is the call
+        that counts it, parks it and tells the owner. Every later attempt
+        returns False: the delivery is still refused, but silently, because
+        the owner has already been told.
+        """
+        key = str(task_id or "")
+        if not key:
+            return True
+        if key in self._quality_budget_escalated:
+            return False
+        self._quality_budget_escalated.add(key)
+        self._save_state()
+        return True
 
     # ---- v2.2.34: the all_final_passed event fires once per task ----
 

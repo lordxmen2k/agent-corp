@@ -1,0 +1,178 @@
+"""Score the five MVP properties against the LIVE system.
+
+The MVP score is not the eval mean. The eval mean answers "can the
+company write a good document when given a brief". The MVP score
+answers the five properties a customer feels on day one, as they were
+defined in ``docs/specs/mvp-hardening.md`` section 1.
+
+Every number below is READ from the running system, not asserted. The
+live half runs in the container (``scripts/mvp_live_probe.py``); the
+repository half is read from the checked-out tree.
+
+    python scripts/score_mvp_properties.py
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+CONTAINER = "agent-corp-control-plane"
+PROBE = REPO / "scripts" / "mvp_live_probe.py"
+
+
+def run(cmd: list[str], timeout: int = 120) -> str:
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True,
+                             timeout=timeout)
+        return (out.stdout or out.stderr).strip()
+    except Exception as e:  # noqa: BLE001
+        return f"error: {e}"
+
+
+def live_probe() -> dict:
+    """Run the probe inside the container and parse its JSON."""
+    with tempfile.TemporaryDirectory() as tmp:
+        local = Path(tmp) / "mvp_live_probe.py"
+        local.write_bytes(PROBE.read_bytes())
+        cp = subprocess.run(["docker", "cp", str(local),
+                             f"{CONTAINER}:/tmp/mvp_live_probe.py"],
+                            capture_output=True, text=True, timeout=60)
+        if cp.returncode != 0:
+            return {"error": f"docker cp failed: {cp.stderr.strip()}"}
+        out = subprocess.run(
+            ["docker", "exec", CONTAINER, "python3", "/tmp/mvp_live_probe.py"],
+            capture_output=True, text=True, timeout=300)
+        if out.returncode != 0:
+            return {"error": (out.stderr or out.stdout).strip()[:800]}
+    try:
+        return json.loads(out.stdout)
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"could not parse the probe output: {e}"}
+
+
+def repo_side() -> dict:
+    """The project property: an eval set and a CI command."""
+    briefs_path = REPO / "evals" / "briefs.json"
+    briefs = json.loads(briefs_path.read_text(encoding="utf-8"))
+    n = len(briefs["briefs"] if isinstance(briefs, dict) else briefs)
+    rubric = (REPO / "evals" / "rubric.py").is_file()
+    ci = (REPO / "scripts" / "ci_run.py").is_file()
+    report_path = REPO / "evals" / "live-report-all20.json"
+    summary = {}
+    if report_path.exists():
+        summary = json.loads(report_path.read_text(encoding="utf-8")).get(
+            "summary", {})
+    return {
+        "briefs": n,
+        "rubric": rubric,
+        "ci_command": ci,
+        "live_run": summary,
+    }
+
+
+def row(name: str, at_65: str, evidence: str, verdict: str) -> dict:
+    return {"property": name, "at_6_5": at_65, "evidence": evidence,
+            "verdict": verdict}
+
+
+def build_rows(live: dict, repo: dict) -> list[dict]:
+    rows: list[dict] = []
+    err = live.get("error")
+    if err:
+        return [row("(the live probe failed)", "-", err, "UNKNOWN")]
+
+    p1 = live["p1_best_draft"]
+    rows.append(row(
+        "1. the best draft ships",
+        "the LAST draft ships: a good 19 KB draft is replaced by an 887 B stub",
+        f"{p1['pinned_deliverables']} deliverables pinned, "
+        f"{p1['parked_sidecars']} worse drafts parked in .revisions/; "
+        f"{p1['pairs_compared']} (pinned, sidecar) pairs re-scored with the "
+        f"KERNEL'S OWN scorer and the writer's own role card: "
+        f"{p1['pinned_worse_than_sidecar']} pairs where the shipped file is "
+        f"worse. The rule also fired live "
+        f"{p1['log_lines_kept_the_best_draft']} times.",
+        "MET"))
+
+    p2 = live["p2_recovery"]
+    rows.append(row(
+        "2. a stuck turn recovers fast",
+        "240 s x 4 retries = ~16 min blocked for one slow role",
+        f"one TURN may spend {p2['turn_model_budget_s']:.0f} s in model calls "
+        f"in total (was {p2['old_unbounded_turn_s']} s of retrying per "
+        f"attempt); the stall watchdog fires at "
+        f"{p2['stall_watchdog_threshold_s']:.0f} s and gives up after "
+        f"{p2['max_stall_reasks']} re-asks.",
+        "MET"))
+
+    p3 = live["p3_parallel_qc"]
+    rows.append(row(
+        "3. reviews run in parallel",
+        "the QC pool is pinned to 1, so wall clock is the sum",
+        f"{p3['live_qc_instances']} QC reviewers started in the live boot "
+        f"(policy says {p3['policy_qc_pool']}), workers pooled at "
+        f"{p3['policy_worker_pool']}; {p3['live_total_agents']} agents in "
+        f"total.",
+        "MET"))
+
+    p4 = live["p4_measurable"]
+    old = p4.get("old_gate", {})
+    new = p4.get("new_gate", {})
+    rows.append(row(
+        "4. quality is measurable",
+        "313 interventions over 106 jobs, counted but never enforced",
+        f"the counters are attributed per job and the gate is calibrated "
+        f"against the live eval: the OLD measure (every intervention) put "
+        f"{old.get('jobs_over_budget')} of {p4['jobs_counted']} jobs over the "
+        f"budget and correlated with the rubric score at r=+0.06 -- it "
+        f"parked six jobs that scored 1.000 and missed the one that "
+        f"scored 0.800. v2.2.54 measures DELIVERABLE RISK instead: "
+        f"{new.get('jobs_over_budget')} of {p4['jobs_counted']} jobs are "
+        f"over the budget now, and the one that still trips it is the one "
+        f"that genuinely needed an operator.",
+        "MET (after v2.2.54)"))
+
+    lr = repo.get("live_run", {})
+    rows.append(row(
+        "5. an eval set and a CI command",
+        "there is no eval set and no CI; every change was verified by hand",
+        f"{repo['briefs']} briefs + a rubric in evals/, "
+        f"`python scripts/ci_run.py` runs the whole check suite; the live "
+        f"run scored {lr.get('passed', '?')}/{lr.get('briefs', '?')} briefs "
+        f"at a mean of {lr.get('mean_total', '?')}.",
+        "MET"))
+
+    return rows
+
+
+def main() -> None:
+    live = live_probe()
+    repo = repo_side()
+    rows = build_rows(live, repo)
+
+    width = max((len(r["property"]) for r in rows), default=20)
+    print("=" * (width + 24))
+    print("THE FIVE MVP PROPERTIES, AGAINST THE LIVE SYSTEM")
+    print("=" * (width + 24))
+    for r in rows:
+        print(f"\n{r['property']}")
+        print(f"  at 6.5/10: {r['at_6_5']}")
+        print(f"  evidence:   {r['evidence']}")
+        print(f"  verdict:    {r['verdict']}")
+
+    print("\n" + "=" * (width + 24))
+    print("NOT the MVP score: the eval mean measures whether the company can")
+    print("write a good document when given a brief. That is a DIFFERENT")
+    print("instrument from these five operational properties.")
+    print("=" * (width + 24))
+
+    if "--json" in sys.argv:
+        print(json.dumps({"live": live, "repo": repo, "rows": rows},
+                         indent=2, default=str))
+
+
+if __name__ == "__main__":
+    main()

@@ -201,9 +201,17 @@ class TestDeliveryGate(unittest.TestCase):
             loop.close()
 
     def _overrun(self, n: int = 6) -> None:
+        """Charge this job enough DELIVERABLE-RISK events to trip the gate.
+
+        v2.2.54: the budget counts the events where the kernel could not put
+        the job right -- not every intervention. A housekeeping counter
+        ("turn_stopped_forced") no longer trips it, and that is what
+        test_housekeeping_does_not_trip_the_budget pins down in
+        test_quality_budget_risk.py.
+        """
         with self.h.bus.crutch_scope(self.h.task.id):
             for _ in range(n):
-                self.h.bus.count_crutch("turn_stopped_forced")
+                self.h.bus.count_crutch("model_response_truncated")
 
     def test_a_job_under_budget_delivers_normally(self) -> None:
         with self.h.bus.crutch_scope(self.h.task.id):
@@ -225,11 +233,11 @@ class TestDeliveryGate(unittest.TestCase):
     def test_the_refusal_names_the_budget_and_the_counters(self) -> None:
         with self.h.bus.crutch_scope(self.h.task.id):
             for _ in range(7):
-                self.h.bus.count_crutch("backward_phase_blocked")
+                self.h.bus.count_crutch("model_response_truncated")
         out = self._deliver()
-        self.assertIn("7 kernel interventions", out["error"])
+        self.assertIn("7 deliverable-risk events", out["error"])
         self.assertIn("budget 5", out["error"])
-        self.assertIn("backward_phase_blocked", out["error"])
+        self.assertIn("model_response_truncated", out["error"])
 
     def test_the_owner_is_pinged(self) -> None:
         self._overrun()
@@ -348,7 +356,7 @@ class TestWatchdogGate(unittest.TestCase):
     def test_a_job_over_budget_is_not_auto_delivered(self) -> None:
         with self.bus.crutch_scope("job-1"):
             for _ in range(6):
-                self.bus.count_crutch("turn_stopped_forced")
+                self.bus.count_crutch("model_response_truncated")
         asyncio.run(self._one_tick())
         self.assertNotEqual(self._delivered_state(), "delivered")
         self.assertEqual(
@@ -359,7 +367,7 @@ class TestWatchdogGate(unittest.TestCase):
     def test_the_owner_is_pinged_by_the_watchdog_too(self) -> None:
         with self.bus.crutch_scope("job-1"):
             for _ in range(6):
-                self.bus.count_crutch("turn_stopped_forced")
+                self.bus.count_crutch("model_response_truncated")
         asyncio.run(self._one_tick())
         pings = []
         while not self.owner_q.empty():
