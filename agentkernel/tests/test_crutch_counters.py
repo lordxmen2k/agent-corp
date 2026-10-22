@@ -92,6 +92,8 @@ class TestCrutchCounters(unittest.TestCase):
             "subtask_settled_turn_end",
             # v2.2.76
             "stop_and_wait_turn_end",
+            # v2.2.77
+            "cross_job_file_refused",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

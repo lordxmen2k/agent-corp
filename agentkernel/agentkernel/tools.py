@@ -411,7 +411,9 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
         return body
     try:
         p = _resolve_workspace_file(ctx.company_id, str(path),
-                                    ctx.current_task_id)
+                                    ctx.current_task_id,
+                                    extra_job_ids=_scope_job_ids(ctx, body),
+                                    bus=ctx.bus)
     except Exception:  # noqa: BLE001
         p = None
     if p is None or not p.exists():
@@ -489,7 +491,10 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
     path = str(deliverable_path or getattr(sub, "deliverable_path", "") or "")
     if path:
         try:
-            p = _resolve_workspace_file(ctx.company_id, path, ctx.current_task_id)
+            p = _resolve_workspace_file(ctx.company_id, path,
+                                        ctx.current_task_id,
+                                        extra_job_ids=_scope_job_ids(ctx),
+                                        bus=ctx.bus)
         except Exception:  # noqa: BLE001
             p = None
         if p is not None and p.exists():
@@ -669,7 +674,9 @@ async def _qc_verdict(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
     if path:
         try:
             p = _resolve_workspace_file(ctx.company_id, path,
-                                        ctx.current_task_id)
+                                        ctx.current_task_id,
+                                        extra_job_ids=_scope_job_ids(ctx),
+                                        bus=ctx.bus)
         except Exception:  # noqa: BLE001
             p = None
         if p is None or not p.exists():
@@ -1326,6 +1333,7 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     deliv, checks,
                     company_id=ctx.company_id,
                     task_id=parent_id,
+                    bus=ctx.bus,
                 )
                 # The checks that need the WHOLE deliverable, not one
                 # file: every required file present, the page served and
@@ -3371,6 +3379,33 @@ def _resolve_deliverable_path(ctx: Any, sub: Any, reported: str) -> str:
     # misreporting it. So the kernel resolves the entry itself instead
     # of letting a worker pick a member of the set.
     set_paths, set_entry = _declared_set(ctx, pinned, sub)
+    # v2.2.77: the set's ENTRY is the deliverable of the subtask that
+    # DELIVERS the set -- not of every subtask in the job.
+    #
+    # The live failure: the Verdem Coffee job's brief declared a set
+    # (index.html, styles.css, app.js; entry index.html), and the plan
+    # was Copywriter (the deck) -> Programmer (the page). The
+    # Copywriter's deck is an INPUT to the page, not a member of the
+    # declared set. But the entry was applied to it anyway, so the
+    # kernel "corrected" the Copywriter's reported path from
+    # jobs/<job>/copy-deck.md to jobs/<job>/index.html -- a file that
+    # did not exist yet, because the Programmer had not written it.
+    #
+    # And the deck was then judged as if it were the page: it was
+    # auto-failed with "contains banned phrase: 'placeholder'" -- a
+    # phrase the deck never contained. The Copywriter rewrote a clean
+    # deck twice and was told twice that the defect was still there.
+    #
+    # v2.2.74 established the rule for the CHECKS ("the whole-set
+    # checks belong to the subtask that delivers the set"). The PATH
+    # needs the same rule: a subtask that does not deliver the set has
+    # its own deliverable, and that deliverable's path stands.
+    if set_entry:
+        parent_id = (str(getattr(sub, "parent_id", "") or "")
+                     or str(ctx.current_task_id or ""))
+        if not _delivers_the_whole_set(ctx, sub, parent_id):
+            set_entry = ""
+            set_paths = set()
     if set_entry:
         candidates.append(set_entry)
     if pinned:
@@ -3385,7 +3420,9 @@ def _resolve_deliverable_path(ctx: Any, sub: Any, reported: str) -> str:
     for cand in candidates:
         try:
             p = _resolve_workspace_file(ctx.company_id, cand,
-                                        ctx.current_task_id)
+                                        ctx.current_task_id,
+                                        extra_job_ids=_scope_job_ids(ctx, sub),
+                                        bus=ctx.bus)
         except Exception:  # noqa: BLE001
             p = None
         if p is not None and p.exists():
@@ -4102,8 +4139,50 @@ def _workspace_root(company_id: str) -> "Path":
     return Path(agc) / "companies" / company_id / "workspace"
 
 
+def _scope_job_ids(ctx: Any, source: Any = None) -> list[str]:
+    """The job ids whose folders a file lookup may search.
+
+    v2.2.77. A lookup may search the job the agent is working on and the
+    job the subtask belongs to -- and no other.
+
+    The second one is there because of the case the old name-only
+    search existed for: a worker's current task id may differ from the
+    subtask's parent job. That is a difference between two JOBS, and
+    it is bounded by jobs -- not by filenames.
+
+    ``source`` may be a message body (with a ``subtask_id``) or a
+    subtask object.
+    """
+    out: list[str] = []
+
+    def _add(value: Any) -> None:
+        v = str(value or "").strip()
+        if v and v not in out:
+            out.append(v)
+
+    _add(getattr(ctx, "current_task_id", ""))
+    sub_id = None
+    if isinstance(source, dict):
+        sub_id = source.get("subtask_id")
+    elif source is not None:
+        _add(getattr(source, "parent_id", ""))
+        sub_id = getattr(source, "id", None)
+    if not sub_id:
+        sub_id = getattr(ctx, "current_subtask_id", None)
+    if sub_id:
+        try:
+            sub = ctx.tasks.get_subtask(sub_id)
+        except Exception:  # noqa: BLE001
+            sub = None
+        if sub is not None:
+            _add(getattr(sub, "parent_id", "") or "")
+    return out
+
+
 def _resolve_workspace_file(company_id: str, rel_path: str,
-                            task_id: str | None = None) -> "Path | None":
+                            task_id: str | None = None,
+                            extra_job_ids: list[str] | None = None,
+                            bus: Any = None) -> "Path | None":
     """Find a file a worker wrote, using the SAME rules write_file used.
 
     v2.2.4: this was the bug behind "deterministic QC failed: file not
@@ -4116,11 +4195,42 @@ def _resolve_workspace_file(company_id: str, rel_path: str,
 
     Resolution order:
       1. workspace/<rel_path>            (explicit relative path)
-      2. workspace/jobs/<task_id>/<rel>  (the write_file rewrite)
-      3. workspace/jobs/*/<rel>          (any task dir — the worker's
-                                           current_task_id may differ
-                                           from the subtask's parent)
-      4. any file under workspace/ whose name matches
+      2. workspace/jobs/<job_id>/<rel>   (the write_file rewrite), for
+         every job id in scope
+      3. workspace/jobs/<job_id>/<name>  (the worker named the wrong
+         folder), for every job id in scope
+
+    v2.2.77: the search NEVER leaves the job.
+
+    The old search ended with a name-only sweep of the whole workspace:
+    "any task dir" and then "any file under workspace/ whose name
+    matches". So a path that was not in the job could resolve to
+    ANOTHER JOB'S FILE, and every consumer — the QC, the deterministic
+    checks, the revision hand-off — judged that other job's artifact.
+
+    Live proof: the Verdem Coffee job. The Copywriter's deck was
+    auto-failed twice with "contains banned phrase: 'placeholder'" — a
+    phrase the deck never contained. The kernel had first "corrected"
+    the reported path from the deck to the brief's set entry
+    (jobs/<job>/index.html, which did not exist yet), and the resolver
+    then answered with ANOTHER JOB's index.html, which did contain the
+    phrase. The Copywriter rewrote a clean deck twice, and was told
+    twice that the defect was still there.
+
+    The scope is the job ids the CALLER is working on: the current task
+    and, when the caller knows it, the subtask's parent job. That is
+    the legitimate reason the old search existed ("the worker's
+    current_task_id may differ from the subtask's parent") — and it is
+    bounded by jobs, not by filenames.
+
+    Step 3 keeps that rescue: a worker that reports "jobs/<other>/x.md"
+    but wrote the file into ITS OWN job's folder still gets its file
+    found. What it cannot do any more is have another job's file
+    substituted for its own.
+
+    When the file is not in scope but ANOTHER job has a file with that
+    name, the resolver refuses and COUNTS it: a refusal nobody can see
+    is not a refusal.
     """
     from pathlib import Path
     base = _workspace_root(company_id)
@@ -4128,33 +4238,57 @@ def _resolve_workspace_file(company_id: str, rel_path: str,
         rel = str(rel_path).replace("\\", "/").lstrip("/")
     except Exception:
         return None
-    candidates: list[Path] = []
-    if rel:
-        candidates.append(base / rel)
-        if task_id:
-            candidates.append(base / "jobs" / str(task_id) / rel)
+    if not rel:
+        return None
+    scope: list[str] = []
+    for jid in [task_id] + list(extra_job_ids or []):
+        jid = str(jid or "").strip()
+        if jid and jid not in scope:
+            scope.append(jid)
+    candidates: list[Path] = [base / rel]
+    for jid in scope:
+        candidates.append(base / "jobs" / jid / rel)
     for c in candidates:
         try:
             if c.exists() and c.is_file():
                 return c
         except OSError:
             continue
-    # jobs/<anything>/<rel>
-    try:
-        for c in sorted((base / "jobs").glob(f"*/{rel}")):
-            if c.is_file():
-                return c
-    except OSError:
-        pass
-    # last resort: any file with this name under the workspace
-    try:
-        name = rel.rsplit("/", 1)[-1]
-        if name:
-            for c in sorted(base.rglob(name)):
-                if c.is_file():
+    # A name may only be found inside a job in scope. This keeps the
+    # legitimate rescue (the worker named the wrong folder) and drops
+    # the illegitimate one (another job's file).
+    name = rel.rsplit("/", 1)[-1]
+    if name:
+        for jid in scope:
+            c = base / "jobs" / jid / name
+            try:
+                if c.exists() and c.is_file():
                     return c
-    except OSError:
-        pass
+            except OSError:
+                continue
+    # v2.2.77: it is not here. Another job may have a file with this
+    # name — and reading it would judge another job's artifact. Refuse,
+    # and make the refusal visible.
+    if name:
+        try:
+            for other in sorted((base / "jobs").glob(f"*/{name}")):
+                if not other.is_file():
+                    continue
+                if bus is not None:
+                    try:
+                        bus.crutch_counters["cross_job_file_refused"] = (
+                            bus.crutch_counters.get(
+                                "cross_job_file_refused", 0) + 1)
+                    except Exception:  # noqa: BLE001
+                        pass
+                log.warning(
+                    "refusing to read %s from another job (%s): the file is "
+                    "not in this job's folder.",
+                    name, other.parent.name[:8],
+                )
+                break
+        except OSError:
+            pass
     return None
 
 
@@ -4377,6 +4511,7 @@ def _run_deterministic_checks(
     checks: dict[str, Any],
     company_id: str | None = None,
     task_id: str | None = None,
+    bus: Any = None,
 ) -> list[str]:
     """v3.7: run kernel-level checks on a deliverable file BEFORE
     the LLM QC sees it. Returns a list of failure messages (empty
@@ -4419,11 +4554,22 @@ def _run_deterministic_checks(
     # The worker's write_file writes to AGENT_CORP_DATA/companies/{cid}/workspace/{path}
     file_found = None
     if company_id:
-        file_found = _resolve_workspace_file(company_id, deliverable_path, task_id)
+        file_found = _resolve_workspace_file(company_id, deliverable_path,
+                                            task_id, bus=bus)
     if file_found is None:
-        # Legacy fallback: try the raw path and any company workspace.
+        # Legacy fallback: try the raw path and the company's workspace.
+        #
+        # v2.2.77: it is scoped to THIS company. The old code globbed
+        # "companies/*/workspace/<path>", so a path that named a bare
+        # file ("index.html") could resolve to another company's
+        # deliverable -- and the check would then judge a stranger's
+        # artifact.
         candidates = [Path(deliverable_path)]
-        if not candidates[0].exists():
+        if company_id:
+            candidates.append(
+                Path(agc) / "companies" / str(company_id) / "workspace"
+                / str(deliverable_path))
+        elif not candidates[0].exists():
             for cid_dir in Path(agc).glob("companies/*/workspace/" + str(deliverable_path)):
                 candidates.append(cid_dir)
         for p in candidates:
@@ -4505,7 +4651,9 @@ async def _dispatch(sub, ctx) -> None:
             if old_path:
                 try:
                     p = _resolve_workspace_file(ctx.company_id, old_path,
-                                                sub.parent_id)
+                                                sub.parent_id,
+                                                extra_job_ids=_scope_job_ids(ctx),
+                                                bus=ctx.bus)
                 except Exception:  # noqa: BLE001
                     p = None
                 if p is not None and p.exists():

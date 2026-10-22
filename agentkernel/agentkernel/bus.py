@@ -1966,6 +1966,12 @@ class MessageBus:
             # stop and wait". It covers the open BARRIER and the
             # worker-GUIDANCE cap -- two refusals, one meaning.
             "stop_and_wait_turn_end": 0,
+            # v2.2.77: a file lookup was about to read ANOTHER job's
+            # file. The kernel refused. It is a model-behaviour
+            # intervention (the model pointed at a file it had no
+            # business reading), and NOT a deliverable-risk counter: the
+            # refusal IS the rescue.
+            "cross_job_file_refused": 0,
             "subtask_settled_turn_end": 0,   # a worker's own subtask was ruled on; the turn ended
             "ceo_task_id_corrected": 0,      # CEO sent a stale task id; corrected to the current task
             "duplicate_write_blocked": 0,    # worker tried to re-draft a file it already wrote this turn

@@ -2586,6 +2586,122 @@ worker asking the QC is still never capped.
 
 ---
 
+### 10.77 A file lookup must never leave the job (v2.2.77)
+
+The Verdem Coffee job stalled because a file the deck never contained was
+found in it. The kernel's own log says exactly what happened:
+
+```
+22:17:19  corrected the reported deliverable path:
+              jobs/da93c06c-.../copy-deck.md -> jobs/da93c06c-.../index.html
+22:17:19  deterministic QC failed for 5e31d89d:
+              ["contains banned phrase: 'placeholder'"]
+```
+
+The Copywriter's deck was auto-failed TWICE (22:17:19 and 22:21:28) for
+containing the word "placeholder". It never contained it. Both recovered
+writes and both files on disk (`copy-deck.md` and
+`.revisions/copy-deck.v-1.md`) have zero occurrences, and they pass the
+deployed `drafts.check_text`.
+
+Two defects compounded, and neither was visible from the failure message.
+
+#### Defect 1: the set's ENTRY was applied to every subtask
+
+The brief declared a set (`index.html`, `styles.css`, `app.js`; entry
+`index.html`) and the plan was Copywriter (the deck) -> Programmer (the
+page), with only the Programmer's subtask marked `final`.
+
+The deck is an INPUT to the page, not a member of the declared set. But
+`_declared_set` returned the entry for every subtask of the job, so
+`_resolve_deliverable_path` "corrected" the Copywriter's reported path to
+the page's entry -- a file that did not exist, because the Programmer had
+not written it yet.
+
+Section 10.74 had already established the rule for the CHECKS ("the
+whole-set checks belong to the subtask that delivers the set"). The PATH
+needed the same rule, and did not have it.
+
+#### Defect 2: the resolver crossed job boundaries
+
+`_resolve_workspace_file` ended with a name-only sweep of the whole
+workspace:
+
+```
+3. workspace/jobs/*/<rel>          (any task dir)
+4. any file under workspace/ whose name matches
+```
+
+So a path that was not in the job resolved to ANOTHER JOB'S FILE, and
+every consumer judged that other job's artifact. Reproduced against the
+live container:
+
+```
+resolve("jobs/da93c06c-.../index.html")
+  -> /data/.../workspace/jobs/59861840-8acd-4efa-8fb4-c0cf2bc83ef8/index.html
+resolve("index.html")
+  -> /data/.../workspace/jobs/59861840-8acd-4efa-8fb4-c0cf2bc83ef8/index.html
+```
+
+Job 59861840's `index.html` contains two occurrences of "placeholder" in
+ordinary sentences -- not in a prohibiting line, so the v2.2.74 same-line
+rule does not save it. The deterministic check ran on it, failed the
+Copywriter for a phrase its deck never had, and the revision loop chased
+the ghost until the job stalled.
+
+Note what the same-line rule hid: on the CURRENT code the Verdem deck
+resolves and passes. The defect was still there -- the QC would have been
+handed a stranger's page. A passing check is not the same as having
+judged the right artifact.
+
+#### The fix
+
+**The lookup never leaves the job.** The scope is the job ids the caller
+is working on -- the current task and, when the caller knows it, the
+subtask's parent job. That is the legitimate reason the old name-only
+search existed ("the worker's `current_task_id` may differ from the
+subtask's parent"), and it is bounded by jobs rather than by filenames.
+The rescue it provided is kept: a worker that reports
+`jobs/<other>/x.md` but wrote the file into its OWN job's folder still
+finds it.
+
+**The set's entry belongs to the subtask that delivers the set.** A
+subtask that does not deliver the set keeps its own deliverable path.
+
+**The refusal is counted.** When the file is not in scope but another job
+has a file with that name, the resolver refuses AND counts
+`cross_job_file_refused`. A refusal nobody can see is not a refusal.
+
+#### Test
+
+`agentkernel/tests/test_file_resolution.py` -- 10 tests, **6 fail on the
+old code**, and the last one reproduces the live chain end to end:
+
+```
+FAILED test_file_resolution.py::...::test_a_bare_name_never_resolves_to_another_jobs_file
+FAILED test_file_resolution.py::...::test_a_missing_file_never_resolves_to_another_jobs_file
+FAILED test_file_resolution.py::...::test_a_part_keeps_its_own_path
+FAILED test_file_resolution.py::...::test_a_part_keeps_its_own_path_when_the_entry_is_missing
+FAILED test_file_resolution.py::...::test_the_live_chain_does_not_fail_the_deck
+FAILED test_file_resolution.py::...::test_the_refusal_is_counted
+7 failed, 20 passed
+```
+
+On the old code the live-chain test fails with the SAME message the live
+job produced:
+
+```
+["contains banned phrase: 'placeholder'"] : the deck was failed for
+another job's phrase
+```
+
+The 4 that still pass on the old code are the ones that must keep
+passing: the job's own file is still found, the wrong-folder rescue still
+works, the subtask that DOES deliver the set still gets the entry, and a
+check on an existing deck still passes.
+
+---
+
 ## 11. The MVP score, measured
 
 ### 11.1 Which instrument is which
