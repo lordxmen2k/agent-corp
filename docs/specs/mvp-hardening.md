@@ -1179,3 +1179,41 @@ level 2". A superset passes the rubric, which checks presence, but the
 job was repaired by the feedback and not by the brief -- which is the
 point. The brief is the contract, and the feedback is what the worker
 was told.
+
+### 10.12 The hand-off must see the file the worker DECLARED (v2.2.51)
+
+The BlueWave job (d1772d56) sat in `qc_review` for two and a half
+hours with a 23 KB deliverable on disk that no reviewer was ever told
+about. The v2.2.48 rule was right about the case -- a subtask that is
+still RUNNING and has a file means the worker wrote the deliverable
+and never handed it over -- but it keyed on `deliverable_path`, the
+path the worker REPORTED.
+
+And the worker that wrote the file and never reported it is precisely
+the case the rule exists for. So the rule was blind to its own case:
+`deliverable_path` was empty, the branch never fired, and the job sat
+there until the eval runner gave up on it.
+
+The fix is two lines of principle: the file counts whether the kernel
+KNOWS about it or not. The declared `spec.output_path` is what the
+worker said it would write, so the rule now looks at that too, and
+the bus checks the file on disk before it asks anybody for a hand-off.
+
+That second check matters as much as the first. Asking a worker to
+hand over a file that was never written starts a turn that cannot
+end -- so the hand-off is only worth asking for when the file is
+really there. Before the fix, the hand-off for a subtask with no
+recorded path was sent WITHOUT the path at all: the worker was told to
+start over on a file it had already written.
+
+Live, the first time in four hours:
+
+```
+stall watchdog: task d1772d56 has been in qc_review for 17591s with
+nobody acting -- re-asking Report Writer
+stall watchdog: re-dispatched subtask fda28c92 to Report Writer (the
+file was never handed to the QC)
+```
+
+7 new tests in `agentkernel/tests/test_hand_off_path.py`; 3 of them
+fail on the old code. Kernel suite 571 passed, 5 skipped.

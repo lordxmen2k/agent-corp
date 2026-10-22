@@ -981,6 +981,26 @@ class MessageBus:
             feedback[s.id] = str(getattr(s, "last_notes", "") or "")[:4000]
         return ids, feedback
 
+    def _file_on_disk(self, task_id: str, path: str) -> bool:
+        """True when the deliverable really is on disk.
+
+        v2.2.51. The hand-off asks a worker to send a file to the QC, so
+        the file has to be there. Asking for a hand-off of a file that
+        was never written starts a turn that cannot end -- which is how
+        a job sits in qc_review forever.
+
+        The resolution is the SAME one ``write_file`` used, so the
+        kernel looks where the worker actually wrote.
+        """
+        if not path:
+            return False
+        try:
+            from .tools import _resolve_workspace_file
+            p = _resolve_workspace_file(self._company_id or "", path, task_id)
+            return bool(p is not None and p.exists())
+        except Exception:  # noqa: BLE001
+            return False
+
     async def _publish_stall_recovery(self, task_id: str, role: str,
                                        reason: str = "",
                                        redispatch: bool = False,
@@ -1014,6 +1034,21 @@ class MessageBus:
                     continue
                 if s.deliverable_path and not with_file:
                     continue
+                spec = s.spec if isinstance(s.spec, dict) else {}
+                # v2.2.51: the path the worker DECLARED is the path the
+                # kernel must use. A worker that wrote the file and
+                # never reported it leaves ``deliverable_path`` empty --
+                # and that is precisely the failure this hand-off exists
+                # to fix. Asking for a hand-off without the path asks
+                # the worker to start over on a file it already wrote.
+                path = str(s.deliverable_path or spec.get("output_path") or "")
+                if with_file:
+                    # The hand-off is only worth asking for if the file
+                    # is really there. Asking a worker to hand over a
+                    # file that was never written starts a turn that
+                    # cannot end.
+                    if not path or not self._file_on_disk(task_id, path):
+                        continue
                 body: dict[str, Any] = {
                     "subtask_id": s.id,
                     "task_id": s.parent_id,
@@ -1021,8 +1056,8 @@ class MessageBus:
                     "spec": s.spec,
                     "redispatch": True,
                 }
-                if with_file and s.deliverable_path:
-                    body["deliverable_path"] = s.deliverable_path
+                if with_file:
+                    body["deliverable_path"] = path
                     body["note"] = (
                         "Your file is already written at that path. The QC "
                         "was never told about it. Send it to the QC now."

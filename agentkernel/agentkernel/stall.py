@@ -216,9 +216,22 @@ def stalled_tasks(
                 # subtasks, so the case was invisible. Live symptom:
                 # the BlueWave job sat in qc_review for an hour with a
                 # 23 KB revision on disk that no reviewer ever saw.
+                # v2.2.51: the file counts whether the kernel KNOWS about
+                # it or not. A worker that wrote the file and never
+                # reported the path leaves ``deliverable_path`` empty --
+                # which is exactly the failure this branch exists for,
+                # so keying on the record made the branch blind to its
+                # own case. The DECLARED ``spec.output_path`` is what
+                # the worker said it would write, and the bus checks it
+                # on disk before it asks anybody for a hand-off.
+                #
+                # Live symptom: the BlueWave job sat in qc_review for
+                # hours with a 23 KB deliverable on disk that no
+                # reviewer was ever told about.
                 running = [s for s in parent_subs
                            if str(s.get("state")) == "running"
-                           and s.get("deliverable_path")]
+                           and (s.get("deliverable_path")
+                                or (s.get("spec") or {}).get("output_path"))]
                 if running and waited >= stall_seconds:
                     out.append({
                         "task_id": str(t.get("id") or ""),
