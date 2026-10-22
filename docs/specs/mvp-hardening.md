@@ -957,3 +957,74 @@ The assignment does say a clearly marked "not verified" is a pass, so a
 worker that gave up and wrote the sheet would have been fine. That is a
 brief the model mishandled, not a contract the kernel failed to state,
 and the fixed watchdog now re-asks it instead of letting it hang.
+
+### 10.9 A role card could crash the hand-off to the QC (v2.2.48)
+
+Three live jobs stranded on one line of the Programmer's role card.
+
+The card listed its `deterministic_checks` as a **prose checklist** -- a
+list of sentences meant for a reader:
+
+```yaml
+deterministic_checks:
+  - shebang present on Unix-targeted scripts
+  - imports resolve (run `python -c "import x"` if non-stdlib)
+```
+
+The kernel expects a **mapping** there. So:
+
+```
+AttributeError: 'list' object has no attribute 'get'
+  at _run_deterministic_checks
+  at _auto_hand_off_to_qc -> _send_message
+```
+
+The shape of the failure is what makes it worth a section. The crash
+happens *inside* the hand-off to the QC, so:
+
+- the deliverable was written,
+- the QC was never told about it,
+- the subtask stayed `running`,
+- the task sat in `qc_review`,
+- the job could neither finish nor fail.
+
+It hit the BlueWave job (04:09), the CodeForge job (06:23) and a third
+job (03:24). **The Programmer's role had never worked.**
+
+This is the same shape as the v2.2.43 fix for the card's `output`
+field: a field that may be a mapping or prose, and a reader that
+assumed the mapping. The keep-the-best path already guarded it; the QC
+path did not.
+
+**Three layers**, because one was not enough:
+
+1. `role_cards.card_checks()` is the one coercion, and every reader
+   uses it -- the QC path, the keep-the-best path, the
+   required-sections injection.
+2. `_run_deterministic_checks` coerces too. A crash inside the
+   hand-off is never acceptable, whatever the caller did.
+3. The Programmer's card now carries real machine checks
+   (`file_exists`, `min_words`, `no_banned_phrases`), and its prose
+   moved to a new `checklist:` key, which is rendered into the
+   worker's prompt -- so the guidance still reaches the work it was
+   written for.
+
+#### The gap that let it hide
+
+A task in `qc_review` whose subtask is still `running` **with a file on
+disk** means the worker wrote the deliverable and never handed it over.
+The QC cannot review what it was never told about, and the task sits in
+`qc_review` until something else gives up on it.
+
+The watchdog's `qc_review` branch used to `continue` for every task
+that had subtasks, so the case was invisible. It now re-asks that
+worker, with the path, because the only thing left to do is the
+hand-off.
+
+A running subtask with **no** file is left alone on purpose: that
+worker may still be working, and the `in_progress` rule already covers
+a worker that dropped the assignment.
+
+8 new tests in `agentkernel/tests/test_card_shapes.py` and 7 in
+`test_stall_recovery.py`; 6 of them fail on the old code. Kernel suite
+536 passed, 5 skipped.
