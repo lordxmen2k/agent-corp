@@ -2252,6 +2252,43 @@ revision may still rewrite a rejected file.
 
 ---
 
+### 10.71 A company whose volume is gone is stopped, not starting (v2.2.72)
+
+Found by reading the operator's log instead of the code.
+
+The live control plane had a company row -- `bb9a5798494a` -- that had
+been in status `starting` for **2.8 days**. Its volume
+(`/data/companies/bb9a5798494a`) did not exist: the row was left behind
+by an older data layout. Every 30 seconds the supervisor said:
+
+```
+WARNING supervisor: company bb9a5798494a has no volume at
+        /data/companies/bb9a5798494a — skipping
+```
+
+That warning is what the operator's log view shows. A dead row shouting
+every 30 seconds pushes the real warnings out of sight, and the dashboard
+showed a company that was *booting* and would never boot.
+
+The row is now marked **`stopped`** -- a status the dashboard already
+renders as a neutral badge, and one that says the truth: this company is
+not running and will not start. The reason is logged **once**, not every
+tick, and if the volume comes back the supervisor starts the company
+again, because the state is derived from the world rather than
+remembered.
+
+The status is also the honest answer for the operator: *Recreate* rebuilds
+a company from its configuration, and a company with no data cannot be
+resumed -- only recreated.
+
+#### Test
+
+`control-plane/tests/test_supervisor.py` -- one new test. It fails on the
+old code with `KeyError: 'stopped'`: the old summary had no `stopped`
+key and the row stayed in `starting`.
+
+---
+
 ## 11. The MVP score, measured
 
 ### 11.1 Which instrument is which

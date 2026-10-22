@@ -479,6 +479,51 @@ class TestRespawnAllDead(unittest.TestCase):
         row = s.query(Company).filter_by(id="ghost").first()
         self.assertEqual(row.base_url, "")
 
+    def test_a_company_whose_volume_is_gone_is_marked_stopped(self):
+        """v2.2.72. A company with no volume cannot be started.
+
+        Leaving the row in "starting" for ever meant two things the
+        operator could see: the dashboard showed a company that was
+        booting (it never would be), and the supervisor logged a
+        WARNING about it every 30 seconds, for ever -- which is the log
+        the operator's log view shows, so it pushed the real warnings
+        out of sight.
+        """
+        from app import docker_ops
+        from app.db import get_session, Company
+        from app.db import get_engine
+        get_engine(self._db_dir / "control-plane")
+        s = get_session()
+        c = Company(
+            id="ghost2",
+            name="Ghost Co",
+            tagline="",
+            type="marketing_agency",
+            status="starting",
+            volume_path=str(self._db_dir / "companies" / "ghost2"),  # never mkdir
+            network_alias="company-ghost2",
+            container_id=None,
+            container_port=7001,
+            base_url="",
+        )
+        s.add(c)
+        s.commit()
+        summary = docker_ops.respawn_all_dead(_make_session)
+        self.assertEqual(summary["stopped"], ["ghost2"])
+        self.assertEqual(summary["respawned"], [])
+        self.assertEqual(len(self._created_procs), 0)
+        # The supervisor wrote the row through its own session, so this
+        # one still holds a cached copy. Expire it before asking.
+        s.expire_all()
+        row = s.query(Company).filter_by(id="ghost2").first()
+        self.assertEqual(row.status, "stopped",
+                         "a company with no volume must say it is stopped, "
+                         "not that it is starting")
+        # and it is NOT warned about again on the next tick
+        again = docker_ops.respawn_all_dead(_make_session)
+        self.assertEqual(again["stopped"], ["ghost2"])
+        self.assertEqual(again["respawned"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

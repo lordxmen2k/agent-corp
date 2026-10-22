@@ -716,6 +716,7 @@ def respawn_all_dead(
     respawned: list[str] = []
     already_running: list[str] = []
     skipped: list[str] = []
+    stopped: list[str] = []
 
     s = session_factory()
     try:
@@ -732,11 +733,43 @@ def respawn_all_dead(
             continue
         volume = Path(volume_path)
         if not volume.exists():
-            log.warning(
-                "supervisor: company %s has no volume at %s — skipping",
-                cid, volume,
-            )
+            # v2.2.72: a company whose VOLUME IS GONE cannot be started.
+            #
+            # There is nothing to start it from, so the row stayed in
+            # "starting" for ever: the dashboard showed a company that
+            # was booting, and the supervisor logged a WARNING about it
+            # every 30 seconds, for ever. That warning is what the
+            # operator's log view shows, so it pushed the real warnings
+            # out of sight -- a dead row shouting every 30 seconds.
+            #
+            # So the row is marked STOPPED (the status the dashboard
+            # already renders as a neutral badge, and the status that
+            # says the truth: this company is not running and will not
+            # start), and the reason is logged ONCE. If the volume comes
+            # back, the supervisor starts the company again and the row
+            # returns to "running" -- the state is derived from the
+            # world, not remembered.
+            stopped.append(cid)
             skipped.append(cid)
+            try:
+                s2 = session_factory()
+                try:
+                    row = s2.query(Company).filter_by(id=cid).first()
+                    if row is not None and row.status != "stopped":
+                        row.status = "stopped"
+                        row.updated_at = datetime.now().timestamp()
+                        s2.commit()
+                        log.warning(
+                            "supervisor: company %s has no volume at %s -- "
+                            "marked stopped; it cannot be started without "
+                            "its data. Recreate it to bring it back.",
+                            cid, volume,
+                        )
+                finally:
+                    s2.close()
+            except Exception:  # noqa: BLE001
+                log.exception(
+                    "supervisor: could not mark company %s stopped", cid)
             continue
 
         # v2.2.62: bound the company's stdout log. The supervisor
@@ -811,11 +844,12 @@ def respawn_all_dead(
             skipped.append(cid)
 
     log.info(
-        "supervisor: respawned=%d already_running=%d skipped=%d",
-        len(respawned), len(already_running), len(skipped),
+        "supervisor: respawned=%d already_running=%d skipped=%d stopped=%d",
+        len(respawned), len(already_running), len(skipped), len(stopped),
     )
     return {
         "respawned": respawned,
         "already_running": already_running,
         "skipped": skipped,
+        "stopped": stopped,
     }
