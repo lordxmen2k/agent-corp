@@ -208,7 +208,18 @@ export function ThreadsView() {
     if (filter === "active") list = list.filter((t) => t.state === "open" || t.state === "awaiting_bot");
     else if (filter === "waiting") list = list.filter((t) => t.state === "awaiting_user");
     else if (filter === "done") list = list.filter((t) => t.state === "done");
-    return list.sort((a, b) => b.updated_at - a.updated_at);
+    // Pinned jobs first, then most recent. The API already orders the
+    // list that way -- `pinned DESC, updated_at DESC` -- and the
+    // pagination is built on that order, so sorting by updated_at
+    // alone here THREW THE PINNING AWAY: a pinned job stayed on top
+    // only until the next job arrived, and then it sank back into the
+    // list. Keep the API's order.
+    return list.sort((a, b) => {
+      const ap = a.pinned ? 1 : 0;
+      const bp = b.pinned ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      return b.updated_at - a.updated_at;
+    });
   }, [threads, filter]);
 
   const sel = threads.find((t) => t.id === selected) || null;
