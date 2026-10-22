@@ -673,6 +673,22 @@ examples:
 
 Shipped cards: `Copywriter`, `Designer`, `Categorizer`, `Reconciler`, `Report Writer`, `Integrator`, **`Programmer`** (v0.8.20). Add more by dropping YAML files in this directory and listing the role name in your company profile's `roster:` field. The v0.8.20 `Programmer` card is the first one explicitly tuned for code: it has a `thinking: required` setting and a tools list that includes `shell` and `apply_patch`.
 
+**One rule is always on, whatever the card says**: a deliverable may not
+contain an **unfilled template slot** — a bracketed field name such as
+`[EMAIL]`, `[FOUNDING YEAR]` or `[WHAT THEY DO: a hint]`. A note to a
+human in prose (`[pending client confirmation: …]`) is not a slot, and
+neither is a markdown link, a citation, a checkbox, or anything inside a
+code span. The check lives in `agentkernel.drafts.check_text`, which the
+QC path, the keep-the-best scorer and the eval rubric all call, so the
+three cannot disagree. A role that legitimately writes *about* templates
+can set `allow_template_slots: true` in `deterministic_checks` to opt
+out.
+
+This is not a style preference. A press kit with twenty-two unfilled
+fields shipped once, the QC passed it, and the eval scored it 1.000 on
+every dimension — because "no placeholders" was enforced by a list of
+five words, and none of them was in `[EMAIL]`.
+
 **Parser note (v2.0.0 fix)**: the YAML parser in `agentkernel/role_cards/__init__.py` had an infinite loop on multi-key dict items in lists (e.g. the `examples:` block with `- brief:` and `- shipped:` on wrapped lines). The fix scans forward through indented continuation lines after the first key. If you write new role cards, multi-key list items are now safe.
 
 ### Crutch counters
@@ -1057,7 +1073,7 @@ python evals/run_eval.py --mode fixture
 The eval set gives "did the company do the job well?" an objective
 answer. Each brief carries a rubric that is checkable without a model:
 the right file, the required sections, the minimum word count, no
-placeholder filler, every required field.
+unfilled template slots, every required field.
 
 The first four of those are **gates**, not scores — they are the
 kernel's own deterministic checks, and the kernel does not score a
@@ -1068,7 +1084,9 @@ cannot pass the rubric.
   reference deliverables. No API key, no network, no container.
 - `--mode live` runs the briefs through the **real product path**
   (`POST /api/v2/threads` → dispatch → the deliverable) and scores what
-  came out. The orchestrator is never bypassed.
+  came out. The orchestrator is never bypassed. Its default timeout is
+  3600 s, because the nine jobs that shipped took 397–1732 s; `--attach`
+  scores a job that was already dispatched.
 
 Six of the twenty reference deliverables are the real, QC-passed
 outputs from the end-to-end verification run in `docs/verification/`.
@@ -1367,6 +1385,28 @@ The model is slow. Options:
 1. Bump the timeout in `.v030-live/batch_all_companies.py` (change `job_timeout_s=900` to `1500`)
 2. Use a faster model (e.g. `MiniMax-M3` is already fast; `claude-opus-4-8` is slower)
 3. Reduce the company roster so fewer agents need to run
+
+For the kernel's own timeouts, measure first and change the env, not the
+guess. `AGENT_CALL_TIMEOUT` is the per-model-call cap (default 420 s),
+`AGENT_TURN_MODEL_BUDGET` is the per-turn total (default 900 s), and
+`AGENT_STALL_SECONDS` is derived from the turn budget. A raw MiniMax
+call for the same prompt takes ~20 s; the agentic turn — adaptive
+thinking plus tool schema plus a ~1700-token document — can take minutes.
+`python scripts/measure_model_latency.py` times a real generation.
+
+For the **eval runner**, the default timeout is 3600 s, not 900 s: the
+nine jobs that shipped took 397–1732 s, so a 900 s timeout reports
+"the job did not ship" for jobs that are merely still working.
+`python scripts/show_job_durations.py` prints the measured span of every
+job.
+
+### A deliverable shipped as a blank form
+
+The kernel refuses a deliverable that contains an unfilled template slot
+(`[EMAIL]`, `[FOUNDING YEAR]`). If a job fails with *"contains unfilled
+template slot(s)"*, the brief asked for facts it never supplied — the
+worker left the field empty rather than invent it. Put the facts in the
+brief. `python scripts/scan_template_slots.py` finds them in any file.
 
 ### Messages missing in the dashboard log
 

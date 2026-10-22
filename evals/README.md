@@ -51,6 +51,20 @@ The content rules come from `agentkernel.drafts.check_text` — the same
 function the QC path uses. The rubric and the kernel cannot disagree
 about what "good" means, because there is only one implementation.
 
+That includes the rule that **a deliverable may not be an unfilled
+template**. It is not one of the five banned words: a slot is a bracketed
+field name (`[EMAIL]`, `[TOWN, MAINE]`, `[WHAT THEY DO: a hint]`), while a
+note to a human in prose (`[pending client confirmation: …]`) is not a slot.
+The rule is always on, for every role, and a role that legitimately
+writes *about* templates can set `allow_template_slots: true` to opt out.
+
+This rule exists because the rubric scored a blank press kit **1.000 on
+every dimension**. The brief had demanded facts it never supplied, the
+worker left the fields empty rather than invent them, and "no placeholders"
+was enforced by a list of five words — none of which is in `[EMAIL]`. A
+rubric that only measures what is easy to measure will pass a blank form.
+The check has to be the same check the product enforces.
+
 ## The two modes
 
 ### `--mode fixture` (default, and what CI runs)
@@ -81,6 +95,25 @@ locally:
 python evals/run_eval.py --mode live --base-url http://localhost:8080
 python evals/run_eval.py --mode live --brief acme-pricing-page
 ```
+
+The default timeout is **3600 s**, because that is what a real job needs.
+The nine jobs that shipped took 397–1732 s (measured from the company task
+history), so an earlier 900 s default was reporting "the job did not ship"
+for four of them — a timeout shorter than the thing it measures. Two
+consequences:
+
+* "we ran out of patience" and "the job died" are reported differently, so
+  a slow job is never mistaken for a broken one;
+* `--attach` scores a job that was **already dispatched**, instead of
+  opening a second one:
+
+```bash
+python evals/run_eval.py --mode live --brief saltwater-press-kit \
+  --attach 98a7c5a04a82 --timeout 3600
+```
+
+A job that outlives the runner can still be scored. `scripts/show_job_durations.py`
+prints the measured span of every job, so the timeout starts from data.
 
 ## The 20 briefs
 
@@ -114,6 +147,17 @@ python evals/run_eval.py --mode live --brief acme-pricing-page
    content, not a sketch. It has to pass its own rubric.
 3. Run `python evals/run_eval.py --mode fixture`. If it fails, either the
    rubric is wrong or the reference deliverable is.
+
+**Supply the facts the brief demands.** A brief that asks for the founding
+year and gives no founding year is not well posed: the worker either
+invents one or leaves a slot, and both are wrong. If a brief needs
+specific facts, put them in the brief — a `FACTS:` block, like the acme
+brief's prices and the ironclad brief's numbers.
+
+**The reference deliverable may not be a template either.** A reference
+that leaves a field empty teaches the rubric that an empty field is
+acceptable; `python scripts/scan_template_slots.py` finds them, and the
+kernel suite fails on one.
 
 The rubric caught two real gaps in the reference deliverables while this
 set was being written — a missing `## Overview` header and a client

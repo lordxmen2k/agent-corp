@@ -557,3 +557,70 @@ live run was a pricing page that the QC rejected for a level-1 header the
 rubric cannot see — which is the right relationship between the two: the
 rubric is a floor, the QC is the authority.
 
+## 9. What the live run found that the spec did not ask for
+
+A spec is a plan; the live system is the judge. Two more defects surfaced
+only once real briefs ran through the real path, and both are fixed in
+**v2.2.38**.
+
+### 9.1 The rubric scored a blank form 1.000
+
+Job `1b35506f` (the saltwater press kit) **shipped**, the QC passed it, and
+the rubric gave it **1.000 on every dimension with every gate passing**. The
+deliverable had twenty-two unfilled fields in it — `[EMAIL]`, `[PHONE]`,
+`[FOUNDING YEAR]`, `[FOUNDER ONE NAME]` — because the brief demanded the
+founding year, the founders' names and the press contact and supplied none
+of them.
+
+Two independent causes:
+
+* **The check was a word list.** `no_banned_phrases: [TODO, FIXME,
+  placeholder, TBD, lorem ipsum]` — and none of those five words is in
+  `[EMAIL]`. A word list cannot see a template.
+* **The brief asked for facts it never gave.** The briefs that work supply
+  the facts they demand (acme states its three prices, ironclad carries a
+  `FACTS:` block). This one did not, so the worker did the only honest
+  thing available and left the fields empty.
+
+The fixes:
+
+* an always-on kernel rule — a deliverable may not contain an unfilled
+  template slot — enforced by the same `drafts.check_text` the QC path and
+  the rubric both call, so the three cannot disagree. It fires even for a
+  role card with no checks of its own, which is why
+  `_run_deterministic_checks` no longer returns early on an empty checks
+  dict. A *slot* is a bracketed field name; a prose note to a human is not.
+* the briefs that demand facts now supply them, and the brand-voice
+  reference deliverable — 27 `[VERIFY]` markers and invented numbers behind
+  them — was rewritten against a confirmed fact list.
+
+The lesson generalises past this project: **a rubric that only measures
+what is easy to measure will happily pass a blank form.** The check has to
+be the same check the product enforces.
+
+### 9.2 The eval's timeout was shorter than the jobs it was measuring
+
+The live mode's default timeout was 900 s. Measured from the company task
+history, the nine jobs that shipped took 397–1732 s, so **four of the nine
+would have been reported as "the job did not ship" by a runner that gave up
+first**. The same mistake the W2 recalibration fixed in the kernel, in the
+harness that measures the kernel.
+
+* the default is now 3600 s;
+* "we ran out of patience" and "the job died" are reported differently;
+* `--attach` scores a job that was already dispatched instead of opening a
+  second one;
+* `scripts/show_job_durations.py` prints the measured span of every job, so
+  the next recalibration starts from data.
+
+### 9.3 What this says about the other four workstreams
+
+Nothing here contradicts W1–W5; it is the same lesson applied to the parts
+they touch. W1's keep-the-best comparison now refuses a template candidate
+even for a role with no checks of its own, so a template can never replace
+the pinned deliverable. W2's measured-budget discipline produced the
+evidence for 9.2. W5's rubric is only worth what it can see, which is why
+the rubric and the kernel now share one implementation of "what a template
+is" — the same rule W1 and the QC path already shared.
+
+
