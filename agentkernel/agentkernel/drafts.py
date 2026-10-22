@@ -165,6 +165,48 @@ class DraftScore:
         }
 
 
+def _line_at(content: str, index: int) -> str:
+    """The line of ``content`` that contains ``index``."""
+    start = content.rfind("\n", 0, index) + 1
+    end = content.find("\n", index)
+    if end == -1:
+        end = len(content)
+    return content[start:end]
+
+
+# Words that turn a mention into a prohibition. A deliverable that says
+# "no placeholder text" is stating the rule, not breaking it.
+_PROHIBITION_MARKERS = (
+    "no ", "not ", "never", "without", "avoid", "free of", "must not",
+    "do not", "don't", "cannot", "can't", "zero ", "none of", "rather than",
+)
+
+
+def _prohibits_the_phrase(line: str, phrase: str) -> bool:
+    """Is this mention of ``phrase`` a PROHIBITION of it?
+
+    v2.2.74. The check exists to catch placeholder text in a
+    deliverable. A deliverable that QUOTES the rule it is following --
+    "No placeholder text of any kind: no "Lorem ipsum", no "Your text
+    here"" -- is the opposite of the failure the check is for.
+
+    The prohibition has to be in the same LINE: a line that says the
+    phrase is banned is a rule; a line elsewhere in the document saying
+    "banned: placeholder" does not launder a real placeholder.
+    """
+    low = line.lower()
+    if phrase.lower() not in low:
+        return False
+    for marker in _PROHIBITION_MARKERS:
+        if marker in low:
+            # the marker must come BEFORE the phrase: "this is not a
+            # placeholder" is a prohibition; "a placeholder is not
+            # allowed here" is a description of the banned thing.
+            if low.find(marker) < low.find(phrase.lower()):
+                return True
+    return False
+
+
 def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str]:
     """The text-level deterministic checks.
 
@@ -231,8 +273,25 @@ def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str
             for phrase in checks["no_banned_phrases"]:
                 # Word boundary so "placeholder" does not match
                 # "no placeholders".
-                if re.search(r"\b" + re.escape(str(phrase).lower()) + r"\b", text):
+                for match in re.finditer(
+                        r"\b" + re.escape(str(phrase).lower()) + r"\b", text):
+                    # v2.2.74: a deliverable that PROHIBITS the phrase is
+                    # not violating it.
+                    #
+                    # Live proof: the Rainshadow Coffee copy deck said
+                    #   "No placeholder text of any kind: no "Lorem
+                    #    ipsum", no "Your text here", no TODO..."
+                    # and the banned-phrase check failed it for
+                    # containing "placeholder". The copywriter was
+                    # obeying the brief, and the check punished it for
+                    # saying so. A rule the worker can only trip by
+                    # writing the rule down is a rule that punishes good
+                    # work.
+                    line = _line_at(content, match.start())
+                    if _prohibits_the_phrase(line, str(phrase)):
+                        continue
                     failures.append(f"contains banned phrase: '{phrase}'")
+                    break
         if checks.get("min_words") and not is_csv and is_prose:
             word_count = len(content.split())
             if word_count < checks["min_words"]:

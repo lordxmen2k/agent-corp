@@ -46,6 +46,8 @@ STEPS: list[tuple[str, list[str]]] = [
                                   *CONTROL_PLANE_IGNORES]),
     ("Eval set (fixture mode)", [sys.executable, "evals/run_eval.py",
                                  "--mode", "fixture"]),
+    ("Eval scorer tests", [sys.executable, "-m", "pytest",
+                           "evals/tests", "-q"]),
     ("Deploy manifest", [sys.executable, "scripts/check_drift.py",
                          "--source-only"]),
 ]

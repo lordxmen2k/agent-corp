@@ -2289,6 +2289,129 @@ key and the row stayed in `starting`.
 
 ---
 
+### 10.72 The checks that describe the DELIVERABLE belong to the subtask that delivers it (v2.2.74)
+
+Found by running a REAL job through the live product and watching it
+fail. The job was the Rainshadow Coffee landing page (job
+`356551f9`): a three-part plan --
+
+| subtask | role | delivers | `final` |
+|---------|------|----------|---------|
+| `e79ad726` | Copywriter | `copy-deck.md` | no |
+| `65359251` | Engineer | `index.html` | no |
+| `3e859455` | Integrator | the whole set | **yes** |
+
+Three defects, all in the deterministic gate that runs when a worker
+hands its work to the QC.
+
+#### 1. The whole-set checks ran on EVERY subtask
+
+The Copywriter handed its deck over at 21:32:24 and was auto-failed
+with:
+
+```
+deterministic check failed: the deliverable is missing the file
+'index.html'; the deliverable is missing the file 'styles.css'; the
+deliverable is missing the file 'app.js'
+```
+
+Three files that belonged to the OTHER two subtasks. The Copywriter
+could never pass, because the files it was asked for were not its to
+write.
+
+Only the subtask the plan marked `final` delivers the set, so only it is
+asked whether the set is complete. Every job that has ever shipped
+marks its subtasks `final` -- including revisions, which keep the flag
+-- so their behaviour is unchanged. A plan that marks nothing final
+keeps the old behaviour.
+
+#### 2. The banned-phrase check fired on the rule itself
+
+The copy deck said:
+
+> - No placeholder text of any kind: no "Lorem ipsum", no "Your text
+>   here", no TODO, no bracketed blanks.
+
+The Copywriter was obeying the brief, and the check failed it for
+containing `placeholder`. A rule the worker can only trip by writing
+the rule down punishes good work. A mention of a banned phrase is a
+violation only when the line does not PROHIBIT it -- and the
+prohibition has to be in the same line, so a document cannot launder a
+real placeholder by mentioning the rule elsewhere.
+
+#### 3. The auto-fail left the job with nobody to revise it
+
+A QC `fail` verdict emits the `qc_fail` event, so the CEO asks the COO
+for a revision. The deterministic auto-fail did not. The Copywriter's
+subtask failed at 21:32:24 and **the job never moved again**: the
+Engineer and the Integrator stayed blocked on a part that had already
+failed, and the job could neither finish nor fail.
+
+A failed subtask owes a revision, however it was failed.
+
+#### Tests
+
+`agentkernel/tests/test_deliverable_checks.py` -- 10 tests, **7 fail on
+the old code**. The one that matters most is behavioural rather than
+structural: it drives the real hand-off, asserts that the subtask is
+auto-failed, and then asserts that the CEO was woken for a revision.
+
+---
+
+### 10.73 The scorer must see the WHOLE deliverable (v2.2.74)
+
+The measurement instrument was the thing that was broken.
+
+`rubric.score` takes the whole deliverable as a `files` mapping when the
+brief declares a set, and its contract gate asks *"are all the declared
+files there?"*. The live scorer fetched ONE file -- the entry -- and
+called `rubric.score` **without** the mapping. So the gate saw one file,
+decided the other two were missing, and every multi-file brief failed no
+matter how good it was. The content checks only saw a third of the
+deliverable as well: the live landing page was scored as 417 words
+instead of 1747.
+
+The live landing page (job `fd52ea79`) shipped `index.html`,
+`styles.css` and `app.js`, with a clean archive, and the eval scored it
+**0.85 and FAILED** with the issue *"missing file(s): index.html,
+styles.css, app.js"*.
+
+| | before | after |
+|---|---|---|
+| contract | 0.0 | 1.0 |
+| structure / substance / fidelity / completeness | 1.0 | 1.0 |
+| **total** | **0.85 (failed)** | **1.00 (passed)** |
+| words seen | 417 | 1747 |
+
+Two dead readers sat behind this. `_fetch_deliverable` opened with
+
+```python
+_get(f"{base}/api/v2/threads/{task_id and ''}").get("files", [])
+```
+
+`task_id and ''` is `''` whenever the task id is truthy, so that fetched
+`/api/v2/threads/` -- the **thread list**, not a thread -- and the
+`except` swallowed the error. It never found anything, and it looked
+like a reader that did.
+
+There is now **one reader per source**: the live view is read by
+`_deliverable_from_live`, the whole set by `_deliverable_files` (the
+product's own deliverable endpoint, which publishes the manifest that
+names the set), and the raw file endpoint is the fallback.
+
+A measurement instrument that under-reports is worse than no instrument:
+it hides good work, and it hides real regressions behind a number nobody
+trusts.
+
+#### Test
+
+`evals/tests/test_live_scorer.py` -- 5 tests, all 5 fail on the old
+code. One of them is the guard that matters: a document brief (no
+declared set) must score exactly as it always did. CI runs the eval
+scorer tests as its own step.
+
+---
+
 ## 11. The MVP score, measured
 
 ### 11.1 Which instrument is which

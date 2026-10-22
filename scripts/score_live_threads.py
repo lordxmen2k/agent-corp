@@ -80,19 +80,21 @@ def _fetch_deliverable(base: str, company_id: str, task_id: str,
                        filename: str) -> tuple[str, str]:
     """The shipped file's text and its workspace-relative path.
 
-    The live view already carries the file's content, so it is tried
-    first; the raw file endpoint is the fallback.
+    The raw file endpoint is the fallback: the live view is read by
+    ``_deliverable_from_live`` (it has the thread id, this one does not)
+    and the whole set is read by ``_deliverable_files``.
+
+    v2.2.73. This used to open with a second, broken reader:
+
+        _get(f"{base}/api/v2/threads/{task_id and ''}").get("files", [])
+
+    ``task_id and ''`` is ``''`` whenever the task id is truthy, so that
+    fetched ``/api/v2/threads/`` -- the THREAD LIST, not a thread -- and
+    the ``except`` swallowed the resulting error. It never found
+    anything, and it looked like a reader that did. There is now one
+    reader per source.
     """
     folder = f"jobs/{task_id}"
-    try:
-        live = _get(f"{base}/api/v2/threads/"
-                    f"{task_id and ''}").get("files", [])
-    except Exception:  # noqa: BLE001
-        live = []
-    for entry in live:
-        raw = str(entry.get("path") or entry.get("name") or "")
-        if raw.endswith(filename):
-            return str(entry.get("content") or ""), raw
     try:
         listing = _get(f"{base}/api/companies/{company_id}"
                        f"/deliverables?path={folder}")
@@ -128,6 +130,125 @@ def _deliverable_from_live(base: str, thread_id: str,
             if content:
                 return str(content), path
     return "", ""
+
+
+def _deliverable_files(base: str, thread_id: str) -> tuple[dict[str, str], str]:
+    """The WHOLE deliverable of a thread: ``{name: content}`` and the entry.
+
+    v2.2.73. A landing page is index.html + styles.css + app.js, and the
+    rubric's contract gate asks "are all three declared files there?" --
+    so the scorer has to hold all three to answer it.
+
+    The product's deliverable endpoint is the ONE reader: it lists every
+    file the job shipped, with the content inline, and it publishes the
+    manifest that names the files of the set. The kernel's own package
+    sidecars (the archive and its manifest) are NOT part of the
+    deliverable and are left out.
+
+    Returns ``({}, "")`` when the thread shipped nothing.
+    """
+    try:
+        payload = _get(f"{base}/api/v2/threads/{thread_id}/deliverable")
+    except Exception:  # noqa: BLE001
+        return {}, ""
+    if not isinstance(payload, dict):
+        return {}, ""
+    manifest = payload.get("manifest") or {}
+    declared = {str(f.get("path") or "") for f in (manifest.get("files") or [])
+                if isinstance(f, dict)}
+    out: dict[str, str] = {}
+    for entry in payload.get("files") or []:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "")
+        path = str(entry.get("path") or "")
+        if not name:
+            continue
+        # the kernel's package sidecars are not the deliverable
+        if name.endswith(".manifest.json") or name.endswith(
+                (".zip", ".tar", ".tar.gz", ".tgz")):
+            continue
+        content = entry.get("content")
+        if content is None:
+            continue
+        # when the manifest names the set, only those files are the set
+        if declared and name not in declared and path not in declared:
+            continue
+        out[name] = str(content)
+    return out, ""
+
+
+def _score_thread(base: str, brief: dict[str, Any],
+                  th: dict[str, Any]) -> dict[str, Any]:
+    """Score one brief against the thread that ran it.
+
+    Split out of ``main`` so the measurement instrument can be tested
+    without a running control plane: the scorer is the thing that says
+    how good the product is, and it has to be testable.
+    """
+    fname = Path(str(brief.get("output_path") or "")).name
+    threshold = float(brief.get("pass_threshold",
+                                rubric.DEFAULT_PASS_THRESHOLD))
+    thread_id = str(th.get("id"))
+    try:
+        live = _get(f"{base}/api/v2/threads/{thread_id}/live")
+    except Exception as e:  # noqa: BLE001
+        live = {"error": str(e)}
+    company_id = str(live.get("legacy_company_id") or "")
+    task_id = str(live.get("legacy_task_id") or th.get("legacy_job_id") or "")
+    thread_state = str(live.get("state") or "")
+    task_state = str(live.get("legacy_task_state") or "")
+    shipped = task_state in _TERMINAL_OK or thread_state in _TERMINAL_OK
+
+    content, path_used = _deliverable_from_live(base, thread_id, fname)
+    if not content and company_id and task_id:
+        content, path_used = _fetch_deliverable(
+            base, company_id, task_id, fname)
+
+    # v2.2.73: a SET deliverable is scored as a SET.
+    #
+    # The scorer used to fetch ONE file -- the entry -- and score the
+    # brief against it. For a landing page that is index.html alone,
+    # and the rubric's contract gate asks "are all three declared
+    # files there?". With one file in hand the answer was always NO,
+    # so every multi-file brief scored 0.85 and FAILED, however good
+    # the deliverable was -- and the content checks only saw a third
+    # of it.
+    #
+    # The live landing page (job fd52ea79) shipped all three files,
+    # with a clean archive, and was scored as a failure.
+    files: dict[str, str] | None = None
+    required = (brief.get("rubric") or {}).get("required_files") or []
+    if required:
+        files, _ = _deliverable_files(base, thread_id)
+        if files:
+            if fname in files:
+                content = files[fname]
+                path_used = fname
+            else:
+                # the entry the brief named is missing, but the rest of
+                # the set is here -- the contract gate must say so
+                content = "\n".join(files.values())
+                path_used = fname
+
+    if shipped and content:
+        result = rubric.score(brief, content, path=path_used or fname,
+                              files=files)
+    else:
+        state = task_state or thread_state or "unknown"
+        result = {
+            "id": brief.get("id"), "title": brief.get("title"),
+            "role": brief.get("role"),
+            "scores": {d: 0.0 for d in rubric.DIMENSIONS},
+            "total": 0.0, "threshold": threshold, "passed": False,
+            "issues": [f"the job did not ship (state: {state})"],
+            "words": 0, "state": state,
+        }
+    result["thread_id"] = thread_id
+    result["task_id"] = task_id
+    result["timed_out"] = not shipped
+    result["attached"] = False
+    return result
 
 
 def main() -> int:
@@ -176,39 +297,7 @@ def main() -> int:
             })
             continue
 
-        thread_id = str(th.get("id"))
-        try:
-            live = _get(f"{base}/api/v2/threads/{thread_id}/live")
-        except Exception as e:  # noqa: BLE001
-            live = {"error": str(e)}
-        company_id = str(live.get("legacy_company_id") or "")
-        task_id = str(live.get("legacy_task_id") or th.get("legacy_job_id") or "")
-        thread_state = str(live.get("state") or "")
-        task_state = str(live.get("legacy_task_state") or "")
-        shipped = task_state in _TERMINAL_OK or thread_state in _TERMINAL_OK
-
-        content, path_used = _deliverable_from_live(base, thread_id, fname)
-        if not content and company_id and task_id:
-            content, path_used = _fetch_deliverable(
-                base, company_id, task_id, fname)
-
-        if shipped and content:
-            result = rubric.score(brief, content, path=path_used or fname)
-        else:
-            state = task_state or thread_state or "unknown"
-            result = {
-                "id": brief.get("id"), "title": brief.get("title"),
-                "role": brief.get("role"),
-                "scores": {d: 0.0 for d in rubric.DIMENSIONS},
-                "total": 0.0, "threshold": threshold, "passed": False,
-                "issues": [f"the job did not ship (state: {state})"],
-                "words": 0, "state": state,
-            }
-        result["thread_id"] = thread_id
-        result["task_id"] = task_id
-        result["timed_out"] = not shipped
-        result["attached"] = False
-        results.append(result)
+        results.append(_score_thread(base, brief, th))
 
     summary = rubric.aggregate(results)
     if args.json:

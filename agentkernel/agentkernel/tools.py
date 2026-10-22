@@ -1269,7 +1269,12 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 if not contract:
                     parent_spec = getattr(ctx.tasks.get(parent_id), "spec", None)
                     contract = brief_contract.contract_for(parent_spec)
-                if contract:
+                # v2.2.74: the WHOLE-SET checks belong to the subtask that
+                # DELIVERS the set. A plan that splits the job into
+                # parts would otherwise fail its first part for missing
+                # the files the other parts write.
+                delivers_the_set = _delivers_the_whole_set(ctx, sub, parent_id)
+                if contract and delivers_the_set:
                     checks = dict(checks or {})
                     checks.update(brief_contract.contract_checks(contract))
                 if checks:
@@ -1282,7 +1287,7 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 # The checks that need the WHOLE deliverable, not one
                 # file: every required file present, the page served and
                 # fetched, the file contents the brief named.
-                if contract:
+                if contract and delivers_the_set:
                     folder = _job_folder(ctx, parent_id)
                     manifest = {"files": [{"path": p} for p in
                                           _package_list_files(folder)]}
@@ -1305,6 +1310,27 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     sub.last_notes = f"deterministic check failed: {'; '.join(failures)}"
                     sub.revision_count = (sub.revision_count or 0) + 1
                     ctx.tasks.save_subtask(sub)
+                    # v2.2.74: a failed subtask owes a revision, HOWEVER it
+                    # was failed.
+                    #
+                    # A QC "fail" verdict emits the qc_fail event so the
+                    # CEO asks the COO for a revision. The deterministic
+                    # auto-fail did NOT, so a job whose part failed the
+                    # machine check sat with a failed subtask and no
+                    # revision ever planned -- the job could neither
+                    # finish nor fail.
+                    #
+                    # Live proof: the Rainshadow Coffee job. The
+                    # Copywriter's copy deck was auto-failed at 21:32:24
+                    # and the job never moved again: the Engineer and
+                    # the Integrator stayed blocked on a part that had
+                    # already failed.
+                    try:
+                        await _emit_qc_failed(parent_id, ctx)
+                    except Exception:  # noqa: BLE001
+                        log.exception(
+                            "could not emit the qc_fail event for %s",
+                            parent_id[:8])
                     # Don't publish the message to QC — the worker
                     # should retry, not the LLM QC.
                     return {
@@ -3671,6 +3697,43 @@ def _declared_set_paths(ctx: Any, pinned: str) -> set[str]:
     """
     paths, _entry = _declared_set(ctx, pinned)
     return paths
+
+
+def _delivers_the_whole_set(ctx: Any, sub: Any, parent_id: str) -> bool:
+    """Does this subtask deliver the WHOLE declared deliverable?
+
+    v2.2.74. A plan can split a job into parts: a copy deck, then the
+    page, then the assembly. Only ONE of them delivers the set -- the
+    one the plan marked ``final``.
+
+    The whole-set checks -- "is every declared file there?", "does the
+    entry run?", "does the entry contain these words?" -- were applied
+    to EVERY subtask. So the first part to hand off was auto-failed for
+    missing files it was never going to write, and the job could never
+    pass.
+
+    Live proof: the Rainshadow Coffee job. The plan was Copywriter
+    (copy-deck.md) -> Engineer (index.html) -> Integrator (the whole
+    set, the only ``final`` subtask). The Copywriter handed its deck
+    over at 21:32:24 and was auto-failed with "the deliverable is
+    missing the file 'index.html'; ... 'styles.css'; ... 'app.js'" --
+    three files that belonged to the other two subtasks. The job then
+    sat with its remaining subtasks blocked on a part that had already
+    failed, and never moved again.
+
+    A plan that marks NO subtask final is treated as before: every live
+    subtask delivers the set. Every job that has ever shipped marks its
+    subtasks final, so their behaviour is unchanged.
+    """
+    try:
+        siblings = ctx.tasks.all_subtasks(parent_id=parent_id)
+    except Exception:  # noqa: BLE001
+        siblings = []
+    if not siblings:
+        return True
+    if any(getattr(s, "final", False) for s in siblings):
+        return bool(getattr(sub, "final", False))
+    return True
 
 
 def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> list[str]:
