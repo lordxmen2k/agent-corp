@@ -696,6 +696,10 @@ class Agent:
         # which is a statement about THIS turn. A new event is a new
         # turn, so the counter starts empty.
         self._consecutive_errors = []
+        # v2.2.52: the truncation counter is PER TURN, for the same
+        # reason the error counter is. A turn that was cut off twice is
+        # a fact about THIS turn.
+        self._truncations = 0
         # v2.2.30: remember the file the kernel handed this agent
         # inline, so a pointless re-read of it is guided rather than
         # fatal.
@@ -1007,6 +1011,52 @@ class Agent:
             for k, v in (resp.extra or {}).items():
                 assistant_msg[k] = v
             self.history.append(assistant_msg)
+
+            # v2.2.52: a response the provider CUT OFF is not a finished
+            # turn. The provider says so in ``finish_reason`` and the
+            # loop used to ignore it: the worker believed it had
+            # finished, wrote a file that stopped mid-sentence, and
+            # handed it over. Nobody noticed until a human read the
+            # document.
+            #
+            # Live symptom: the BlueWave API client stopped mid-table
+            # in "## Configuration" -- 23 KB of good document and then
+            # nothing. The QC caught it only after the hand-off, and by
+            # then the job had burned two and a half hours.
+            #
+            # This is a MODEL behaviour, not kernel bookkeeping, so it
+            # counts against the quality budget like one.
+            if _is_truncated(getattr(resp, "finish_reason", "")):
+                self._truncations = getattr(self, "_truncations", 0) + 1
+                self.bus.crutch_counters["model_response_truncated"] = (
+                    self.bus.crutch_counters.get("model_response_truncated", 0) + 1
+                )
+                log.warning(
+                    "%s: the model response was cut off by the output "
+                    "limit (truncation %d)", self.config.role, self._truncations,
+                )
+                if self._truncations > MAX_TURN_TRUNCATIONS:
+                    # The model keeps getting cut off. End the turn with
+                    # a reason instead of looping, and let the QC judge
+                    # what is on disk.
+                    self._turn_stopped = True
+                    self._turn_stop_reason = (
+                        f"the model response was cut off by the output limit "
+                        f"{self._truncations} times")
+                    self._set_state("waiting", self._turn_stop_reason)
+                    break
+                self.history.append({
+                    "role": "user",
+                    "content": (
+                        "Your previous response was CUT OFF by the output "
+                        "token limit. It is incomplete. Continue exactly "
+                        "where you stopped. If you were writing a file, "
+                        "the file on disk is truncated -- finish it and "
+                        "write the whole thing."),
+                })
+                self._set_state("talking",
+                                "response cut off by the output limit")
+                continue
 
             # Stuck detection
             if resp.has_tool_calls:
@@ -1978,6 +2028,26 @@ class _ActResult:
 
 
 # ---- helpers ----
+
+# v2.2.52: the provider says when it CUT the response off.
+# OpenAI (and MiniMax) say "length"; Anthropic says "max_tokens";
+# Google's says "max_output_tokens". A truncated response is NOT a
+# finished turn.
+_TRUNCATED_FINISH_REASONS = frozenset({
+    "length", "max_tokens", "max_output_tokens", "output_truncated",
+})
+
+# How many times one turn may be cut off before the kernel stops
+# trying to continue it. Continuing is right ONCE; a model that is
+# being cut off every single time will not stop being cut off, and a
+# turn that loops forever is worse than a turn that ends with a reason.
+MAX_TURN_TRUNCATIONS = 3
+
+
+def _is_truncated(finish_reason: str) -> bool:
+    """True when the provider cut the response off mid-way."""
+    return str(finish_reason or "").strip().lower() in _TRUNCATED_FINISH_REASONS
+
 
 def _parse_action(text: str) -> dict[str, Any]:
     """Try to parse the model's text as a JSON action; fall back to

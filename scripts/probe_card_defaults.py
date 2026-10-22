@@ -61,7 +61,6 @@ def main() -> None:
         print(f"  {'':<32} {'':<14} brief={want}  -> {verdict}")
 
     # The shipped deliverables.
-    jobs = REPO / ".."
     live = Path("/data/companies/companies/cd08aa95e7e7/workspace/jobs")
     print("\n=== the shipped deliverables against their brief ===")
     if not live.exists():

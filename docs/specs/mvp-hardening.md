@@ -1217,3 +1217,56 @@ file was never handed to the QC)
 
 7 new tests in `agentkernel/tests/test_hand_off_path.py`; 3 of them
 fail on the old code. Kernel suite 571 passed, 5 skipped.
+
+### 10.13 A response the provider CUT OFF is not a finished turn (v2.2.52)
+
+The turn loop never looked at `finish_reason`. The provider says
+when it cuts a response off -- "length" on OpenAI and MiniMax,
+"max_tokens" on Anthropic -- and the loop treated a truncated response
+exactly like a finished one. So the worker believed it had finished,
+wrote a file that stopped mid-document, and handed it over. Nobody
+noticed until a human read it.
+
+The kernel now says so, and asks the worker to continue:
+
+```
+Your previous response was CUT OFF by the output token limit. It is
+incomplete. Continue exactly where you stopped. If you were writing a
+file, the file on disk is truncated -- finish it and write the whole
+thing.
+```
+
+The continuation is capped (`MAX_TURN_TRUNCATIONS = 3`), because a
+turn that loops forever is worse than a turn that ends with a reason.
+A truncated response is a MODEL behaviour, so it counts against the
+quality budget rather than being a statistic (v2.2.45).
+
+8 new tests in `agentkernel/tests/test_truncated_response.py`; 7 of
+them fail on the old code.
+
+### 10.14 A reader must never see a half-written deliverable (v2.2.53)
+
+This is the one the QC found, and it is the reason the BlueWave API
+client was rejected as "still the truncated partial, not a finished
+document ... ends mid-table in ## Configuration" -- while the file on
+disk was complete and correct.
+
+`write_text` truncates the target first and then writes into it. So
+every reader that looks during the write sees a PARTIAL file, and
+there are several such readers: the QC reads the deliverable from
+disk, and the auto-deliver watchdog scans the job folder for finished
+deliverables. The QC simply read the file mid-write.
+
+The deliverable is now written to a temporary file in the same
+directory and renamed onto the target. A rename within a directory is
+atomic, so a reader sees either the old file or the new one and never
+a mixture.
+
+One platform wrinkle worth recording: Windows refuses to replace a
+file another process holds open, and the readers here open it briefly
+and often. The first version fell back to a direct write -- which put
+the race straight back, and the test caught it. The fix is to RETRY
+the rename for 500 ms and only then fall back.
+
+5 new tests in `agentkernel/tests/test_atomic_write.py`; 4 of them
+fail on the old code. Kernel suite 584 passed, 5 skipped.

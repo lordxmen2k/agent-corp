@@ -1115,7 +1115,7 @@ If Docker isn't available, the control plane falls back to subprocess mode: each
 ```bash
 cd agentkernel
 python3 -m pytest tests -q
-# → 564 passed, 5 skipped
+# → 584 passed, 5 skipped
 
 cd ../control-plane
 python3 -m pytest tests -q \

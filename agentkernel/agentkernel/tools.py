@@ -2050,6 +2050,60 @@ async def _ping_user(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     return {"pinged": True}
 
 
+def _atomic_write(path: Any, content: str) -> None:
+    """Write a file so that no reader can ever see it half-written.
+
+    v2.2.53. A plain ``write_text`` truncates the target first and then
+    writes into it, so every reader that looks during the write sees a
+    PARTIAL file. There are several such readers: the QC reads the
+    deliverable from disk, and the auto-deliver watchdog scans the job
+    folder for finished deliverables.
+
+    Live symptom: the QC rejected the BlueWave API client as "still
+    the truncated partial, not a finished document ... ends mid-table
+    in ## Configuration" -- while the file on disk was complete and
+    correct. The QC had read it mid-write.
+
+    So the content goes to a temporary file in the SAME directory and
+    is then renamed onto the target. A rename within a directory is
+    atomic, so a reader sees either the old file or the new one and
+    never a mixture.
+    """
+    import tempfile
+    import time
+    from pathlib import Path
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".tmp-",
+                               suffix=p.suffix or "")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(content)
+        # Windows refuses to replace a file another process holds open,
+        # and the readers here (the QC, the auto-deliver watchdog) open
+        # it briefly and often. The window is short, so retry rather
+        # than fall back: a direct write would put the race back.
+        replaced = False
+        for _ in range(25):
+            try:
+                os.replace(tmp, p)
+                replaced = True
+                break
+            except OSError:
+                time.sleep(0.02)
+        if not replaced:
+            # Still held open after 500ms. A direct write is worse than
+            # nothing, but failing the turn is worse still.
+            os.unlink(tmp)
+            p.write_text(content, encoding="utf-8")
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 @tool(
     name="write_file",
     description="Write a text file inside the company's volume (e.g., a draft).",
@@ -2277,7 +2331,7 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         sidecar = None
         try:
             sidecar = drafts.next_sidecar(base, path, "candidate")
-            sidecar.write_text(content, encoding="utf-8")
+            _atomic_write(sidecar, content)
         except Exception:  # noqa: BLE001
             log.exception("could not write the draft sidecar for %s", path)
             sidecar = None
@@ -2324,11 +2378,13 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         # Archive the version we are replacing. Nothing is ever lost.
         try:
             archive = drafts.next_sidecar(base, path, "v")
-            archive.write_text(existing_content, encoding="utf-8")
+            _atomic_write(archive, existing_content)
             out["previous_version"] = str(archive)
         except Exception:  # noqa: BLE001
             log.exception("could not archive the previous draft for %s", path)
-    p.write_text(content, encoding="utf-8")
+    # v2.2.53: the deliverable is written ATOMICALLY, so the QC and the
+    # auto-deliver watchdog can never read it half-written.
+    _atomic_write(p, content)
     _wrote.add(path)
     _attempts[path] = _attempts.get(path, 0) + 1
     if existing_score is not None:
