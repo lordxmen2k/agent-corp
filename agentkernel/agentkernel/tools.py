@@ -940,9 +940,14 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 # found" for a file that is on disk under the right
                 # name.
                 deliv = _resolve_deliverable_path(ctx, sub, str(deliv))
-                from .role_cards import get_card
+                from .role_cards import get_card, card_checks
                 card = get_card(sub.assigned_to)
-                checks = (card or {}).get("deterministic_checks") or {}
+                # v2.2.48: the checks are coerced to a mapping here.
+                # A card that lists its checks as prose used to crash
+                # this call, and the crash is inside the HAND-OFF to
+                # the QC: the file was written, the QC was never told,
+                # and the job stranded. See role_cards.card_checks.
+                checks = card_checks(card)
                 if checks:
                     ctx.bus.crutch_counters["deterministic_qc_check"] += 1
                 failures = _run_deterministic_checks(
@@ -2530,10 +2535,9 @@ def _deterministic_checks_for(ctx: Any) -> dict[str, Any]:
         return {}
     if sub is None:
         return {}
-    from .role_cards import get_card
+    from .role_cards import get_card, card_checks
     card = get_card(str(getattr(sub, "assigned_to", "") or "")) or {}
-    checks = card.get("deterministic_checks") or {}
-    return checks if isinstance(checks, dict) else {}
+    return card_checks(card)
 
 
 def _owns_path(ctx: Any, path: str) -> bool:
@@ -2933,6 +2937,14 @@ def _run_deterministic_checks(
     """
     failures: list[str] = []
     from pathlib import Path
+    # v2.2.48: the checks are a MAPPING. A card that lists them as
+    # prose (a list of sentences) used to crash this function with
+    # ``AttributeError: 'list' object has no attribute 'get'`` -- and
+    # this function runs inside the hand-off to the QC, so the crash
+    # stranded the job. The callers coerce now; this is the backstop,
+    # because a crash here is never acceptable.
+    if not isinstance(checks, dict):
+        checks = {}
     agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
     # The worker's write_file writes to AGENT_CORP_DATA/companies/{cid}/workspace/{path}
     file_found = None
@@ -3055,9 +3067,11 @@ async def _dispatch(sub, ctx) -> None:
     # pass. The kernel now puts the required sections in the
     # assignment.
     try:
-        from .role_cards import get_card
+        from .role_cards import get_card, card_checks
         card = get_card(sub.assigned_to) or {}
-        checks = card.get("deterministic_checks") or {}
+        # v2.2.48: coerced, for the same reason as the QC path -- a
+        # card that lists its checks as prose used to crash here too.
+        checks = card_checks(card)
         wanted = [str(x) for x in (checks.get("required_sections") or [])]
         if wanted:
             spec_copy = dict(body.get("spec") or {})

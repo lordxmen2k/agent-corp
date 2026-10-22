@@ -32,6 +32,16 @@ deliverable_standard: |
   - No field left as a template slot such as [API KEY] or [RETRIES]
   - One concrete runnable artifact or a runnable test
 deterministic_checks:
+  file_exists: true
+  min_words: 30
+  no_banned_phrases: [TODO, FIXME, NotImplementedError]
+# v2.2.48: this was a LIST of sentences under "deterministic_checks",
+# and the kernel expects a MAPPING there. The mismatch crashed the
+# hand-off to the QC (AttributeError: 'list' object has no attribute
+# 'get'), so every Programmer deliverable stranded the job it belonged
+# to. The prose is still worth reading, so it lives in its own key and
+# is rendered into the worker's prompt.
+checklist:
   - shebang present on Unix-targeted scripts
   - imports resolve (run `python -c "import x"` if non-stdlib)
   - no TODO / FIXME / raise NotImplementedError in shipped code

@@ -482,6 +482,85 @@ class TestABlockedSiblingMustNotHideAStuckWorker(unittest.TestCase):
         self.assertEqual(out, [])
 
 
+class TestAHandOffThatNeverHappened(unittest.TestCase):
+    """v2.2.48: a file the QC was never told about.
+
+    The QC cannot review what it was never told about. A subtask that
+    is still RUNNING means the worker wrote the file and never handed
+    it over -- and the task sits in ``qc_review`` until something else
+    gives up on it.
+
+    Live symptom: the BlueWave job sat in ``qc_review`` for an hour
+    with a 23 KB revision on disk that no reviewer ever saw. The
+    branch used to ``continue`` for every task that had subtasks, so
+    the case was invisible.
+    """
+
+    def _subs(self) -> list[dict[str, Any]]:
+        return [
+            {"id": "s1", "parent_id": "t1", "state": "running",
+             "deliverable_path": "jobs/t1/x.md", "assigned_to": "Report Writer",
+             "final": True},
+        ]
+
+    def test_the_stalled_worker_is_re_asked(self) -> None:
+        tasks = [_task("qc_review", at=1000.0)]
+        out = stalled_tasks(tasks, self._subs(), now=1000.0 + 3000,
+                            stall_seconds=420)
+        self.assertEqual(len(out), 1, f"the hand-off gap was invisible: {out}")
+        self.assertTrue(out[0]["redispatch_subtask"])
+
+    def test_the_re_ask_carries_the_file(self) -> None:
+        """The file is already written. The only thing left to do is
+        the hand-off, so the re-ask must say where the file is."""
+        tasks = [_task("qc_review", at=1000.0)]
+        out = stalled_tasks(tasks, self._subs(), now=1000.0 + 3000,
+                            stall_seconds=420)
+        self.assertTrue(out[0].get("redispatch_with_file"))
+
+    def test_the_role_is_the_worker_that_owes_the_hand_off(self) -> None:
+        tasks = [_task("qc_review", at=1000.0)]
+        out = stalled_tasks(tasks, self._subs(), now=1000.0 + 3000,
+                            stall_seconds=420)
+        self.assertEqual(out[0]["role"], "Report Writer")
+
+    def test_a_fresh_task_is_left_alone(self) -> None:
+        tasks = [_task("qc_review", at=1000.0)]
+        out = stalled_tasks(tasks, self._subs(), now=1000.0 + 100,
+                            stall_seconds=420)
+        self.assertEqual(out, [])
+
+    def test_a_subtask_with_the_qc_is_the_qcs_to_judge(self) -> None:
+        """The normal case: the file IS with the QC."""
+        tasks = [_task("qc_review", at=1000.0)]
+        subs = [{"id": "s1", "parent_id": "t1", "state": "in_qc",
+                 "deliverable_path": "jobs/t1/x.md", "assigned_to": "Writer",
+                 "final": True}]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 3000, stall_seconds=420)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["role"], "QC")
+        self.assertFalse(out[0].get("redispatch_subtask"))
+
+    def test_a_running_subtask_with_no_file_is_left_alone(self) -> None:
+        """A worker that has not written anything yet may still be
+        working. The in_progress rule covers a worker that dropped
+        it; this rule must not disturb one that is busy."""
+        tasks = [_task("qc_review", at=1000.0)]
+        subs = [{"id": "s1", "parent_id": "t1", "state": "running",
+                 "deliverable_path": "", "assigned_to": "Writer", "final": True}]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 3000, stall_seconds=420)
+        self.assertEqual(out, [])
+
+    def test_a_failed_subtask_is_the_coos_to_revise(self) -> None:
+        tasks = [_task("qc_review", at=1000.0)]
+        subs = [{"id": "s1", "parent_id": "t1", "state": "failed",
+                 "last_verdict": "fail", "deliverable_path": "jobs/t1/x.md",
+                 "assigned_to": "Writer", "final": True}]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 3000, stall_seconds=420)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["role"], "COO")
+
+
 class TestStallWatchdogIsWired(unittest.TestCase):
     """The watchdog must actually run, and the boot must re-delegate."""
 

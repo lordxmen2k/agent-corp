@@ -148,6 +148,12 @@ def stalled_tasks(
             # The COO already planned. Not a stall.
             continue
         reason = "waiting for a reply"
+        # v2.2.48: the phase-change time is needed by the reviewable
+        # branch below, so it is computed first.
+        changed = phase_changed_at(t)
+        if not changed:
+            continue
+        waited = now - changed
         if phase in NEEDS_REVIEWABLE_SUBTASK:
             # v2.2.20: a failed subtask owes a REVISION, and the COO is
             # the role that plans a revision. A subtask that is still
@@ -166,11 +172,35 @@ def stalled_tasks(
                 role = "QC"
                 reason = "the QC owes a verdict"
             elif parent_subs:
+                # v2.2.48: a subtask that is still RUNNING **and has a
+                # file** means the worker wrote the deliverable and
+                # never handed it over. The QC cannot review what it
+                # was never told about, and the task sits in qc_review
+                # until something else gives up on it.
+                #
+                # A running subtask with NO file is a worker that is
+                # still working (or one that dropped it -- which the
+                # in_progress rule already covers). That case is left
+                # alone, on purpose.
+                #
+                # This branch used to `continue` for every task with
+                # subtasks, so the case was invisible. Live symptom:
+                # the BlueWave job sat in qc_review for an hour with a
+                # 23 KB revision on disk that no reviewer ever saw.
+                running = [s for s in parent_subs
+                           if str(s.get("state")) == "running"
+                           and s.get("deliverable_path")]
+                if running and waited >= stall_seconds:
+                    out.append({
+                        "task_id": str(t.get("id") or ""),
+                        "phase": phase,
+                        "role": str(running[0].get("assigned_to") or "") or "QC",
+                        "reason": "the worker never handed the file to the QC",
+                        "waited": waited,
+                        "redispatch_subtask": True,
+                        "redispatch_with_file": True,
+                    })
                 continue
-        changed = phase_changed_at(t)
-        if not changed:
-            continue
-        waited = now - changed
         if waited < stall_seconds:
             continue
         out.append({

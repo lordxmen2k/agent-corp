@@ -875,6 +875,7 @@ class MessageBus:
                         await self._publish_stall_recovery(
                             task_id, role, item.get("reason", ""),
                             redispatch=bool(item.get("redispatch_subtask")),
+                            with_file=bool(item.get("redispatch_with_file")),
                         )
                     except Exception:  # noqa: BLE001
                         log.exception("stall watchdog: could not re-ask %s for %s",
@@ -981,7 +982,8 @@ class MessageBus:
 
     async def _publish_stall_recovery(self, task_id: str, role: str,
                                        reason: str = "",
-                                       redispatch: bool = False) -> None:
+                                       redispatch: bool = False,
+                                       with_file: bool = False) -> None:
         """Ask ``role`` to pick ``task_id`` up again."""
         from .message import Message, MessageKind
 
@@ -999,29 +1001,43 @@ class MessageBus:
         if redispatch:
             # v2.2.28: the worker never produced a file. Send the
             # assignment again so the role can pick it up.
+            #
+            # v2.2.48: ``with_file`` is the OTHER case -- the worker
+            # DID write the file and never handed it over. The QC
+            # cannot review what it was never told about, so the
+            # subtask goes back to the worker with the path, and the
+            # only thing left to do is the hand-off.
             for s in (self._task_store.all_subtasks(parent_id=task_id)
                       if self._task_store is not None else []):
                 if str(s.state.value) != "running":
                     continue
-                if s.deliverable_path:
+                if s.deliverable_path and not with_file:
                     continue
+                body: dict[str, Any] = {
+                    "subtask_id": s.id,
+                    "task_id": s.parent_id,
+                    "title": s.title,
+                    "spec": s.spec,
+                    "redispatch": True,
+                }
+                if with_file and s.deliverable_path:
+                    body["deliverable_path"] = s.deliverable_path
+                    body["note"] = (
+                        "Your file is already written at that path. The QC "
+                        "was never told about it. Send it to the QC now."
+                    )
                 await self.publish(Message.new(
                     from_role="HARNESS", to_role=s.assigned_to,
                     kind=MessageKind.REQUEST,
-                    body={
-                        "subtask_id": s.id,
-                        "task_id": s.parent_id,
-                        "title": s.title,
-                        "spec": s.spec,
-                        "redispatch": True,
-                    },
+                    body=body,
                     task_id=s.parent_id,
                     company_id=self._company_id_for(s.parent_id) or "",
                 ))
                 log.warning(
-                    "stall watchdog: re-dispatched subtask %s to %s "
-                    "(the worker never produced a file)",
+                    "stall watchdog: re-dispatched subtask %s to %s (%s)",
                     s.id[:8], s.assigned_to,
+                    "the file was never handed to the QC" if with_file
+                    else "the worker never produced a file",
                 )
             return
 

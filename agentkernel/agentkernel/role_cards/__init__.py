@@ -337,6 +337,33 @@ def _tools_for(role: str, card: dict[str, Any]) -> list[str]:
     return sorted(str(t) for t in (card.get("tools") or []))
 
 
+def card_checks(card: dict[str, Any] | None) -> dict[str, Any]:
+    """The machine checks a role card defines, as a MAPPING.
+
+    A card may describe its checks as a mapping (``file_exists: true``,
+    ``min_words: 80``) or as a prose CHECKLIST -- a list of sentences
+    meant for a human or an LLM to read. The kernel only ever wanted
+    the mapping.
+
+    v2.2.48: the QC path assumed the mapping and died on the prose:
+
+        AttributeError: 'list' object has no attribute 'get'
+        at _run_deterministic_checks
+
+    and that call happens during the HAND-OFF to the QC. So every
+    Programmer deliverable crashed the hand-off: the file was written,
+    the QC was never told about it, the subtask stayed "running", and
+    the job could neither finish nor fail. It hit the live BlueWave
+    job, the live CodeForge job, and a third job.
+
+    The keep-the-best path already guarded this one; the QC path did
+    not. Same shape as the v2.2.43 fix for ``output``: the renderer
+    assumed a mapping and died on the prose.
+    """
+    checks = (card or {}).get("deterministic_checks") or {}
+    return checks if isinstance(checks, dict) else {}
+
+
 def render_worker_prompt(card: dict[str, Any]) -> str:
     """Render the generic worker prompt template with a role card's
     fields. The result is the system prompt for that worker role."""
@@ -373,6 +400,20 @@ def render_worker_prompt(card: dict[str, Any]) -> str:
         guidance_text = "\n".join(f"- {g.strip()}" for g in guidance_lines if g.strip())
     else:
         guidance_text = str(guidance_lines).strip()
+    # v2.2.48: a card may carry a prose CHECKLIST -- the things a human
+    # would look for, which the kernel cannot check mechanically. It is
+    # rendered into the worker's prompt so the guidance still reaches
+    # the work that used to crash on it.
+    checklist_lines = card.get("checklist", "") or []
+    if isinstance(checklist_lines, str):
+        checklist_lines = [checklist_lines]
+    checklist_text = ""
+    checklist = [str(c).strip() for c in checklist_lines if str(c).strip()]
+    if checklist:
+        checklist_text = (
+            "\n\n# CHECK YOUR WORK AGAINST THIS BEFORE YOU HAND IT OVER\n\n"
+            + "\n".join(f"- {c}" for c in checklist)
+        )
     tools = _tools_for(role, card)
     approval = card.get("approval", "none")
     output_fields_text = ""
@@ -407,7 +448,7 @@ Required output format: {output_format}{output_fields_text}.{output_notes_text}
 
 # HOW YOU WORK
 
-{guidance_text}
+{guidance_text}{checklist_text}
 
 # YOUR ASSIGNMENT
 
