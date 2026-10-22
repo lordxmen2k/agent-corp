@@ -48,6 +48,7 @@ PAIRS: list[tuple[str, str]] = [
     ("control-plane/app/main.py", "/app/app/main.py"),
     ("control-plane/app/v2_api.py", "/app/app/v2_api.py"),
     ("control-plane/app/thread_dispatch.py", "/app/app/thread_dispatch.py"),
+    ("control-plane/app/thread_activity.py", "/app/app/thread_activity.py"),
     ("control-plane/app/bot_models.py", "/app/app/bot_models.py"),
     ("control-plane/app/docker_ops.py", "/app/app/docker_ops.py"),
     ("company-image/app/main.py", "/company-image/app/main.py"),
