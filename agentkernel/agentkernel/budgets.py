@@ -203,3 +203,24 @@ def default_stall_seconds() -> float:
         except (TypeError, ValueError):
             pass
     return turn_model_budget() + stall_margin()
+
+
+def max_stall_reasks() -> int:
+    """How many times the stall watchdog may re-ask before it gives up.
+
+    v2.2.42. The watchdog had no cap. A worker that could not produce
+    its file was re-asked forever, so the job hung until something
+    else gave up on it. The measured cost of that behaviour: one live
+    eval brief ran 60 minutes, shipped nothing, and the runner called
+    it a timeout.
+
+    Three re-asks is the point where re-asking stops being a retry and
+    starts being a loop. It is a policy, so it is env-configurable.
+    """
+    env = os.environ.get("AGENT_STALL_MAX_REASKS")
+    if env:
+        try:
+            return max(1, int(env))
+        except (TypeError, ValueError):
+            pass
+    return 3

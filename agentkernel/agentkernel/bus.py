@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .message import Message, MessageKind, OWNER
+from .budgets import max_stall_reasks as _max_stall_reasks
 from . import task_flow
 
 # v2.2.4: module-level logger. The rotation helper ran before a logger was
@@ -813,6 +814,27 @@ class MessageBus:
                     last = self._stall_reasked.get(task_id, 0.0)
                     if _time.time() - last < again_seconds:
                         continue
+                    # v2.2.42: cap the re-asks.
+                    #
+                    # The watchdog re-asks every AGENT_STALL_REASK_SECONDS
+                    # and it had no cap at all. A worker that cannot
+                    # produce a file -- a role whose turn keeps dying, a
+                    # brief the role cannot serve -- meant the job was
+                    # re-asked FOREVER. Live symptom: the tico-logo eval
+                    # brief ran 60 minutes and timed out. The Designer
+                    # produced no file, the watchdog re-dispatched it at
+                    # 15 and 30 minutes, and the job sat there until the
+                    # runner gave up on it.
+                    #
+                    # A job that hangs is worse than a job that fails
+                    # fast and says why. After AGENT_STALL_MAX_REASKS
+                    # re-asks the kernel gives up ON PURPOSE: the job
+                    # fails, the reason is recorded, the owner is told.
+                    tries = self._stall_reask_count.get(task_id, 0) + 1
+                    self._stall_reask_count[task_id] = tries
+                    if tries > _max_stall_reasks():
+                        await self._fail_stalled_task(task_id, role, tries)
+                        continue
                     self._stall_reasked[task_id] = _time.time()
                     self.count_crutch("stall_recovery_redelegate", task_id)
                     log.warning(
@@ -831,6 +853,77 @@ class MessageBus:
             except Exception as e:
                 log.debug("stall_watchdog: %s", e)
                 continue
+
+    async def _fail_stalled_task(self, task_id: str, role: str,
+                                 tries: int) -> None:
+        """Give up on a job nobody is working on, and say so.
+
+        v2.2.42. The stall watchdog could re-ask a worker forever. A
+        worker that cannot produce its file -- a role whose turn keeps
+        dying, a brief the role cannot serve -- left the job hanging
+        until something else gave up on it. The live eval lost 60
+        minutes to one such job.
+
+        So the kernel gives up ON PURPOSE: the job is marked failed,
+        the reason is recorded on the job and on the subtasks, and the
+        owner is told. A failed job with a reason is a reportable
+        outcome; a job that hangs is a silent one.
+
+        The subtasks are closed FIRST, because a finished task has no
+        open subtasks (v2.2.39) and the store enforces that on save.
+        """
+        from .task import SubtaskState, TaskState
+
+        store = self._task_store
+        if store is None:
+            return
+        reason = (f"no progress: {role} never produced the file after "
+                  f"{tries} re-asks (limit {_max_stall_reasks()})")
+        try:
+            t = store.get(task_id)
+        except Exception:  # noqa: BLE001
+            t = None
+        if t is None or t.state in TaskState.terminal():
+            return
+        try:
+            for sub in store.all_subtasks(parent_id=task_id):
+                if sub.state in (SubtaskState.RUNNING, SubtaskState.IN_QC):
+                    sub.transition(SubtaskState.FAILED, by="kernel",
+                                   note=reason)
+                    store.save_subtask(sub)
+        except Exception:  # noqa: BLE001
+            log.exception("stall watchdog: could not close the subtasks "
+                          "of %s", task_id[:8])
+        try:
+            t.transition(TaskState.FAILED, by="kernel", note=reason)
+            store.save(t)
+        except Exception:  # noqa: BLE001
+            log.exception("stall watchdog: could not fail task %s", task_id[:8])
+            return
+        self.count_crutch("stall_recovery_gave_up", task_id)
+        log.warning("stall watchdog: giving up on task %s -- %s",
+                    task_id[:8], reason)
+        try:
+            await self.publish(Message.new(
+                from_role="kernel",
+                to_role=OWNER,
+                kind=MessageKind.PING_USER,
+                body={
+                    "reason": "no progress",
+                    "task_id": task_id,
+                    "detail": reason,
+                    "suggested_action": (
+                        "The worker assigned to this job never produced its "
+                        "file and the kernel ran out of things to try, so "
+                        "the job is marked failed rather than left hanging. "
+                        "Re-run it once the cause is fixed."
+                    ),
+                },
+                task_id=task_id,
+            ))
+        except Exception:  # noqa: BLE001
+            log.exception("stall watchdog: could not notify the owner "
+                          "about %s", task_id[:8])
 
     def _failed_subtasks(self, task_id: str) -> tuple[list[str], dict[str, str]]:
         """The failed subtasks of a task and the QC notes for each.
@@ -1108,6 +1201,7 @@ class MessageBus:
             "duplicate_write_blocked": 0,    # worker tried to re-draft a file it already wrote this turn
             "backward_phase_blocked": 0,     # model tried to drag a task back down the phase ladder
             "phase_write_refused": 0,        # a model tried to set a kernel-owned phase
+            "stall_recovery_gave_up": 0,     # the watchdog gave up on a job with no progress
             "stale_task_id_corrected": 0,    # a non-CEO role named a finished task instead of the current one
             "duplicate_qc_verdict_blocked": 0,  # QC re-ruled on an unchanged deliverable
             "stall_recovery_redelegate": 0,  # the stall watchdog re-asked a role that stopped working
@@ -1218,6 +1312,11 @@ class MessageBus:
         # v2.2.22: when the stall watchdog last re-asked about a task,
         # so it can back off instead of asking every tick.
         self._stall_reasked: dict[str, float] = {}
+
+        # v2.2.42: how many times the stall watchdog has re-asked about
+        # a task. The watchdog had no cap, so a worker that could not
+        # produce its file was re-asked forever and the job hung.
+        self._stall_reask_count: dict[str, int] = {}
 
         # v2.2.19: restore the persisted kernel state LAST, so every
         # dictionary it writes into already exists. See the note at

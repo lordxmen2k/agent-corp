@@ -125,8 +125,33 @@ from .budgets import (  # noqa: E402
 )
 
 
+def _is_connection_error(e: Exception) -> bool:
+    """True when the failure was the NETWORK, not the request.
+
+    v2.2.42. The OpenAI SDK raises APIConnectionError for a DNS
+    failure, a refused connection, a dropped socket and a timeout.
+    Every one of them is worth retrying, and the kernel used to give
+    up on the first one -- so a DNS blip in the container silently
+    killed a turn, and with it the job.
+
+    Classify by TYPE, walking the MRO, so a wrapped or subclassed
+    connection error is still recognised.
+    """
+    for klass in type(e).__mro__:
+        name = klass.__name__.lower()
+        if "connection" in name or "timeout" in name:
+            return True
+    return False
+
+
 async def _sleep_against_budget(seconds: float, turn_budget: float,
                                 spent: float) -> float:
+    """Sleep for a retry backoff, but never past the turn's model budget.
+
+    v2.2.33. The backoff between retries is part of the time the turn
+    spends waiting on the model, so it is charged to the same budget.
+    Returns the time actually spent.
+    """
     """Sleep for a retry backoff, but never past the turn's model budget.
 
     v2.2.33. The backoff between retries is part of the time the turn
@@ -788,8 +813,36 @@ class Agent:
                     last_err = e
                     # Retry on 429/5xx; surface other errors immediately
                     msg = str(e)
+                    # v2.2.42: a CONNECTION failure is the most transient
+                    # thing there is, and the kernel was giving up on the
+                    # first one.
+                    #
+                    # The live run: the container's DNS failed twice while
+                    # the tico-logo brief was working ("No address
+                    # associated with hostname", "Connection error"). The
+                    # kernel classified neither as transient -- it only
+                    # knew the strings "429", "500", "rate" and "timeout"
+                    # -- so the turn gave up on the spot, the subtask
+                    # produced no file, and the job sat for 60 minutes
+                    # until the eval runner gave up on it. A blip in the
+                    # network must not cost a job.
+                    #
+                    # Classify by TYPE where the SDK gives us one (it
+                    # raises APIConnectionError for DNS failures, refused
+                    # connections, dropped sockets and timeouts) and keep
+                    # the string forms for the errors that have no type
+                    # of their own.
                     transient = ("429" in msg or "500" in msg or "502" in msg or "503" in msg or "504" in msg
-                                or "rate" in msg.lower() or "timeout" in msg.lower())
+                                or "rate" in msg.lower() or "timeout" in msg.lower()
+                                or "timed out" in msg.lower()
+                                or "connection" in msg.lower()
+                                or "no address associated with hostname" in msg.lower()
+                                or "name or service not known" in msg.lower()
+                                or "connection reset" in msg.lower()
+                                or "connection aborted" in msg.lower()
+                                or "broken pipe" in msg.lower()
+                                or "temporarily unavailable" in msg.lower()
+                                or _is_connection_error(e))
                     if transient and attempt < max_retries - 1:
                         log.warning("model call transient error (attempt %d/%d): %s", attempt+1, max_retries, e)
                         model_time_spent += await _sleep_against_budget(
