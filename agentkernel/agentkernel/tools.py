@@ -961,7 +961,25 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 ctx.role, sent, to_norm, subject[:8] or "(unnamed)",
             )
             return {
-                "error": (
+                "guidance_capped": True,
+                # v2.2.76: a correction is not a failure.
+                #
+                # This refusal used to be an ERROR, and an error result
+                # counts toward the agent's 4-consecutive-errors
+                # tripwire. So an orchestrator that kept correcting its
+                # worker collected four refusals and the tripwire killed
+                # its turn -- and the job stalled.
+                #
+                # Live proof: the Verdem Coffee job. The CEO told the
+                # COO to revise the copy deck, the guidance cap refused
+                # (messages 7, 8, 9, 10), and the tripwire fired at
+                # 22:20:16. The job never moved again.
+                #
+                # The refusal names the legal options (it always did) and
+                # now ends the turn instead of counting as an error.
+                "stop_and_wait": True,
+                "waiting_on": to_norm,
+                "note": (
                     f"You have already sent {sent - 1} instructions to "
                     f"{to_norm} about this piece of work, and {to_norm} "
                     f"has not reported back yet. Sending another one does "
@@ -973,7 +991,6 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     f"(submit_plan with a replacement subtask) instead of "
                     f"correcting the one in flight."
                 ),
-                "guidance_capped": True,
                 # NOT "sent": a refusal must never look like a delivery.
                 # The agent loop reads "sent" to decide whether a turn
                 # is done, and a refusal that claims it was sent is a
@@ -1170,6 +1187,11 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     return {
                         "barrier_open": True,
                         "waiting_on": to_norm,
+                        # v2.2.76: the ONE marker for "the kernel is
+                        # telling you to stop and wait". Every refusal
+                        # that says "end your turn" carries it, and the
+                        # agent ends the turn on it.
+                        "stop_and_wait": True,
                         "note": (
                             f"you already sent to {to_norm} in this turn "
                             f"and the barrier is still open. Stop sending and "

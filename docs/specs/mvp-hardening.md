@@ -2503,6 +2503,89 @@ iterations.
 
 ---
 
+### 10.76 The guidance cap is the SAME correction, and it is one counter (v2.2.76)
+
+Section 10.75 fixed the open BARRIER. The second refusal in the same live
+job was the same defect wearing different clothes, and it was still
+broken after 10.75 shipped.
+
+The Verdem Coffee job, after the barrier refusals:
+
+```
+22:17:19  Copywriter -> QC    REFUSED  "contains banned phrase: 'placeholder'"
+22:17:48  CEO -> COO          REFUSED  "you have already sent 7 instructions
+22:18:41  CEO -> COO          REFUSED   to COO about this piece of work..."
+22:19:26  CEO -> COO          REFUSED  -> four refusals: the tripwire fired
+22:20:16  CEO -> COO          REFUSED
+```
+
+The second refusal is the **worker-guidance cap** (v2.2.63): at most
+`MAX_WORKER_GUIDANCE` instructions per (task, sender, recipient, subtask).
+Past that the kernel refuses and names the legal options -- *stop sending,
+end your turn, or replace the subtask with `submit_plan`*.
+
+That refusal was also correct, and it was also returned as
+`{"error": ...}`. Same tripwire, same kill, same stall: the COO's turn
+died at 22:20:16 and the job never moved again.
+
+**Two guards, one rule.** A refusal that says *stop and wait* is a
+CORRECTION. It must not count toward the tripwire, and it should end the
+turn -- the harness wakes the agent when the worker reports, so there is
+nothing to wait for inside the turn.
+
+The fix is one marker, `stop_and_wait`, carried by every refusal that
+says "end your turn":
+
+* `tools.py` -- the guidance cap returns `{"guidance_capped": True,
+  "stop_and_wait": True, "waiting_on": ..., "note": ...}`. The legal
+  options moved from `error` to `note`, because `error` is what the
+  tripwire reads. The refusal still does NOT claim `"sent"`: a refusal
+  that looks like a delivery is a lie the agent loop acts on.
+* `tools.py` -- the barrier refusal gains the same marker.
+* `agent.py` -- ONE check replaces the barrier-specific block:
+  `if isinstance(out, dict) and out.get("stop_and_wait")`. Any tool that
+  says "stop and wait" ends the turn, so the next refusal that needs
+  this rule does not have to be rediscovered.
+
+#### One behaviour, one counter
+
+`barrier_open_turn_end` and `stop_and_wait_turn_end` were the same
+behaviour -- *the kernel told the agent to stop and wait* -- under two
+names, and the second one left the first registered and never
+incremented. A registered counter that nothing increments is dead weight:
+it shows up in the operator's counter dump as a behaviour that never
+happened, and it hides the fact that the behaviour is unmeasured.
+
+So the old counter is GONE and the two refusals share
+`stop_and_wait_turn_end`. `test_crutch_counters.py` now also asserts that
+**no registered counter is dead**, which is what would have caught it.
+
+#### Test
+
+`agentkernel/tests/test_worker_guidance_cap.py` -- 2 new behavioural tests
+in a new class, plus the reclassified assertions in the existing ones.
+`agentkernel/tests/test_crutch_counters.py` -- the registry set, and the
+new dead-counter test.
+
+Against the old code (HEAD before this change): **5 tests fail**
+
+```
+FAILED test_worker_guidance_cap.py::...::test_the_cap_is_refused_and_names_the_way_forward
+FAILED test_worker_guidance_cap.py::...::test_a_different_subtask_gets_its_own_allowance
+FAILED test_worker_guidance_cap.py::...::test_the_refusal_ends_the_turn_instead_of_tripping_the_wire
+FAILED test_worker_guidance_cap.py::...::test_the_refusal_is_not_an_error_result
+FAILED test_crutch_counters.py::...::test_all_known_crutches_initialized
+5 failed, 12 passed
+```
+
+The 12 that still pass on the old code are the ones that must keep
+passing: the cap still bounds the channel, a refused message is still
+not delivered, a different subtask still gets its own allowance, the
+count still survives a restart, a response is still not guidance, and a
+worker asking the QC is still never capped.
+
+---
+
 ## 11. The MVP score, measured
 
 ### 11.1 Which instrument is which

@@ -91,7 +91,7 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.71
             "subtask_settled_turn_end",
             # v2.2.76
-            "barrier_open_turn_end",
+            "stop_and_wait_turn_end",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 
@@ -119,6 +119,34 @@ class TestCrutchCounters(unittest.TestCase):
         missing = sorted(used - set(self.bus.crutch_counters.keys()))
         self.assertEqual(missing, [],
                          f"used but never registered: {missing}")
+
+    def test_no_registered_counter_is_dead(self):
+        """A registered counter that nothing increments is dead weight.
+
+        It shows up in the operator's counter dump as a behaviour that
+        never happened, and it hides the fact that the behaviour is
+        unmeasured.
+
+        v2.2.76 caught one: ``barrier_open_turn_end`` was registered in
+        v2.2.76, then the SAME behaviour was re-countered under
+        ``stop_and_wait_turn_end`` (the barrier refusal and the
+        worker-guidance cap are one behaviour, so they get one counter).
+        The old name stayed registered and nothing incremented it.
+        """
+        import re
+        from pathlib import Path
+
+        kernel = Path(__file__).resolve().parents[1] / "agentkernel"
+        used = set()
+        for py in sorted(kernel.glob("*.py")):
+            text = py.read_text(encoding="utf-8")
+            used |= set(re.findall(
+                r'crutch_counters\[\s*"([a-z0-9_]+)"\s*\]', text))
+            used |= set(re.findall(
+                r'count_crutch\(\s*"([a-z0-9_]+)"', text))
+        dead = sorted(set(self.bus.crutch_counters.keys()) - used)
+        self.assertEqual(dead, [],
+                         f"registered but never incremented: {dead}")
 
     def test_the_pin_refusals_are_statistics_not_interventions(self):
         """v2.2.45: one behaviour, one counter.

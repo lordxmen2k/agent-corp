@@ -1364,30 +1364,36 @@ class Agent:
                             self._turn_stop_reason = (
                                 f"role contribution sent ({send_kind} -> {send_to})"
                             )
-                    # v2.2.76: an open BARRIER is a correction, not a
-                    # model failure.
+                    # v2.2.76: a refusal that says "stop and wait" is a
+                    # CORRECTION, not a model failure.
                     #
-                    # The CEO re-fanned out; the barrier refused (the
-                    # refusal says "stop sending and end your turn"), and
-                    # the refusal was returned as an ERROR. Four
-                    # refusals tripped the stuck-on-errors tripwire and
-                    # killed the CEO's turn -- and the job sat in
-                    # "quoting" for ever.
+                    # Two kernel refusals say it: the open BARRIER ("you
+                    # already sent to Sales in this turn") and the
+                    # worker-GUIDANCE cap ("you have already sent 7
+                    # instructions to COO"). Both used to come back as
+                    # errors, and an error counts toward the
+                    # 4-consecutive-errors tripwire -- so a CEO that
+                    # re-fanned out, or an orchestrator that kept
+                    # correcting its worker, collected four refusals and
+                    # the tripwire killed its turn.
                     #
-                    # Live proof: the Verdem Coffee job, 22:08:49 ->
-                    # 22:09:16.
+                    # Live proof: the Verdem Coffee job. The CEO's
+                    # fan-out refusals at 22:09:01 and the guidance-cap
+                    # refusals at 22:17:48 - 22:20:16 each killed a turn,
+                    # and the job stalled in "quoting" and then in
+                    # "in_progress".
                     #
-                    # So the refusal ends the turn: the harness wakes the
-                    # agent when the replies land. And because it is not
-                    # an error, it does not count toward the tripwire.
-                    if isinstance(out, dict) and out.get("barrier_open"):
-                        self.bus.crutch_counters["barrier_open_turn_end"] = (
+                    # So the refusal ends the turn (the harness wakes the
+                    # agent when the replies land) and it does NOT count
+                    # toward the tripwire.
+                    if isinstance(out, dict) and out.get("stop_and_wait"):
+                        self.bus.crutch_counters["stop_and_wait_turn_end"] = (
                             self.bus.crutch_counters.get(
-                                "barrier_open_turn_end", 0) + 1
+                                "stop_and_wait_turn_end", 0) + 1
                         )
                         self._turn_stopped = True
                         self._turn_stop_reason = (
-                            f"waiting on {out.get('waiting_on') or 'the barrier'}"
+                            f"waiting on {out.get('waiting_on') or 'a reply'}"
                         )
                     # v3.8: stall detection. If the same tool + same
                     # idempotent return fires 2x in a row, the model is
