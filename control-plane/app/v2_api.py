@@ -38,17 +38,36 @@ import os
 import uuid
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote as _url_quote
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 
+from app import avatars
 from app.bot_models import (
-    Bot, BotCreditAccount, BotModel, BotEvent,
+    Bot, BotAvatar, BotCreditAccount, BotModel, BotEvent,
     Routine, Thread, Plugin, UserAccount,
     Skill, ApprovalRequest,
     get_bot_session, make_bot_session,
 )
 
 router = APIRouter(prefix="/api/v2", tags=["v2"])
+
+
+def _content_type_for(path: Any) -> str:
+    """The content type of a stored avatar, from its extension.
+
+    The bytes were sniffed when they were stored, so the extension
+    already means what it says.
+    """
+    ext = str(path).rsplit(".", 1)[-1].lower()
+    return {
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "gif": "image/gif",
+        "webp": "image/webp",
+    }.get(ext, "application/octet-stream")
 
 
 def _gen_id() -> str:
@@ -1541,6 +1560,118 @@ def deny_request(id: str, body: dict[str, Any] | None = None):
         a.decided_by = body.get("decided_by", "local")
         s.commit()
         return _approval_to_dict(a)
+
+
+# ============================================================
+# Avatars (custom portrait images)
+# ============================================================
+
+@router.get("/avatars")
+def list_avatars() -> dict[str, Any]:
+    """Every custom portrait, as a map of portrait key -> image URL.
+
+    The client asks for the WHOLE map once and then resolves any bot
+    or legacy crew role to its key with the alias map it already has.
+    That is what keeps the team list, a thread's crew strip and the
+    conversation feed showing the same picture without a request per
+    portrait.
+    """
+    out: dict[str, str] = {}
+    for key, filename, mtime in avatars.list_files():
+        # The version query is what busts the browser cache when the
+        # image is replaced, so an uploaded avatar appears at once.
+        out[key] = f"/api/v2/avatars/{_url_quote(key)}/image?v={mtime:.3f}"
+    return {"avatars": out}
+
+
+@router.get("/avatars/{key}/image")
+def get_avatar_image(key: str) -> Any:
+    """The image bytes for a portrait key."""
+    try:
+        safe = avatars.safe_key(key)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="no such portrait")
+    for k, filename, _mtime in avatars.list_files():
+        if k != safe:
+            continue
+        try:
+            path = avatars.path_for(filename)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="no such portrait")
+        if not path.exists():
+            continue
+        content_type = _content_type_for(path)
+        return Response(
+            content=path.read_bytes(),
+            media_type=content_type,
+            headers={
+                # The image is served from the dashboard's own origin,
+                # so it must never be treated as anything but an image.
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "Cache-Control": "public, max-age=31536000, immutable",
+            },
+        )
+    raise HTTPException(status_code=404, detail="no such portrait")
+
+
+@router.post("/avatars/{key}")
+async def upload_avatar(key: str, request: Request) -> dict[str, Any]:
+    """Upload a custom portrait for a bot or a legacy crew role.
+
+    The body is the raw image bytes. The format is decided by the
+    file's magic bytes, not by the content type the client claims, and
+    SVG is refused: it is a scriptable document and this is the same
+    origin as the dashboard.
+    """
+    try:
+        safe = avatars.safe_key(key)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    body = await request.body()
+    if len(body) > avatars.MAX_AVATAR_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"the image is larger than {avatars.MAX_AVATAR_BYTES} bytes",
+        )
+    try:
+        filename, content_type = avatars.save_avatar(safe, body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    with get_bot_session() as s:
+        row = s.get(BotAvatar, safe)
+        now = datetime.now().timestamp()
+        if row is None:
+            row = BotAvatar(id=safe, filename=filename, content_type=content_type,
+                            created_at=now, updated_at=now)
+            s.add(row)
+        else:
+            row.filename = filename
+            row.content_type = content_type
+            row.updated_at = now
+        s.commit()
+    return {
+        "key": safe,
+        "filename": filename,
+        "content_type": content_type,
+        "url": f"/api/v2/avatars/{_url_quote(safe)}/image?v={now:.3f}",
+    }
+
+
+@router.delete("/avatars/{key}")
+def delete_avatar(key: str) -> dict[str, Any]:
+    """Reset a portrait to the drawn one."""
+    try:
+        safe = avatars.safe_key(key)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    removed = avatars.delete_avatar(safe)
+    with get_bot_session() as s:
+        row = s.get(BotAvatar, safe)
+        if row is not None:
+            s.delete(row)
+            s.commit()
+    return {"key": safe, "removed": removed}
 
 
 # ============================================================

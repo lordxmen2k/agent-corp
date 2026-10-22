@@ -39,6 +39,7 @@ Open `http://localhost:8080/v2` for the new dashboard. Open
 - [v2.1 Skills — reusable one-click workflows](#v21-skills--reusable-one-click-workflows)
 - [v2.1 Approvals — the user gates destructive actions](#v21-approvals--the-user-gates-destructive-actions)
 - [v2.1 Connections — real MCP plugin manager](#v21-connections--real-mcp-plugin-manager)
+- [v2.2 Portraits — put a face on your team](#v22-portraits--put-a-face-on-your-team)
 - [API keys — one config file, every Bot](#api-keys--one-config-file-every-bot)
 - [What you get](#what-you-get)
 - [The agent kernel — what actually runs](#the-agent-kernel--what-actually-runs)
@@ -325,7 +326,7 @@ no raw JSON is shown unless you open Advanced.
 | Route | Sidebar label | What it shows |
 |---|---|---|
 | `/v2` or `/v2/home` | **Home** | Big "What would you like done?" submit box, quick-prompt chips, Balanced/Thorough/Quick thinking chips, **pending approvals banner** (one-click Approve/Deny), **Skills section** (one-click runs of any starter skill), active + recent work, ⌘+↵ to send. |
-| `/v2/team` | **Team** | Bot roster cards (left) + detail panel (right). Each Bot shows `What I do` chips (capabilities), `What I won't do` (guardrails), editable system prompt, thinking chips, Recent work (latest threads assigned to that Bot). **Advanced** reveals model chain with per-model catalog pricing, last heartbeat, container port, base URL. |
+| `/v2/team` | **Team** | Bot roster cards (left) + detail panel (right). Each Bot shows `What I do` chips (capabilities), `What I won't do` (guardrails), editable system prompt, thinking chips, Recent work (latest threads assigned to that Bot). **Advanced** reveals model chain with per-model catalog pricing, last heartbeat, container port, base URL. Click a Bot's portrait to upload a picture for it, or use the **Portraits** panel to change any role's face at once. |
 | `/v2/work` | **Work** | The job list shows **20 jobs** and archives the rest in pages of 20 ("Showing 20 of 233 jobs", "Latest 20" / "Archive 2"). **Any job can be pinned** — the star in the row, or the Pin button in the detail — and a pinned job floats to the top of the list. Filter tabs (all / active / waiting / done) and **human state labels** ("Working on it" / "Waiting on you" / "Done" / "Failed" / "Declined"). The detail panel opens with a **Live work** panel: the whole crew on that job with a portrait, a state dot and what each agent is doing, plus the **inter-agent conversation** as a timeline — who said what to whom, newest first, read from the bus itself. A job parked for a human gets an **Approve & ship** button, so the last mile is one click instead of an API call against the company runtime. Advanced reveals raw state + full live payload. Click a thread from anywhere with `/v2/work?thread=<id>` to deep-link. |
 | `/v2/schedules` | **Schedules** | Routines with natural-language cadence ("Cron: 0 9 * * *" or "Every 30m"), next-run pill, success rate, Run now / Pause / Edit. New schedule dialog uses cadence buttons (hourly/daily/weekdays/weekly/monthly/custom cron) + at-hour picker — no raw cron until the user opts in. |
 | `/v2/connections` | **Connections** | Real MCP plugin manager with four tabs. **Connect**: friendly preset cards (Notion, GitHub, Slack, Google Calendar, Linear, Filesystem, Fetch, Postgres) — one-click install opens an env-var modal per preset. **Installed**: every plugin with status badge (Running/Starting/Unhealthy/Crashed), call count, avg latency, tool list, Test/Manage. **Library**: built-in plugins (web_search, datetime_now, safe_read_file, safe_run_python, echo) with one-click "Add to Library". **Create**: full form for custom MCP server (name, command, args, env, cwd, description, icon). Manage modal exposes enable/disable, tool list, **per-Bot enablement grid**, and an advanced tool-call debug panel. |
@@ -516,6 +517,57 @@ DELETE /api/v2/plugins/{id}                  uninstall
 Per-plugin runtime state is mirrored to `/data/plugin_state.json` on
 every successful spawn/test/call so the dashboard can show real status
 even if the subprocess is currently down.
+
+---
+
+## v2.2 Portraits — put a face on your team
+
+Every agent has a drawn portrait today. You can replace any of them with a
+picture you upload, and it shows up **everywhere that role appears** — the
+team list, a job's crew strip, the conversation feed.
+
+**Where.** `/v2/team` → the **Portraits** panel, at the bottom of the page.
+It lists every role the product draws, plus every Bot you have added. Click
+a portrait in a Bot's own detail panel to change that one.
+
+**How it is keyed.** A portrait is stored under a *portrait key* — the name
+the product draws the role by ("Copywriter", "Finance", "CEO"). The v2 Bots
+("Finance") and the legacy crew ("CFO") are the same job under two names,
+so they share one picture: upload a face for Finance and the CFO in a job's
+crew wears it too. That is the same alias table the drawn portraits use,
+kept in one place (`dashboard/src/v2/roles.ts`).
+
+**Where the files live.** Beside the control plane's data, on the same
+volume as the database (`$AGENT_CORP_DATA/avatars/`), so an avatar survives
+a container rebuild.
+
+### Avatar REST endpoints
+
+```
+GET    /api/v2/avatars                 the whole map: portrait key -> image URL
+GET    /api/v2/avatars/{key}/image     the image bytes
+POST   /api/v2/avatars/{key}           upload (the raw image bytes)
+DELETE /api/v2/avatars/{key}           reset to the drawn portrait
+```
+
+The client fetches the whole map **once** and shares it through context, so
+a conversation with a dozen portraits costs one request, not a dozen.
+
+### What is refused, and why
+
+The image is served back from the dashboard's own origin, so an upload is
+treated as untrusted input:
+
+- the format is decided by the file's **magic bytes**, never by the content
+  type the client claims — a file that says it is a PNG but is really HTML
+  is not an image;
+- **SVG is refused**: it is a scriptable document, and this is the same
+  origin as the dashboard;
+- the key is restricted to a safe filename alphabet, so it can never escape
+  the avatars directory, and the path is checked again at the point of use;
+- uploads are capped at 4 MB;
+- what is served back carries `X-Content-Type-Options: nosniff` and a
+  sandboxing content security policy.
 
 ---
 
@@ -1066,7 +1118,7 @@ cd ../control-plane
 python3 -m pytest tests -q \
   --ignore=tests/test_smoke.py \
   --ignore=tests/test_control_plane_boot.py
-# → 62 passed
+# → 84 passed
 ```
 
 The kernel is pure standard library. The only test dependencies are

@@ -1,42 +1,20 @@
 /** Stylized SVG portrait per Bot role — flat-color character icons.
  * Each portrait is 56x56, shows a figure with one signature accessory
  * matching the role's domain. Pure inline SVG, no external assets.
+ *
+ * A portrait can be REPLACED with an uploaded image: the user picks one
+ * and every surface that shows this role -- the team list, a thread's
+ * crew strip, the conversation feed -- shows it instead. The drawn
+ * portrait stays the default, and it is still what an image that fails
+ * to load falls back to.
  */
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { useAvatarUrl } from "./lib/avatars";
+import { resolveRole } from "./roles";
 
 type Props = { role: string; size?: number };
 
-// The legacy company runtime has its own role names, and pools them:
-// "QC" and "QC-1" are the same job on different instances, as are
-// "Integrator-0", "Integrator-1" and "Integrator-2". The pool suffix is
-// dropped so a crew of six shows six people rather than six job titles.
-const POOL_SUFFIX = /-\d+$/;
-
-// The legacy roster -> the portrait that stands for it.
-const LEGACY_ALIAS: Record<string, string> = {
-  "CEO": "CEO",
-  "CFO": "Finance",
-  "COO": "Ops",
-  "Sales": "Sales",
-  "Copywriter": "Copywriter",
-  "QC": "QA",
-  "Report Writer": "Report Writer",
-  "Programmer": "Programmer",
-  "Reconciler": "Reconciler",
-  "Categorizer": "Categorizer",
-  "Integrator": "Integrator",
-  "Marketer": "Marketer",
-  "Designer": "Designer",
-  "Researcher": "Researcher",
-  "Engineer": "Engineer",
-  "Writer": "Writer",
-};
-
-/** Map a runtime role onto the portrait that represents it. */
-export function resolveRole(role: string): string {
-  const base = (role || "").trim().replace(POOL_SUFFIX, "");
-  return LEGACY_ALIAS[base] || base || role;
-}
+export { resolveRole };
 
 // Shared palette so portraits feel like a team
 const COLOR = {
@@ -147,7 +125,44 @@ function Accessory({ children }: { children: React.ReactNode }) {
   return <g>{children}</g>;
 }
 
+/**
+ * The portrait for a role: the user's uploaded image when there is one,
+ * the drawn portrait otherwise.
+ *
+ * An image that fails to load falls back to the drawn portrait rather
+ * than leaving a broken-image icon in the crew strip.
+ */
 export function BotPortrait({ role, size = 56 }: Props) {
+  const src = useAvatarUrl(role);
+  const [broken, setBroken] = useState(false);
+
+  useEffect(() => {
+    setBroken(false);
+  }, [src]);
+
+  if (src && !broken) {
+    return (
+      <img
+        src={src}
+        alt=""
+        width={size}
+        height={size}
+        onError={() => setBroken(true)}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: "50%",
+          objectFit: "cover",
+          display: "block",
+          background: "var(--card-hover, #1a1f1f)",
+        }}
+      />
+    );
+  }
+  return <DrawnPortrait role={role} size={size} />;
+}
+
+function DrawnPortrait({ role, size = 56 }: Props) {
   switch (resolveRole(role)) {
     case "Chief of Staff":
       return (

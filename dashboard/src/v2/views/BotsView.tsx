@@ -1,6 +1,8 @@
 ﻿import React, { useEffect, useMemo, useState } from "react";
 import { api, Bot, ThinkingMode, CatalogModel, Thread } from "../lib/api";
 import { BotPortrait } from "../BotPortrait";
+import { PortraitGrid, AvatarUploadButton } from "../components/PortraitGrid";
+import { PORTRAIT_KEYS, resolveRole } from "../roles";
 
 function timeAgo(t: number | null | undefined): string {
   if (!t) return "—";
@@ -181,6 +183,18 @@ export function BotsView() {
             )}
           </div>
         </div>
+
+        {/* Portraits: every role the product draws, and every Bot. */}
+        <div className="mt-6">
+          <PortraitGrid
+            keys={Array.from(
+              new Set([
+                ...PORTRAIT_KEYS,
+                ...bots.map((b) => resolveRole(b.name)),
+              ]),
+            )}
+          />
+        </div>
       </div>
     </div>
   );
@@ -255,7 +269,11 @@ function BotDetail({ bot, recentThreads, catalog, showAdvanced, setShowAdvanced,
     <div className="rounded-2xl border border-[var(--border)] bg-card overflow-hidden">
       {/* Header */}
       <div className="p-5 border-b border-[var(--border)] flex items-start gap-4">
-        <BotPortrait role={bot.name} size={64} />
+        <AvatarUploadButton
+          name={bot.name}
+          size={64}
+          className="shrink-0"
+        />
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
             <span className={`w-1.5 h-1.5 rounded-full ${statusColor(bot.status)} ${bot.status === "running" ? "animate-pulse" : ""}`} />

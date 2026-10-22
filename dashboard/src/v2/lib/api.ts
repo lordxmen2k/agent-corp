@@ -297,6 +297,26 @@ export const api = {
   deleteBot: (id: string) => http<{ deleted: string }>(`/api/v2/bots/${id}`, { method: "DELETE" }),
   toggleBot: (id: string) => http<Bot>(`/api/v2/bots/${id}/toggle`, { method: "POST" }),
 
+  // avatars (custom portrait images)
+  listAvatars: () => http<{ avatars: Record<string, string> }>("/api/v2/avatars"),
+  uploadAvatar: (key: string, file: File) =>
+    http<{ key: string; url: string; content_type: string }>(
+      `/api/v2/avatars/${encodeURIComponent(key)}`,
+      {
+        method: "POST",
+        body: file,
+        // The server decides the format from the file's magic bytes, so
+        // this header is only a hint. It must NOT be application/json:
+        // the body is the image itself.
+        headers: { "Content-Type": file.type || "application/octet-stream" },
+      },
+    ),
+  removeAvatar: (key: string) =>
+    http<{ key: string; removed: boolean }>(
+      `/api/v2/avatars/${encodeURIComponent(key)}`,
+      { method: "DELETE" },
+    ),
+
   // threads
   listThreads: (opts?: { limit?: number; offset?: number }) =>
     http<ThreadPage>(
