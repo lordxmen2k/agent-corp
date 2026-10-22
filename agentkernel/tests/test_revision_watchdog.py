@@ -224,5 +224,76 @@ class TestTheReaskCapSurvivesARestart(unittest.TestCase):
                 pass
 
 
+class TestTheWatchdogNamesTheDefectInsteadOfTheWorkerHuntingForIt(unittest.TestCase):
+    """v2.2.70.
+
+    The live symptom: the Programmer was told "your file is already
+    written, send it to the QC now" and then spent its whole turn
+    re-deriving the same facts with ``run_python`` -- grepping class
+    names out of both files by hand, 25 iterations in, still not
+    writing. It had called ``check_deliverable`` once and got the right
+    answer, and then ignored it, because the message it was holding
+    said the work was DONE.
+
+    So the message has to say the work is not done and name the
+    defect. The worker should never have to find a fact the kernel
+    already has.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.h = _Harness(self._tmp.name)
+
+    def tearDown(self):
+        self.h.close()
+        self._tmp.cleanup()
+
+    def _make_it_a_web_set(self, html: str, css: str) -> None:
+        h = self.h
+        h.folder.mkdir(parents=True, exist_ok=True)
+        (h.folder / "index.html").write_text(html, encoding="utf-8")
+        (h.folder / "styles.css").write_text(css, encoding="utf-8")
+        # the piece now declares the whole set
+        spec = dict(h.rev.spec)
+        spec.pop("revision_of", None)
+        spec["deliverable_spec"] = {
+            "required_files": ["index.html", "styles.css"],
+            "entry": "index.html",
+        }
+        h.rev.spec = spec
+        h.store.save_subtask(h.rev)
+
+    def test_a_broken_set_is_named_in_the_message(self):
+        self._make_it_a_web_set(
+            "<html><body><div class='container'>x</div></body></html>",
+            ".wrap { max-width: 1100px; }",
+        )
+        self.h.reask()
+        body = self.h.worker_messages()[0]
+        note = str(body.get("note") or "")
+        self.assertIn("does not hang together", note)
+        self.assertIn("wrap", note)
+        self.assertTrue(body.get("needs_rewrite"))
+
+    def test_a_consistent_set_is_still_handed_over(self):
+        self._make_it_a_web_set(
+            "<html><body><div class='container'>x</div></body></html>",
+            ".container { max-width: 1100px; }",
+        )
+        self.h.reask()
+        body = self.h.worker_messages()[0]
+        self.assertIn("Send it to the QC now", str(body.get("note") or ""))
+        self.assertFalse(body.get("needs_rewrite"))
+
+    def test_a_set_that_is_not_a_web_set_is_not_invented_a_problem(self):
+        self._make_it_a_web_set(
+            "<html><body>plain</body></html>",
+            "body { margin: 0; }",
+        )
+        self.h.reask()
+        body = self.h.worker_messages()[0]
+        self.assertIn("Send it to the QC now", str(body.get("note") or ""))
+
+
 if __name__ == "__main__":
     unittest.main()

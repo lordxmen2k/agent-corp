@@ -1566,10 +1566,29 @@ class Agent:
             "Writer", "Researcher", "Integrator", "Programmer",
         }
         if is_worker:
-            # Workers: only write_file / run_python count as real work
+            # Workers: only write_file counts as real work.
+            #
+            # v2.2.70. The comment here has always said "only write_file
+            # counts as real work -- sending a message to QC doesn't
+            # advance the deliverable", but the CODE counted run_python
+            # as well, and that is the hole the live Tico Coffee landing
+            # page fell through.
+            #
+            # run_python is how you LOOK at things. It does not advance
+            # the deliverable. The live Programmer called run_python 25
+            # times in a row -- grepping class names out of the page and
+            # the stylesheet by hand, printing both files in chunks --
+            # and the gate counted every one of them as progress, so it
+            # never fired. The worker spent its whole tool budget
+            # re-deriving a fact the kernel already knew (the page and
+            # the stylesheet disagreed about class names), and it never
+            # wrote a byte.
+            #
+            # A rule the worker can satisfy by looking instead of doing
+            # is not a rule.
             write_count_this_turn = sum(
                 1 for tc in self._recent_tool_calls
-                if (tc[0] if isinstance(tc, (list, tuple)) else tc.get("name")) in ("write_file", "run_python")
+                if (tc[0] if isinstance(tc, (list, tuple)) else tc.get("name")) == "write_file"
             )
             progress_made = write_count_this_turn > 0
         else:
@@ -1614,33 +1633,100 @@ class Agent:
                 self.bus.open_barrier(self.current_task_id, {"Sales", "CFO"}, timeout_s=90.0)
                 task_complete = False
                 self._set_state("waiting", "force-progress: CEO fanned out to Sales+CFO")
-            elif role in {"Copywriter", "Designer", "Engineer", "Marketer", "Writer", "Researcher", "Integrator"}:
+            elif role in {"Copywriter", "Designer", "Marketer", "Writer", "Researcher", "Integrator"}:
                 # Worker should produce a deliverable. Compose a
                 # SPECULATIVE deliverable using the brief and write it.
+                #
+                # v2.2.70: but never over work that already exists. The
+                # kernel writing a draft OVER the worker's real file is
+                # destroying the work, and it is how a good page becomes
+                # a "Deliverable written by force-progress takeover"
+                # stub. If the file is already there, the work IS done
+                # -- so hand it to the reviewer instead of replacing it.
                 fallback_path = output_path or f"jobs/{self.current_task_id}/deliverable.md"
-                fallback_content = self._build_fallback_deliverable(role, brief, output_path)
-                out = await self._execute_tool(
-                    ToolCall(name="write_file",
-                             arguments={"path": fallback_path, "content": fallback_content}),
-                    event,
-                )
-                # Then mark subtask delivered and notify QC so the
-                # downstream pipeline continues.
-                await self._execute_tool(
-                    ToolCall(name="update_task",
-                             arguments={"task_id": self.current_task_id, "state": "delivered"}),
-                    event,
-                )
-                await self._execute_tool(
-                    ToolCall(name="send_message",
-                             arguments={"to": "QC", "kind": "request",
-                                         "task_id": self.current_task_id,
-                                         "body": {"text": "Deliverable written by force-progress takeover.",
-                                                  "deliverable_path": fallback_path}}),
-                    event,
-                )
-                task_complete = True
-                self._set_state("waiting", "force-progress: worker produced deliverable, marked delivered")
+                if await self._deliverable_already_on_disk(fallback_path):
+                    log.warning(
+                        "force-progress: %s on task %s has not written this "
+                        "turn, but the deliverable IS on disk -- handing it "
+                        "to the QC instead of replacing it",
+                        role, self.current_task_id[:8],
+                    )
+                    await self._execute_tool(
+                        ToolCall(name="send_message",
+                                 arguments={"to": "QC", "kind": "request",
+                                             "task_id": self.current_task_id,
+                                             "body": {"text": "Deliverable ready for review.",
+                                                      "deliverable_path": fallback_path}}),
+                        event,
+                    )
+                    task_complete = True
+                    self._set_state("waiting", "force-progress: existing deliverable handed to QC")
+                else:
+                    fallback_content = self._build_fallback_deliverable(role, brief, output_path)
+                    out = await self._execute_tool(
+                        ToolCall(name="write_file",
+                                 arguments={"path": fallback_path, "content": fallback_content}),
+                        event,
+                    )
+                    # Then mark subtask delivered and notify QC so the
+                    # downstream pipeline continues.
+                    await self._execute_tool(
+                        ToolCall(name="update_task",
+                                 arguments={"task_id": self.current_task_id, "state": "delivered"}),
+                        event,
+                    )
+                    await self._execute_tool(
+                        ToolCall(name="send_message",
+                                 arguments={"to": "QC", "kind": "request",
+                                             "task_id": self.current_task_id,
+                                             "body": {"text": "Deliverable written by force-progress takeover.",
+                                                      "deliverable_path": fallback_path}}),
+                        event,
+                    )
+                    task_complete = True
+                    self._set_state("waiting", "force-progress: worker produced deliverable, marked delivered")
+            elif role in {"Programmer", "Engineer"}:
+                # v2.2.70: the kernel does NOT fabricate code.
+                #
+                # A speculative deliverable is a reasonable last resort
+                # for a piece of prose. It is not a reasonable last
+                # resort for a program: a kernel-written "app.js" is a
+                # fake deliverable, and a fake deliverable is worse
+                # than no deliverable, because it ships.
+                #
+                # So for a code worker the takeover does the two things
+                # it CAN do honestly:
+                #   * the work is on disk -> hand it to the reviewer;
+                #   * the work is NOT on disk -> say so plainly, with
+                #     the exact path, and let the worker's next turn do
+                #     the work.
+                hand_off = await self._hand_off_code_deliverable(event)
+                if hand_off:
+                    task_complete = True
+                    self._set_state("waiting", "force-progress: code deliverable handed to QC")
+                else:
+                    self.bus.crutch_counters["force_progress_takeover"] = \
+                        self.bus.crutch_counters.get("force_progress_takeover", 0) + 1
+                    new_messages.append(Message.new(
+                        from_role="HARNESS",
+                        to_role=role,
+                        kind=MessageKind.REQUEST,
+                        body={"text": (
+                            "You have not written the deliverable. This is "
+                            "the code deliverable and the kernel will not "
+                            "write it for you: it can only check it. "
+                            f"Write it now -- {output_path or 'the path in your spec'} "
+                            "-- and then hand it to the QC. Do not spend "
+                            "another turn inspecting the files; the kernel "
+                            "tells you what is wrong with them."),
+                            "task_id": self.current_task_id,
+                            "subtask_id": self.current_subtask_id or "",
+                            "redispatch": True},
+                        task_id=self.current_task_id,
+                        company_id=self.config.company_id,
+                    ))
+                    task_complete = False
+                    self._set_state("waiting", "force-progress: no deliverable yet, asked the worker to write it")
             elif role == "COO":
                 # COO should plan. Submit a single-subtask plan to the
                 # assigned_to role (or default to Copywriter).
@@ -1663,6 +1749,71 @@ class Agent:
             task_complete=task_complete,
             made_progress=made_progress,
         )
+
+    async def _deliverable_already_on_disk(self, rel_path: str) -> bool:
+        """True when the worker has ALREADY written this file.
+
+        v2.2.70. The force-progress takeover writes a speculative
+        deliverable. It must never write one OVER work that exists --
+        that is not a safety net, it is vandalism.
+        """
+        try:
+            from .tools import _resolve_workspace_file
+            p = _resolve_workspace_file(self.config.company_id or "",
+                                        str(rel_path or ""),
+                                        self.current_task_id)
+            return bool(p is not None and p.exists() and p.is_file()
+                        and p.stat().st_size > 0)
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _hand_off_code_deliverable(self, event: Message) -> bool:
+        """Hand a code deliverable that IS on disk to the QC.
+
+        v2.2.70. The reviewer is the role that decides whether the work
+        is good. The kernel already knows the path and the brief, so
+        when a code worker has written its files and then spends its
+        turn inspecting them instead of handing them over, the kernel
+        hands them over.
+
+        Returns True when the hand-off was made.
+        """
+        sub = None
+        if self.current_subtask_id:
+            try:
+                sub = self.tasks.get_subtask(self.current_subtask_id)
+            except Exception:  # noqa: BLE001
+                sub = None
+        spec = getattr(sub, "spec", None)
+        spec = spec if isinstance(spec, dict) else {}
+        path = str(spec.get("output_path") or "")
+        if not path and self.current_task_id:
+            t = self.tasks.get(self.current_task_id)
+            tspec = getattr(t, "spec", None)
+            path = str(tspec.get("output_path") or "") if isinstance(tspec, dict) else ""
+        if not path:
+            return False
+        if not await self._deliverable_already_on_disk(path):
+            return False
+        brief = ""
+        for src in (spec, getattr(self.tasks.get(self.current_task_id), "spec", None)):
+            if isinstance(src, dict):
+                brief = str(src.get("brief") or src.get("text") or "")[:1200]
+                if brief:
+                    break
+        await self._execute_tool(
+            ToolCall(name="send_message",
+                     arguments={"to": "QC", "kind": "request",
+                                "task_id": self.current_task_id,
+                                "body": {"text": "Deliverable ready for review.",
+                                         "deliverable_path": path,
+                                         "subtask_id": self.current_subtask_id or "",
+                                         "role": self.config.role,
+                                         "is_final": bool(getattr(sub, "final", False)),
+                                         "brief": brief or "Review the deliverable against the brief."}}),
+            event,
+        )
+        return True
 
     def _build_fallback_deliverable(self, role: str, brief: str, output_path: str | None) -> str:
             """Compose a STRUCTURED deliverable when the worker has stalled.

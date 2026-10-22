@@ -1181,6 +1181,60 @@ class MessageBus:
             "rejected."
         )
 
+    def _deliverable_problems(self, task_id: str, sub: Any) -> str:
+        """What is wrong with this deliverable's set of files, in one line.
+
+        v2.2.70. The same check the hand-off runs (v2.2.68), asked here
+        so the WATCHDOG can put the answer in the message it sends. The
+        worker should never have to go looking for a defect the kernel
+        already knows about.
+
+        Returns "" when the set is fine or when it is not a web set --
+        the watchdog must not invent a problem.
+        """
+        try:
+            from . import static_check
+            from . import brief as brief_contract
+            spec = getattr(sub, "spec", None)
+            spec = spec if isinstance(spec, dict) else {}
+            contract = brief_contract.contract_for(spec)
+            if not contract:
+                return ""
+            names = contract.get("required_files") or []
+            if not names:
+                return ""
+            files: dict[str, str] = {}
+            for raw in names:
+                name = str(raw or "").strip()
+                if not name:
+                    continue
+                if name.startswith("jobs/"):
+                    parts = name.split("/", 2)
+                    if len(parts) != 3 or parts[1] != str(task_id):
+                        continue
+                    name = parts[2]
+                try:
+                    from .tools import _resolve_workspace_file
+                    p = _resolve_workspace_file(self._company_id or "", name,
+                                                task_id)
+                    if p is None or not Path(p).is_file():
+                        continue
+                    files[name] = Path(p).read_text(encoding="utf-8",
+                                                   errors="replace")
+                except Exception:  # noqa: BLE001
+                    continue
+            if not files:
+                return ""
+            findings = static_check.check_web_set(files)
+            errors = static_check.errors_of(findings)
+            if not errors:
+                return ""
+            return "; ".join(f.detail for f in errors[:4])
+        except Exception:  # noqa: BLE001
+            log.exception("could not check the deliverable of %s",
+                          str(task_id)[:8])
+            return ""
+
     def _file_hash(self, task_id: str, rel_path: str) -> str:
         """The sha256 of a deliverable file, or "" if it cannot be read.
 
@@ -1570,11 +1624,47 @@ class MessageBus:
                         body["note"] = revision_note
                         body["needs_rewrite"] = True
                     else:
-                        body["deliverable_path"] = path
-                        body["note"] = (
-                            "Your file is already written at that path. The QC "
-                            "was never told about it. Send it to the QC now."
-                        )
+                        problems = self._deliverable_problems(task_id, s)
+                        if problems:
+                            # v2.2.70: the deliverable is on disk but it
+                            # does not hang together. Tell the worker
+                            # WHAT is wrong, in the message it is already
+                            # reading.
+                            #
+                            # The live symptom: the Programmer was told
+                            # "your file is already written, send it to
+                            # the QC now" and then spent its whole turn
+                            # re-deriving the same facts with run_python
+                            # -- grepping class names out of both files
+                            # by hand, 25 iterations in, still not
+                            # writing. It had called check_deliverable
+                            # once and got the right answer, and then
+                            # ignored it because the message it was
+                            # holding said the work was done.
+                            #
+                            # So the message now says the work is NOT
+                            # done and names the defect. The worker
+                            # does not have to find it; it has to fix
+                            # it.
+                            body["note"] = (
+                                "Your file is written, but it does not "
+                                "hang together. Fix this and write the file "
+                                f"again: {problems}. Every class the page "
+                                "uses must have a rule in the stylesheet, "
+                                "every selector the script queries must "
+                                "exist in the page, and the page must load "
+                                "only files that are part of the "
+                                "deliverable."
+                            )
+                            body["needs_rewrite"] = True
+                            body["problems"] = [problems]
+                        else:
+                            body["deliverable_path"] = path
+                            body["note"] = (
+                                "Your file is already written at that path. "
+                                "The QC was never told about it. Send it to "
+                                "the QC now."
+                            )
                 await self.publish(Message.new(
                     from_role="HARNESS", to_role=s.assigned_to,
                     kind=MessageKind.REQUEST,
