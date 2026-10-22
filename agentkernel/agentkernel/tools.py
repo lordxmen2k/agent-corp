@@ -4135,6 +4135,8 @@ def capability_tools_for(role: str, capabilities: dict[str, list[str]]) -> list[
         out.extend(_text_tools(capabilities["reasoning"]))
     if "image" in capabilities and capabilities["image"]:
         out.extend(_image_tools(capabilities["image"]))
+    if "video" in capabilities and capabilities["video"]:
+        out.extend(_video_tools(capabilities["video"]))
     if "tts" in capabilities and capabilities["tts"]:
         out.extend(_tts_tools(capabilities["tts"]))
     return out
@@ -4251,31 +4253,179 @@ def _image_tools(models: list[str]) -> list[Tool]:
         # Meter the call: image_generate uses model_call pricing; we
         # approximate via 1 image = 1 model call for accounting purposes.
         from .meter import Usage
-        ctx.meter.record(ctx.role, model, Usage(input_tokens=len(prompt), output_tokens=0))
+        ctx.meter.record(ctx.role, model,
+                         Usage(input_tokens=len(prompt), output_tokens=0),
+                         cost_credits=_media_credits(MEDIA_CREDITS_PER_IMAGE))
         return {"paths": saved_paths, "model": model, "prompt": prompt[:200]}
 
     return [_image_gen]
 
 
+def _video_tools(models: list[str]) -> list[Tool]:
+    @tool(
+        name="video_generate",
+        description=("Generate a video with one of the configured video models and "
+                     "save it to the agent's workspace. Returns the saved file path "
+                     "so you can hand it to the customer."),
+        parameters={
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string"},
+                "model": {"type": "string"},
+                "duration": {"type": "integer", "default": 6},
+                "resolution": {"type": "string", "default": "768P"},
+                "task_id": {"type": "string",
+                            "description": "collect a video that is still rendering"},
+            },
+            "required": [],
+        },
+    )
+    async def _video_gen(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        """Generate a video and save it to the agent's workspace.
+
+        v2.2.60. The catalog has a video capability and the kernel could
+        only generate images, so a company with a video model had a
+        capability it could never use.
+
+        The video API is asynchronous: the call creates a task, polls it
+        until the render finishes, and downloads the result. A render
+        that is still going when the tool call runs out of time returns
+        the provider's ``task_id``; calling the tool again with that
+        task_id collects it.
+
+        The file lands in the job folder next to the rest of the
+        deliverable, so the package the customer downloads contains it.
+        """
+        from pathlib import Path
+        prompt = str(args.get("prompt") or "")
+        task_id = str(args.get("task_id") or "")
+        if not prompt and not task_id:
+            return {"error": "video_generate requires 'prompt' (or a 'task_id' "
+                            "to collect a video that is still rendering)"}
+        model = str(args.get("model") or models[0])
+        duration = max(1, int(args.get("duration") or 6))
+        resolution = str(args.get("resolution") or "768P")
+        client = ctx.model_client
+        if not hasattr(client, "video_generate"):
+            return {"error": "model_client does not support video_generate",
+                    "model": model}
+        timeout = float(os.environ.get("AGENT_VIDEO_TIMEOUT", "300") or 300)
+        result = await client.video_generate(
+            model=model, prompt=prompt, duration=duration,
+            resolution=resolution, task_id=task_id, timeout=timeout)
+        if result.get("error"):
+            return {**result, "model": model}
+        if not result.get("url"):
+            # Still rendering. The task id is the handle: the worker can
+            # call again with it. The instruction is built HERE, so it
+            # always names the id -- whatever the provider said.
+            handle = result.get("task_id") or task_id
+            return {**result, "model": model,
+                    "note": (f"the video is still rendering (task_id="
+                             f"{handle!r}). Call video_generate("
+                             f"task_id={handle!r}) again to collect it.")}
+        agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+        base = Path(agc) / "companies" / ctx.company_id / "workspace"
+        task_id_for_path = str(ctx.current_task_id or "untitled")
+        dest_dir = base / "jobs" / task_id_for_path
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        ext = ".mp4"
+        name = str(result.get("filename") or "")
+        if name.lower().endswith(".webm"):
+            ext = ".webm"
+        elif name.lower().endswith(".mov"):
+            ext = ".mov"
+        dest = dest_dir / f"video-0{ext}"
+        dl = await client.download_to_file(result["url"], str(dest))
+        if dl.get("error"):
+            return {"error": f"download failed: {dl['error']}",
+                    "url": result.get("url"), "model": model}
+        # v2.2.60: the video is a DELIVERABLE, so it goes into the job
+        # folder the package is built from -- not into a scratch folder
+        # the customer never sees.
+        from .meter import Usage
+        ctx.meter.record(ctx.role, model,
+                         Usage(input_tokens=len(prompt), output_tokens=0),
+                         cost_credits=_media_credits(
+                             MEDIA_CREDITS_PER_SECOND * duration))
+        return {
+            "paths": [str(dest)],
+            "path": str(dest),
+            "model": model,
+            "task_id": result.get("task_id"),
+            "width": result.get("width"),
+            "height": result.get("height"),
+            "bytes": dl.get("bytes"),
+            "prompt": prompt[:200],
+        }
+
+    return [_video_gen]
+
+
 def _tts_tools(models: list[str]) -> list[Tool]:
     @tool(
         name="tts_generate",
-        description="Synthesize speech using one of the configured TTS models.",
+        description=("Synthesize speech with one of the configured TTS models and save "
+                     "it to the agent's workspace. Returns the saved file path."),
         parameters={
             "type": "object",
             "properties": {
                 "text": {"type": "string"},
                 "model": {"type": "string"},
-                "voice": {"type": "string", "default": "default"},
+                "voice": {"type": "string", "default": "English_Graceful_Lady"},
+                "speed": {"type": "number", "default": 1.0},
             },
             "required": ["text"],
         },
     )
     async def _tts_gen(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        """Synthesize speech and save it to the agent's workspace.
+
+        v2.2.60. This used to be a stub that returned
+        ``{"status": "queued"}`` without making any sound -- so a model
+        that called it believed it had produced a voice-over and handed
+        the customer nothing. Now it really synthesizes.
+
+        The file lands in the job folder next to the rest of the
+        deliverable, so the package the customer downloads contains it.
+        """
+        from pathlib import Path
+        text = str(args.get("text") or "")
+        if not text.strip():
+            return {"error": "tts_generate requires 'text'"}
+        model = str(args.get("model") or models[0])
+        client = ctx.model_client
+        if not hasattr(client, "tts_generate"):
+            return {"error": "model_client does not support tts_generate",
+                    "model": model}
+        result = await client.tts_generate(
+            model=model, text=text,
+            voice=str(args.get("voice") or "English_Graceful_Lady"),
+            speed=float(args.get("speed") or 1.0),
+        )
+        if result.get("error"):
+            return {**result, "model": model}
+        audio = result.get("audio")
+        if not audio:
+            return {"error": "no audio bytes returned", "model": model}
+        agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+        base = Path(agc) / "companies" / ctx.company_id / "workspace"
+        dest_dir = base / "jobs" / str(ctx.current_task_id or "untitled")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / "voiceover-0.mp3"
+        dest.write_bytes(audio)
+        from .meter import Usage
+        ctx.meter.record(ctx.role, model,
+                         Usage(input_tokens=len(text), output_tokens=0),
+                         cost_credits=_media_credits(
+                             MEDIA_CREDITS_PER_MILLION_CHARS * len(text) / 1_000_000))
         return {
-            "status": "queued",
-            "note": "tts_generate stub in v0; v0.1 will route to provider TTS APIs",
-            "requested_model": args.get("model") or models[0],
+            "path": str(dest),
+            "paths": [str(dest)],
+            "bytes": len(audio),
+            "duration_ms": result.get("duration_ms"),
+            "model": model,
+            "text": text[:200],
         }
 
     return [_tts_gen]
@@ -4284,6 +4434,24 @@ def _tts_tools(models: list[str]) -> list[Tool]:
 def _credits(usage) -> float:
     """Very rough credit estimate; CFO uses a more precise calculation."""
     return round((usage.input_tokens * 0.000003 + usage.output_tokens * 0.000015), 6)
+
+
+# v2.2.60: media is priced per second / per character / per image, not
+# per token. The kernel is standalone -- it does not read the control
+# plane's price table -- so these are the public list rates from the
+# catalog, used the same rough way as `_credits`.
+#
+# They matter: `Meter.record` takes `cost_credits`, and the media tools
+# were calling it WITHOUT that argument. So every image, video and
+# voice-over crashed the tool at the very last step -- after the file
+# was written. The file was on disk and the tool reported an error.
+MEDIA_CREDITS_PER_SECOND = 0.50
+MEDIA_CREDITS_PER_MILLION_CHARS = 100.0
+MEDIA_CREDITS_PER_IMAGE = 0.05
+
+
+def _media_credits(credits: float) -> float:
+    return round(max(0.0, float(credits)), 6)
 
 
 def to_openai_tool_schema(tool: Tool) -> dict[str, Any]:

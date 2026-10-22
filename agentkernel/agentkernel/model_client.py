@@ -777,6 +777,262 @@ class RealModelClient:
         except Exception as e:
             return {"error": f"{type(e).__name__}: {e}", "url": None, "b64_json": None, "model": model}
 
+    async def video_generate(
+        self,
+        model: str,
+        prompt: str,
+        duration: int = 6,
+        resolution: str = "768P",
+        task_id: str = "",
+        timeout: float = 300.0,
+    ) -> dict[str, Any]:
+        """Generate a video and return the finished file's download URL.
+
+        v2.2.60. The platform catalog has a video capability (Sora 2,
+        Veo 3.1, Runway Gen-4.5, Grok Imagine Video, Seedance 2.0, Kling
+        3.0, MiniMax H3/Hailuo) and the kernel could only generate
+        IMAGES -- so a company configured with a video model had a
+        capability it could never use.
+
+        The MiniMax video API is asynchronous, in three steps:
+
+          1. POST /v1/video_generation
+             {"model", "prompt", "duration", "resolution"}
+             -> {"task_id": "..."}
+          2. GET /v1/query/video_generation?task_id=...
+             -> {"status": "Preparing|Queueing|Processing|Success|Fail",
+                "file_id": "..."}
+          3. GET /v1/files/retrieve?file_id=...
+             -> {"file": {"download_url": "..."}}
+
+        So the method creates the task, polls step 2 until it is
+        Success or Fail (bounded by ``timeout``), and resolves the
+        download URL through step 3.
+
+        ``task_id`` skips step 1, so a worker can collect a video that
+        was still rendering when the tool call ran out of time.
+
+        Result fields:
+          - url: the download URL of the finished video.
+          - task_id: the provider's task id (always present on success).
+          - status: "Success" | "Fail" | "processing".
+          - width / height: the video's dimensions, when the provider
+            reported them.
+          - error: present when the call failed.
+        """
+        prov = self._classify(model)
+        if prov != "minimax":
+            return {"error": (f"video_generate: model {model!r} is not a "
+                              "MiniMax video model (MiniMax-Hailuo-2.3, "
+                              "MiniMax-Hailuo-02, T2V-01)"),
+                    "url": None, "task_id": task_id, "model": model}
+        key = self._key("minimax")
+        if not key:
+            return {"error": "minimax API key missing", "url": None,
+                    "task_id": task_id, "model": model}
+        base_url = os.environ.get(
+            "MINIMAX_BASE_URL", "https://api.minimax.io/v1").rstrip("/")
+        headers = {"Content-Type": "application/json",
+                   "Authorization": f"Bearer {key}"}
+
+        def _post(url: str, payload: dict[str, Any],
+                  timeout_s: float = 60.0) -> dict[str, Any]:
+            import urllib.request
+            import urllib.error
+            req = urllib.request.Request(
+                url, data=json.dumps(payload).encode("utf-8"),
+                headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        def _get(url: str, timeout_s: float = 60.0) -> dict[str, Any]:
+            import urllib.request
+            import urllib.error
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        # ---- step 1: create the task ----
+        if not task_id:
+            body = {"model": model, "prompt": prompt,
+                    "duration": int(duration), "resolution": resolution}
+            try:
+                payload = _post(f"{base_url}/video_generation", body)
+            except Exception as e:  # noqa: BLE001
+                return {"error": f"{type(e).__name__}: {e}", "url": None,
+                        "task_id": "", "model": model}
+            base_resp = payload.get("base_resp") or {}
+            if base_resp.get("status_code", 0) != 0:
+                return {"error": f"API error: {base_resp.get('status_msg', payload)}",
+                        "url": None, "task_id": "", "model": model}
+            task_id = str(payload.get("task_id") or "")
+            if not task_id:
+                return {"error": f"no task_id in response: {payload!r}",
+                        "url": None, "task_id": "", "model": model}
+
+        # ---- step 2: poll ----
+        import time as _time
+        deadline = _time.monotonic() + max(5.0, float(timeout))
+        status = ""
+        file_id = ""
+        width = 0
+        height = 0
+        while True:
+            try:
+                q = _get(f"{base_url}/query/video_generation?task_id={task_id}")
+            except Exception as e:  # noqa: BLE001
+                return {"error": f"{type(e).__name__}: {e}", "url": None,
+                        "task_id": task_id, "model": model, "status": "error"}
+            base_resp = q.get("base_resp") or {}
+            if base_resp.get("status_code", 0) != 0:
+                return {"error": f"API error: {base_resp.get('status_msg', q)}",
+                        "url": None, "task_id": task_id, "model": model}
+            status = str(q.get("status") or "")
+            file_id = str(q.get("file_id") or "")
+            try:
+                width = int(q.get("video_width") or 0)
+                height = int(q.get("video_height") or 0)
+            except (TypeError, ValueError):
+                width = height = 0
+            if status == "Success" and file_id:
+                break
+            if status == "Fail":
+                return {"error": "the video generation task failed",
+                        "url": None, "task_id": task_id, "model": model,
+                        "status": "Fail"}
+            if _time.monotonic() >= deadline:
+                # Still rendering. The worker can call again with this
+                # task_id to collect it -- so the task id is returned
+                # rather than lost.
+                return {"error": None, "url": None, "task_id": task_id,
+                        "model": model, "status": "processing",
+                        "note": ("the video is still rendering; call "
+                                 f"video_generate(task_id={task_id!r}) again "
+                                 "to collect it")}
+            await asyncio.sleep(5.0)
+
+        # ---- step 3: the download URL ----
+        try:
+            f = _get(f"{base_url}/files/retrieve?file_id={file_id}")
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"{type(e).__name__}: {e}", "url": None,
+                    "task_id": task_id, "model": model, "status": "Success"}
+        file_obj = f.get("file") or {}
+        url = str(file_obj.get("download_url") or "")
+        if not url:
+            return {"error": f"no download_url in file response: {f!r}",
+                    "url": None, "task_id": task_id, "model": model,
+                    "status": "Success"}
+        return {"error": None, "url": url, "task_id": task_id,
+                "model": model, "status": "Success",
+                "filename": str(file_obj.get("filename") or ""),
+                "bytes": int(file_obj.get("bytes") or 0),
+                "width": width, "height": height}
+
+    async def tts_generate(
+        self,
+        model: str,
+        text: str,
+        voice: str = "English_Graceful_Lady",
+        speed: float = 1.0,
+        vol: float = 1.0,
+        pitch: int = 0,
+    ) -> dict[str, Any]:
+        """Synthesize speech and return the audio bytes.
+
+        v2.2.60. The tool used to be a STUB that returned
+        ``{"status": "queued", "note": "stub in v0"}`` -- so a model that
+        called it believed it had made a voice-over and handed the
+        customer nothing. A tool that cannot do the thing is worse than
+        no tool: it is a lie the model repeats.
+
+        The MiniMax T2A API (POST /v1/t2a_v2, non-streaming) returns the
+        audio as hex, or as a download URL with ``output_format: "url"``.
+        The URL is preferred (no hex round-trip), and the hex form is
+        decoded when that is what comes back.
+
+        Result fields:
+          - audio: the raw bytes.
+          - url: the hosted URL, when the provider gave one.
+          - duration_ms: the audio's length.
+          - error: present when the call failed.
+        """
+        prov = self._classify(model)
+        if prov != "minimax":
+            return {"error": (f"tts_generate: model {model!r} is not a "
+                              "MiniMax speech model (speech-2.8-hd, "
+                              "speech-2.8-turbo)"),
+                    "audio": None, "url": None, "model": model}
+        key = self._key("minimax")
+        if not key:
+            return {"error": "minimax API key missing", "audio": None,
+                    "url": None, "model": model}
+        base_url = os.environ.get(
+            "MINIMAX_BASE_URL", "https://api.minimax.io/v1").rstrip("/")
+        body = {
+            "model": model,
+            "text": text,
+            "stream": False,
+            "output_format": "url",
+            "voice_setting": {
+                "voice_id": voice or "English_Graceful_Lady",
+                "speed": float(speed),
+                "vol": float(vol),
+                "pitch": int(pitch),
+            },
+            "audio_setting": {"format": "mp3", "sample_rate": 32000,
+                               "bitrate": 128000, "channel": 1},
+        }
+        try:
+            import urllib.request
+            import urllib.error
+            req = urllib.request.Request(
+                f"{base_url}/t2a_v2",
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json",
+                         "Authorization": f"Bearer {key}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return {"error": f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:200]}",
+                    "audio": None, "url": None, "model": model}
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"{type(e).__name__}: {e}", "audio": None,
+                    "url": None, "model": model}
+        base_resp = payload.get("base_resp") or {}
+        if base_resp.get("status_code", 0) != 0:
+            return {"error": f"API error: {base_resp.get('status_msg', payload)}",
+                    "audio": None, "url": None, "model": model}
+        data = payload.get("data") or {}
+        if not isinstance(data, dict):
+            return {"error": f"no data in response: {payload!r}",
+                    "audio": None, "url": None, "model": model}
+        blob = str(data.get("audio") or "")
+        extra = payload.get("extra_info") or {}
+        duration = int(extra.get("audio_length") or 0)
+        if not blob:
+            return {"error": f"no audio in response: {payload!r}",
+                    "audio": None, "url": None, "model": model}
+        if blob.startswith("http://") or blob.startswith("https://"):
+            try:
+                import urllib.request
+                with urllib.request.urlopen(blob, timeout=120) as r:
+                    raw = r.read()
+            except Exception as e:  # noqa: BLE001
+                return {"error": f"could not download the audio: {e}",
+                        "audio": None, "url": blob, "model": model}
+            return {"error": None, "audio": raw, "url": blob,
+                    "duration_ms": duration, "model": model}
+        try:
+            raw = bytes.fromhex(blob)
+        except ValueError as e:
+            return {"error": f"the audio was neither a URL nor hex: {e}",
+                    "audio": None, "url": None, "model": model}
+        return {"error": None, "audio": raw, "url": None,
+                "duration_ms": duration, "model": model}
+
     async def download_to_file(self, url: str, dest_path: str) -> dict[str, Any]:
         """Download a URL to a local file. Used by image_generate to
         persist the temp image to the agent's workspace. Returns

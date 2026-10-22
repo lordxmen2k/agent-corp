@@ -117,11 +117,13 @@ class TestTheAllowlistIsTheOnlyList(unittest.TestCase):
         hand over.
 
         A capability tool (`image_generate`, `text_generate`,
-        `tts_generate`) only exists when the company has that
-        capability, so the prompt may name one and the model finds out
-        in a single call. A tool that cannot exist at all is a lie.
+        `tts_generate`, `video_generate`) only exists when the company
+        has that capability, so the prompt may name one and the model
+        finds out in a single call. A tool that cannot exist at all is a
+        lie.
         """
-        capability_tools = {"image_generate", "text_generate", "tts_generate"}
+        capability_tools = {"image_generate", "text_generate", "tts_generate",
+                            "video_generate"}
         for role, card in sorted(load_catalog().items()):
             allowed = ROLE_TOOL_ALLOWLIST.get(role)
             if allowed is None:

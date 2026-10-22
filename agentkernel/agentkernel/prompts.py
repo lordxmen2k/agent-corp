@@ -170,6 +170,26 @@ def _company_context_block(company: dict[str, Any]) -> str:
         f"categorization, summarization, analysis, code, etc.)"
         for k, v in capabilities.items()
     ) or "- (no models configured)"
+    # v2.2.60: name the tool that uses each capability. A capability the
+    # model is told about but cannot call is a dead end; a tool it is
+    # never told about is a tool it will not use.
+    cap_tool_lines = []
+    if capabilities.get("image"):
+        cap_tool_lines.append(
+            "- image_generate(prompt, model, aspect_ratio) -- render an image "
+            "and save it to the job folder.")
+    if capabilities.get("video"):
+        cap_tool_lines.append(
+            "- video_generate(prompt, model, duration, resolution) -- render a "
+            "video and save it to the job folder. The render is asynchronous: "
+            "if it is still running the call returns a task_id, and you call "
+            "video_generate(task_id=...) again to collect it.")
+    if capabilities.get("tts"):
+        cap_tool_lines.append(
+            "- tts_generate(text, model, voice) -- synthesize a voice-over and "
+            "save it to the job folder.")
+    cap_tools_block = ("\n\n# Media tools this company can actually use\n"
+                       + "\n".join(cap_tool_lines)) if cap_tool_lines else ""
     return f"""# Company context
 
 Name: {name}
@@ -183,6 +203,7 @@ Tagline: {tagline}
 
 # Available capabilities
 {caps_lines}
+{cap_tools_block}
 
 # Coordination
 You communicate with other agents via the `send_message` and `read_messages` tools.
@@ -247,7 +268,8 @@ ROLE_TOOL_ALLOWLIST: dict[str, set[str]] = {
     # when the company has the image capability, so the prompt may name
     # a tool the kernel will not hand over; the model finds out in one
     # call. A tool that CANNOT exist is different: it is a lie.
-    "Designer": {"write_file", "update_task", "send_message", "read_file", "image_generate"},
+    "Designer": {"write_file", "update_task", "send_message", "read_file",
+                 "image_generate", "video_generate", "tts_generate"},
     "Copywriter": {"write_file", "update_task", "send_message"},
     "Integrator": {"write_file", "read_file", "update_task", "send_message"},
     # v2.2.43: these three had NO entry, and a role with no entry gets
