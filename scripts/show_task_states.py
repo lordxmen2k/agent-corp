@@ -29,7 +29,12 @@ for t in sorted(tasks, key=lambda x: x.get("created_at", 0)):
     ps = by_parent.get(tid, [])
     finals = [s for s in ps if s.get("final")]
     hist = t.get("history", []) or []
-    last = hist[-1] if hist else {}
+    # A REJECTED entry records an ATTEMPT the kernel refused (the CEO
+    # trying to move a delivered task back to in_progress). The task's
+    # state did not change, so it must not be shown as the last move.
+    applied = [h for h in hist
+               if not str(h.get("note") or "").startswith("REJECTED")]
+    last = applied[-1] if applied else {}
     print(f"{tid[:8]} {t.get('state','?'):<12} subs={len(ps):<2} finals={len(finals):<2} "
           f"last={last.get('from','-')}->{last.get('to','-')} "
           f"{t.get('title','')[:38]}")

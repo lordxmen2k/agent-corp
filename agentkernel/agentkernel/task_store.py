@@ -17,6 +17,35 @@ class TaskStore:
         self._subtasks_path = self.path.parent / "subtasks.json"
         self._load()
         self._load_subtasks()
+        self._reconcile_leaked_subtasks()
+
+    def _reconcile_leaked_subtasks(self) -> None:
+        """Close subtasks that were left open by an OLDER kernel.
+
+        The kernel that closes open subtasks when a task ends (see
+        ``_close_open_subtasks``) did not exist when this store was
+        written, so the store can arrive with subtasks still ``running``
+        on a task that finished hours ago. The invariant is enforced on
+        every save; this makes it true for the state that is ALREADY on
+        disk, so the first boot after the upgrade cleans up the backlog.
+        """
+        closed = 0
+        for t in self._cache.values():
+            if t.state not in TaskState.terminal():
+                continue
+            for s in self._subtasks.values():
+                if s.parent_id != t.id:
+                    continue
+                if s.state in SubtaskState.terminal():
+                    continue
+                s.transition(
+                    SubtaskState.SUPERSEDED, by="kernel",
+                    note=(f"the task reached {t.state.value}; this subtask will "
+                          f"not be reviewed"),
+                )
+                closed += 1
+        if closed:
+            self._save_subtasks()
 
     def _load(self) -> None:
         if not self.path.exists():
@@ -87,7 +116,44 @@ class TaskStore:
 
     def save(self, t: Task) -> None:
         self._cache[t.id] = t
+        self._close_open_subtasks(t)
         self._save()
+
+    def _close_open_subtasks(self, t: Task) -> None:
+        """A FINISHED TASK HAS NO OPEN SUBTASKS.
+
+        v2.2.39. A subtask that was still ``running`` (or ``in_qc``) when
+        its task reached a terminal state used to stay that way FOREVER.
+        The live company had accumulated 31 of them: work that will never
+        be reviewed, still claiming a worker's attention, and a task
+        record that contradicts itself -- one delivered task reported a
+        final subtask that had been ``running`` for hours.
+
+        The subtask is closed as ``superseded``: it was not rejected (that
+        is ``failed``), it was replaced by the end of the task.
+
+        This runs in ``save()`` because that is the one place every
+        terminal transition passes through -- the CEO's ``delivered``,
+        the operator's ``retire``, the deadline watchdog's ``declined``,
+        and the kernel's own auto-deliver. Patching each call site
+        separately is how a call site gets missed.
+        """
+        if t.state not in TaskState.terminal():
+            return
+        closed = False
+        for s in self._subtasks.values():
+            if s.parent_id != t.id:
+                continue
+            if s.state in SubtaskState.terminal():
+                continue
+            s.transition(
+                SubtaskState.SUPERSEDED, by="kernel",
+                note=(f"the task reached {t.state.value}; this subtask will "
+                      f"not be reviewed"),
+            )
+            closed = True
+        if closed:
+            self._save_subtasks()
 
     def retire(self, task_id: str) -> bool:
         t = self.get(task_id)
