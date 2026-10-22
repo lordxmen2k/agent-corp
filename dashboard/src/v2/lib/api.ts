@@ -269,13 +269,51 @@ function url(path: string): string {
   return API_BASE + path;
 }
 
+// ---- API key (v2.2.65) ----------------------------------------------------
+//
+// The control plane's API is behind a key when one is configured
+// (AGENT_CORP_API_KEY on the server). With nothing configured the API
+// is open and this sends nothing.
+//
+// The key is kept in sessionStorage, NOT localStorage: it lives as
+// long as the tab does, and it does not outlive the session on disk.
+const API_KEY_STORAGE = "agent-corp.api-key";
+
+export function getApiKey(): string {
+  try {
+    return window.sessionStorage.getItem(API_KEY_STORAGE) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setApiKey(key: string): void {
+  try {
+    if (key) window.sessionStorage.setItem(API_KEY_STORAGE, key);
+    else window.sessionStorage.removeItem(API_KEY_STORAGE);
+  } catch {
+    /* a browser with storage disabled simply has no key */
+  }
+}
+
 async function http<T>(path: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(url(path), {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
-  });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...((init?.headers as Record<string, string>) || {}),
+  };
+  const key = getApiKey();
+  if (key) headers["X-API-Key"] = key;
+  const r = await fetch(url(path), { ...init, headers });
   if (!r.ok) {
     const text = await r.text();
+    if (r.status === 401) {
+      // The key is missing or wrong. Drop it so the next attempt starts
+      // from a clean state, and say so plainly.
+      setApiKey("");
+      throw new Error(
+        "401 unauthorized: this API needs an API key. Set one and retry."
+      );
+    }
     throw new Error(`${r.status} ${r.statusText}: ${text}`);
   }
   return r.json() as Promise<T>;

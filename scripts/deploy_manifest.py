@@ -72,6 +72,9 @@ PAIRS: list[tuple[str, str]] = [
     # and they drifted; if it is not shipped, the control plane dies on
     # boot with an ImportError.
     ("control-plane/app/log_tail.py", "/app/app/log_tail.py"),
+    # v2.2.65: the API key check. It is imported by main.py's
+    # middleware, so a control plane without it dies on boot.
+    ("control-plane/app/auth.py", "/app/app/auth.py"),
     ("control-plane/app/bot_models.py", "/app/app/bot_models.py"),
     ("control-plane/app/avatars.py", "/app/app/avatars.py"),
     ("control-plane/app/docker_ops.py", "/app/app/docker_ops.py"),

@@ -352,6 +352,29 @@ async def _unhandled_exception_handler(request: Request, exc: Exception):
 
 
 @app.middleware("http")
+async def require_api_key(request, call_next):
+    """v2.2.65: the API is behind a key when a key is configured.
+
+    Every endpoint under ``/api`` was open, so anyone who could reach
+    the control plane could read every company's jobs, start jobs,
+    spend credits and read the deliverable files.
+
+    The key is OPTIONAL: with nothing configured the API behaves
+    exactly as it always has, which is what a laptop install needs and
+    what every existing test expects. With a key configured, the
+    request must carry it.
+    """
+    from app import auth as api_auth
+    problem = api_auth.check(request)
+    if problem:
+        return JSONResponse(
+            status_code=401,
+            content={"error": "unauthorized", "detail": problem},
+        )
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def close_session_per_request(request, call_next):
     """Remove the thread-local scoped session after every request so the
     connection returns to the pool. This is the canonical fix for the
