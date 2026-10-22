@@ -1734,6 +1734,56 @@ The regression tests fail on the old code: the old kernel delivers all
 eight messages; the new one delivers three and refuses the fourth.
 
 
+### 10.23 A SET's deliverable path is its ENTRY, read from the BRIEF (v2.2.64)
+
+The QC's verdict on the live landing page was the best piece of
+reviewing in the whole run. It verified that three of the four fixes it
+had asked for had actually landed -- "FIXES 1, 3 and 4 verified landed
+(email input id=contact-email + unique ids, styles.css class names
+reconciled 1:1 with index.html in both directions, .hero h1 cream on
+espresso, .btn-primary volcanic-red for both CTA and submit, pricing
+intro reads exactly 'Four coffees and one subscription, by weight and
+price.', five pricing rows untouched)" -- and it found two more. One of
+the two was this:
+
+> deliverable_path was reported as jobs/\<task>/styles.css, but the
+> brief requires the entry point jobs/\<task>/index.html to be
+> reported -- the brief explicitly forbids misreporting a non-entry
+> file as the package.
+
+So the customer would have been handed a **stylesheet**.
+
+The root cause is the same shape as section 10.11: the contract was
+read from the wrong copy. The pin -- the path the subtask's spec
+declares -- is EMPTY for a REVISION subtask, because the COO's plan
+item carries the QC's feedback, not the original file name. With no
+pin, the resolver fell through to whatever path the worker happened to
+report, and the set's "one deliverable path" rule was never applied:
+the last file written won.
+
+v2.2.58 made the set's deliverable path the ENTRY for the AUTOMATIC
+hand-off. It was never applied to the other route -- the worker's own
+hand-off and the QC's verdict -- which is the route this job took.
+
+So the fix has two halves:
+
+* the set contract is read from the TASK's spec, not the subtask's.
+  The task's spec is the brief of record; the subtask's spec is the
+  COO's composition of it, and a composition is a second copy -- copies
+  drift. The brief had named the entry in as many words ("entry:
+  index.html") and nobody read it, because nobody asked the BRIEF;
+* the resolver takes the set's ENTRY as its first candidate and
+  corrects a reported member of the set that is not the entry. The
+  customer opens the entry, the QC must review it, and the delivery
+  gate must find it.
+
+The folder is the JOB's folder (`jobs/<task id>`), which depends on
+neither a pin, a plan nor a composition.
+
+The regression test fails on the old code: with a revision subtask that
+has no `output_path`, the old resolver returns `app.js` -- the last
+file written -- where the new one returns `index.html`.
+
 ---
 
 ## 11. The MVP score, measured
