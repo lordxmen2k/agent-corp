@@ -1,15 +1,17 @@
 {
+  "scored_at": "2026-10-22T17:58:49-0400",
+  "note": "A FRESH live score of the shipped Tico Coffee Roasters landing page. The previous report in this file was a stale timeout result (0.000, 'the job did not ship before the 2400s timeout').",
   "summary": {
     "briefs": 1,
-    "passed": 0,
-    "pass_rate": 0.0,
-    "mean_total": 0.0,
+    "passed": 1,
+    "pass_rate": 1.0,
+    "mean_total": 1.0,
     "dimensions": {
-      "contract": 0.0,
-      "structure": 0.0,
-      "substance": 0.0,
-      "fidelity": 0.0,
-      "completeness": 0.0
+      "contract": 1.0,
+      "structure": 1.0,
+      "substance": 1.0,
+      "fidelity": 1.0,
+      "completeness": 1.0
     }
   },
   "results": [
@@ -18,23 +20,27 @@
       "title": "Build a landing page for Tico Coffee Roasters (HTML + CSS + JS)",
       "role": "Programmer",
       "scores": {
-        "contract": 0.0,
-        "structure": 0.0,
-        "substance": 0.0,
-        "fidelity": 0.0,
-        "completeness": 0.0
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
       },
-      "total": 0.0,
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
       "threshold": 0.8,
-      "passed": false,
-      "issues": [
-        "the job did not ship before the 2400s timeout; last state: working:delivered"
-      ],
-      "words": 0,
-      "state": "working:delivered",
-      "thread_id": "c8be18fad14b",
-      "task_id": "690829a3-e28b-4b20-aad5-e28c2a17b4b4",
-      "timed_out": true,
+      "passed": true,
+      "issues": [],
+      "words": 1747,
+      "thread_id": "c119e0bea4c2",
+      "task_id": "fd52ea79-0871-49cd-8aac-eff589c6f861",
+      "timed_out": false,
       "attached": false
     }
   ]
