@@ -240,6 +240,13 @@ STATISTIC_COUNTERS = frozenset({
     # gate counting itself.
     "crutch_budget_exceeded",
     "delivery_blocked_by_budget",
+    # v2.2.68: the deliverable's files did not hang together (the page
+    # used one class vocabulary and the stylesheet another). The kernel
+    # refused the hand-off and named the mismatches; the worker fixes
+    # them and writes the file again. That is the SAME shape as the
+    # incomplete-set refusal: a statistic, not a rescue. The job was
+    # never at risk -- the kernel caught it before the reviewer did.
+    "deliverable_inconsistent",
 })
 
 
@@ -1287,6 +1294,75 @@ class MessageBus:
                  role, sub_id[:8], ", ".join(missing))
         return True
 
+    async def request_consistency_fix(self, task_id: str, subtask: Any,
+                                       problems: list[str]) -> bool:
+        """Tell the worker its deliverable's files do not hang together.
+
+        v2.2.68. The same shape as ``request_incomplete_set``, and for the
+        same reason: a deliverable that is not ready is not a FAILED
+        deliverable. The worker is told exactly what disagrees and gets
+        to fix it.
+
+        Live symptom: the Tico Coffee landing page (fd52ea79) was built
+        by one Programmer in one turn and the three files disagreed about
+        class names -- the page used ``.container`` where the stylesheet
+        had ``.wrap``. The QC found it and failed it, and the revision
+        turn then burned 16 model iterations re-deriving the mismatch by
+        hand, because the worker had no cheap way to know that its own
+        deliverable did not hang together.
+
+        Bounded: at most ``MAX_SET_ASKS`` per subtask, the same bound as
+        the incomplete-set asks -- every ask starts a turn, so this has to
+        be finite.
+        """
+        from .message import Message, MessageKind
+
+        if not problems or subtask is None:
+            return False
+        sub_id = str(getattr(subtask, "id", "") or "")
+        if not sub_id:
+            return False
+        asks = getattr(self, "_consistency_asks", None)
+        if asks is None:
+            asks = {}
+            self._consistency_asks = asks
+        if asks.get(sub_id, 0) >= MAX_SET_ASKS:
+            return False
+        asks[sub_id] = asks.get(sub_id, 0) + 1
+        role = str(getattr(subtask, "assigned_to", "") or "")
+        if not role:
+            return False
+        listed = "; ".join(str(p) for p in problems[:10])
+        body: dict[str, Any] = {
+            "subtask_id": sub_id,
+            "task_id": task_id,
+            "title": getattr(subtask, "title", ""),
+            "spec": getattr(subtask, "spec", None),
+            "redispatch": True,
+            "text": (
+                "Your deliverable is a SET of files and the files do not "
+                "hang together. Fix this and write the file again: "
+                f"{listed}. Every class the page uses must have a rule in "
+                "the stylesheet, every selector the script queries must "
+                "exist in the page, and the page must load only files "
+                "that are part of the deliverable. Use ONE vocabulary "
+                "across the HTML, the CSS and the JS."
+            ),
+            "problems": [str(p) for p in problems[:10]],
+        }
+        try:
+            await self.publish(Message.new(
+                from_role="HARNESS", to_role=role,
+                kind=MessageKind.REQUEST, body=body, task_id=task_id,
+                company_id=self._company_id_for(task_id) or "",
+            ))
+        except Exception:  # noqa: BLE001
+            log.exception("could not ask %s to fix its deliverable", role)
+            return False
+        log.info("asked %s to fix its deliverable for %s -- %s",
+                 role, sub_id[:8], listed[:200])
+        return True
+
     def _file_on_disk(self, task_id: str, path: str) -> bool:
         """True when the deliverable really is on disk.
 
@@ -1679,6 +1755,10 @@ class MessageBus:
             # SET was not on disk yet. It is a statistic, not a rescue:
             # the kernel refused politely and named the missing files.
             "deliverable_incomplete_blocked": 0,
+            # v2.2.68: the deliverable's files did not hang together. A
+            # statistic, like the incomplete-set refusal above: the
+            # kernel named the mismatches and the worker fixed them.
+            "deliverable_inconsistent": 0,
         })
         # v2.2.34: the tasks whose ``all_final_passed`` event has already
         # been emitted, mapped to the final-subtask ids that were passed

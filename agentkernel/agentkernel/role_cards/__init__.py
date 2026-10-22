@@ -326,9 +326,24 @@ def _tools_for(role: str, card: dict[str, Any]) -> list[str]:
 
     A role with no allowlist entry falls back to its card, so a card
     for a role nobody has wired up still renders something sensible.
+
+    v2.2.68. The import was ``from .prompts import ...``, which inside
+    THIS package resolves to ``agentkernel.role_cards.prompts`` -- a
+    module that does not exist. The import raised, the bare
+    ``except Exception`` swallowed it, and the function fell through to
+    the card's own list.
+
+    So the allowlist has been the source of truth for what the kernel
+    HANDS the model (``agent.py`` imports it directly) while the
+    PROMPT has been rendering the card's list. Two copies of one list,
+    and the copy nobody checked is the one the model reads. The cards
+    happened to agree with the allowlist, which is the only reason
+    nobody noticed -- and the only reason the guard test passed.
+
+    The fix is one dot: ``from ..prompts import ...``.
     """
     try:
-        from .prompts import ROLE_TOOL_ALLOWLIST
+        from ..prompts import ROLE_TOOL_ALLOWLIST
         allowed = ROLE_TOOL_ALLOWLIST.get(role)
     except Exception:  # noqa: BLE001
         allowed = None

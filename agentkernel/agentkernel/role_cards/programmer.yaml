@@ -56,7 +56,7 @@ checklist:
   - imports resolve (run `python -c "import x"` if non-stdlib)
   - no TODO / FIXME / raise NotImplementedError in shipped code
   - file size under 2000 lines unless the spec demands otherwise
-tools: [read_file, run_python, send_message, update_task, write_file]
+tools: [read_file, run_python, send_message, update_task, write_file, check_deliverable]
 approval: never
 thinking: required
 guidance: |
@@ -76,6 +76,15 @@ guidance: |
   the customer, and a file you did not write is a file the customer
   does not get. A web deliverable must load: no link to a file you
   did not write, and no "the rest goes here".
+  v2.2.68: when the deliverable is a web page (an HTML file plus a
+  stylesheet plus a script), call check_deliverable ONCE before you
+  hand it over. It reports the class names the page uses that no
+  stylesheet rule targets, the stylesheet rules nothing uses, the
+  selectors the script queries that do not exist, and the files the
+  page loads that are not in the deliverable. Fix everything it
+  reports and write the file again. The kernel runs the same check
+  when you hand the set over, so a mismatch you did not fix will stop
+  the hand-off -- but it costs you one tool call to fix it yourself.
 examples:
   - brief: "Write a Python CLI that lists all .pdf files under a
     directory and prints their sha256."

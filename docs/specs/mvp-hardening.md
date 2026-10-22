@@ -1973,6 +1973,128 @@ re-read, and the review loop.
 The harness and its report are in the repo: `evals/baseline.py` and
 `evals/baseline-report.json`.
 
+### 10.28 The kernel must know whether a deliverable hangs together
+
+The live Tico Coffee landing page (job `fd52ea79`) was built by one
+Programmer in one turn: `index.html` + `styles.css` + `app.js`. The
+three files did not agree with each other.
+
+| the page used | the stylesheet styled | what the customer got |
+|---|---|---|
+| `.container` | `.wrap` | no max-width column |
+| `.site-nav` / `.site-nav-list` | `.primary-nav` / `.primary-nav-list` | no navigation styling |
+| `.farm` | `.farm-card` | no farm cards |
+
+The QC found all three and was right to fail it. But look at the cost.
+The revision turn spent **16 model iterations and most of its 30-call
+tool cap** re-deriving the mismatch *by hand* -- grepping both files,
+printing them in chunks, comparing class lists -- and it had still
+written nothing when the cap was near. The previous attempt on the
+same brief died exactly that way ("turn stopped: tool cap hit (30)",
+then "max iterations / budget / stuck reached", and the job never
+shipped).
+
+The worker was not being stupid. **It had no cheap way to know that
+its own deliverable did not hang together.** The prompt already said
+"a page that references a stylesheet or script you did not write is
+not finished", and the page still shipped broken. A rule the model can
+only remember is not a rule.
+
+So the kernel knows now, in milliseconds. `agentkernel/static_check.py`
+reads the declared set and reports:
+
+* a class the page uses that no stylesheet rule targets;
+* a stylesheet rule that nothing in the page uses;
+* a selector the script queries that does not exist in the page;
+* a file the page loads that is not part of the deliverable.
+
+Run against the live files, it found **21 problems in the time it takes
+to read them** -- the 3 the QC named and **18 the QC never mentioned**.
+
+#### What is an error, and what is only a warning
+
+This is the part that decides whether the check is usable. A class with
+no rule of its own is **not** an error: the element may inherit
+everything it needs from its parent. The live *good* landing page has
+
+```html
+<button class="nav-toggle"><span class="nav-toggle__icon"></span>
+<span class="nav-toggle__label">Menu</span></button>
+```
+
+and the stylesheet has `.nav-toggle` and `.nav-toggle__icon` but no
+rule for `__label`. That page looks right -- the button carries the
+styling. Blocking it would be a false positive on a page that works.
+
+What **is** an error is the page and the stylesheet disagreeing about
+**names**: the page uses a class nothing styles, AND the stylesheet
+styles a class nothing uses. That is one author writing two
+vocabularies, and it is exactly how the live job shipped a page with
+no column width, no navigation styling and no farm cards. The two
+other errors are unambiguous: a selector that finds nothing, and a file
+the page loads that is not in the deliverable.
+
+So the checker is deliberately narrow, and it was tuned against real
+files, not against the broken one only:
+
+| deliverable | errors | warnings |
+|---|---|---|
+| the broken live page | **1** (the mismatch) | 14 |
+| the repo's reference page (passes the rubric) | **0** | 0 |
+| the live good run | **0** | 1 (the inherited label) |
+
+#### What the kernel does with the finding
+
+A deliverable that does not hang together is **not handed to the
+reviewer**. The reviewer would only re-discover what the kernel already
+knows, at the price of a full review cycle.
+
+And it is a "not ready" condition, **not a failure** -- the same shape
+as an incomplete set (v2.2.58). The subtask is not failed, the job is
+not escalated, the counter is a statistic. The worker is told exactly
+what disagrees, in the write result it is already reading, and it
+rewrites the file:
+
+```
+the page and the stylesheet disagree about class names -- the page uses
+container, farm, farm-name, hero-title, section-farms, site-nav,
+site-nav-list, which nothing styles, while the stylesheet styles
+farm-card, primary-nav, primary-nav-list, wrap, which nothing uses.
+Use ONE vocabulary across the HTML, the CSS and the JS.
+```
+
+That is three one-line edits instead of twenty minutes of archaeology.
+
+The worker can also ask, at any time, with one call:
+`check_deliverable`. It reports the same findings and says **which
+files it looked at**, so a worker is never told "all clear" about a set
+the checker did not read.
+
+#### The one interaction that had to be got right
+
+The kernel refuses a second write to a file in the same turn (v2.2.9:
+a worker drafts once). Without an exception, the worker would fix the
+stylesheet, be told "you already wrote that file -- the file on disk is
+the deliverable", and hand over a deliverable the kernel had just
+called broken. So the refusal **marks the set's paths as rejected**,
+which is the ONE exception that rule already had (v2.2.32: a draft the
+model was told was wrong may be rewritten). The rule's own comment says
+why that exception exists; this is the case it was written for.
+
+#### Tests
+
+`agentkernel/tests/test_static_check.py` -- 16 tests. Ten are the
+checker's own behaviour (including the two false-positive traps: the
+inherited class and the get-or-create id). Six are the kernel's
+reaction: the reviewer never sees an inconsistent set, the worker is
+told what disagrees, the write result carries the problems, the worker
+may rewrite what it was told to fix, and a consistent set still reaches
+the reviewer.
+
+Against the OLD kernel (the new module dropped in, so the checker runs
+but the kernel does not know about it) the six kernel tests fail and
+the ten checker tests pass. The bug is proven, not asserted.
+
 ---
 
 ## 11. The MVP score, measured

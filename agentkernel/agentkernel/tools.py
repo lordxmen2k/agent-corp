@@ -2920,6 +2920,20 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
                     "Write every missing file (one write_file call per "
                     "file) before you hand the work over."
                 )
+            problems = list(handed.get("inconsistent") or [])
+            if problems:
+                # v2.2.68: the files do not hang together. Say so HERE,
+                # in the tool result the worker is already reading, so
+                # it can fix the names and write the file again --
+                # instead of spending its whole turn hunting for the
+                # mismatch by hand.
+                out["deliverable_inconsistent"] = True
+                out["problems"] = problems
+                out["note"] = (
+                    f"Wrote {path}. The deliverable is NOT ready: the files "
+                    f"do not hang together. Fix the problems below, write "
+                    f"the file again, and only then hand the work over."
+                )
     elif handed:
         out["qc_notified"] = True
     return out
@@ -3265,6 +3279,79 @@ def _resolve_deliverable_path(ctx: Any, sub: Any, reported: str) -> str:
     return reported or existing or ""
 
 
+def _declared_set_files(ctx: Any, parent_id: str,
+                        spec: dict[str, Any]) -> dict[str, str]:
+    """The declared deliverable set, as it is ON DISK.
+
+    v2.2.68. The names come from the brief (one reader:
+    ``brief.contract_for``); the content comes from the job folder --
+    the same folder the package is built from, so "the set is complete"
+    and "the set is what the package contains" are the same truth.
+
+    A file that is not on disk is simply absent from the result: the
+    checker looks at what EXISTS, and the missing-file check is a
+    different check with a different answer.
+    """
+    from . import brief as brief_contract
+    try:
+        contract = brief_contract.contract_for(spec)
+        if not contract:
+            parent_spec = getattr(ctx.tasks.get(parent_id), "spec", None)
+            contract = brief_contract.contract_for(parent_spec)
+        names = contract.get("required_files") or []
+        if not isinstance(names, (list, tuple)) or not names:
+            return {}
+        folder = _job_folder(ctx, parent_id)
+        out: dict[str, str] = {}
+        for raw in names:
+            name = str(raw or "").strip()
+            if not name:
+                continue
+            if name.startswith("jobs/"):
+                parts = name.split("/", 2)
+                if len(parts) != 3 or parts[1] != str(parent_id):
+                    continue
+                name = parts[2]
+            if not name:
+                continue
+            try:
+                p = folder / name
+                if not p.is_file():
+                    continue
+                out[name] = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+        return out
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the deliverable set of %s",
+                      str(parent_id)[:8])
+        return {}
+
+
+def _web_consistency_findings(ctx: Any, parent_id: str,
+                               spec: dict[str, Any]) -> list[Any]:
+    """Does this deliverable hang together?
+
+    v2.2.68. A deliverable that is a web page, a stylesheet and a script
+    is only a deliverable if the three agree with each other. The live
+    Tico Coffee landing page shipped three files that did not: the page
+    used ``.container`` where the stylesheet had ``.wrap``, and so on.
+
+    A set that is not a web set produces no findings -- the check never
+    invents a contract the brief did not ask for.
+    """
+    from . import static_check
+    try:
+        files = _declared_set_files(ctx, parent_id, spec)
+        if not files:
+            return []
+        return static_check.check_web_set(files)
+    except Exception:  # noqa: BLE001
+        log.exception("could not check the deliverable of %s",
+                      str(parent_id)[:8])
+        return []
+
+
 async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, Any]:
     """Hand a freshly written deliverable to QC.
 
@@ -3328,6 +3415,65 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, A
             log.exception("could not ask for the missing files of %s",
                           sub_id[:8])
         return {"handed": False, "missing": missing}
+    # v2.2.68: the set is COMPLETE, but is it CONSISTENT?
+    #
+    # The live Tico Coffee landing page (fd52ea79) was written by one
+    # Programmer in one turn: index.html + styles.css + app.js. The
+    # three files did not agree about class names -- the page used
+    # ".container" where the stylesheet had ".wrap", ".site-nav" where
+    # it had ".primary-nav", ".farm" where it had ".farm-card". The
+    # page the customer would have published had no column width, no
+    # navigation styling and no farm cards.
+    #
+    # The QC found it, and the QC was RIGHT -- but the cost was a whole
+    # revision cycle, and the revision turn burned 16 model iterations
+    # and most of its tool cap trying to re-derive the mismatch by
+    # hand, because the worker had no cheap way to KNOW that its own
+    # deliverable did not hang together.
+    #
+    # So the kernel knows now, in milliseconds. A deliverable that does
+    # not hang together is not handed to the reviewer: the reviewer
+    # would only re-find what the kernel already knows, at the price of
+    # a full review cycle.
+    #
+    # It is a "not ready" condition, not a failure -- the same shape as
+    # an incomplete set (v2.2.58). The worker is told what is wrong and
+    # fixes it; the job does not fail because of it.
+    findings = _web_consistency_findings(ctx, parent_id, spec)
+    problems = [f.detail for f in findings if f.severity == "error"]
+    if problems:
+        log.info("auto hand-off: subtask %s is not consistent yet -- %s",
+                 sub_id[:8], "; ".join(problems[:4]))
+        ctx.bus.crutch_counters["deliverable_inconsistent"] = (
+            ctx.bus.crutch_counters.get("deliverable_inconsistent", 0) + 1)
+        # v2.2.68: the kernel has rejected this draft, and the model was
+        # told exactly what was wrong. That is the ONE exception the
+        # write-once-per-turn rule has: a rewrite that fixes a rejected
+        # draft is a fix-with-feedback loop, not the blind re-draft the
+        # rule was written to stop. Without this the worker would be
+        # told "you already wrote that file" and told to hand over a
+        # deliverable the kernel has just called broken.
+        try:
+            _rejected = ctx.turn_draft_rejected
+            if _rejected is None:
+                _rejected = set()
+                ctx.turn_draft_rejected = _rejected
+            for name in _declared_set_files(ctx, parent_id, spec):
+                _rejected.add(f"jobs/{parent_id}/{name}")
+        except Exception:  # noqa: BLE001
+            log.exception("could not allow a rewrite of %s", sub_id[:8])
+        try:
+            await ctx.bus.request_consistency_fix(
+                parent_id, subtask, problems)
+        except Exception:  # noqa: BLE001
+            log.exception("could not tell %s to fix its deliverable",
+                          sub_id[:8])
+        return {
+            "handed": False,
+            "missing": [],
+            "inconsistent": problems,
+            "warnings": [f.detail for f in findings if f.severity != "error"][:10],
+        }
     brief = spec.get("brief") or spec.get("assignment") or ""
     requirements = spec.get("requirements")
     body: dict[str, Any] = {
@@ -3862,6 +4008,77 @@ async def _run_python(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             pass
 
 
+@tool(
+    name="check_deliverable",
+    description=(
+        "Check the deliverable you just wrote for internal consistency, "
+        "before you hand it over. For a web deliverable (a page plus a "
+        "stylesheet plus a script) it reports: the class names the page "
+        "uses that no stylesheet rule targets, the stylesheet rules "
+        "nothing uses, the selectors the script queries that do not "
+        "exist in the page, and the files the page loads that are not "
+        "part of the deliverable. Fix everything it reports and write "
+        "the file again."
+    ),
+    parameters={"type": "object", "properties": {}},
+)
+async def _check_deliverable(args: dict[str, Any],
+                             ctx: ToolContext) -> dict[str, Any]:
+    """Does the deliverable hang together?
+
+    v2.2.68. The worker could not know, before this tool existed, that
+    the page used one class vocabulary and the stylesheet another. The
+    live Tico Coffee landing page shipped exactly that, and the revision
+    turn then burned 16 model iterations re-deriving the mismatch by
+    hand. One call answers it.
+
+    The answer is never a bare "fine": it says WHICH files were looked
+    at, so a worker is never told "all clear" about a set the checker
+    did not read.
+    """
+    from . import static_check
+    sub_id = getattr(ctx, "current_subtask_id", None)
+    if not sub_id:
+        return {"error": ("no subtask is in scope. Call this while you "
+                          "are working on a job.")}
+    try:
+        sub = ctx.tasks.get_subtask(sub_id)
+    except Exception:  # noqa: BLE001
+        sub = None
+    if sub is None:
+        return {"error": ("no subtask is in scope. Call this while you "
+                          "are working on a job.")}
+    parent_id = str(getattr(sub, "parent_id", "")
+                    or getattr(ctx, "current_task_id", "") or "")
+    spec = getattr(sub, "spec", None) or {}
+    findings = _web_consistency_findings(ctx, parent_id, spec)
+    checked = sorted(_declared_set_files(ctx, parent_id, spec))
+    if not findings:
+        return {
+            "checked": checked,
+            "ok": True,
+            "problems": [],
+            "note": (
+                "nothing to check: this deliverable is not a page with a "
+                "stylesheet and a script" if checked else
+                "the declared deliverable files are not on disk yet"
+            ),
+        }
+    errors = static_check.errors_of(findings)
+    warns = [f for f in findings if f.severity != "error"]
+    return {
+        "checked": checked,
+        "ok": not errors,
+        "problems": [f.detail for f in errors],
+        "warnings": [f.detail for f in warns],
+        "note": (
+            "the deliverable hangs together" if not errors else
+            "the deliverable does NOT hang together. Fix every problem "
+            "above, write the file again, and only then hand it over."
+        ),
+    }
+
+
 BUILTIN_TOOLS: list[Tool] = [
     _send_message, _read_messages, _update_task,
     _create_subtask, _submit_plan,
@@ -3871,6 +4088,12 @@ BUILTIN_TOOLS: list[Tool] = [
     # read the same file three times and the turn was killed before it
     # could rule.
     _qc_verdict,
+    # v2.2.68: the worker's way to KNOW that its own deliverable hangs
+    # together. The live Tico Coffee landing page shipped three files
+    # that disagreed about class names, and the revision turn burned 16
+    # model iterations re-deriving the mismatch by hand. This one call
+    # answers it in milliseconds.
+    _check_deliverable,
 ]
 
 

@@ -26,6 +26,13 @@ PAIRS: list[tuple[str, str]] = [
     # module that is not in this list does not reach the container, and
     # the live runtime would quietly keep doing single-file deliverables.
     ("agentkernel/agentkernel/package.py", f"{KERNEL}/package.py"),
+    # v2.2.68: the deliverable CONSISTENCY checker -- does the page's
+    # markup match the stylesheet's class names, does the script query
+    # elements that exist, does the page load only files that are in the
+    # deliverable. A module that is not in this list does not reach the
+    # container, and the live runtime would keep shipping pages whose
+    # files disagree with each other.
+    ("agentkernel/agentkernel/static_check.py", f"{KERNEL}/static_check.py"),
     # v2.2.57: the plan RECONCILER -- the piece the COO replaced must
     # stop being the job. A module that is not in this list does not
     # reach the container, and the live runtime would quietly keep the

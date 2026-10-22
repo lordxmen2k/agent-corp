@@ -304,9 +304,20 @@ ROLE_TOOL_ALLOWLIST: dict[str, set[str]] = {
     # Give them an explicit, minimal set instead.
     "Writer": {"write_file", "update_task", "send_message", "read_file"},
     "Researcher": {"write_file", "update_task", "send_message", "read_file"},
-    "Engineer": {"write_file", "update_task", "send_message", "read_file", "run_python"},
+    "Engineer": {"write_file", "update_task", "send_message", "read_file",
+                 "run_python", "check_deliverable"},
     "Marketer": {"write_file", "update_task", "send_message", "read_file"},
-    "Programmer": {"write_file", "update_task", "send_message", "read_file", "run_python"},
+    # v2.2.68: check_deliverable for the roles that write code.
+    #
+    # The live Tico Coffee landing page was written by one Programmer in
+    # one turn: index.html + styles.css + app.js. The three files did
+    # not agree about class names -- the page used ".container" where the
+    # stylesheet had ".wrap" -- and the revision turn burned 16 model
+    # iterations re-deriving the mismatch by hand, because the worker
+    # had no cheap way to KNOW that its own deliverable did not hang
+    # together. One call answers it in milliseconds.
+    "Programmer": {"write_file", "update_task", "send_message", "read_file",
+                   "run_python", "check_deliverable"},
 }
 
 
