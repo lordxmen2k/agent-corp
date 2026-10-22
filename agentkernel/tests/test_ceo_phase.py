@@ -70,11 +70,31 @@ class TestCEOPhase(unittest.TestCase):
         self.assertEqual(self.bus.get_ceo_phase(self.task_id), "fanning_out")
 
     def test_fanning_out_blocks_resend_to_same_role(self):
-        """While fanning_out, sending again to the same role is blocked."""
+        """While fanning_out, sending again to the same role is blocked.
+
+        v2.2.76. The send is still BLOCKED -- that has not changed. What
+        changed is how the refusal is CLASSIFIED.
+
+        It used to come back as ``{"error": ...}``, and an error result
+        counts toward the agent's 4-consecutive-errors tripwire. So a
+        CEO that fanned out twice collected four refusals and the
+        tripwire killed its turn, leaving the job in "quoting" for ever.
+
+        Live proof: the Verdem Coffee job. The CEO fanned out at
+        22:08:49, fanned out again at 22:09:01, was refused twice, was
+        refused twice more at 22:09:16 -- and the tripwire fired. The
+        job never moved again.
+
+        A correction is not a failure: the refusal now says what to do
+        and ends the turn, and it does not count as an error. The same
+        rule the "v3 phase" recovery already follows.
+        """
         self._send("Sales", "vet this")
         result = self._send("Sales", "vet again")
-        self.assertIn("error", result)
-        self.assertIn("already sent to Sales", result["error"])
+        self.assertNotIn("error", result,
+                         "a barrier refusal is a correction, not a failure")
+        self.assertTrue(result.get("barrier_open"), result)
+        self.assertIn("already sent to Sales", str(result.get("note") or ""))
 
     def test_delegated_phase_refan_is_recovered_not_blocked(self):
         """After barrier_complete the CEO sits in 'delegated' phase.

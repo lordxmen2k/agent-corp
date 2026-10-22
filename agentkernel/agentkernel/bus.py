@@ -1962,6 +1962,7 @@ class MessageBus:
             "duplicate_fanout_blocked": 0,    # CEO re-asked an advisor that already replied
             "ceo_fanout_turn_end": 0,        # CEO turn ended after asking Sales+CFO
             "role_turn_end_on_send": 0,      # turn ended after the role sent its contribution
+            "barrier_open_turn_end": 0,      # turn ended because a barrier was already open (v2.2.76)
             "subtask_settled_turn_end": 0,   # a worker's own subtask was ruled on; the turn ended
             "ceo_task_id_corrected": 0,      # CEO sent a stale task id; corrected to the current task
             "duplicate_write_blocked": 0,    # worker tried to re-draft a file it already wrote this turn

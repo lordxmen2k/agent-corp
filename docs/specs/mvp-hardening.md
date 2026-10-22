@@ -2457,6 +2457,52 @@ on disk, and asserts the job is refused and stays undelivered.
 
 ---
 
+### 10.75 An open BARRIER is a correction, not a failure (v2.2.76)
+
+The Verdem Coffee job stalled in `quoting` for ever.
+
+```
+22:08:49  CEO -> Sales   sent     (the barrier opens)
+22:08:49  CEO -> CFO    sent
+22:09:01  CEO -> Sales   REFUSED  "you already sent to Sales in this turn
+22:09:01  CEO -> CFO    REFUSED   and the barrier is still open. Stop
+22:09:16  CEO -> Sales   REFUSED   sending and end your turn..."
+22:09:16  CEO -> CFO    REFUSED  -> four refusals: the tripwire fired
+```
+
+The refusals were CORRECT: the CEO had already fanned out, and the
+kernel said exactly what to do -- *stop sending and end your turn; the
+harness will wake you when the replies land*. The CFO had already
+replied; Sales had not.
+
+But each refusal came back as `{"error": ...}`, and an error result
+counts toward the agent's 4-consecutive-errors tripwire. Four refusals
+later the tripwire killed the CEO's turn, and the job never moved again.
+
+**A correction is not a failure.** The refusal now:
+
+* says what to do (it already did),
+* **ends the turn** -- the harness wakes the agent when the replies land,
+  so there is nothing to wait for inside the turn, and
+* does **not** count toward the tripwire.
+
+This is the same rule the "v3 phase" recovery has followed since v3.7:
+the kernel returns a non-error status, so the tripwire can never fire on
+a path that is a correction.
+
+One existing test asserted that the refusal was an error. The BLOCKING
+behaviour is unchanged -- only the classification is, and the test now
+says so, with the live proof attached.
+
+#### Test
+
+`agentkernel/tests/test_barrier_refusal.py` -- 3 tests, all 3 fail on the
+old code. The third is behavioural: it drives a model that keeps fanning
+out and asserts the turn ends on the refusal rather than burning
+iterations.
+
+---
+
 ## 11. The MVP score, measured
 
 ### 11.1 Which instrument is which

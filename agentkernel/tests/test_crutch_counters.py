@@ -90,6 +90,8 @@ class TestCrutchCounters(unittest.TestCase):
             "deliverable_inconsistent",
             # v2.2.71
             "subtask_settled_turn_end",
+            # v2.2.76
+            "barrier_open_turn_end",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

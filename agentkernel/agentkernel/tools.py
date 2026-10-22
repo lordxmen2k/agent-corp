@@ -1149,14 +1149,35 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         for b in ctx.bus._barriers.values():
             if b.task_id == task_id and not b.completed and not b.timed_out:
                 if to_norm in b.expected:
+                    # v2.2.76: an open BARRIER is a correction, not a
+                    # failure.
+                    #
+                    # This used to be returned as an ERROR, so a CEO that
+                    # re-fanned out collected four "errors" and tripped
+                    # the stuck-on-errors tripwire -- which killed its turn
+                    # and left the job in "quoting" for ever.
+                    #
+                    # Live proof: the Verdem Coffee job. The CEO fanned out
+                    # to Sales and CFO at 22:08:49, fanned out again at
+                    # 22:09:01, and the barrier refused both calls with
+                    # "stop sending and end your turn". Four refusals
+                    # later the tripwire fired at 22:09:16 and the job
+                    # never moved again.
+                    #
+                    # So the refusal says what to do, ends the turn (the
+                    # harness wakes the agent when the replies land) and
+                    # does not count as an error.
                     return {
-                        "error": (
+                        "barrier_open": True,
+                        "waiting_on": to_norm,
+                        "note": (
                             f"you already sent to {to_norm} in this turn "
                             f"and the barrier is still open. Stop sending and "
                             f"end your turn — the harness will wake you when "
                             f"all expected replies land. Reply with "
-                            f"{{'action': 'respond', 'message': 'waiting on {to_norm}'}}."
-                        )
+                            f"{{'action': 'respond', 'message': 'waiting on "
+                            f"{to_norm}'}}."
+                        ),
                     }
                 # Not in the barrier yet — widen it
                 b.expected.add(to_norm)
