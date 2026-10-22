@@ -1181,7 +1181,7 @@ class MessageBus:
             "rejected."
         )
 
-    def _deliverable_problems(self, task_id: str, sub: Any) -> str:
+    def deliverable_problems(self, task_id: str, sub: Any) -> str:
         """What is wrong with this deliverable's set of files, in one line.
 
         v2.2.70. The same check the hand-off runs (v2.2.68), asked here
@@ -1624,7 +1624,7 @@ class MessageBus:
                         body["note"] = revision_note
                         body["needs_rewrite"] = True
                     else:
-                        problems = self._deliverable_problems(task_id, s)
+                        problems = self.deliverable_problems(task_id, s)
                         if problems:
                             # v2.2.70: the deliverable is on disk but it
                             # does not hang together. Tell the worker

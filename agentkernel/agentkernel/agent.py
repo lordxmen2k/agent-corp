@@ -1750,6 +1750,28 @@ class Agent:
             made_progress=made_progress,
         )
 
+    async def _publish_to_self(self, text: str) -> None:
+        """Tell this agent, in its own words, what it has to do.
+
+        v2.2.70. The kernel can name a defect the worker cannot see.
+        A worker that is told "the deliverable does not hang together:
+        these class names disagree" can fix it in one edit; a worker
+        left to find it will spend its whole tool budget looking.
+        """
+        try:
+            await self.bus.publish(Message.new(
+                from_role="HARNESS",
+                to_role=self.config.role,
+                kind=MessageKind.REQUEST,
+                body={"text": text, "task_id": self.current_task_id,
+                      "subtask_id": self.current_subtask_id or "",
+                      "redispatch": True},
+                task_id=self.current_task_id,
+                company_id=self.config.company_id,
+            ))
+        except Exception:  # noqa: BLE001
+            log.exception("could not tell %s what to fix", self.config.role)
+
     async def _deliverable_already_on_disk(self, rel_path: str) -> bool:
         """True when the worker has ALREADY written this file.
 
@@ -1794,6 +1816,29 @@ class Agent:
         if not path:
             return False
         if not await self._deliverable_already_on_disk(path):
+            return False
+        # v2.2.70: the kernel does not hand over a set that does not
+        # hang together -- the same rule the automatic hand-off applies
+        # (v2.2.68). If the files disagree, the worker is told exactly
+        # how, and the reviewer never sees a broken page.
+        try:
+            problems = self.bus.deliverable_problems(  # noqa: SLF001
+                self.current_task_id or "", sub)
+        except Exception:  # noqa: BLE001
+            problems = ""
+        if problems:
+            log.warning(
+                "force-progress: the code deliverable for %s does not hang "
+                "together -- telling the worker instead of handing it over",
+                self.current_task_id[:8],
+            )
+            await self._publish_to_self(
+                "Your deliverable is written, but it does not hang "
+                "together. Fix this and write the file again: "
+                f"{problems}. Every class the page uses must have a rule in "
+                "the stylesheet, every selector the script queries must "
+                "exist in the page, and the page must load only files that "
+                "are part of the deliverable.")
             return False
         brief = ""
         for src in (spec, getattr(self.tasks.get(self.current_task_id), "spec", None)):

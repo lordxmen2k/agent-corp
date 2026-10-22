@@ -182,6 +182,34 @@ class TestLookingIsNotDoing(unittest.TestCase):
         self.assertEqual(self.h.rel, body.get("deliverable_path"))
         self.assertTrue(body.get("brief"))
 
+    def test_a_set_that_does_not_hang_together_is_not_handed_over(self):
+        """The same rule the automatic hand-off applies (v2.2.68).
+
+        The reviewer must never see a page whose markup and stylesheet
+        disagree. The worker is told what disagrees instead.
+        """
+        h = self.h
+        (h.folder / "index.html").write_text(
+            "<html><body><div class='container'>x</div></body></html>",
+            encoding="utf-8")
+        (h.folder / "styles.css").write_text(
+            ".wrap { max-width: 1100px; }", encoding="utf-8")
+        spec = dict(h.sub.spec)
+        spec["deliverable_spec"] = {
+            "required_files": ["index.html", "styles.css"],
+            "entry": "index.html",
+        }
+        h.sub.spec = spec
+        h.store.save_subtask(h.sub)
+        agent, _ = h.agent()
+        asyncio.run(agent.think_and_act(h.event()))
+        self.assertEqual(0, h.qc_inbox.qsize(),
+                         "a set that does not hang together must not reach "
+                         "the reviewer")
+        # and the worker is told what is wrong
+        msgs = h.bus._subscribers.get(h.role) or []
+        self.assertTrue(msgs)
+
 
 def json_text(messages: list[Any]) -> str:
     import json
