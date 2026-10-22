@@ -429,9 +429,22 @@ def _collect_workspace_deliverables(jobs_dir: str) -> list[dict[str, Any]]:
     # deliverable at the top.
     entries: list[tuple[str, float]] = []
     try:
-        for root, _dirs, names in os.walk(jobs_dir):
+        for root, dirs, names in os.walk(jobs_dir):
             # The kernel's own sidecars are not deliverables.
-            dirs[:] = [d for d in _dirs if not d.startswith(".")]
+            #
+            # v2.2.61: this line used to say `dirs[:] = ...` while the
+            # loop variable was `_dirs`. That raised NameError on the
+            # FIRST directory, the `except Exception` below swallowed it,
+            # and the collector returned an EMPTY LIST -- so every job in
+            # the product showed "no deliverables" while its files sat
+            # on disk. A working feature (the customer's file list)
+            # was broken by a change that was supposed to widen it.
+            #
+            # So: the walk must not be able to fail quietly. A collector
+            # that returns "nothing" on an error is indistinguishable
+            # from "not delivered yet", and that is exactly the
+            # difference between a bug and a mystery.
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
             for n in names:
                 if n.startswith("."):
                     continue
@@ -442,7 +455,8 @@ def _collect_workspace_deliverables(jobs_dir: str) -> list[dict[str, Any]]:
                     continue
         entries.sort(key=lambda kv: kv[1], reverse=True)
     except Exception:
-        return out
+        log.exception("could not list the deliverables in %s", jobs_dir)
+        raise
     for full_path, mtime in entries:
         if not os.path.isfile(full_path):
             continue

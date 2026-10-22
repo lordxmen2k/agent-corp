@@ -26,6 +26,11 @@ PAIRS: list[tuple[str, str]] = [
     # module that is not in this list does not reach the container, and
     # the live runtime would quietly keep doing single-file deliverables.
     ("agentkernel/agentkernel/package.py", f"{KERNEL}/package.py"),
+    # v2.2.57: the plan RECONCILER -- the piece the COO replaced must
+    # stop being the job. A module that is not in this list does not
+    # reach the container, and the live runtime would quietly keep the
+    # orphans of a replaced plan blocking the job forever.
+    ("agentkernel/agentkernel/plan_reconcile.py", f"{KERNEL}/plan_reconcile.py"),
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),
