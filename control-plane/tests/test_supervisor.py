@@ -393,10 +393,45 @@ class TestRespawnAllDead(unittest.TestCase):
         volume = Path(c.volume_path)
         docker_ops.respawn_subprocess("abc123", volume, c.network_alias, port=14600)
         n_before = len(self._created_procs)
-        summary = docker_ops.respawn_all_dead(_make_session)
+        # The supervisor probes the port before it trusts a registered
+        # child: a process that is alive but not serving is a zombie.
+        # The fake child does not serve, so the probe is stubbed here.
+        # The zombie case has its own test below.
+        original = docker_ops._port_responsive
+        docker_ops._port_responsive = lambda port: True
+        try:
+            summary = docker_ops.respawn_all_dead(_make_session)
+        finally:
+            docker_ops._port_responsive = original
         self.assertEqual(summary["respawned"], [])
         self.assertEqual(summary["already_running"], ["abc123"])
         self.assertEqual(len(self._created_procs), n_before, "no extra spawns")
+
+    def test_respawn_all_dead_respawns_a_zombie(self):
+        """Alive but not serving is dead.
+
+        A child whose HTTP port refuses is a zombie -- the process is
+        there but the server never opened -- and the supervisor has to
+        replace it, or the company is unreachable forever with nothing
+        in the logs to say why.
+        """
+        self._skip_if_no_db()
+        from app import docker_ops
+        c = self._make_company_row(status="running")
+        volume = Path(c.volume_path)
+        docker_ops.respawn_subprocess("abc123", volume, c.network_alias, port=14601)
+        n_before = len(self._created_procs)
+        # The probe fails, which is the default for the fake child.
+        original = docker_ops._port_responsive
+        docker_ops._port_responsive = lambda port: False
+        try:
+            summary = docker_ops.respawn_all_dead(_make_session)
+        finally:
+            docker_ops._port_responsive = original
+        self.assertEqual(summary["already_running"], [])
+        self.assertEqual(summary["respawned"], ["abc123"])
+        self.assertGreater(len(self._created_procs), n_before,
+                           "the zombie must be replaced")
 
     def test_respawn_all_dead_skips_superseded(self):
         self._skip_if_no_db()
