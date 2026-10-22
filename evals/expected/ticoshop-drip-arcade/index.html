@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Drip Dash &mdash; Tico Coffee Roasters</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-head">
+    <p class="eyebrow">Tico Coffee Roasters Arcade</p>
+    <h1>Drip Dash</h1>
+    <p class="lede">
+      The pour is coming. Move the cup, catch the drops, keep the
+      counter dry. Every drop you catch is one more cup of coffee.
+    </p>
+  </header>
+
+  <main class="stage">
+    <div class="hud">
+      <p class="hud-item">Score <span id="score">0</span></p>
+      <p class="hud-item">Best <span id="best">0</span></p>
+      <p class="hud-item">Lives <span id="lives">3</span></p>
+    </div>
+
+    <canvas id="game" width="420" height="560" aria-label="Drip Dash play area"></canvas>
+
+    <p class="controls">
+      <button type="button" id="start">Start game</button>
+      <span class="hint">Move with the arrow keys or A and D. The cup catches the drops.</span>
+    </p>
+
+    <p class="message" id="message">Press Start game to pour.</p>
+  </main>
+
+  <footer class="site-foot">
+    <p>Roasted in the Volcan Valley since 1987. No coffee was harmed.</p>
+  </footer>
+
+  <script src="game.js"></script>
+</body>
+</html>

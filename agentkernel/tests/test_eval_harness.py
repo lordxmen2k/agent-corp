@@ -46,12 +46,13 @@ class TestTheEvalSet(unittest.TestCase):
     def setUp(self) -> None:
         self.briefs = rubric.load_briefs()
 
-    def test_there_are_twenty_one_briefs(self) -> None:
-        """v2.2.55: 21 -- the twenty documents plus the first real
-        freelance job, a landing page that is three files and has to
-        load. The set is not documents-only any more, and the test says
+    def test_there_are_twenty_three_briefs(self) -> None:
+        """v2.2.60: 23 -- the twenty documents plus THREE real freelance
+        jobs: a landing page (three files, has to load), an interactive
+        web app (a brew calculator) and a browser game (a canvas arcade
+        game). The set is not documents-only any more, and the test says
         so."""
-        self.assertEqual(len(self.briefs), 21)
+        self.assertEqual(len(self.briefs), 23)
 
     def test_the_brief_ids_are_unique(self) -> None:
         ids = [b["id"] for b in self.briefs]
@@ -97,8 +98,24 @@ class TestTheEvalSet(unittest.TestCase):
                                 "the eval set must cover more than one role")
 
     def test_the_output_paths_are_unique(self) -> None:
-        paths = [b["output_path"] for b in self.briefs]
+        """Two briefs must not claim the same FILE.
+
+        v2.2.60: that check applies to the single-file briefs. A set
+        deliverable's ``output_path`` is its ENTRY POINT, and it lives
+        in the job's own folder (``jobs/<task_id>/``) -- so three
+        briefs may each have an ``index.html`` without any of them
+        colliding. What must not happen is two briefs writing the same
+        document into the same place.
+        """
+        single = [b for b in self.briefs
+                  if not b["rubric"].get("required_files")]
+        paths = [b["output_path"] for b in single]
         self.assertEqual(len(paths), len(set(paths)))
+        for b in self.briefs:
+            if b["rubric"].get("required_files"):
+                self.assertNotIn("/", b["output_path"],
+                                 "a set deliverable's entry is a file name "
+                                 "inside the job folder")
 
     def test_every_brief_has_a_reference_deliverable(self) -> None:
         for b in self.briefs:
@@ -130,7 +147,7 @@ class TestTheFixtureMode(unittest.TestCase):
         """If this fails, the rubric is unsatisfiable and the set is
         theatre."""
         results = run_eval.run_fixture(rubric.load_briefs())
-        self.assertEqual(len(results), 21)
+        self.assertEqual(len(results), 23)
         failed = [(r["id"], r["issues"]) for r in results if not r["passed"]]
         self.assertEqual(failed, [],
                          f"these reference deliverables fail their own "
@@ -139,8 +156,8 @@ class TestTheFixtureMode(unittest.TestCase):
     def test_the_summary_is_complete(self) -> None:
         results = run_eval.run_fixture(rubric.load_briefs())
         summary = rubric.aggregate(results)
-        self.assertEqual(summary["briefs"], 21)
-        self.assertEqual(summary["passed"], 21)
+        self.assertEqual(summary["briefs"], 23)
+        self.assertEqual(summary["passed"], 23)
         self.assertEqual(summary["pass_rate"], 1.0)
         for d in rubric.DIMENSIONS:
             self.assertIn(d, summary["dimensions"])

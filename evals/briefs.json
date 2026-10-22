@@ -687,6 +687,84 @@
         ]
       },
       "pass_threshold": 0.8
+    },
+    {
+      "id": "ticoshop-roast-calculator",
+      "title": "Build the Tico Coffee brew calculator (an interactive web app)",
+      "role": "Programmer",
+      "output_path": "index.html",
+      "brief": "Tico Coffee Roasters sells coffee, and their customers keep asking the same question: how much coffee and how much water? Build them a small interactive web app that answers it.\n\nThe app has a form where the customer picks a bean (Volcan Valley, Tarrazu, Brunca or La Tierra), a roast level (light, medium, dark), a brewing method (pour over, espresso, French press), a number of servings, and a grind (fine, medium, coarse). When the customer presses Calculate the app shows the Dose in grams, the Water in millilitres, the Brew ratio, the Brew time and the Grind it recommends, plus a short tip.\n\nThe calculation must follow the method: espresso is about 1:2, pour over and French press are about 1:15, and a lighter roast wants a slightly finer grind and a little longer. Changing any input and pressing Calculate again must update the numbers.\n\nDeliverable contract:\n  files: index.html, styles.css, app.js\n  entry: index.html\n  contains: Calculate, Brew ratio, Dose\n  package: zip\n\nWrite all three files into jobs/<task_id>/ and report the path of index.html to QC. The app must work in a browser with no build step and no network calls. Do not invent a certification, a tasting score or a customer review.",
+      "requirements": [
+        "index.html, styles.css and app.js are all written",
+        "index.html links to styles.css and app.js",
+        "A form with bean, roast, method, servings and grind controls",
+        "A Calculate button that updates the recipe",
+        "The recipe shows Dose, Water, Brew ratio, Brew time and Grind",
+        "The app answers HTTP 200 when it is served"
+      ],
+      "rubric": {
+        "required_files": [
+          "index.html",
+          "styles.css",
+          "app.js"
+        ],
+        "required_elements": [
+          "Calculate",
+          "Brew ratio",
+          "Dose",
+          "Water",
+          "Brew time",
+          "Grind"
+        ],
+        "min_bytes": 4000,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "ticoshop-drip-arcade",
+      "title": "Build Drip Dash, a browser arcade game for Tico Coffee",
+      "role": "Programmer",
+      "output_path": "index.html",
+      "brief": "Tico Coffee Roasters wants a small arcade game for their site. Build it: Drip Dash.\n\nThe pour comes from the top of the screen and the player moves a coffee cup left and right to catch the drops. Every drop caught is one point. A drop that lands on the counter costs a life, and the game is over after three misses. The player should see the Score, the Best score so far and the Lives remaining, and a Start game button that begins a fresh round. The game should get harder as it goes on: the pour should speed up over time.\n\nThe game is drawn on a canvas element, and the player moves with the arrow keys (A and D work too). It must run in a browser with no build step and no network calls, and it must say Game over when the round ends.\n\nDeliverable contract:\n  files: index.html, styles.css, game.js\n  entry: index.html\n  contains: Start game, Score, Game over\n  package: zip\n\nWrite all three files into jobs/<task_id>/ and report the path of index.html to QC. Do not use copyrighted characters, music or art from anywhere else.",
+      "requirements": [
+        "index.html, styles.css and game.js are all written",
+        "index.html links to styles.css and game.js",
+        "A canvas element the game is drawn on",
+        "A Start game button that begins a round",
+        "Score, best score and lives are visible",
+        "Missing a drop costs a life and the game ends after three",
+        "The game answers HTTP 200 when it is served"
+      ],
+      "rubric": {
+        "required_files": [
+          "index.html",
+          "styles.css",
+          "game.js"
+        ],
+        "required_elements": [
+          "Start game",
+          "Score",
+          "Game over",
+          "canvas",
+          "requestAnimationFrame"
+        ],
+        "min_bytes": 4000,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ]
+      },
+      "pass_threshold": 0.8
     }
   ]
 }

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Brew Calculator &mdash; Tico Coffee Roasters</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-head">
+    <p class="eyebrow">Tico Coffee Roasters</p>
+    <h1>Brew Calculator</h1>
+    <p class="lede">
+      Dial in the coffee you are about to brew. Pick a bean, choose how
+      much you are brewing, and the calculator gives you the dose, the
+      water and the time.
+    </p>
+  </header>
+
+  <main class="layout">
+    <form id="brew-form" class="card form" novalidate>
+      <h2>Your brew</h2>
+
+      <p class="field">
+        <label for="bean">Bean</label>
+        <select id="bean" name="bean">
+          <option value="volcan">Volc&aacute;n Valley</option>
+          <option value="tarrazu">Tarraz&uacute;</option>
+          <option value="brunca">Brunca</option>
+          <option value="daterra">La Tierra</option>
+        </select>
+      </p>
+
+      <p class="field">
+        <label for="roast">Roast level</label>
+        <select id="roast" name="roast">
+          <option value="light">Light</option>
+          <option value="medium" selected>Medium</option>
+          <option value="dark">Dark</option>
+        </select>
+      </p>
+
+      <p class="field">
+        <label for="method">Method</label>
+        <select id="method" name="method">
+          <option value="pour">Pour over</option>
+          <option value="espresso">Espresso</option>
+          <option value="french">French press</option>
+        </select>
+      </p>
+
+      <p class="field">
+        <label for="servings">Servings <output id="servings-out">2</output></label>
+        <input type="range" id="servings" name="servings" min="1" max="8" value="2" step="1">
+      </p>
+
+      <p class="field">
+        <label for="grind">Grind</label>
+        <select id="grind" name="grind">
+          <option value="fine">Fine</option>
+          <option value="medium" selected>Medium</option>
+          <option value="coarse">Coarse</option>
+        </select>
+      </p>
+
+      <button type="submit" id="calculate">Calculate</button>
+    </form>
+
+    <section class="card results" aria-live="polite">
+      <h2>Your recipe</h2>
+      <dl class="recipe">
+        <div class="recipe-row">
+          <dt>Dose</dt>
+          <dd><span id="dose">36</span> g</dd>
+        </div>
+        <div class="recipe-row">
+          <dt>Water</dt>
+          <dd><span id="water">540</span> ml</dd>
+        </div>
+        <div class="recipe-row">
+          <dt>Brew ratio</dt>
+          <dd><span id="ratio">1:15</span></dd>
+        </div>
+        <div class="recipe-row">
+          <dt>Brew time</dt>
+          <dd><span id="time">3:00</span></dd>
+        </div>
+        <div class="recipe-row">
+          <dt>Grind</dt>
+          <dd id="grind-out">Medium</dd>
+        </div>
+      </dl>
+      <p class="note" id="tip">
+        Start with the dose and water, then adjust the grind finer if the
+        cup is sour, coarser if it is bitter.
+      </p>
+    </section>
+  </main>
+
+  <footer class="site-foot">
+    <p>Roasted in the Volc&aacute;n Valley since 1987.</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
