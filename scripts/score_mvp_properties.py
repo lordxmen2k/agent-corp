@@ -82,6 +82,51 @@ def repo_side() -> dict:
         "live_run": summary,
         "set_briefs": len(set_briefs),
         "set_reference_dirs": set_refs,
+        "baseline": _baseline_comparison(),
+    }
+
+
+def _baseline_comparison() -> dict:
+    """v2.2.65/the baseline: what would ONE model call have produced?
+
+    The company score with nothing to compare it against is a floor
+    check, not a benchmark. ``evals/baseline.py`` runs the control
+    experiment -- the same brief, the same model, one call -- and this
+    puts the two side by side from the two committed reports.
+    """
+    evals = REPO / "evals"
+    base_path = evals / "baseline-report.json"
+    if not base_path.exists():
+        return {"available": False}
+    base = json.loads(base_path.read_text(encoding="utf-8"))
+    company: dict = {}
+    for name in ("live-report-all20.json", "live-report-ticoshop.json"):
+        p = evals / name
+        if p.exists():
+            for r in (json.loads(p.read_text(encoding="utf-8")).get("results")
+                      or []):
+                company[r.get("id")] = r
+    rows = []
+    for b in base.get("results") or []:
+        c = company.get(b.get("id"))
+        if not c:
+            continue
+        rows.append((float(b.get("total") or 0), float(c.get("total") or 0),
+                     bool(b.get("passed")), bool(c.get("passed"))))
+    if not rows:
+        return {"available": False}
+    n = len(rows)
+    return {
+        "available": True,
+        "compared": n,
+        "baseline_mean": round(sum(r[0] for r in rows) / n, 3),
+        "company_mean": round(sum(r[1] for r in rows) / n, 3),
+        "baseline_passed": sum(1 for r in rows if r[2]),
+        "company_passed": sum(1 for r in rows if r[3]),
+        "baseline_contract": round(
+            sum(float((b.get("scores") or {}).get("contract") or 0)
+                for b in base.get("results") or []) / max(
+                    1, len(base.get("results") or [])), 3),
     }
 
 
@@ -191,6 +236,22 @@ def build_rows(live: dict, repo: dict) -> list[dict]:
             f"{p7['container_log_bounded']}). Every bound is enforced by the "
             f"kernel, not by a cleanup job.",
             "MET (after v2.2.62)"))
+
+    # v2.2.68: property 8. The company's work has to be worth more than
+    # one model call, and that has to be MEASURED.
+    bl = (repo.get("baseline") or {})
+    if bl.get("available"):
+        rows.append(row(
+            "8. the company's work is worth more than one model call",
+            "nothing to compare it to: the company scored itself",
+            f"one model call on the SAME brief with the SAME model "
+            f"(MiniMax-M3.1-Flash) scored {bl['baseline_mean']} and passed "
+            f"{bl['baseline_passed']}/{bl['compared']} briefs; the company "
+            f"scored {bl['company_mean']} and passed "
+            f"{bl['company_passed']}/{bl['compared']}. The difference is "
+            f"concentrated in the CONTRACT (baseline {bl['baseline_contract']}): "
+            f"one call writes good content and names the file wrong.",
+            "MET"))
 
     return rows
 

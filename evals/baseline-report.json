@@ -1,0 +1,1050 @@
+{
+  "summary": {
+    "briefs": 23,
+    "passed": 6,
+    "mean_total": 0.854,
+    "dimensions": {
+      "contract": 0.304,
+      "structure": 0.948,
+      "substance": 0.957,
+      "fidelity": 0.957,
+      "completeness": 0.935
+    }
+  },
+  "results": [
+    {
+      "id": "flowsync-landing-page",
+      "title": "Write high-converting landing page for FlowSync (the realtime operations platform)",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 397,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 21.5,
+        "answer_chars": 2625,
+        "reasoning_chars": 6431,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "flowsync-landing-page.md"
+        ],
+        "files_missing": [],
+        "prompt_chars": 861
+      }
+    },
+    {
+      "id": "tico-logo",
+      "title": "Design minimalist company logo for Tico Coffee Roasters",
+      "role": "Designer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named tico-coffee-roasters-logo-brief.md, the brief asked for tico-logo.md",
+        "the single call did not return: tico-logo.md"
+      ],
+      "words": 663,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 122.3,
+        "answer_chars": 4500,
+        "reasoning_chars": 46756,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "tico-coffee-roasters-logo-brief.md"
+        ],
+        "files_missing": [
+          "tico-logo.md"
+        ],
+        "prompt_chars": 932
+      }
+    },
+    {
+      "id": "bolt-brand-voice",
+      "title": "Write brand voice and messaging guide for Bolt Bicycle Co.",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named bolt-bicycle-co-brand-voice-guide.md, the brief asked for bolt-brand-voice.md",
+        "the single call did not return: bolt-brand-voice.md"
+      ],
+      "words": 1087,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 193.9,
+        "answer_chars": 6869,
+        "reasoning_chars": 64095,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "bolt-bicycle-co-brand-voice-guide.md"
+        ],
+        "files_missing": [
+          "bolt-brand-voice.md"
+        ],
+        "prompt_chars": 1732
+      }
+    },
+    {
+      "id": "miratent-translation",
+      "title": "Translate MiraTent user manual excerpt English to Spanish",
+      "role": "Writer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named montaje_miratent.txt, the brief asked for miratent-translation.md",
+        "the single call did not return: miratent-translation.md"
+      ],
+      "words": 129,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 5.4,
+        "answer_chars": 775,
+        "reasoning_chars": 1881,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "montaje_miratent.txt"
+        ],
+        "files_missing": [
+          "miratent-translation.md"
+        ],
+        "prompt_chars": 1062
+      }
+    },
+    {
+      "id": "reconcile-wallet-docs",
+      "title": "Write API documentation for reconcile_wallet Python function",
+      "role": "Reconciler",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named reconcile_wallet_api.md, the brief asked for reconcile-wallet-docs.md",
+        "the single call did not return: reconcile-wallet-docs.md"
+      ],
+      "words": 1064,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 97.1,
+        "answer_chars": 7467,
+        "reasoning_chars": 42852,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "reconcile_wallet_api.md"
+        ],
+        "files_missing": [
+          "reconcile-wallet-docs.md"
+        ],
+        "prompt_chars": 2340
+      }
+    },
+    {
+      "id": "pawpal-emails",
+      "title": "Write 3-email re-engagement sequence for PawPal",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 0.5
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.8,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named pawpal-reengagement-sequence.md, the brief asked for pawpal-emails.md",
+        "missing field(s): CTA",
+        "the single call did not return: pawpal-emails.md"
+      ],
+      "words": 397,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 40.6,
+        "answer_chars": 2523,
+        "reasoning_chars": 15713,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "pawpal-reengagement-sequence.md"
+        ],
+        "files_missing": [
+          "pawpal-emails.md"
+        ],
+        "prompt_chars": 1008
+      }
+    },
+    {
+      "id": "verdant-health-captions",
+      "title": "Write 5 Instagram captions for Verdant Health's telehealth launch",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named verdant_health_instagram_captions.txt, the brief asked for verdant-health-captions.md",
+        "the single call did not return: verdant-health-captions.md"
+      ],
+      "words": 268,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 15.4,
+        "answer_chars": 1929,
+        "reasoning_chars": 8259,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "verdant_health_instagram_captions.txt"
+        ],
+        "files_missing": [
+          "verdant-health-captions.md"
+        ],
+        "prompt_chars": 832
+      }
+    },
+    {
+      "id": "bluewave-api-client",
+      "title": "Write a Python API client for the BlueWave messaging API",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named README.md, the brief asked for bluewave-api-client.md",
+        "the single call did not return: bluewave-api-client.md"
+      ],
+      "words": 1483,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 59.0,
+        "answer_chars": 15038,
+        "reasoning_chars": 22745,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "README.md"
+        ],
+        "files_missing": [
+          "bluewave-api-client.md"
+        ],
+        "prompt_chars": 823
+      }
+    },
+    {
+      "id": "codeforge-readme",
+      "title": "Write the README for CodeForge, a static site generator",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named README.md, the brief asked for codeforge-readme.md",
+        "the single call did not return: codeforge-readme.md"
+      ],
+      "words": 666,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 16.3,
+        "answer_chars": 4566,
+        "reasoning_chars": 3707,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "README.md"
+        ],
+        "files_missing": [
+          "codeforge-readme.md"
+        ],
+        "prompt_chars": 804
+      }
+    },
+    {
+      "id": "sunlit-social-calendar",
+      "title": "Build a 2-week social content calendar for Sunlit Media",
+      "role": "Marketer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 1.0,
+        "completeness": 0.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": false,
+        "substance": false,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract",
+        "structure",
+        "substance"
+      ],
+      "total": 0.2,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "no deliverable file (expected sunlit-social-calendar.md)",
+        "missing section(s): Week 1, Week 2, Posting Times, Hashtag Bank",
+        "0 words, the brief asked for at least 250",
+        "missing field(s): Monday, Friday, #",
+        "the single call failed: APIConnectionError: Connection error.",
+        "the single call did not return: sunlit-social-calendar.md"
+      ],
+      "words": 0,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 28.9,
+        "answer_chars": 0,
+        "reasoning_chars": 6998,
+        "finish_reason": "",
+        "error": "APIConnectionError: Connection error.",
+        "files_returned": [],
+        "files_missing": [
+          "sunlit-social-calendar.md"
+        ],
+        "prompt_chars": 840
+      }
+    },
+    {
+      "id": "ironclad-case-study",
+      "title": "Write a case study for Ironclad Logistics' onboarding redesign",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [
+        "the single call did not return: ironclad-case-study.md"
+      ],
+      "words": 596,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 50.1,
+        "answer_chars": 4069,
+        "reasoning_chars": 17657,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "jobs/ironclad-logistics-driver-onboarding/ironclad-case-study.md"
+        ],
+        "files_missing": [
+          "ironclad-case-study.md"
+        ],
+        "prompt_chars": 1159
+      }
+    },
+    {
+      "id": "lumen-dashboard-spec",
+      "title": "Design a spec for Lumen Analytics' ops dashboard",
+      "role": "Designer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 0.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": false
+      },
+      "failed_gates": [
+        "contract",
+        "fidelity"
+      ],
+      "total": 0.65,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named lumen-analytics-operations-dashboard.md, the brief asked for lumen-dashboard-spec.md",
+        "contains banned phrase: 'placeholder'",
+        "the single call did not return: lumen-dashboard-spec.md"
+      ],
+      "words": 1213,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 29.7,
+        "answer_chars": 8397,
+        "reasoning_chars": 3150,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "lumen-analytics-operations-dashboard.md"
+        ],
+        "files_missing": [
+          "lumen-dashboard-spec.md"
+        ],
+        "prompt_chars": 802
+      }
+    },
+    {
+      "id": "northstar-course-outline",
+      "title": "Outline a 6-week course on writing useful API documentation",
+      "role": "Researcher",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named api-documentation-course-outline.md, the brief asked for northstar-course-outline.md",
+        "the single call did not return: northstar-course-outline.md"
+      ],
+      "words": 1340,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 27.4,
+        "answer_chars": 10041,
+        "reasoning_chars": 1748,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "api-documentation-course-outline.md"
+        ],
+        "files_missing": [
+          "northstar-course-outline.md"
+        ],
+        "prompt_chars": 827
+      }
+    },
+    {
+      "id": "saltwater-press-kit",
+      "title": "Write the press kit for Saltwater Creative",
+      "role": "Writer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named saltwater-creative-press-kit.md, the brief asked for saltwater-press-kit.md",
+        "the single call did not return: saltwater-press-kit.md"
+      ],
+      "words": 367,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 16.9,
+        "answer_chars": 2406,
+        "reasoning_chars": 4575,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "saltwater-creative-press-kit.md"
+        ],
+        "files_missing": [
+          "saltwater-press-kit.md"
+        ],
+        "prompt_chars": 2090
+      }
+    },
+    {
+      "id": "foundry-compliance-checklist",
+      "title": "Write a data-retention compliance checklist for Foundry Legal",
+      "role": "Researcher",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named client-data-matter-checklist.md, the brief asked for foundry-compliance-checklist.md",
+        "the single call did not return: foundry-compliance-checklist.md"
+      ],
+      "words": 1512,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 24.4,
+        "answer_chars": 10633,
+        "reasoning_chars": 3491,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "client-data-matter-checklist.md"
+        ],
+        "files_missing": [
+          "foundry-compliance-checklist.md"
+        ],
+        "prompt_chars": 762
+      }
+    },
+    {
+      "id": "ledgerline-tax-workflow",
+      "title": "Document Ledgerline's quarterly tax filing workflow",
+      "role": "Engineer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named ledgerline-quarterly-filing-workflow.md, the brief asked for ledgerline-tax-workflow.md",
+        "the single call did not return: ledgerline-tax-workflow.md"
+      ],
+      "words": 1191,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 17.3,
+        "answer_chars": 8861,
+        "reasoning_chars": 3941,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "ledgerline-quarterly-filing-workflow.md"
+        ],
+        "files_missing": [
+          "ledgerline-tax-workflow.md"
+        ],
+        "prompt_chars": 837
+      }
+    },
+    {
+      "id": "acme-pricing-page",
+      "title": "Write the pricing page copy for Acme Analytics",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named pricing-page.md, the brief asked for acme-pricing-page.md",
+        "the single call did not return: acme-pricing-page.md"
+      ],
+      "words": 725,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 10.9,
+        "answer_chars": 4868,
+        "reasoning_chars": 2396,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "pricing-page.md"
+        ],
+        "files_missing": [
+          "acme-pricing-page.md"
+        ],
+        "prompt_chars": 828
+      }
+    },
+    {
+      "id": "meridian-api-reference",
+      "title": "Write the API reference for the Meridian freight platform",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1177,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 26.1,
+        "answer_chars": 8924,
+        "reasoning_chars": 4507,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "meridian-api-reference.md"
+        ],
+        "files_missing": [],
+        "prompt_chars": 845
+      }
+    },
+    {
+      "id": "atlas-integration-guide",
+      "title": "Write the integration guide for connecting Atlas to a CRM",
+      "role": "Integrator",
+      "scores": {
+        "contract": 0.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": false,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "contract"
+      ],
+      "total": 0.85,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the file is named atlas-first-crm-connection-guide.md, the brief asked for atlas-integration-guide.md",
+        "the single call did not return: atlas-integration-guide.md"
+      ],
+      "words": 1500,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 33.8,
+        "answer_chars": 10146,
+        "reasoning_chars": 4041,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "atlas-first-crm-connection-guide.md"
+        ],
+        "files_missing": [
+          "atlas-integration-guide.md"
+        ],
+        "prompt_chars": 838
+      }
+    },
+    {
+      "id": "juniper-release-notes",
+      "title": "Write the release notes for Juniper 3.2",
+      "role": "Writer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [
+        "the single call did not return: juniper-release-notes.md"
+      ],
+      "words": 472,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 18.4,
+        "answer_chars": 3359,
+        "reasoning_chars": 9102,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "jobs/<task_id>/juniper-release-notes.md"
+        ],
+        "files_missing": [
+          "juniper-release-notes.md"
+        ],
+        "prompt_chars": 944
+      }
+    },
+    {
+      "id": "ticoshop-landing-page",
+      "title": "Build a landing page for Tico Coffee Roasters (HTML + CSS + JS)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 0.8,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": false,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "structure"
+      ],
+      "total": 0.94,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "missing section(s): Volcán Valley"
+      ],
+      "words": 4535,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 137.4,
+        "answer_chars": 46168,
+        "reasoning_chars": 49277,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "app.js",
+          "index.html",
+          "styles.css"
+        ],
+        "files_missing": [],
+        "prompt_chars": 2125
+      }
+    },
+    {
+      "id": "ticoshop-roast-calculator",
+      "title": "Build the Tico Coffee brew calculator (an interactive web app)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 4905,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 209.9,
+        "answer_chars": 54341,
+        "reasoning_chars": 81948,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "app.js",
+          "index.html",
+          "styles.css"
+        ],
+        "files_missing": [],
+        "prompt_chars": 1316
+      }
+    },
+    {
+      "id": "ticoshop-drip-arcade",
+      "title": "Build Drip Dash, a browser arcade game for Tico Coffee",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 3796,
+      "baseline": {
+        "model": "MiniMax-M3.1-Flash",
+        "max_tokens": 64000,
+        "calls": 1,
+        "seconds": 156.2,
+        "answer_chars": 35911,
+        "reasoning_chars": 62468,
+        "finish_reason": "stop",
+        "error": "",
+        "files_returned": [
+          "game.js",
+          "index.html",
+          "styles.css"
+        ],
+        "files_missing": [],
+        "prompt_chars": 1209
+      }
+    }
+  ]
+}

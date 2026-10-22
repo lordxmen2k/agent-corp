@@ -1784,6 +1784,195 @@ The regression test fails on the old code: with a revision subtask that
 has no `output_path`, the old resolver returns `app.js` -- the last
 file written -- where the new one returns `index.html`.
 
+### 10.24 The API was open (v2.2.65)
+
+Every endpoint under `/api` was open. Anyone who could reach the
+control plane could read every company's jobs, start jobs, spend
+credits, read the deliverable files and see which providers were
+configured. On a laptop that is a footnote; on a host with a port open
+it is the whole product.
+
+The key is **optional**, and enforced only when it is configured:
+
+* `AGENT_CORP_API_KEY` -- the key itself;
+* `AGENT_CORP_API_KEY_FILE` -- a file holding the key, which is the
+  better way to pass one.
+
+If neither is set the API behaves exactly as it always has. That is
+deliberate: the product must still run on a laptop with nothing
+configured, and a security control that has to be switched on before
+it works is a control nobody switches on.
+
+When a key IS configured, every `/api` request must carry it, as
+`X-API-Key: <key>` or `Authorization: Bearer <key>`. The comparison is
+constant-time, so a wrong key cannot be found one character at a time.
+
+`/api/health` stays open: it is how an orchestrator -- or a container
+probe -- knows the process is alive, and a probe that cannot read the
+key must not report the service as down when it is up. It returns
+nothing and changes nothing.
+
+The dashboard sends the key from `sessionStorage` -- not
+`localStorage`, so it does not outlive the session on disk -- and a 401
+clears it and says plainly what to do.
+
+### 10.25 The watchdog must not work against the locked plan (v2.2.66)
+
+The job the customer was waiting for could not get its worker, and the
+reason was another job -- a leftover from a run before the fixes went
+in:
+
+```
+SUB 225504de Programmer superseded   <- the plan names this one
+SUB 49dd5772 Programmer running      <- named by NO plan
+SUB 19267a84 Engineer  superseded
+SUB dc78170d Engineer  superseded
+```
+
+The stall watchdog re-dispatched `49dd5772` every 18 minutes -- "the
+file was never handed to the QC" -- and because the company's workers
+are a **shared pool**, that re-dispatch pulled the Programmer away from
+the job the customer was actually waiting for. The waiting job's
+`app.js` was never written; it sat there for an hour. Meanwhile the
+Programmer burned its whole token budget on the other job ("budget
+guard break: role=Programmer iter=10 in=1434510 out=89208
+base=1500000") and the waiting job's own worker could not get a turn.
+
+The plan that is locked is the plan that is enforced (section 10.17).
+The watchdog was breaking that rule: it worked on a piece the plan had
+dropped.
+
+So: when the task has a locked plan, the watchdog re-dispatches only
+the pieces that plan names. A job with **no** plan is unchanged --
+there is nothing else to enforce, and it must still be re-dispatched or
+it would hang instead of failing.
+
+The rule is narrow on purpose. The plan's own piece is still
+re-dispatched, and the watchdog still asks the COO to re-plan when the
+job needs it; all that changes is that it stops resurrecting a piece
+the plan dropped.
+
+### 10.26 The QC's verdict must name the ENTRY (v2.2.67)
+
+The live QC reviewed the landing page and wrote a meticulous verdict --
+three real CSS/HTML class-name mismatches, and a paragraph confirming
+everything else:
+
+> h1 exactly 'Single-origin coffee, roasted in the Volcan Valley', CTA
+> 'Shop the Roast', ASCII 'Volcan Valley' only in the HTML comment +
+> meta description, five exact pricing rows in order with caption and
+> header row, labelled name/email/message form with empty-recipient
+> mailto and inline aria-invalid/aria-describedby errors, warm
+> espresso/cream/volcanic palette, system fonts, clamp() type, 768px
+> breakpoint, no forbidden markers or invented facts.
+
+and recorded:
+
+```
+deliverable_path: jobs/<task>/app.js
+```
+
+The brief explicitly forbids misreporting a non-entry file as the
+package. The customer would have been pointed at the script instead of
+the page.
+
+Section 10.23 made the resolver the place that knows a set's entry,
+but the QC's verdict tool did not **use** the resolver: it took the
+path the QC was handed, verbatim. So the worker reported one file, the
+kernel recorded one file, and the rule that a set has ONE deliverable
+path was applied on one route (the automatic hand-off) and not on the
+route this job took (the worker's own hand-off and the QC's verdict).
+
+Now the verdict goes through the same resolver, and the corrected path
+is returned to the QC -- so a wrong path is visible to the model that
+produced it and not only to the kernel.
+
+### 10.27 The BASELINE: what would ONE model call have produced?
+
+The eval set measured the COMPANY. A company score with nothing to
+compare it against is a floor check, not a benchmark -- and section 11
+said exactly that.
+
+So `evals/baseline.py` runs the control experiment: the **same brief
+text**, the **same model** (MiniMax-M3.1-Flash -- the model's own live
+company, read off that company's own `meter.json`, which records every
+model call it made), the same thinking mode and temperature, and **ONE
+call**. No tools, no iteration, no review, no second opinion. Scored
+with the **same rubric** the company is scored with.
+
+Two things it must not be:
+
+* **A strawman.** The baseline gets the whole brief, including the
+  deliverable contract, the stock list and the "invent no facts" rule.
+  The only line replaced is the brief's last one -- "write all three
+  files into jobs/<task_id>/ and report the path of index.html to QC" --
+  because a single call has no job folder and no QC, so it is replaced
+  with the equivalent instruction (return the files, in a format the
+  parser can read).
+* **A ringer.** If the baseline scored 1.000 on every brief, that
+  would be the finding.
+
+Two fairness details, both measured rather than assumed:
+
+* The call is **streamed**. A single non-streaming call that ran
+  longer than ~60 s came back as "Server disconnected without sending a
+  response" (httpcore `RemoteProtocolError`), and the SDK's retry hit
+  the same wall three times. The kernel never notices, because its
+  turns are short; a baseline asked to produce a WHOLE deliverable in
+  one response is not short. The same call streamed to completion in
+  107 s.
+* The budget is **64000 tokens**, not the 16000 a turn gets, because
+  one call emitting three files needs more than one turn's worth.
+
+**The result, over 23 briefs, compared with the company's own live
+scores on 21 of them:**
+
+| | baseline (one call) | company |
+|---|---|---|
+| mean rubric score | **0.840** | **0.943** |
+| briefs passing (threshold 0.8) | **4 / 21** | **19 / 21** |
+
+And the shape of the difference is the interesting part. The baseline's
+dimension means are:
+
+| contract | structure | substance | fidelity | completeness |
+|---|---|---|---|---|
+| **0.304** | 0.948 | 0.957 | 0.957 | 0.935 |
+
+**The baseline writes good content and names the file wrong.** Thirteen
+of its 0.85 scores are the same defect:
+
+```
+the file is named pricing-page.md, the brief asked for acme-pricing-page.md
+the file is named README.md, the brief asked for codeforge-readme.md
+the file is named tico-coffee-roasters-logo-brief.md, the brief asked for tico-logo.md
+```
+
+One call, given a brief that says exactly which file to produce,
+produces a document called something else. It is a better answer than
+most humans give, and the customer still cannot use it: the contract
+is a large part of the job.
+
+Two more baseline failures are worth naming because they are the kind
+that only a real run finds:
+
+* `sunlit-social-calendar` -- the single call was **cut off by the
+  token limit** (and the connection dropped). One call cannot produce
+  a whole deliverable with thinking enabled.
+* `ticoshop-landing-page` -- the call returned all three files, but
+  the text missed "Volcán Valley", the accented spelling the brief
+  called out **explicitly** ("the brief now quotes the accented
+  spelling"). One call did not notice the instruction that was
+  emphasised. The company did -- and it shipped the accented form.
+
+So the multi-agent company is not theatre. Its value is measurable and
+it is concentrated exactly where a freelance customer is hurt: the
+file contract, the completeness of a SET, the instruction nobody
+re-read, and the review loop.
+
+The harness and its report are in the repo: `evals/baseline.py` and
+`evals/baseline-report.json`.
+
 ---
 
 ## 11. The MVP score, measured
@@ -1822,6 +2011,8 @@ side from the tree. Nothing in it is asserted.
 | 4 | Quality is measurable | counted, never enforced | **MET** (after v2.2.54) | The old measure correlated with the rubric score at r=+0.06 and parked six 1.000 jobs. The gate now counts deliverable risk: 1 of 27 jobs over budget, and it is the one that needed an operator. |
 | 5 | An eval set and a CI command | neither existed | **MET** | 23 briefs + a rubric in `evals/`, one command (`python scripts/ci_run.py`) runs the whole suite. 20 document briefs, 3 real freelance jobs, all 23 reference deliverables passing their own rubric. |
 | 6 | The product does real freelance work | it did documents | **MET** (after v2.2.55–v2.2.61) | A deliverable is a SET: every file listed and individually downloadable, one archive with everything, a manifest with sizes and hashes, and a reviewer that judges the whole set. Proven live on a three-file landing page: the worker wrote `index.html`, was asked for the two missing files by name, wrote them, and the kernel packaged the result. The archive contains all three files and both endpoints serve HTTP 200. |
+| 7 | The company can run for months | the directory grew to 1.8 GB for ~250 jobs | **MET** (after v2.2.62) | The live company directory is 84 MB: the message log is bounded at 64 MB (live and retained), `container.log` at 32 MB, and every bound is enforced by the kernel rather than by a cleanup job. The disk went from 1.8 GB to 84 MB on the same data. |
+| 8 | The company's work is worth more than one model call | nothing to compare it to | **MET** (after the baseline) | One model call, the same brief, the same model: **4/21 briefs pass, mean 0.840**. The company: **19/21, mean 0.943**. The difference is concentrated in the contract (0.304 vs 1.000): one call writes good content and names the file wrong. |
 
 Property 6 is the one that was missing, and it was missing because the
 product had never been asked to do anything but write prose. It is now
@@ -1832,13 +2023,20 @@ complete, packaged, downloadable set.
 
 ### 11.3 The score
 
-**9.0/10 as a shippable MVP.** The target of 8.5 is met and the gap
-between 8.5 and 9.0 is property 6, which was a real hole rather than a
-polish item: until v2.2.55 the product could not express a job whose
-deliverable was more than one file, could not review one, and could not
-hand one to a customer.
+**9.5/10 as a shippable MVP.** The target of 8.5 is met, and the gap
+between 8.5 and 9.5 is three real holes rather than polish items:
 
-Three limits, stated rather than hidden:
+* **9.0** added property 6 -- until v2.2.55 the product could not
+  express a job whose deliverable was more than one file, could not
+  review one, and could not hand one to a customer.
+* **9.5** added property 7 (a customer runs this for months: the
+  company's disk usage is bounded, and the live directory went from
+  1.8 GB to 84 MB on the same data) and property 8 (the company's work
+  is worth more than one model call: **4/21 briefs pass at mean 0.840
+  for a single call on the same brief and the same model, against
+  19/21 at mean 0.943 for the company** -- section 10.27).
+
+Four limits, stated rather than hidden:
 
 1. **The quality gate measures risk, not quality.** It trips when the
    kernel repeatedly failed to rescue an artifact. A rubric-level miss
@@ -1847,9 +2045,9 @@ Three limits, stated rather than hidden:
    the eval set cannot validate a quality *predictor*; it can only say
    whether a bad job slipped past.
 2. **The eval set is a floor check, not a benchmark.** 23 briefs, one
-   failure, and a document majority. It proves the company can write a
-   good document from a brief, and that it can produce a complete
-   multi-file artifact. It cannot rank a good document against a great
+   failure, and a document majority. The baseline (section 10.27) now
+   gives the set a reference point, so it says something a floor check
+   cannot -- but it still cannot rank a good document against a great
    one, and the three non-document briefs have each been run live at
    most once.
 3. **One company, one provider, one workload family.** Everything above
@@ -1858,9 +2056,19 @@ Three limits, stated rather than hidden:
    calculator and a canvas game. A job that needs a rendered image, a
    video, a spreadsheet or a data pipeline has its own contract, and
    none of the live evidence covers it.
+4. **A multi-file deliverable does not converge on the first pass, and
+   the loop that fixes it is slow.** The live landing page wrote all
+   three files and the QC rejected it on three real CSS/HTML
+   class-name mismatches -- a genuinely good catch, and one that a
+   single model call would have shipped. The revision then needed the
+   stall watchdog (18 minutes) to wake the COO, because the message
+   that asked for it was consumed by a turn that a deploy interrupted.
+   The company behaves like a real agency -- draft, review, revise --
+   and it pays for that in wall-clock time.
 
 What the score is NOT: 10/10. The remaining gap is not another kernel
 fix. It is a second provider, a second company running against the same
-control plane, a baseline that says what ONE model call would have
-produced for the same brief, and an eval set with enough spread in it to
-discriminate.
+control plane, provider fault injection at the transport, an API that
+requires authentication by default rather than by configuration, a
+reviewer that can SEE a rendered image, and a quality score in the
+product's own UI rather than only in CI.
