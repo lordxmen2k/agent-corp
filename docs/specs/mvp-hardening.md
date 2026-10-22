@@ -1600,6 +1600,79 @@ video model had a capability it could never use.
   was written. The file was on disk and the tool reported an error.
   Media is now metered at the catalog's list rates.
 
+### 10.21 "Keep one previous generation" is not a disk budget (v2.2.62)
+
+The live company directory was **1.8 GB for ~250 jobs**:
+
+```
+1,593,555,166  messages.jsonl.1
+  217,261,086  container.log
+   34,516,439  messages.jsonl
+```
+
+The message log itself was capped at 64 MB (v2.2.4) and that had worked --
+the live file was 34 MB. The RETAINED generation was not capped. Every
+rotation renamed the live log onto `messages.jsonl.1`, so the retained
+file was the largest log the company had ever written: the whole
+pre-cap history, kept "for debugging," growing to whatever it happened to
+be when the cap finally arrived. A customer running a few hundred jobs
+would fill the disk.
+
+Three things were unbounded, and all three are now bounded:
+
+* **The retained generation** is trimmed to the same cap, keeping the
+  TAIL. A debugger wants the recent history; the head of a 1.59 GB log is
+  from a job nobody is looking at any more. The trim is *recorded* in the
+  file, so a reader can tell that history was dropped rather than assume
+  it was never written.
+* **The trim also runs at STARTUP.** Otherwise a deploy waits for the
+  next rotation to reclaim 1.59 GB, and the next rotation may never come.
+* **`container.log` is trimmed in place, every 30 seconds.** The
+  company's stdout log is opened in APPEND mode by a live subprocess, so
+  it must keep its identity -- replacing the file would leave the
+  subprocess writing into an unlinked inode and the disk would keep
+  growing anyway. The trim rewrites the CONTENTS: the tail moves to the
+  front and the file is truncated.
+
+And one thing that was NOT bounded but had to be: **the rotation
+check**. It ran every 50 writes, which made the bound FUZZY -- the log
+could overshoot the cap by 50 messages, and the overshoot scales with
+the message size rather than with the cap. A `stat()` on an open file is
+about a microsecond and the company writes tens of messages a minute, so
+the check now runs on every write and the bound is exact.
+
+**The interesting part is what trimming the retained generation
+revealed.** Until v2.2.62 the rotation DELETED the previous generation,
+so there was nothing for a reader to read -- and every reader read only
+the live file. That was fine, because there was only ever one file. The
+moment the retained generation is kept and BOUNDED, it becomes a second
+generation of history, and a reader that ignores it sees a hole where the
+job's conversation used to be.
+
+So the readers changed:
+
+* the kernel's `replay()` -- the context rebuild that runs on EVERY model
+  turn, and which can therefore lose an agent its own brief;
+* the live work view (`thread_activity`) -- which showed an empty
+  conversation and "no activity" for a job that was running fine;
+* the dispatcher's state derivation -- which reads the last message, and
+  could make a running job look like it never started.
+
+The rule: **a reader that reads half the history is not a reader.** It is
+indistinguishable from "nothing happened yet", which is the same class of
+bug as the collector that returned an empty list (section 10.19).
+
+That reader also existed in THREE COPIES -- `thread_dispatch.py`,
+`thread_activity.py`, and `main.py` (which imported the dispatcher's
+copy, with different defaults). They had already drifted. There is now
+ONE reader, `control-plane/app/log_tail.py`, in the deploy manifest like
+everything else that ships.
+
+The regression tests fail on the old code: the kernel's reader sees
+10 messages where the live file holds 10 (the retained generation is
+ignored), and the work view loses "the brief went out" and drops the CEO
+from the crew.
+
 ---
 
 ## 11. The MVP score, measured

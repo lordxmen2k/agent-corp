@@ -898,8 +898,11 @@ def get_log(company_id: str, limit: int = 200):
     # v2.2.4: read the TAIL only. The legacy bus appends every message
     # to this file forever (1.59 GB on the long-running company), and
     # readlines() on it hung the request for ~19 s.
-    from app.thread_dispatch import _read_tail_lines
-    lines = _read_tail_lines(log_path, max_lines=max(limit, 1), max_bytes=4_000_000)
+    # v2.2.62: read the retained generation too -- the ONE reader for
+    # the message log lives in app.log_tail.
+    from app.log_tail import read_log_generations
+    lines = read_log_generations(log_path, max_lines=max(limit, 1),
+                                 max_bytes=4_000_000)
     msgs = []
     for line in lines[-limit:]:
         line = line.strip()

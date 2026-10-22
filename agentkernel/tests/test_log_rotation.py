@@ -20,6 +20,7 @@ They also cover the ``replay()`` tail read, which is the other half of the
 "1.59 GB file made every model turn take 19 s" fix.
 """
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -82,27 +83,104 @@ class TestLogRotation(unittest.TestCase):
         self.assertTrue(self.log_path.exists())
 
     def test_bus_still_writable_after_rotation(self) -> None:
-        """After rotation the bus must still accept and persist messages."""
+        """After rotation the bus must still accept and persist messages.
+
+        v2.2.62: the retained generation is now BOUNDED (trimmed to the
+        cap, keeping the tail), so "every published message is in one
+        generation" is no longer the property -- and it was never the
+        property in production either: every rotation DELETED the
+        previous generation, so the messages in it were already gone.
+        The test never noticed because it only rotated once.
+
+        The properties that are pinned now:
+          1. the live log holds only the writes after the rotation;
+          2. the retained generation is bounded by the cap;
+          3. the trim is RECORDED, so a reader can tell that history was
+             dropped rather than assume it was never written;
+          4. the bus is still appendable;
+          5. a READER sees the tail across the boundary (see
+             ``test_a_reader_sees_the_tail_across_a_rotation``).
+        """
         self._publish(60)
         rotated = self.log_path.with_name(self.log_path.name + ".1")
         self.assertTrue(rotated.exists(), "expected a rotated .1 generation")
 
         live_lines = self._lines(self.log_path)
-        old_lines = self._lines(rotated)
         # The live log restarted: it holds only the writes that happened
-        # after the rotation, not all 60.
+        # after the rotation, not all 60. It may even be EMPTY -- the
+        # last write can be the one that crossed the cap and triggered
+        # the rotation, which leaves a fresh, empty live file. That is
+        # legal; what is NOT legal is a reader seeing nothing.
         self.assertLess(len(live_lines), 60,
                         "live log should have restarted after rotation")
-        self.assertGreater(len(live_lines), 0)
-        # Nothing was lost: every published message is in one generation.
-        self.assertEqual(len(live_lines) + len(old_lines), 60)
-        # The previous generation is kept for debugging and is the big one.
-        self.assertGreater(len(old_lines), len(live_lines))
 
-        # And the bus must still be appendable.
+        # v2.2.62: the retained generation is bounded by the cap.
+        cap = int(os.environ.get("AGENT_LOG_MAX_BYTES", "67108864"))
+        self.assertLessEqual(
+            rotated.stat().st_size, cap + 512,
+            "the retained generation is not bounded, so the company's disk "
+            "usage is not bounded either")
+        # And the trim says so.
+        self.assertIn("trimmed", rotated.read_text(encoding="utf-8",
+                                                   errors="replace")[:200])
+
+        # The bus must still be appendable.
+        before = len(self._lines(self.log_path))
         self._publish(5)
         self.assertTrue(self.bus._log_fp is not None)
-        self.assertEqual(len(self._lines(self.log_path)), len(live_lines) + 5)
+        self.assertEqual(len(self._lines(self.log_path)), before + 5)
+
+    def test_a_reader_sees_the_tail_across_a_rotation(self) -> None:
+        """A rotation must not hide a running job's messages.
+
+        v2.2.62. The kernel rotates the message log at the cap and keeps
+        the previous generation as ``messages.jsonl.1``. A reader that
+        opened ONLY the live file saw NOTHING for the messages written
+        just before the rotation -- and the live work view then showed
+        an empty conversation for a job that was running fine.
+
+        So the reader reads both generations, oldest first. The proof is
+        not "the live file is non-empty" (the live file may legitimately
+        be empty right after a rotation); the proof is that the reader
+        sees STRICTLY MORE than the live file alone.
+        """
+        self._publish(60)
+        rotated = self.log_path.with_name(self.log_path.name + ".1")
+        self.assertTrue(rotated.exists(), "expected a rotated generation")
+
+        live_idx = set()
+        for ln in self._lines(self.log_path):
+            try:
+                live_idx.add(json.loads(ln).get("body", {}).get("i"))
+            except Exception:
+                pass
+
+        seen_idx = set()
+        seen = self.bus.replay(limit=1000)
+        for m in seen:
+            if isinstance(m.body, dict):
+                seen_idx.add(m.body.get("i"))
+
+        self.assertTrue(seen, "the reader saw nothing at all")
+        self.assertGreater(
+            len(seen_idx), len(live_idx),
+            "the reader lost the retained generation: the live file holds "
+            f"{len(live_idx)} messages, the reader saw {len(seen_idx)}")
+
+    def test_two_rotations_do_not_grow_the_disk_without_bound(self) -> None:
+        """The company ran ~250 jobs and its directory was 1.8 GB. The
+        disk has to stay bounded however many rotations happen."""
+        for _ in range(4):
+            self._publish(60)
+        total = 0
+        for name in ("messages.jsonl", "messages.jsonl.1"):
+            p = self.log_path.with_name(name)
+            if p.exists():
+                total += p.stat().st_size
+        cap = int(os.environ.get("AGENT_LOG_MAX_BYTES", "67108864"))
+        self.assertLessEqual(total, 3 * cap,
+                             f"the company directory grew to {total} bytes "
+                             f"after 240 messages")
 
     def test_replay_reads_tail_only(self) -> None:
         """replay() must return recent messages without slurping the file."""

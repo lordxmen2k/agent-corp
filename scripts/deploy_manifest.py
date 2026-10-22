@@ -68,6 +68,10 @@ PAIRS: list[tuple[str, str]] = [
     ("control-plane/app/v2_api.py", "/app/app/v2_api.py"),
     ("control-plane/app/thread_dispatch.py", "/app/app/thread_dispatch.py"),
     ("control-plane/app/thread_activity.py", "/app/app/thread_activity.py"),
+    # v2.2.62: the ONE reader for the message log. It was three copies
+    # and they drifted; if it is not shipped, the control plane dies on
+    # boot with an ImportError.
+    ("control-plane/app/log_tail.py", "/app/app/log_tail.py"),
     ("control-plane/app/bot_models.py", "/app/app/bot_models.py"),
     ("control-plane/app/avatars.py", "/app/app/avatars.py"),
     ("control-plane/app/docker_ops.py", "/app/app/docker_ops.py"),

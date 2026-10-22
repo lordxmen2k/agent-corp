@@ -280,6 +280,47 @@ def probe_measurable() -> dict:
     }
 
 
+def probe_disk_bounds() -> dict:
+    """v2.2.62: the company's disk usage must be BOUNDED.
+
+    The live company directory was 1.8 GB for ~250 jobs, and the
+    retained message-log generation alone was 1.59 GB -- "keep one
+    previous generation" is not a disk budget. This probe reads the
+    directory as it is NOW and reports it against the caps the kernel
+    enforces, so the property is measured rather than asserted.
+    """
+    log_cap = int(os.environ.get("AGENT_LOG_MAX_BYTES", "67108864"))
+    container_cap = int(os.environ.get("AGENT_CONTAINER_LOG_MAX_BYTES",
+                                       str(32 * 1024 * 1024)))
+    files = {}
+    for p in sorted(CD.iterdir()):
+        if p.is_file():
+            try:
+                files[p.name] = p.stat().st_size
+            except OSError:
+                files[p.name] = -1
+    total = sum(v for v in files.values() if v > 0)
+    messages = files.get("messages.jsonl", 0)
+    retained = files.get("messages.jsonl.1", 0)
+    container = files.get("container.log", 0)
+    return {
+        "company_dir_bytes": total,
+        "company_dir_mb": round(total / 1048576.0, 1),
+        "files": {k: v for k, v in sorted(files.items(),
+                                           key=lambda kv: -kv[1])[:8]},
+        "log_cap_bytes": log_cap,
+        "retained_log_bytes": retained,
+        "retained_log_bounded": retained <= log_cap + 4096,
+        "live_log_bytes": messages,
+        "live_log_bounded": messages <= log_cap + 4096,
+        "container_log_bytes": container,
+        "container_log_cap_bytes": container_cap,
+        "container_log_bounded": container <= container_cap + 65536,
+        "jobs_on_disk": len(list((WORKSPACE / "jobs").iterdir()))
+        if (WORKSPACE / "jobs").is_dir() else 0,
+    }
+
+
 def main() -> None:
     out = {
         "company_dir": str(CD),
@@ -287,6 +328,7 @@ def main() -> None:
         "p2_recovery": probe_recovery(),
         "p3_parallel_qc": probe_parallel_qc(),
         "p4_measurable": probe_measurable(),
+        "p7_disk_bounds": probe_disk_bounds(),
     }
     print(json.dumps(out, indent=2, sort_keys=True))
 

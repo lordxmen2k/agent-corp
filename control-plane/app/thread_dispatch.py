@@ -36,6 +36,7 @@ from fastapi import HTTPException
 
 from app.bot_models import Bot, Thread, get_bot_session, make_bot_session
 from app.db import Company, make_session
+from app.log_tail import read_log_generations, read_tail_lines
 
 log = logging.getLogger("agent-corp.thread-dispatch")
 
@@ -56,25 +57,11 @@ def _read_tail_lines(path: str | os.PathLike[str], max_lines: int = 500,
 
     Only the tail is ever needed (the last message and the most recent
     task_event), so seek to the end and read the last ``max_bytes``.
+
+    v2.2.62: the implementation lives in ``app.log_tail`` -- this was
+    the third copy of it and the copies had already drifted.
     """
-    try:
-        size = os.path.getsize(path)
-    except OSError:
-        return []
-    try:
-        with open(path, "rb") as f:
-            if size > max_bytes:
-                f.seek(size - max_bytes)
-                # The seek lands mid-line; drop that partial line.
-                f.readline()
-            chunk = f.read()
-    except OSError:
-        return []
-    text = chunk.decode("utf-8", errors="replace")
-    lines = text.splitlines()
-    if len(lines) > max_lines:
-        lines = lines[-max_lines:]
-    return lines
+    return read_tail_lines(path, max_lines=max_lines, max_bytes=max_bytes)
 
 
 # Manual fallback map from Bot sector -> legacy company name.
@@ -607,7 +594,12 @@ def poll_thread(thread_id: str) -> dict:
     messages_count = 0
     lines: list[str] = []
     try:
-        lines = _read_tail_lines(msg_path, max_lines=500, max_bytes=2_000_000)
+        # v2.2.62: the retained generation is read too. Right after a
+        # rotation the live file can be EMPTY, and this code derives
+        # the user-facing state from the last message -- so a rotation
+        # boundary could make a running job look like it never started.
+        lines = read_log_generations(msg_path, max_lines=500,
+                                     max_bytes=2_000_000)
         messages_count = len(lines)
         if lines:
             try:

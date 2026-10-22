@@ -36,6 +36,57 @@ from typing import Any, Callable
 log = logging.getLogger("agent-corp.docker")
 
 
+# v2.2.62: the cap on a company's stdout log.
+#
+# The live company sat on a 217 MB container.log for ~250 jobs. The
+# subprocess writes to it in APPEND mode for the life of the company,
+# so the only way to bound it without breaking the handle is to trim
+# IN PLACE: keep the tail, overwrite the file from the start.
+CONTAINER_LOG_MAX_BYTES = int(
+    os.environ.get("AGENT_CONTAINER_LOG_MAX_BYTES", str(32 * 1024 * 1024)))
+
+
+def _trim_container_log(path: Path, keep_bytes: int | None = None) -> bool:
+    """Trim a company's stdout log IN PLACE, keeping its tail.
+
+    v2.2.62. The subprocess holds this file open in append mode, so the
+    file must keep its identity: replacing it (rename) would leave the
+    subprocess writing into an unlinked inode and the disk would keep
+    growing. So the trim rewrites the file's CONTENTS: the tail moves
+    to the front, and the file is truncated to that size.
+
+    The tail is kept because the head of a 217 MB log is from a job
+    nobody is looking at any more.
+
+    Never raises. A trim that fails leaves the file as it was.
+    """
+    keep = CONTAINER_LOG_MAX_BYTES if keep_bytes is None else int(keep_bytes)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return False
+    if size <= keep:
+        return False
+    try:
+        with open(path, "r+b") as fh:
+            fh.seek(size - keep)
+            fh.readline()  # drop the partial first line
+            tail = fh.read()
+        header = (f"# trimmed {size} -> {len(tail)} bytes by agent-corp "
+                  f"(the head of this log was dropped)\n").encode("utf-8")
+        with open(path, "r+b") as fh:
+            fh.seek(0)
+            fh.write(header)
+            fh.write(tail)
+            fh.truncate()
+        log.info("trimmed %s from %d to %d bytes", path.name, size,
+                 len(tail) + len(header))
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not trim %s: %s", path, e)
+        return False
+
+
 @dataclass
 class ContainerInfo:
     container_id: str | None
@@ -288,6 +339,14 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
     if not company_app.exists():
         raise FileNotFoundError(f"company app not found at {company_app}")
     log_path = volume / "container.log"
+    # v2.2.62: the company's stdout log is bounded too.
+    #
+    # The live company's container.log was 217 MB for ~250 jobs. The
+    # subprocess holds this file open in APPEND mode, so the trim has
+    # to happen IN PLACE -- replacing the file would leave the
+    # subprocess writing into an unlinked inode and the disk would keep
+    # growing anyway.
+    _trim_container_log(log_path)
     log_fp = open(log_path, "a", encoding="utf-8")
     env = os.environ.copy()
     env.update({
@@ -679,6 +738,12 @@ def respawn_all_dead(
             )
             skipped.append(cid)
             continue
+
+        # v2.2.62: bound the company's stdout log. The supervisor
+        # already walks every company every 30 seconds, so this is the
+        # natural place to keep the disk from growing without bound: the
+        # live company's container.log was 217 MB for ~250 jobs.
+        _trim_container_log(volume / "container.log")
 
         existing = get_subprocess_record(cid)
         if existing is not None:

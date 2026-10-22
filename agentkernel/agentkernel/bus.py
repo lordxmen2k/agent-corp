@@ -32,6 +32,54 @@ from . import task_flow
 log = logging.getLogger("agentkernel.bus")
 
 
+def _trim_log_file(path: os.PathLike[str] | str, keep_bytes: int) -> bool:
+    """Trim a log file to its last ``keep_bytes``, in place.
+
+    v2.2.62. The retained generation of the message log was unbounded:
+    the live company was sitting on a 1.59 GB ``messages.jsonl.1`` --
+    the pre-cap history, "kept for debugging". A company directory of
+    1.8 GB for ~250 jobs is a disk leak, not a feature.
+
+    The TAIL is kept, not the head: a debugger wants the recent
+    history, and the head of a 1.59 GB log is from a job nobody is
+    looking at any more.
+
+    Never raises. A trim that fails leaves the file as it was.
+    """
+    p = Path(path)
+    try:
+        size = p.stat().st_size
+    except OSError:
+        return False
+    if size <= keep_bytes:
+        return False
+    tmp = p.with_name(p.name + ".trim")
+    try:
+        with open(p, "rb") as src, open(tmp, "wb") as dst:
+            dst.write(
+                f"# trimmed {size} -> {keep_bytes} bytes by agentkernel "
+                f"(the head of this log was dropped)\n".encode("utf-8"))
+            src.seek(size - keep_bytes)
+            src.readline()  # drop the partial first line
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                dst.write(chunk)
+        os.replace(tmp, p)
+        log.info("trimmed %s from %d to %d bytes", p.name, size,
+                 keep_bytes)
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not trim %s: %s", p.name, e)
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        return False
+
+
 def _read_tail_lines(path: str | os.PathLike[str], max_lines: int = 200,
                      max_bytes: int = 4_000_000) -> list[str]:
     """Return the last ``max_lines`` lines of a (possibly huge) text file
@@ -58,6 +106,38 @@ def _read_tail_lines(path: str | os.PathLike[str], max_lines: int = 200,
     lines = chunk.decode("utf-8", errors="replace").splitlines()
     if len(lines) > max_lines:
         lines = lines[-max_lines:]
+    return lines
+
+
+def _read_log_generations(log_path: str | os.PathLike[str],
+                          max_lines: int = 200,
+                          max_bytes: int = 4_000_000) -> list[str]:
+    """Return the tail of the message log AND of its retained generation.
+
+    v2.2.62. Rotation renames the live log to ``<name>.1`` and starts a
+    fresh one, so a reader that opens ONLY the live file sees NOTHING for
+    the messages written just before the rotation -- and the window it
+    just lost can be a full 64 MB of traffic.
+
+    That hole was invisible until now, because the rotation deleted the
+    previous generation outright: there was nothing to read. v2.2.62
+    bounds the retained generation instead of deleting it, which makes
+    the retained generation USEFUL -- and makes reading it necessary. A
+    reader that ignores it is exactly the "half-written state" bug the
+    dashboard had: it sees an empty conversation and reports "no
+    activity" for a job that is running fine.
+
+    Order is oldest first: the retained generation is strictly older than
+    the live file (rotation renames the live file onto it).
+    """
+    p = Path(log_path)
+    prev = p.with_name(p.name + ".1")
+    lines: list[str] = []
+    if prev.exists():
+        lines.extend(_read_tail_lines(prev, max_lines=max_lines,
+                                     max_bytes=max_bytes))
+    lines.extend(_read_tail_lines(p, max_lines=max_lines,
+                                  max_bytes=max_bytes))
     return lines
 
 
@@ -1432,6 +1512,18 @@ class MessageBus:
         # /live poll) take ~19 s or time out entirely. Rotate once the
         # file passes the cap, keeping one previous generation.
         self._log_max_bytes = int(os.environ.get("AGENT_LOG_MAX_BYTES", "67108864"))  # 64 MB
+        # v2.2.62: the RETAINED generation is bounded too, and it is
+        # trimmed at STARTUP. The live company was sitting on a 1.59 GB
+        # messages.jsonl.1 -- the pre-cap history, kept "for debugging"
+        # with no disk budget -- and the company directory was 1.8 GB for
+        # ~250 jobs. A deploy that trims it reclaims the space at once,
+        # rather than waiting for the next rotation.
+        prev_gen = self.log_path.with_name(self.log_path.name + ".1")
+        if prev_gen.exists():
+            try:
+                _trim_log_file(prev_gen, self._log_max_bytes)
+            except Exception:  # noqa: BLE001
+                log.warning("could not trim the retained message log")
         self._log_writes_since_check = 0
         self._closed = False
         self._subscribers: dict[str, list[asyncio.Queue[Message]]] = defaultdict(list)
@@ -1683,6 +1775,20 @@ class MessageBus:
         became unusably slow. Keep one previous generation so the
         recent history is still available for debugging.
 
+        v2.2.62: the retained generation is BOUNDED too.
+
+        "Keep one previous generation" is not a disk budget. The live
+        company was sitting on a 1.59 GB ``messages.jsonl.1`` -- the
+        pre-cap history, kept for debugging, growing to whatever it
+        happened to be when the cap arrived. The company directory was
+        1.8 GB for ~250 jobs, and a customer running a few hundred jobs
+        would fill the disk.
+
+        So the retained generation is trimmed to the same cap, keeping
+        the TAIL: the recent history is what a debugger wants, and the
+        head of a 1.59 GB log is from a job nobody is looking at any
+        more. The current log is the live one and is never touched.
+
         This method must NEVER raise and must NEVER leave the bus
         without a writable file handle: a failed rotation would
         otherwise silently drop every subsequent message.
@@ -1712,6 +1818,8 @@ class MessageBus:
                 self._reopen_log(self.log_path, fallback=old_fp)
                 return
             self._reopen_log(self.log_path, fallback=prev)
+            # v2.2.62: the generation we just kept must be bounded too.
+            _trim_log_file(prev, self._log_max_bytes)
             log.info("rotated message log at %s (size=%d cap=%d)",
                      self.log_path, size, self._log_max_bytes)
         except Exception as e:
@@ -1763,11 +1871,16 @@ class MessageBus:
             except Exception:
                 log.error("audit write still failing; message not logged")
         # v2.2.4: rotate the message log so it can't grow without bound.
-        # Checked every 50 writes so the stat() cost is negligible.
+        # v2.2.62: checked on EVERY write, not every 50.
+        #
+        # The 50-write interval was an optimisation that made the bound
+        # FUZZY: the log could overshoot the cap by 50 messages, and the
+        # overshoot scales with the message size rather than with the
+        # cap. A stat() on an open file is about a microsecond, and the
+        # company writes tens of messages a minute -- so the cost is
+        # noise, and the bound is exact instead of approximate.
         self._log_writes_since_check += 1
-        if self._log_writes_since_check >= 50:
-            self._log_writes_since_check = 0
-            self._maybe_rotate_log()
+        self._maybe_rotate_log()
         # 2) barrier fan-in: if this message is a reply to a barrier,
         # record it and emit a wake-up event if the barrier is now complete.
         suppressed_for_barrier = self._record_barrier_reply(msg)
@@ -2826,7 +2939,8 @@ class MessageBus:
         kept; STATUS messages are dropped because every role emits
         them on every tool call and they are pure noise.
         """
-        if not self.log_path.exists():
+        if not self.log_path.exists() and not self.log_path.with_name(
+                self.log_path.name + ".1").exists():
             return []
         # v2.2.4: read the TAIL only. The log can reach hundreds of MB,
         # and this is called on EVERY model turn to rebuild the agent's
@@ -2835,8 +2949,12 @@ class MessageBus:
         # v2.2.12: when scoping to a task, read a wider window so the
         # task's own earlier messages (its brief, the advisor replies)
         # are still in range even when other jobs are interleaved.
+        # v2.2.62: read the RETAINED generation too. A rotation boundary
+        # used to hide up to a cap's worth of messages -- including an
+        # agent's own brief -- from the context rebuild.
         read_lines = limit if not task_id else max(limit, 1200)
-        lines = _read_tail_lines(self.log_path, max_lines=read_lines, max_bytes=4_000_000)
+        lines = _read_log_generations(self.log_path, max_lines=read_lines,
+                                      max_bytes=4_000_000)
         msgs: list[Message] = []
         for line in lines:
             line = line.strip()
@@ -2854,7 +2972,10 @@ class MessageBus:
             msgs.append(m)
         if task_id:
             return msgs[-limit:]
-        return msgs
+        # v2.2.62: the limit is a limit on the MESSAGES returned, not
+        # on the lines read. Reading two generations can produce twice
+        # the lines, and the caller asked for `limit` messages.
+        return msgs[-limit:]
 
     def close(self) -> None:
         # v2.2.4: mark the bus closed so an in-flight publish that lands

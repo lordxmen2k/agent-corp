@@ -32,6 +32,7 @@ from typing import Any
 
 from app.bot_models import Thread, get_bot_session, make_bot_session
 from app.db import Company, make_session
+from app.log_tail import TAIL_BYTES, TAIL_LINES, read_log_generations
 
 log = logging.getLogger("agent-corp.thread-activity")
 
@@ -40,8 +41,10 @@ log = logging.getLogger("agent-corp.thread-activity")
 # The dashboard polls this endpoint every few seconds for the open
 # thread, so the read has to stay bounded. 8000 lines is roughly a
 # working day of inter-agent chatter on this company.
-TAIL_LINES = 8_000
-TAIL_BYTES = 8_000_000
+#
+# v2.2.62: the reader itself lives in ``app.log_tail`` -- there were
+# three copies of it and they had already drifted. ``TAIL_LINES`` and
+# ``TAIL_BYTES`` are imported from there.
 
 # An agent counts as "active" if it spoke within this many seconds and
 # the task has not finished. 120 s is comfortably longer than a model
@@ -99,6 +102,31 @@ def _read_tail_lines(path: str | os.PathLike[str], max_lines: int = TAIL_LINES,
     lines = chunk.decode("utf-8", errors="replace").splitlines()
     if len(lines) > max_lines:
         lines = lines[-max_lines:]
+    return lines
+
+
+def _read_log_generations(path: str | os.PathLike[str],
+                          max_lines: int = TAIL_LINES,
+                          max_bytes: int = TAIL_BYTES) -> list[str]:
+    """Read the tail of the message log AND its retained generation.
+
+    v2.2.62. The kernel rotates ``messages.jsonl`` at 64 MB and keeps
+    the previous generation as ``messages.jsonl.1``. A reader that opens
+    only the live file sees NOTHING for the messages written just before
+    the rotation -- so the live work view showed an empty conversation
+    and "no activity" for a job that was running fine.
+
+    The retained generation is strictly OLDER than the live file
+    (rotation renames the live file onto it), so the order is: retained
+    first, live second.
+    """
+    lines: list[str] = []
+    prev = f"{path}.1"
+    if os.path.exists(prev):
+        lines.extend(_read_tail_lines(prev, max_lines=max_lines,
+                                      max_bytes=max_bytes))
+    lines.extend(_read_tail_lines(path, max_lines=max_lines,
+                                  max_bytes=max_bytes))
     return lines
 
 
@@ -267,7 +295,11 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
         pass
 
     # --- the conversation ---
-    lines = _read_tail_lines(_resolve_legacy_file(legacy_id, "messages.jsonl"))
+    #
+    # v2.2.62: the retained generation is read too, so a rotation
+    # boundary cannot hide a running job's conversation.
+    lines = _read_log_generations(_resolve_legacy_file(legacy_id,
+                                                        "messages.jsonl"))
     messages: list[dict[str, Any]] = []
     last_by_role: dict[str, float] = {}
     for line in lines:

@@ -173,6 +173,25 @@ def build_rows(live: dict, repo: dict) -> list[dict]:
         f"fetch probe). Proven live on a three-file landing page.",
         "MET (after v2.2.55-v2.2.61)"))
 
+    # v2.2.62: property 7. A customer runs this for months. The
+    # company's disk usage must be bounded, and it must be measured on
+    # the live directory rather than asserted.
+    p7 = live.get("p7_disk_bounds")
+    if p7:
+        rows.append(row(
+            "7. the company can run for months",
+            "the company directory was 1.8 GB for ~250 jobs; the retained "
+            "message-log generation alone was 1.59 GB",
+            f"the live company directory is {p7['company_dir_mb']} MB for "
+            f"{p7['jobs_on_disk']} jobs on disk; the message log is bounded at "
+            f"{p7['log_cap_bytes'] // 1048576} MB (live: "
+            f"{p7['live_log_bounded']}, retained: "
+            f"{p7['retained_log_bounded']}) and the stdout log at "
+            f"{p7['container_log_cap_bytes'] // 1048576} MB (bounded: "
+            f"{p7['container_log_bounded']}). Every bound is enforced by the "
+            f"kernel, not by a cleanup job.",
+            "MET (after v2.2.62)"))
+
     return rows
 
 
