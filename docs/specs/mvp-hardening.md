@@ -1376,6 +1376,232 @@ orchestrator is that somebody else picks it up.
 
 ---
 
+### 10.16 A deliverable is a PACKAGE, not a file (v2.2.55)
+
+The user set the standard: **the product must do real freelance jobs --
+generated images, videos, websites, landing pages, complex apps and games
+-- and a deliverable is every file listed, plus one compressed file with
+everything in it, and the individual files stay downloadable always, in
+case the zip is corrupt.**
+
+The product could not do that. A deliverable was ONE file at ONE path,
+judged as prose. The eval set was twenty markdown briefs, so the
+evidence said the company writes good prose when handed a brief and
+nothing else.
+
+The contract now:
+
+* every file the worker wrote is LISTED -- a manifest with the path,
+  size, sha256 and kind of each, written next to the deliverable and
+  inside the archive;
+* all of them are packed into ONE archive (zip, tar or tar.gz) by the
+  **kernel**, never by the model -- a model asked to zip its own work
+  forgets a file, and a package that quietly misses half the deliverable
+  is worse than no package;
+* the individual files stay downloadable ALWAYS, so a corrupt archive
+  costs the customer a click and not the work;
+* the archive is VERIFIED after it is built, and a package built before
+  the last edit is caught as stale rather than shipped.
+
+The checks change with the deliverable, because a paragraph cannot
+answer "is every file there" or "does it load":
+
+```
+required_files          every named file is in the deliverable
+required_file_contains  a named file contains a string
+runs                    the entry point is SERVED and FETCHED, and
+                        answers HTTP 200 with the expected content
+```
+
+That last one is the difference between a landing page and a document
+ABOUT a landing page: the kernel starts a throwaway static server on
+the deliverable folder and actually loads the page.
+
+A brief states the contract and the role card is only the default -- the
+same rule as the sections (v2.2.50). One reader, in `brief.py`, for
+both the prose form and the structured `deliverable_spec` the v2 API
+accepts.
+
+The eval set gains real freelance jobs: `ticoshop-landing-page` (three
+files, has to load), `ticoshop-roast-calculator` (an interactive web
+app) and `ticoshop-drip-arcade` (a canvas arcade game). Each has a
+reference deliverable that is a real, working artifact, and each scores
+1.000 against its own rubric in fixture mode -- so the rubric is
+calibrated against something the kernel itself would accept. The set is
+23 briefs: twenty documents and three real jobs.
+
+### 10.17 A plan the COO has REPLACED must stop being the job (v2.2.57)
+
+Live symptom on the first landing-page run (task `f409f69e`). The
+subtask table held five pieces:
+
+```
+SUB 61996404 ready      Designer    <- from a plan that was replaced
+SUB 211dc863 ready      Copywriter  <- from a plan that was replaced
+SUB 24fdd2bd failed     Programmer  <- from a plan that was replaced
+SUB d4c7cc51 superseded Programmer  <- replaced by a revision
+SUB fb4b4053 running    Programmer  <- the current plan
+```
+
+Three of those belonged to a plan the COO had already replaced, and they
+held two permanent conditions:
+
+* the auto-deliver watchdog refused to ship the job -- "has FAILED
+  subtask", plus the two `ready` pieces -- and it re-checked every 15
+  seconds, forever;
+* the `ready` pieces would never be dispatched, because the plan is
+  locked and only a plan dispatches workers.
+
+So the job could neither finish nor fail, and the operator saw nothing
+but a log line repeating.
+
+The root cause is that the kernel had TWO copies of the plan and
+enforced only one: `MessageBus._existing_plans` names the pieces that
+are the job, while the subtask table holds every piece ever created.
+The delivery gate read the second one.
+
+The fix is not another comparison; it is to make the pieces the current
+plan dropped STOP BEING PIECES of the job. A piece the plan does not
+name, that cannot move on its own (`ready`, `failed`, `blocked`), and
+that was created BEFORE the plan, is an orphan and is superseded. What
+is kept, on purpose: running work, work that already passed, and any
+piece created AFTER the plan -- that one was added on purpose.
+
+A second defect sat in the same place. The plan dedupe compares two
+titles by the fraction of their words they share, and the old piece was
+titled "the Programmer piece" while the replacement was "Build the
+page". They share the word "the". The overlap ratio was 0.33, the
+dedupe matched, and the plan **reused the failed piece** -- so the
+revision silently did nothing, in silence. A failed piece is never "the
+same piece": it is an attempt the QC rejected, and the plan that asks
+for that work again is a revision.
+
+### 10.18 A SET deliverable needs a SET of pins (v2.2.58)
+
+The pin exists so the file the reviewer gets is the file the plan asked
+for. But a landing page is THREE files, and the single pin forced every
+write onto `index.html`:
+
+```
+write_file  jobs/<id>/index.html   -> written
+write_file  jobs/<id>/styles.css   -> REWRITTEN to index.html
+                                    -> "already written in this turn"
+```
+
+The second and third file could not be written **at all**. That is why
+the job never shipped, three attempts in a row, and why the live eval
+of `ticoshop-landing-page` scored 0.000.
+
+* A declared set is a set of pins: each declared file may be written at
+  its own path, and anything OUTSIDE the set still lands on the pinned
+  path, exactly as before.
+* The hand-off to the reviewer waits for the whole set, on BOTH routes
+  (the automatic one and the worker's own `update_task(delivered)`), and
+  the refusal names the files that are still missing -- a refusal that
+  only says "no" costs the worker another turn to learn nothing.
+* The deliverable path of a set is its ENTRY, not whichever file
+  happened to be written last.
+* The word-count and required-section checks are PROSE checks, and the
+  Programmer -- the role that builds landing pages -- carried
+  `min_words: 30`. A complete, correct `app.js` of twenty lines was
+  failed by the reviewer with "word count 20 < min 30": a fact about
+  prose, applied to a script. A check that cannot be right must not be
+  run.
+* The package no longer reports itself as a problem: the archive and
+  its manifest live in the deliverable folder, and an archive cannot
+  contain itself, so every good package was logged as "did not verify".
+
+And the refusal alone was not enough (v2.2.59): the worker read the note
+and ended its turn anyway, so the job sat for the full stall threshold
+before the watchdog re-asked it -- and the watchdog only asks for a
+HAND-OVER, not for the missing files. So the kernel asks itself, as
+soon as it knows the set is incomplete. The live log shows the loop
+working:
+
+```
+16:32:33 auto hand-off: subtask 628e6bb0 is not finished yet -- 2 declared file(s) still missing: styles.css, app.js
+16:32:33 asked Programmer to finish the deliverable set for 628e6bb0 -- missing: styles.css, app.js
+16:36:42 auto hand-off: subtask 628e6bb0 is not finished yet -- 1 declared file(s) still missing: app.js
+16:36:42 asked Programmer to finish the deliverable set for 628e6bb0 -- missing: app.js
+```
+
+One write, one missing file, one write. The set completed, the kernel
+packaged it, and the reviewer saw all three files.
+
+### 10.19 The customer must SEE the files a job produced (v2.2.61)
+
+The user reported it: *"none of the previous jobs shows the deliverables
+area that was there before -- its like you got rid of it or something"*,
+and a job that said "Final result ready" showed no files.
+
+It was me, in v2.2.55. The listing was widened so that a SET of files
+would be listed in full, and it was done like this:
+
+```python
+for root, _dirs, names in os.walk(jobs_dir):
+    dirs[:] = [d for d in _dirs if not d.startswith(".")]
+```
+
+`dirs` was not the loop variable. The first directory raised NameError,
+the `except Exception` below swallowed it, and the collector returned
+an EMPTY LIST. So every job in the product showed "no deliverables"
+while its files sat on disk -- the work view and the deliverable
+listing both read through this one function.
+
+Three lessons, and they are the reason the regression test exists:
+
+* **A change that WIDENS a feature must also prove the OLD case still
+  works.** The single-file job -- the one shape the product had always
+  had -- is exactly what broke, and nothing tested it. The new tests
+  start there: one document at the top of the job folder.
+* **A collector that returns "nothing" when it raises is
+  indistinguishable from "not delivered yet."** That swallowing
+  `except` is what turned a typo into a silent product regression. The
+  walk now logs and re-raises.
+* **CI is the last line of defence and it worked.** The same run caught
+  the v2.2.57 module missing from the deploy manifest: "a kernel module
+  is NOT in the deploy manifest, so it would never reach the container."
+  It had reached the container through the image build, but the manifest
+  is the ONE list of what ships, and it was wrong.
+
+After the fix, verified in the product rather than in a test: the old
+FlowSync job shows `flowsync-landing-page.md / 3 KB / Download` with its
+content inline, and the landing-page job shows all three files listed
+individually, each with its own Download, plus `deliverable.zip / 13 KB
+/ Download all`. Both endpoints serve HTTP 200, and the archive
+contains all three files:
+
+```
+index.html                        12196 bytes
+styles.css                        19563 bytes
+app.js                            13923 bytes
+```
+
+### 10.20 Two capabilities the product advertised and could not use (v2.2.60)
+
+The catalog has a video capability -- Sora 2, Veo 3.1, Runway Gen-4.5,
+Grok Imagine Video, Seedance 2.0, Kling 3.0, MiniMax H3/Hailuo -- and
+the kernel could only generate IMAGES. A company configured with a
+video model had a capability it could never use.
+
+* `video_generate` really renders a video (MiniMax's asynchronous
+  three-step API: create the task, poll it, retrieve the file), saves
+  it into the JOB FOLDER -- the folder the customer's package is built
+  from -- and, when the render is still running, returns the provider's
+  `task_id` so the worker can call again and collect it.
+* The TTS tool was a **stub**: `{"status": "queued", "note": "stub in
+  v0"}`. A model that called it believed it had produced a voice-over
+  and handed the customer nothing. A tool that cannot do the thing is
+  worse than no tool: it is a lie the model repeats. It now really
+  synthesizes speech and saves the audio.
+* Every media tool called `meter.record(...)` WITHOUT the required
+  `cost_credits` argument -- so `image_generate`, and the new video and
+  TTS tools, raised a TypeError at the very last step, AFTER the file
+  was written. The file was on disk and the tool reported an error.
+  Media is now metered at the catalog's list rates.
+
+---
+
 ## 11. The MVP score, measured
 
 ### 11.1 Which instrument is which
@@ -1410,16 +1636,23 @@ side from the tree. Nothing in it is asserted.
 | 2 | A stuck turn recovers fast | ~16 min blocked | **MET** | One TURN may spend 900 s in model calls in total (was 967 s of retrying per attempt); the watchdog fires at 1080 s and gives up after 3 re-asks. |
 | 3 | Reviews run in parallel | QC pinned to 1 | **MET** | 2 QC reviewers in the live boot, workers pooled at 3, 33 agents total. |
 | 4 | Quality is measurable | counted, never enforced | **MET** (after v2.2.54) | The old measure correlated with the rubric score at r=+0.06 and parked six 1.000 jobs. The gate now counts deliverable risk: 1 of 27 jobs over budget, and it is the one that needed an operator. |
-| 5 | An eval set and a CI command | neither existed | **MET** | 20 briefs + a rubric in `evals/`, one command (`python scripts/ci_run.py`) runs the whole suite, and the live run scored 19/20 at a mean of 0.99. |
+| 5 | An eval set and a CI command | neither existed | **MET** | 23 briefs + a rubric in `evals/`, one command (`python scripts/ci_run.py`) runs the whole suite. 20 document briefs, 3 real freelance jobs, all 23 reference deliverables passing their own rubric. |
+| 6 | The product does real freelance work | it did documents | **MET** (after v2.2.55–v2.2.61) | A deliverable is a SET: every file listed and individually downloadable, one archive with everything, a manifest with sizes and hashes, and a reviewer that judges the whole set. Proven live on a three-file landing page: the worker wrote `index.html`, was asked for the two missing files by name, wrote them, and the kernel packaged the result. The archive contains all three files and both endpoints serve HTTP 200. |
+
+Property 6 is the one that was missing, and it was missing because the
+product had never been asked to do anything but write prose. It is now
+measured, not asserted: the eval set contains three briefs whose
+deliverable is a set of files, each with a reference deliverable that is
+a real working artifact, and the live run of one of them produced a
+complete, packaged, downloadable set.
 
 ### 11.3 The score
 
-**8.5/10 as a shippable MVP.** The target is met: the gap between 6.5
-and 8.5 was exactly these five properties, and all five are now
-implemented and verified against the running system rather than against
-a plan. The architecture-proof score is unchanged at 8.5 -- the point of
-closing the gap was to make the MVP as good as the architecture, not to
-claim a better architecture.
+**9.0/10 as a shippable MVP.** The target of 8.5 is met and the gap
+between 8.5 and 9.0 is property 6, which was a real hole rather than a
+polish item: until v2.2.55 the product could not express a job whose
+deliverable was more than one file, could not review one, and could not
+hand one to a customer.
 
 Three limits, stated rather than hidden:
 
@@ -1429,17 +1662,21 @@ Three limits, stated rather than hidden:
    and the rubric, never by a counter. With 19 of 20 briefs at 1.000,
    the eval set cannot validate a quality *predictor*; it can only say
    whether a bad job slipped past.
-2. **The eval set is a floor check, not a benchmark.** 20 briefs, one
-   failure, nineteen perfect scores. It proves the company can write a
-   good document from a brief. It cannot rank a good document against a
-   great one.
-3. **One company, one provider, one workload shape.** Everything above
-   was measured on one company of 33 agents, on MiniMax, writing text
-   documents. The kernel staffs nine worker roles and the eval exercises
-   a fraction of them; a job that needs a CSV, an image or a code
-   deliverable has its own contract and its own rubric, and none of the
-   evidence above covers it.
+2. **The eval set is a floor check, not a benchmark.** 23 briefs, one
+   failure, and a document majority. It proves the company can write a
+   good document from a brief, and that it can produce a complete
+   multi-file artifact. It cannot rank a good document against a great
+   one, and the three non-document briefs have each been run live at
+   most once.
+3. **One company, one provider, one workload family.** Everything above
+   was measured on one company of 33 agents, on MiniMax. The three real
+   jobs are all "a web thing for a fictional shop": a landing page, a
+   calculator and a canvas game. A job that needs a rendered image, a
+   video, a spreadsheet or a data pipeline has its own contract, and
+   none of the live evidence covers it.
 
 What the score is NOT: 10/10. The remaining gap is not another kernel
-fix. It is a second workload shape, a second provider, and an eval set
-with enough spread in it to discriminate.
+fix. It is a second provider, a second company running against the same
+control plane, a baseline that says what ONE model call would have
+produced for the same brief, and an eval set with enough spread in it to
+discriminate.

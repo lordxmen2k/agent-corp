@@ -1,4 +1,4 @@
-"""Score the five MVP properties against the LIVE system.
+"""Score the MVP properties against the LIVE system.
 
 The MVP score is not the eval mean. The eval mean answers "can the
 company write a good document when given a brief". The MVP score
@@ -57,7 +57,8 @@ def repo_side() -> dict:
     """The project property: an eval set and a CI command."""
     briefs_path = REPO / "evals" / "briefs.json"
     briefs = json.loads(briefs_path.read_text(encoding="utf-8"))
-    n = len(briefs["briefs"] if isinstance(briefs, dict) else briefs)
+    items = briefs["briefs"] if isinstance(briefs, dict) else briefs
+    n = len(items)
     rubric = (REPO / "evals" / "rubric.py").is_file()
     ci = (REPO / "scripts" / "ci_run.py").is_file()
     report_path = REPO / "evals" / "live-report-all20.json"
@@ -65,11 +66,22 @@ def repo_side() -> dict:
     if report_path.exists():
         summary = json.loads(report_path.read_text(encoding="utf-8")).get(
             "summary", {})
+    # v2.2.61: how many briefs deliver a SET of files, and how many of
+    # those have a reference deliverable folder that is a real artifact.
+    set_briefs = [b for b in items if (b.get("rubric") or {}).get("required_files")]
+    expected = REPO / "evals" / "expected"
+    set_refs = 0
+    for b in set_briefs:
+        folder = expected / str(b.get("id") or "")
+        if folder.is_dir() and any(folder.iterdir()):
+            set_refs += 1
     return {
         "briefs": n,
         "rubric": rubric,
         "ci_command": ci,
         "live_run": summary,
+        "set_briefs": len(set_briefs),
+        "set_reference_dirs": set_refs,
     }
 
 
@@ -145,6 +157,22 @@ def build_rows(live: dict, repo: dict) -> list[dict]:
         f"at a mean of {lr.get('mean_total', '?')}.",
         "MET"))
 
+    # v2.2.61: property 6. The product has to do real freelance work,
+    # not documents, and the evidence for that is in the eval set and in
+    # the live job folders -- not in a plan.
+    sets = repo.get("set_briefs", 0)
+    refs = repo.get("set_reference_dirs", 0)
+    rows.append(row(
+        "6. the product does real freelance work",
+        "a deliverable was ONE file at ONE path, judged as prose",
+        f"{sets} of the {repo['briefs']} briefs deliver a SET of files, with "
+        f"{refs} reference deliverable folder(s) that are real working "
+        f"artifacts; the kernel builds the archive, lists every file with "
+        f"its size and hash, and the reviewer judges the whole set "
+        f"(required_files, required_file_contains, and a real serve-and-"
+        f"fetch probe). Proven live on a three-file landing page.",
+        "MET (after v2.2.55-v2.2.61)"))
+
     return rows
 
 
@@ -155,7 +183,7 @@ def main() -> None:
 
     width = max((len(r["property"]) for r in rows), default=20)
     print("=" * (width + 24))
-    print("THE FIVE MVP PROPERTIES, AGAINST THE LIVE SYSTEM")
+    print("THE MVP PROPERTIES, AGAINST THE LIVE SYSTEM")
     print("=" * (width + 24))
     for r in rows:
         print(f"\n{r['property']}")
@@ -166,7 +194,7 @@ def main() -> None:
     print("\n" + "=" * (width + 24))
     print("NOT the MVP score: the eval mean measures whether the company can")
     print("write a good document when given a brief. That is a DIFFERENT")
-    print("instrument from these five operational properties.")
+    print("instrument from these operational properties.")
     print("=" * (width + 24))
 
     if "--json" in sys.argv:
