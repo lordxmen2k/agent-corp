@@ -46,8 +46,12 @@ class TestTheEvalSet(unittest.TestCase):
     def setUp(self) -> None:
         self.briefs = rubric.load_briefs()
 
-    def test_there_are_twenty_briefs(self) -> None:
-        self.assertEqual(len(self.briefs), 20)
+    def test_there_are_twenty_one_briefs(self) -> None:
+        """v2.2.55: 21 -- the twenty documents plus the first real
+        freelance job, a landing page that is three files and has to
+        load. The set is not documents-only any more, and the test says
+        so."""
+        self.assertEqual(len(self.briefs), 21)
 
     def test_the_brief_ids_are_unique(self) -> None:
         ids = [b["id"] for b in self.briefs]
@@ -62,9 +66,30 @@ class TestTheEvalSet(unittest.TestCase):
             self.assertIsInstance(b.get("requirements"), list)
             self.assertTrue(b["requirements"],
                             f"brief {b['id']} has no requirements")
-            self.assertIn("required_sections", b["rubric"])
-            self.assertGreater(int(b["rubric"].get("min_words", 0)), 0)
+            # v2.2.55: a document brief declares the sections it must
+            # have; a SET brief declares the FILES it is made of. Both
+            # are a contract, so both are required -- and the set
+            # deliverable is measured in bytes, not words.
+            is_set = bool(b["rubric"].get("required_files"))
+            if is_set:
+                self.assertIn("required_elements", b["rubric"])
+                self.assertGreater(int(b["rubric"].get("min_bytes", 0)), 0)
+            else:
+                self.assertIn("required_sections", b["rubric"])
+                self.assertGreater(int(b["rubric"].get("min_words", 0)), 0)
             self.assertIn("no_banned_phrases", b["rubric"])
+
+    def test_the_set_contains_a_non_document_job(self) -> None:
+        """The set must not be documents only.
+
+        Twenty markdown briefs prove the company writes good prose and
+        nothing else. At least one brief must be a job whose deliverable
+        is a SET of files.
+        """
+        sets = [b for b in self.briefs if b["rubric"].get("required_files")]
+        self.assertTrue(sets, "no brief delivers a set of files")
+        for b in sets:
+            self.assertGreater(len(b["rubric"]["required_files"]), 1)
 
     def test_the_roles_are_spread_across_the_roster(self) -> None:
         roles = {b["role"] for b in self.briefs}
@@ -86,6 +111,15 @@ class TestTheEvalSet(unittest.TestCase):
 
     def test_the_reference_file_name_matches_the_contract(self) -> None:
         for b in self.briefs:
+            is_set = bool(b["rubric"].get("required_files"))
+            if is_set:
+                # v2.2.55: a set deliverable's reference is a FOLDER,
+                # and the entry point is the first file it names.
+                self.assertEqual(rubric.expected_path(b).name,
+                                 b["rubric"]["required_files"][0])
+                self.assertEqual(
+                    rubric.expected_path(b).parent.name, b["id"])
+                continue
             self.assertEqual(rubric.expected_path(b).name,
                              f"{b['id']}.md")
             self.assertTrue(b["output_path"].endswith(".md"))
@@ -96,7 +130,7 @@ class TestTheFixtureMode(unittest.TestCase):
         """If this fails, the rubric is unsatisfiable and the set is
         theatre."""
         results = run_eval.run_fixture(rubric.load_briefs())
-        self.assertEqual(len(results), 20)
+        self.assertEqual(len(results), 21)
         failed = [(r["id"], r["issues"]) for r in results if not r["passed"]]
         self.assertEqual(failed, [],
                          f"these reference deliverables fail their own "
@@ -105,8 +139,8 @@ class TestTheFixtureMode(unittest.TestCase):
     def test_the_summary_is_complete(self) -> None:
         results = run_eval.run_fixture(rubric.load_briefs())
         summary = rubric.aggregate(results)
-        self.assertEqual(summary["briefs"], 20)
-        self.assertEqual(summary["passed"], 20)
+        self.assertEqual(summary["briefs"], 21)
+        self.assertEqual(summary["passed"], 21)
         self.assertEqual(summary["pass_rate"], 1.0)
         for d in rubric.DIMENSIONS:
             self.assertIn(d, summary["dimensions"])

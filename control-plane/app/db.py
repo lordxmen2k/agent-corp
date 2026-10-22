@@ -244,6 +244,20 @@ def _run_light_migrations(_engine) -> None:
                 "migration v2.1.4: added thread.pinned column"
             )
 
+        # v2.2.55: thread.deliverable_spec. A job that is not a single
+        # document -- a landing page, a web app, a game -- carries the
+        # contract that says which files it is made of. Without the
+        # column the API accepts the contract and drops it on the floor.
+        if thread_cols and "deliverable_spec" not in thread_cols:
+            conn.execute(
+                __import__("sqlalchemy").text(
+                    "ALTER TABLE thread ADD COLUMN deliverable_spec JSON"
+                )
+            )
+            migrate_log.info(
+                "migration v2.2.55: added thread.deliverable_spec column"
+            )
+
 
 def get_engine(data_dir: Path | None = None):
     global _engine, _SessionLocal, _ScopedSession

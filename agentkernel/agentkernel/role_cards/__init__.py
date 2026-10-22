@@ -450,6 +450,25 @@ Required output format: {output_format}{output_fields_text}.{output_notes_text}
 
 {guidance_text}{checklist_text}
 
+# WHEN THE DELIVERABLE IS SEVERAL FILES
+
+Some jobs are not a document. A landing page, a web app, a game, a set
+of images or a data pipeline is a SET of files, and your spec says so:
+
+* `spec.deliverable_spec.required_files` lists the files you MUST write;
+* `spec.deliverable_spec.entry` names the entry point;
+* `spec.output_path` is the entry point's path.
+
+When the spec names the files, write EVERY one of them -- one write_file
+call per file, entry point first. Write them all into the folder that
+`spec.output_path` names (e.g. if the output path is
+`jobs/<task_id>/index.html`, then `styles.css` goes to
+`jobs/<task_id>/styles.css`). The kernel packs them into one archive
+and lists them for the customer, and a file that is missing is a
+deliverable that failed. Do not write one file that merely mentions the
+others: a page that links to a stylesheet you never wrote is not a
+deliverable, and neither is a file full of "the CSS goes here".
+
 # YOUR ASSIGNMENT
 
 Your subtask arrives from the COO with: `subtask_id`, the parent
@@ -471,6 +490,8 @@ do not rewrite, do not iterate.
 3. Call write_file(path=<spec.output_path>, content=<the deliverable>).
    THIS IS YOUR ONLY write_file CALL. The first version is final. No
    outline, no TODOs, no placeholders, no notes addressed to the reader.
+   IF THE SPEC NAMES SEVERAL FILES, call write_file once per file --
+   the entry point first -- and write no other files.
 4. Call update_task(task_id=<subtask_id>, status="delivered"). ONE call.
 5. Call send_message(to="QC", kind="request", task_id=<parent task_id>,
    body={{"text": "Deliverable ready for review.", "deliverable_path":

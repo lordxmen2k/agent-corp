@@ -357,6 +357,16 @@ def open_thread(body: dict[str, Any]):
     # v2.2.5: optional deliverable file name. Passed through to the job
     # spec so the kernel can pin the exact file the worker must write.
     deliverable_filename = (body.get("deliverable_filename") or "").strip() or None
+    # v2.2.55: the deliverable CONTRACT for a job that is a set of files
+    # rather than one document -- a landing page, a web app, a game, a
+    # set of images. The kernel enforces it: every named file must
+    # exist, and the entry point must load.
+    deliverable_spec = body.get("deliverable_spec") or body.get("deliverable")
+    if not isinstance(deliverable_spec, dict):
+        deliverable_spec = None
+    else:
+        deliverable_spec = {str(k): v for k, v in deliverable_spec.items()
+                            if v not in (None, "", [], {})}
     with get_bot_session() as s:
         s.add(Thread(
             id=thread_id,
@@ -371,6 +381,7 @@ def open_thread(body: dict[str, Any]):
             workspace_path=f"/data/users/local/threads/{thread_id}",
             thinking_mode_override=body.get("thinking_mode_override", "inherit_from_bot"),
             deliverable_filename=deliverable_filename,
+            deliverable_spec=deliverable_spec,
             created_at=datetime.now().timestamp(),
             updated_at=datetime.now().timestamp(),
         ))
@@ -381,6 +392,7 @@ def open_thread(body: dict[str, Any]):
         "brief": brief,
         "assigned_bots": assigned_bots,
         "deliverable_filename": deliverable_filename or "",
+        "deliverable_spec": deliverable_spec or {},
     }
 
 
@@ -509,7 +521,10 @@ def thread_deliverable(thread_id: str):
       - files: list of {name, bytes, content} dicts, newest first.
       - state: thread state as last reported by /live.
     """
-    from app.thread_dispatch import _resolve_legacy_file, _collect_workspace_deliverables
+    from app.thread_dispatch import (
+        _resolve_legacy_file, _collect_workspace_deliverables,
+        _package_summary,
+    )
     # Get the legacy company mapping from the Thread row.
     with make_bot_session() as s:
         t = s.query(Thread).filter_by(id=thread_id).first()
@@ -542,10 +557,21 @@ def thread_deliverable(thread_id: str):
         return {"found": False, "files": [], "state": state, "note": "no deliverable on disk yet"}
 
     files = _collect_workspace_deliverables(jobs_dir)
+    # v2.2.55: the PACKAGE and its MANIFEST.
+    #
+    # The customer gets the deliverable two ways: every file listed and
+    # individually downloadable, and one archive to download instead.
+    # The individual files are the contract -- a corrupt archive costs a
+    # click, not the work -- so the listing is never withheld.
+    package = None
+    manifest: dict[str, Any] = {}
+    package, manifest = _package_summary(files)
     return {
         "found": bool(files),
         "jobs_dir": jobs_dir,
         "files": files,
+        "package": package,
+        "manifest": manifest,
         "state": state,
         "legacy_task_id": legacy_task_id,
     }
@@ -571,6 +597,11 @@ def _thread_to_dict(t: Thread, full: bool = False) -> dict[str, Any]:
         out["workspace_path"] = t.workspace_path
         out["brief"] = t.brief or ""
         out["failure_reason"] = getattr(t, "brief_failure_reason", "") or ""
+        # v2.2.55: the deliverable contract, so the dashboard can show
+        # "3 files, entry index.html" instead of guessing.
+        out["deliverable_spec"] = getattr(t, "deliverable_spec", None) or {}
+        out["deliverable_filename"] = getattr(
+            t, "deliverable_filename", "") or ""
     return out
 
 

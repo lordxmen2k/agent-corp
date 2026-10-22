@@ -644,14 +644,44 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
         <div className="mt-5">
           <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1.5">
             Deliverable{live.deliverables.length > 1 ? "s" : ""}
+            {live.manifest && Number(live.manifest.file_count || 0) > 0 && (
+              <span className="ml-2 normal-case tracking-normal text-text-dim">
+                — {live.manifest.file_count} file
+                {Number(live.manifest.file_count) === 1 ? "" : "s"} in the package
+              </span>
+            )}
             {hs.label !== "Done" && (
               <span className="ml-2 normal-case tracking-normal text-text-dim">
                 — runtime state still catching up
               </span>
             )}
           </div>
+          {/* v2.2.55: ONE archive, one click. The individual files stay
+              downloadable below and are the contract -- a corrupt archive
+              costs a click, not the work. So the archive is a
+              convenience, never the only way to get the deliverable. */}
+          {live.package && (
+            <div className="mb-2 flex items-center gap-3 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2">
+              <span className="text-xs text-text-muted flex-1 font-mono truncate">
+                {live.package.name}
+                <span className="ml-2 text-text-dim">
+                  {Math.ceil(Number(live.package.bytes || 0) / 1024)} KB
+                </span>
+              </span>
+              <a
+                href={api.deliverableUrl(companyId, live.package.path)}
+                download={live.package.name}
+                className="px-2 py-1 rounded text-[10px] font-mono bg-accent/20 text-accent hover:bg-accent/30 border border-accent/40"
+                title={`Download every file as ${live.package.name}`}
+              >
+                Download all
+              </a>
+            </div>
+          )}
           <div className="space-y-2">
-            {live.deliverables.map((f: any) => (
+            {live.deliverables
+              .filter((f: any) => !/\.(zip|tar|tar\.gz|tgz|manifest\.json)$/i.test(String(f.name || "")))
+              .map((f: any) => (
               <div key={f.path} className="rounded-lg border border-[var(--border)] bg-bg-elev overflow-hidden">
                 <div className="px-3 py-2 border-b border-[var(--border)] bg-bg flex items-center gap-2">
                   <span className="text-xs text-text-muted flex-1 truncate font-mono">{f.name}</span>

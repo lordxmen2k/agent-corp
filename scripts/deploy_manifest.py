@@ -21,6 +21,11 @@ PAIRS: list[tuple[str, str]] = [
     ("agentkernel/agentkernel/bus.py", f"{KERNEL}/bus.py"),
     ("agentkernel/agentkernel/budgets.py", f"{KERNEL}/budgets.py"),
     ("agentkernel/agentkernel/brief.py", f"{KERNEL}/brief.py"),
+    # v2.2.55: the deliverable PACKAGE -- the manifest, the archive
+    # builder, the verifier and the "does it actually run" probe. A
+    # module that is not in this list does not reach the container, and
+    # the live runtime would quietly keep doing single-file deliverables.
+    ("agentkernel/agentkernel/package.py", f"{KERNEL}/package.py"),
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),

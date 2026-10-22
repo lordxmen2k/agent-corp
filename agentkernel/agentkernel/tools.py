@@ -110,6 +110,16 @@ def _pin_deliverable_filename(spec: dict[str, Any], parent_task: Any,
     tspec = getattr(parent_task, "spec", None)
     if not isinstance(tspec, dict):
         return spec
+    # v2.2.55: pin the FILE contract too, not just the file name. A job
+    # that must produce index.html + styles.css + app.js has to say so
+    # where the worker and the QC will both see it, or the reviewer
+    # checks a landing page against a paragraph rubric.
+    contract = brief_contract.contract_for(tspec)
+    if contract:
+        spec = dict(spec)
+        spec["deliverable_spec"] = contract
+        if contract.get("package_format"):
+            spec["package_format"] = str(contract["package_format"])
     want = str(tspec.get("deliverable_filename") or "").strip()
     if not want:
         return spec
@@ -269,6 +279,35 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
         return body
     out = dict(body)
     out["deliverable_content"] = text[:16000]
+    # v2.2.55: for a SET deliverable the reviewer gets the OTHER files
+    # too, bounded. A landing page's entry point says "Shop the Roast";
+    # its stylesheet says whether the button is visible and its script
+    # says whether the form works. A reviewer that sees only the HTML is
+    # reviewing a third of the deliverable.
+    manifest = body.get("deliverable_manifest") or {}
+    files = manifest.get("files") or []
+    if len(files) > 1:
+        extra: dict[str, str] = {}
+        budget = 24000
+        parent_id = str(getattr(ctx, "current_task_id", "") or "")
+        primary = str(body.get("deliverable_path") or "").split("/")[-1]
+        for entry in files:
+            rel = str(entry.get("path") or "")
+            if not rel or rel == primary:
+                continue
+            if budget <= 0:
+                break
+            try:
+                other = _job_folder(ctx, parent_id) / rel
+                if not other.is_file():
+                    continue
+                chunk = other.read_text(encoding="utf-8", errors="replace")
+            except Exception:  # noqa: BLE001
+                continue
+            extra[rel] = chunk[:8000]
+            budget -= 8000
+        if extra:
+            out["deliverable_files_content"] = extra
     return out
 
 
@@ -936,6 +975,24 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         if sub_id and deliv:
             sub = ctx.tasks.get_subtask(sub_id)
             if sub is not None:
+                # v2.2.55: the reviewer must see the WHOLE deliverable.
+                # The auto hand-off packages the job folder and puts the
+                # manifest in the body; when the WORKER hands the job
+                # over itself, the package is built here so the two
+                # paths cannot disagree about what was delivered.
+                if not body.get("deliverable_manifest"):
+                    try:
+                        _pk, _mf, _pb = _package_job(
+                            ctx, sub,
+                            str(getattr(sub, "parent_id", "")
+                                or ctx.current_task_id or ""),
+                            getattr(sub, "spec", None) or {})
+                        if _mf:
+                            body["deliverable_manifest"] = _mf
+                            if _pk:
+                                body["deliverable_package"] = _pk
+                    except Exception:  # noqa: BLE001
+                        log.exception("could not package the deliverable")
                 # v2.2.26: resolve the reported path BEFORE the checks
                 # run, or a misspelt name is reported as "file not
                 # found" for a file that is on disk under the right
@@ -956,15 +1013,37 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 # headers and nothing else" cannot be satisfied by a
                 # card that demands a header the brief forbids.
                 checks = brief_contract.checks_for(checks, _brief_sections_for(sub, ctx))
+                # v2.2.55: the FILE contract, from the brief or from the
+                # spec. "Is every file there" and "does it run" are not
+                # questions a paragraph can answer.
+                parent_id = (getattr(sub, "parent_id", None)
+                             or getattr(sub, "task_id", None)
+                             or ctx.current_task_id)
+                contract = brief_contract.contract_for(
+                    getattr(sub, "spec", None) or {})
+                if not contract:
+                    parent_spec = getattr(ctx.tasks.get(parent_id), "spec", None)
+                    contract = brief_contract.contract_for(parent_spec)
+                if contract:
+                    checks = dict(checks or {})
+                    checks.update(brief_contract.contract_checks(contract))
                 if checks:
                     ctx.bus.crutch_counters["deterministic_qc_check"] += 1
                 failures = _run_deterministic_checks(
                     deliv, checks,
                     company_id=ctx.company_id,
-                    task_id=(getattr(sub, "parent_id", None)
-                             or getattr(sub, "task_id", None)
-                             or ctx.current_task_id),
+                    task_id=parent_id,
                 )
+                # The checks that need the WHOLE deliverable, not one
+                # file: every required file present, the page served and
+                # fetched, the file contents the brief named.
+                if contract:
+                    folder = _job_folder(ctx, parent_id)
+                    manifest = {"files": [{"path": p} for p in
+                                          _package_list_files(folder)]}
+                    failures.extend(_run_package_checks(
+                        ctx.company_id, parent_id, checks, manifest))
+                    failures = [f for f in failures if f]
                 if failures:
                     ctx.bus.crutch_counters["deterministic_qc_fail"] += 1
                     log.warning(
@@ -2780,6 +2859,8 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> bool:
         spec = {}
     brief = spec.get("brief") or spec.get("assignment") or ""
     requirements = spec.get("requirements")
+    parent_id = str(getattr(subtask, "parent_id", "")
+                    or getattr(ctx, "current_task_id", "") or "")
     body: dict[str, Any] = {
         "text": f"Deliverable ready for review: {getattr(subtask, 'title', '')}",
         "deliverable_path": rel_path,
@@ -2789,6 +2870,28 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> bool:
     }
     if requirements:
         body["requirements"] = requirements
+    # v2.2.55: package the job folder and tell the reviewer what is in
+    # it. The reviewer used to see ONE file and had no way to know that
+    # a landing page is a page plus a stylesheet plus a script -- so a
+    # deliverable could be "a file with the right name" and still be
+    # missing everything the brief asked for.
+    package_path, manifest, problems = ("", {}, [])
+    try:
+        package_path, manifest, problems = _package_job(
+            ctx, subtask, parent_id, spec)
+    except Exception:  # noqa: BLE001
+        log.exception("could not package the deliverable for %s", sub_id[:8])
+    if package_path:
+        body["deliverable_package"] = package_path
+        body["deliverable_manifest"] = manifest
+        body["package_problems"] = problems
+        files = manifest.get("files") or []
+        listed = ", ".join(f.get("path", "") for f in files[:40])
+        body["text"] = (
+            f"Deliverable ready for review: {getattr(subtask, 'title', '')}. "
+            f"It is {len(files)} file(s): {listed}. "
+            f"All of them are in the package {package_path}."
+        )
     # The subtask is now IN_QC and the file is on record as handed
     # over. The QC request itself still goes through _send_message so
     # the deterministic checks run first.
@@ -2811,6 +2914,149 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> bool:
         # auto-failed; the worker will be told and revise.
         return False
     return bool(out and out.get("sent"))
+
+
+# ---- the deliverable PACKAGE -------------------------------------------
+#
+# v2.2.55. A deliverable is a set of files, and the customer gets them
+# two ways: listed (every file, individually downloadable, always) and
+# packed (one archive, one click). The individual files are the
+# contract and the archive is the convenience -- so a corrupt archive
+# costs the customer a click, not the work.
+#
+# The kernel builds the package, never the model. A model asked to zip
+# its own work forgets a file, and a package that quietly misses half
+# the deliverable is worse than no package at all.
+
+
+def _job_folder(ctx: Any, parent_id: str) -> "Path":
+    """The folder a job's deliverable lives in."""
+    from pathlib import Path
+    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+    return (Path(agc) / "companies" / ctx.company_id / "workspace"
+            / "jobs" / str(parent_id))
+
+
+def _package_target_name(spec: dict[str, Any], primary_path: str) -> str:
+    """The archive's file name.
+
+    The stem of the declared deliverable, so the archive reads as the
+    deliverable it contains: "landing-page.zip" for a landing page,
+    "deliverable.zip" for a job that never named one.
+    """
+    from pathlib import Path
+    declared = str(spec.get("deliverable_filename") or "").strip()
+    base = Path(declared).stem if declared else Path(primary_path).stem
+    return (base or "deliverable")
+
+
+def _package_job(ctx: Any, sub: Any, parent_id: str,
+                 spec: dict[str, Any]) -> tuple[str, dict[str, Any], list[str]]:
+    """Package a job folder. Returns (archive path, manifest, problems).
+
+    The archive path is relative to the company workspace, the same
+    shape as every other deliverable path in the kernel. The problems
+    list is empty when the package is good; it is never fatal, because
+    the individual files are the real deliverable and the job must
+    still ship when the archive cannot be built.
+    """
+    from pathlib import Path as _P
+    from . import package as _pkg
+
+    folder = _job_folder(ctx, parent_id)
+    if not folder.is_dir():
+        return "", {}, []
+    primary = str(getattr(sub, "deliverable_path", "") or "")
+    fmt = _pkg.normalise_format(spec.get("package_format"))
+    name = _package_target_name(spec, primary)
+    ext = {"zip": ".zip", "tar": ".tar", "tar.gz": ".tar.gz"}[fmt]
+    archive = folder / f"{name}{ext}"
+    try:
+        manifest = _pkg.package_directory(
+            folder, archive, fmt,
+            exclude=[archive.name, archive.name + ".manifest.json"])
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not package the deliverable for %s: %s",
+                    parent_id[:8], e)
+        return "", {}, [f"the deliverable could not be packed: {e}"]
+    ok, problems = _pkg.verify_package(archive, manifest, folder=folder)
+    if not ok:
+        log.warning("the package for %s did not verify: %s",
+                    parent_id[:8], problems)
+    rel = f"jobs/{parent_id}/{archive.name}"
+    return rel, manifest.as_dict(), problems
+
+
+def _package_list_files(folder: "Path") -> list[str]:
+    """The deliverable's file list -- what is in the job folder."""
+    from . import package as _pkg
+    try:
+        return _pkg.list_files(folder)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _run_package_checks(company_id: str, task_id: str,
+                        checks: dict[str, Any],
+                        manifest: dict[str, Any]) -> list[str]:
+    """The checks that only make sense for a SET of files.
+
+    * ``required_files``       -- every named file is in the manifest
+    * ``required_file_contains`` -- a named file contains a string
+    * ``runs``                 -- the deliverable is served and fetched
+
+    A text check cannot tell a landing page from a paragraph. These can.
+    """
+    from pathlib import Path as _P
+    from . import package as _pkg
+
+    failures: list[str] = []
+    if not isinstance(checks, dict) or not manifest:
+        return failures
+    listed = {str(f.get("path")) for f in (manifest.get("files") or [])}
+
+    for name in (checks.get("required_files") or []):
+        want = str(name)
+        if want not in listed:
+            failures.append(f"the deliverable is missing the file {want!r}")
+
+    folder = None
+    if checks.get("required_file_contains") or checks.get("runs"):
+        agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
+        folder = (_P(agc) / "companies" / company_id / "workspace"
+                  / "jobs" / str(task_id))
+
+    for name, needle in (checks.get("required_file_contains") or {}).items():
+        if folder is None:
+            break
+        path = folder / str(name)
+        if not path.is_file():
+            failures.append(
+                f"the deliverable is missing the file {str(name)!r}")
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            failures.append(f"could not read {str(name)!r} in the deliverable")
+            continue
+        if str(needle).lower() not in text.lower():
+            failures.append(
+                f"{str(name)!r} does not contain {str(needle)!r}")
+
+    runs = checks.get("runs")
+    if runs and folder is not None:
+        if isinstance(runs, bool):
+            runs = {"entry": "index.html"}
+        if not isinstance(runs, dict):
+            runs = {}
+        ok, problems = _pkg.serve_and_probe(
+            folder,
+            entry=str(runs.get("entry") or "index.html"),
+            expect_status=int(runs.get("expect_status") or 200),
+            expect_text=str(runs.get("expect_text") or ""),
+        )
+        failures.extend(problems)
+    return failures
 
 
 def _workspace_root(company_id: str) -> "Path":

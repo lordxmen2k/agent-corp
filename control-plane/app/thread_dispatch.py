@@ -259,6 +259,18 @@ def dispatch_thread_via_bot(thread_id: str) -> dict:
         ).strip()
         if deliverable_filename:
             job_spec["deliverable_filename"] = deliverable_filename
+        # v2.2.55: carry the deliverable CONTRACT into the job spec, so
+        # the kernel knows the deliverable is a SET of files (a landing
+        # page, a web app, a game) and not one document, and can enforce
+        # which files must be there and whether the thing loads.
+        deliverable_spec = getattr(t, "deliverable_spec", None) or {}
+        if isinstance(deliverable_spec, str):
+            try:
+                deliverable_spec = json.loads(deliverable_spec)
+            except Exception:
+                deliverable_spec = {}
+        if isinstance(deliverable_spec, dict) and deliverable_spec:
+            job_spec["deliverable_spec"] = deliverable_spec
         body["spec"] = job_spec
 
         url = f"{base}/api/jobs"
@@ -364,26 +376,71 @@ def _guess_content_type(path: str) -> str:
     return "application/octet-stream"
 
 
+def _package_summary(files: list[dict[str, Any]]) -> tuple[dict | None, dict]:
+    """The archive and the manifest, from a listing of deliverable files.
+
+    v2.2.55. The customer gets the deliverable two ways: every file
+    listed and individually downloadable, and ONE archive to download
+    instead. The individual files are the contract, so they are never
+    withheld -- a corrupt archive costs a click, not the work.
+
+    One reader, so the two endpoints that show a deliverable cannot
+    disagree about which file is the package.
+    """
+    package = None
+    manifest: dict[str, Any] = {}
+    for entry in files or []:
+        name = str(entry.get("name") or "")
+        if name.endswith(".manifest.json"):
+            try:
+                manifest = json.loads(str(entry.get("content") or "{}"))
+            except Exception:
+                manifest = {}
+            continue
+        if name.endswith((".zip", ".tar", ".tar.gz", ".tgz")):
+            if package is None or int(entry.get("bytes") or 0) > int(
+                    package.get("bytes") or 0):
+                package = {
+                    "name": name,
+                    "path": entry.get("path"),
+                    "bytes": entry.get("bytes"),
+                }
+    return package, manifest
+
+
 def _collect_workspace_deliverables(jobs_dir: str) -> list[dict[str, Any]]:
     """List files inside a legacy task's jobs/<task_id> directory,
     newest first, with content inlined as a UTF-8 string. Used by the
     dashboard to surface actual deliverables even when the legacy
     orchestrator hasn't formally transitioned the task to DELIVERED.
+
+    v2.2.55: this RECURSES now. It used to walk one level, on the
+    assumption that a worker writes one file at the top of the job
+    folder -- true for a document, false for everything else. A landing
+    page is index.html + styles.css + app.js, and an app has a folder
+    tree, so a one-level walk showed the customer ONE file of a
+    seventeen-file deliverable.
     """
     import os
     out: list[dict[str, Any]] = []
     if not os.path.isdir(jobs_dir):
         return out
-    # Walk one level (we don't recurse; workers write outputs at the
-    # top of jobs/<task_id>/). Newest first so the dashboard can show
-    # the latest deliverable at the top.
+    # Recurse, newest first so the dashboard can show the latest
+    # deliverable at the top.
+    entries: list[tuple[str, float]] = []
     try:
-        entries = sorted(
-            ((os.path.join(jobs_dir, n), os.path.getmtime(os.path.join(jobs_dir, n)))
-             for n in os.listdir(jobs_dir)),
-            key=lambda kv: kv[1],
-            reverse=True,
-        )
+        for root, _dirs, names in os.walk(jobs_dir):
+            # The kernel's own sidecars are not deliverables.
+            dirs[:] = [d for d in _dirs if not d.startswith(".")]
+            for n in names:
+                if n.startswith("."):
+                    continue
+                full = os.path.join(root, n)
+                try:
+                    entries.append((full, os.path.getmtime(full)))
+                except OSError:
+                    continue
+        entries.sort(key=lambda kv: kv[1], reverse=True)
     except Exception:
         return out
     for full_path, mtime in entries:
@@ -619,4 +676,6 @@ def poll_thread(thread_id: str) -> dict:
         # dashboard renders these in the thread detail so the user
         # sees real output instead of an endless "Working on it".
         "deliverables": deliverable_files,
+    "package": _package_summary(deliverable_files)[0],
+    "manifest": _package_summary(deliverable_files)[1],
     }

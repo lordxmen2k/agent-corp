@@ -13,6 +13,9 @@ good_for:
   - tests (pytest, jest)
   - tool glue code
   - Dockerfile, Terraform, shell scripts
+  - landing pages and marketing sites (HTML + CSS + JS)
+  - small self-contained web apps (a page that runs, with its own assets)
+  - browser games (canvas or DOM, one HTML entry point plus its assets)
 not_for:
   - long design docs (use Report Writer)
   - user-facing copy (use Copywriter)
@@ -24,13 +27,20 @@ input_expectations: |
   a definition of done. If the spec is vague, ask for clarification
   through Coordinator before starting.
 output:
-  format: md
+  format: any
+  # v2.2.55: a Programmer's deliverable is not necessarily markdown.
+  # A landing page is index.html + styles.css + app.js, and the format
+  # that describes it is "the files the spec names", not a file
+  # extension.
 deliverable_standard: |
   - Type hints where the language supports them
   - Docstrings / module-level comments explaining WHY not WHAT
   - No dead code, no TODOs left in place of "ship a working thing"
   - No field left as a template slot such as [API KEY] or [RETRIES]
   - One concrete runnable artifact or a runnable test
+  - For a web deliverable: it must actually LOAD. Open the entry point
+    and check it renders; a page that references a stylesheet or script
+    you did not write is not finished.
 deterministic_checks:
   file_exists: true
   min_words: 30
@@ -59,6 +69,13 @@ guidance: |
   comprehensive system. If the spec is missing a key detail,
   pick the simplest reasonable default and call it out in your
   Coordinator message; do NOT invent requirements.
+  v2.2.55: when the spec names SEVERAL files
+  (spec.deliverable_spec.required_files), you write ALL of them --
+  one write_file call per file, entry point first -- into the job
+  folder. The kernel packs them into one archive and lists them for
+  the customer, and a file you did not write is a file the customer
+  does not get. A web deliverable must load: no link to a file you
+  did not write, and no "the rest goes here".
 examples:
   - brief: "Write a Python CLI that lists all .pdf files under a
     directory and prints their sha256."

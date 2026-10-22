@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tico Coffee Roasters — Single-origin coffee from the Volcán Valley</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="#top">Tico Coffee Roasters</a>
+    <nav>
+      <a href="#farms">The farms</a>
+      <a href="#pricing">Pricing</a>
+      <a href="#contact">Contact</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <h1>Single-origin coffee, roasted in the Volcán Valley</h1>
+      <p class="lede">We buy from three family farms within fifteen kilometres of
+        our roastery, roast every batch the week it arrives, and ship it within
+        forty-eight hours. Family-run since 1987.</p>
+      <a class="cta" href="#pricing">Shop the Roast</a>
+    </section>
+
+    <section id="farms">
+      <h2>Three farms, one valley</h2>
+      <div class="cards">
+        <article class="card">
+          <h3>Finca La Esperanza</h3>
+          <p>Four hectares above San Rafael, planted by the Ramírez family in the
+            1960s. Volcanic soil, slow ripening, a clean and honeyed cup.</p>
+        </article>
+        <article class="card">
+          <h3>Finca El Mirador</h3>
+          <p>Shade-grown Catuaí and Caturra between 1,300 and 1,500 metres, on
+            the shoulder of the volcano. Cocoa, orange peel, a long finish.</p>
+        </article>
+        <article class="card">
+          <h3>Finca Las Nubes</h3>
+          <p>The youngest of the three, replanted in 2019. Red catuaí, cherry
+            and brown sugar, roasted light to keep the acidity honest.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="pricing">
+      <h2>Pricing</h2>
+      <table class="pricing">
+        <thead>
+          <tr><th scope="col">Product</th><th scope="col">Weight</th><th scope="col">Price</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Volcán Valley, washed</td><td>250 g</td><td>€14</td></tr>
+          <tr><td>Volcán Valley, washed</td><td>1 kg</td><td>€42</td></tr>
+          <tr><td>El Mirador, natural</td><td>250 g</td><td>€16</td></tr>
+          <tr><td>Las Nubes, honey</td><td>250 g</td><td>€18</td></tr>
+          <tr><td>Subscription, any origin</td><td>250 g / month</td><td>€13</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Shipping is free inside Costa Rica, €6 within Europe and
+        €12 elsewhere. We do not publish a price we cannot honour — if a lot
+        sells out, we take it off the site rather than taking orders we cannot fill.</p>
+    </section>
+
+    <section id="contact">
+      <h2>Contact</h2>
+      <p>Ask us about a lot, a farm visit, or a wholesale order.</p>
+      <form class="contact-form" action="#" method="post">
+        <label for="name">Name</label>
+        <input id="name" name="name" type="text" autocomplete="name" required>
+
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" autocomplete="email" required>
+
+        <label for="message">Message</label>
+        <textarea id="message" name="message" rows="5" required></textarea>
+
+        <button type="submit">Send</button>
+      </form>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>Tico Coffee Roasters · Heredia, Costa Rica · Roasted weekly since 1987</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

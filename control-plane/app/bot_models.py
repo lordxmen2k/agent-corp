@@ -148,6 +148,15 @@ class Thread(BotBase):
     # this, the spec field was read by nothing and every job shipped a
     # generically-named "deliverable.md".
     deliverable_filename: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # v2.2.55: the DELIVERABLE CONTRACT for a job that is not a single
+    # document -- a landing page, a web app, a game, a set of images.
+    # It names the files the worker must write, the entry point, and the
+    # archive format:
+    #   {"required_files": ["index.html", "styles.css"],
+    #    "entry": "index.html", "package_format": "zip"}
+    # The kernel enforces it: every named file must exist, and the
+    # entry point must actually load.
+    deliverable_spec: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     thinking_mode_override: Mapped[str] = mapped_column(String(32), default="inherit_from_bot")
     # If this Thread was created by running a Skill, store the Skill id
     # here so the Work page can surface "Run by skill: X" and so verifications

@@ -79,8 +79,34 @@ def brief_by_id(brief_id: str,
 
 
 def expected_path(brief: dict[str, Any]) -> Path:
-    """Where the reference deliverable for this brief lives."""
+    """Where the reference deliverable for this brief lives.
+
+    v2.2.55: a brief that names the files of a SET deliverable has a
+    reference FOLDER -- ``evals/expected/<id>/index.html`` and friends
+    -- not a single ``<id>.md``.
+    """
+    names = (brief.get("rubric") or {}).get("required_files") or []
+    if names:
+        return EXPECTED_DIR / str(brief["id"]) / str(names[0])
     return EXPECTED_DIR / f"{brief['id']}.md"
+
+
+def expected_files(brief: dict[str, Any]) -> dict[str, str] | None:
+    """The reference deliverable for a set brief: {name: content}.
+
+    ``None`` for a document brief, which keeps the twenty existing
+    briefs exactly as they were.
+    """
+    names = (brief.get("rubric") or {}).get("required_files") or []
+    if not names:
+        return None
+    folder = EXPECTED_DIR / str(brief["id"])
+    out: dict[str, str] = {}
+    for name in names:
+        p = folder / str(name)
+        out[str(name)] = (p.read_text(encoding="utf-8", errors="replace")
+                          if p.exists() else "")
+    return out
 
 
 # ---- scoring ------------------------------------------------------------
@@ -98,9 +124,33 @@ def _weights(brief: dict[str, Any]) -> dict[str, float]:
     return w
 
 
-def _contract_score(brief: dict[str, Any], path: str | None) -> tuple[float, str]:
+def _package_content(files: dict[str, str] | None) -> str:
+    """The whole deliverable as one blob of text.
+
+    v2.2.55. A landing page is not a document, so the checks that ask
+    "does it mention pricing" have to look at the WHOLE deliverable: the
+    price table may be in the HTML and the copy in the script.
+    """
+    if not files:
+        return ""
+    return "\n".join(files.values())
+
+
+def _contract_score(brief: dict[str, Any], path: str | None,
+                    files: dict[str, str] | None = None) -> tuple[float, str]:
     """Did the deliverable land as the file the brief asked for?"""
     expected = str(brief.get("output_path") or "")
+    # v2.2.55: a brief that names the files of a set deliverable gets
+    # them checked. A file set with a missing member is a failed
+    # deliverable, and the kernel's own `required_files` check says so
+    # too -- the rubric and the QC must not disagree.
+    required = (brief.get("rubric") or {}).get("required_files") or []
+    if required:
+        names = {str(k).lstrip("./") for k in (files or {})}
+        missing = [str(f) for f in required
+                   if str(f).lstrip("./") not in names]
+        if missing:
+            return 0.0, "missing file(s): " + ", ".join(missing)
     if not expected:
         return 1.0, ""
     if not path:
@@ -114,7 +164,12 @@ def _contract_score(brief: dict[str, Any], path: str | None) -> tuple[float, str
 
 
 def _structure_score(brief: dict[str, Any], content: str) -> tuple[float, str]:
-    sections = (brief.get("rubric") or {}).get("required_sections") or []
+    rubric = brief.get("rubric") or {}
+    # v2.2.55: "required_elements" is the honest name for a web page --
+    # the strings that must appear in the deliverable. It behaves
+    # exactly like "required_sections", which stays the name for
+    # documents.
+    sections = rubric.get("required_elements") or rubric.get("required_sections") or []
     if not sections:
         return 1.0, ""
     found = [s for s in sections if str(s).lower() in content.lower()]
@@ -125,7 +180,18 @@ def _structure_score(brief: dict[str, Any], content: str) -> tuple[float, str]:
 
 
 def _substance_score(brief: dict[str, Any], content: str) -> tuple[float, str]:
-    minimum = int((brief.get("rubric") or {}).get("min_words") or 0)
+    rubric = brief.get("rubric") or {}
+    # v2.2.55: a set deliverable is measured in BYTES, not words. A
+    # landing page is 40 lines of HTML and 200 lines of CSS; counting
+    # its words tells you nothing about whether it is real.
+    minimum_bytes = int(rubric.get("min_bytes") or 0)
+    if minimum_bytes > 0:
+        got = len(content.encode("utf-8", errors="replace"))
+        if got >= minimum_bytes:
+            return 1.0, ""
+        return got / minimum_bytes, (
+            f"{got} bytes, the brief asked for at least {minimum_bytes}")
+    minimum = int(rubric.get("min_words") or 0)
     if minimum <= 0:
         return 1.0, ""
     words = len(content.split())
@@ -162,14 +228,22 @@ def _completeness_score(brief: dict[str, Any], content: str) -> tuple[float, str
 
 
 def score(brief: dict[str, Any], content: str,
-          path: str | None = None) -> dict[str, Any]:
+          path: str | None = None,
+          files: dict[str, str] | None = None) -> dict[str, Any]:
     """Score a deliverable against its brief.
+
+    ``files`` is the WHOLE deliverable when it is a set of files (a
+    landing page, a web app, a game): a mapping of path to content.
+    With no ``files`` the behaviour is exactly what it always was, so
+    the twenty document briefs are untouched.
 
     Returns ``{"scores": {...}, "total": float, "passed": bool,
     "issues": [...], "threshold": float}``.
     """
+    if files:
+        content = _package_content(files)
     content = content or ""
-    contract, i_contract = _contract_score(brief, path)
+    contract, i_contract = _contract_score(brief, path, files)
     structure, i_structure = _structure_score(brief, content)
     substance, i_substance = _substance_score(brief, content)
     fidelity, i_fidelity = _fidelity_score(brief, content)

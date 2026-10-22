@@ -1,0 +1,597 @@
+"""A deliverable is a PACKAGE: every file, listed, and one archive.
+
+Why this exists
+---------------
+A freelancer does not hand you a paragraph. They hand you a folder of
+files and a zip of it. The product was doing the paragraph: a job's
+deliverable was ONE file at ONE path, so the only jobs the company could
+take were the ones whose whole output was prose -- twenty markdown
+briefs, one shape, no evidence about anything else.
+
+The contract is now:
+
+* every file the worker wrote is **listed** (a manifest: path, size,
+  sha256, kind), and
+* all of them are packed into **one archive** (zip, tar or tar.gz).
+
+The archive is what the customer downloads. The manifest is what the
+reviewer reads, so the reviewer knows a landing page is a page plus a
+stylesheet plus a script and not one file with the right name.
+
+Why ADDITIVE
+------------
+The single-file contract is not replaced. A job's ``deliverable_path``
+still names the primary artifact the QC reviews and the watchdog
+ships -- that path is referenced in 132 places across the kernel and
+replacing it is how a product stops shipping. The package is produced
+*alongside* it, and it is produced BY THE KERNEL, not by the model:
+a model that is asked to zip its own work will forget a file, and a
+deliverable that quietly misses half its files is worse than no
+package at all.
+
+Determinism
+-----------
+The manifest is sorted by path and hashed with sha256, so the same
+folder always produces the same manifest. The archive excludes the
+archive and the manifest themselves (a package that contains itself is
+a corrupt package), and it never contains an absolute path or a ``..``.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import tarfile
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+#: The archive formats a deliverable may be packed into.
+PACKAGE_FORMATS = ("zip", "tar", "tar.gz")
+
+#: The default when the brief does not say.
+DEFAULT_PACKAGE_FORMAT = "zip"
+
+#: Never packed: the archive itself, its manifest, and the kernel's own
+#: scratch files. A package that contains itself is a corrupt package.
+EXCLUDED_NAMES = frozenset({
+    "MANIFEST.txt",
+    "manifest.json",
+    ".revisions",
+    ".tmp",
+})
+
+#: Files bigger than this are listed but not hashed or read.
+MAX_HASH_BYTES = 64 * 1024 * 1024
+
+#: The human-readable manifest that goes INSIDE the archive.
+MANIFEST_NAME = "MANIFEST.txt"
+
+
+class PackageError(Exception):
+    """The deliverable could not be packaged."""
+
+
+@dataclass
+class FileEntry:
+    """One file in the deliverable."""
+
+    path: str            # relative to the job folder, POSIX separators
+    size: int
+    sha256: str = ""
+    kind: str = "text"   # "text" | "binary"
+    lines: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "size": self.size,
+            "sha256": self.sha256,
+            "kind": self.kind,
+            "lines": self.lines,
+        }
+
+
+@dataclass
+class Manifest:
+    """The list of every file in the deliverable."""
+
+    format: str = DEFAULT_PACKAGE_FORMAT
+    package: str = ""            # the archive path, relative to the job
+    file_count: int = 0
+    total_bytes: int = 0
+    files: list[FileEntry] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "format": self.format,
+            "package": self.package,
+            "file_count": self.file_count,
+            "total_bytes": self.total_bytes,
+            "files": [f.as_dict() for f in self.files],
+        }
+
+    def paths(self) -> list[str]:
+        return [f.path for f in self.files]
+
+
+def normalise_format(fmt: str | None) -> str:
+    """The archive format for a job, defaulting to zip.
+
+    Unknown formats are a REFUSAL, not a silent fallback: packing a
+    tar.gz when the brief asked for a zip and saying nothing is how a
+    customer's pipeline breaks.
+    """
+    want = str(fmt or DEFAULT_PACKAGE_FORMAT).strip().lower().lstrip(".")
+    if want in ("tar.gz", "tgz"):
+        want = "tar.gz"
+    if want not in PACKAGE_FORMATS:
+        raise PackageError(
+            f"unknown package format {fmt!r}; supported: "
+            + ", ".join(PACKAGE_FORMATS))
+    return want
+
+
+def _is_text(path: Path) -> bool:
+    """Text or binary, by content -- not by extension."""
+    try:
+        with path.open("rb") as fh:
+            chunk = fh.read(4096)
+    except OSError:
+        return False
+    if b"\x00" in chunk:
+        return False
+    try:
+        chunk.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    try:
+        with path.open("rb") as fh:
+            for block in iter(lambda: fh.read(65536), b""):
+                h.update(block)
+    except OSError:
+        return ""
+    return h.hexdigest()
+
+
+def _entry_for(path: Path, rel: str) -> FileEntry:
+    """The manifest entry for one file."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    text = _is_text(path)
+    lines = 0
+    if text and size <= MAX_HASH_BYTES:
+        try:
+            lines = len(path.read_text(encoding="utf-8",
+                                       errors="replace").splitlines())
+        except OSError:
+            lines = 0
+    return FileEntry(
+        path=rel,
+        size=size,
+        sha256=_sha256(path) if size <= MAX_HASH_BYTES else "",
+        kind="text" if text else "binary",
+        lines=lines,
+    )
+
+
+def collect_files(root: Path, exclude: Iterable[str] = ()) -> list[FileEntry]:
+    """Every file under ``root``, as manifest entries, sorted by path.
+
+    Hidden files, the kernel's own sidecar directories and anything the
+    caller excludes are left out. The order is by path so the manifest
+    is byte-identical for the same folder.
+    """
+    root = Path(root)
+    excluded = {str(e) for e in exclude} | set(EXCLUDED_NAMES)
+    entries: list[FileEntry] = []
+    if not root.is_dir():
+        return entries
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        parts = rel.split("/")
+        if any(p.startswith(".") for p in parts):
+            continue
+        if rel in excluded or parts[0] in excluded:
+            continue
+        if path.suffix.lower() in (".zip", ".tar", ".gz", ".tgz"):
+            # An archive in the source folder is an INPUT (a zip the
+            # customer supplied), not a deliverable file of its own.
+            if rel.endswith((".tar.gz", ".tgz", ".tar", ".zip")) and \
+                    rel not in excluded:
+                pass  # keep it: it may be a legitimate input asset
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        text = _is_text(path)
+        lines = 0
+        if text and size <= MAX_HASH_BYTES:
+            try:
+                lines = len(path.read_text(encoding="utf-8",
+                                           errors="replace").splitlines())
+            except OSError:
+                lines = 0
+        entries.append(FileEntry(
+            path=rel,
+            size=size,
+            sha256=_sha256(path) if size <= MAX_HASH_BYTES else "",
+            kind="text" if text else "binary",
+            lines=lines,
+        ))
+    entries.sort(key=lambda e: e.path)
+    return entries
+
+
+def render_manifest_text(manifest: Manifest) -> str:
+    """The human-readable listing that goes inside the archive."""
+    out = [
+        "DELIVERABLE MANIFEST",
+        "=" * 60,
+        f"files      : {manifest.file_count}",
+        f"total bytes: {manifest.total_bytes}",
+        f"format     : {manifest.format}",
+        "",
+    ]
+    width = max((len(f.path) for f in manifest.files), default=10)
+    for f in manifest.files:
+        digest = f.sha256[:12] if f.sha256 else "-" * 12
+        out.append(f"  {f.path:<{width}}  {f.size:>10}  {digest}  {f.kind}")
+    if not manifest.files:
+        out.append("  (no files)")
+    out.append("")
+    out.append("Every file listed above is included in this archive.")
+    return "\n".join(out)
+
+
+def list_files(root: Path, exclude: Iterable[str] = ()) -> list[str]:
+    """The paths of every file under ``root``, relative and sorted.
+
+    A light listing -- no hashing -- for the checks that only need to
+    know WHAT is there. Hashing every file on every check would make a
+    QC pass cost a full read of a video.
+    """
+    root = Path(root)
+    excluded = {str(e) for e in exclude} | set(EXCLUDED_NAMES)
+    out: list[str] = []
+    if not root.is_dir():
+        return out
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        parts = rel.split("/")
+        if any(p.startswith(".") for p in parts):
+            continue
+        if rel in excluded or parts[0] in excluded:
+            continue
+        out.append(rel)
+    out.sort()
+    return out
+
+
+def build_manifest(root: Path, fmt: str = DEFAULT_PACKAGE_FORMAT,
+                   package_rel: str = "") -> Manifest:
+    """The manifest for a job folder."""
+    fmt = normalise_format(fmt)
+    files = collect_files(root)
+    return Manifest(
+        format=fmt,
+        package=package_rel,
+        file_count=len(files),
+        total_bytes=sum(f.size for f in files),
+        files=files,
+    )
+
+
+def _safe_members(root: Path, exclude: Iterable[str] = ()) -> list[tuple[Path, str]]:
+    """(absolute path, archive-relative name) for everything to pack."""
+    root = Path(root)
+    excluded = {str(e) for e in exclude}
+    out: list[tuple[Path, str]] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        parts = rel.split("/")
+        if any(p.startswith(".") for p in parts):
+            continue
+        if rel in EXCLUDED_NAMES or parts[0] in EXCLUDED_NAMES:
+            continue
+        if rel in excluded or any(parts[0] == e for e in excluded):
+            continue
+        if rel.startswith("MANIFEST."):
+            continue
+        out.append((path, rel))
+    out.sort(key=lambda p: p[1])
+    return out
+
+
+def package_directory(root: Path, out_path: Path,
+                      fmt: str = DEFAULT_PACKAGE_FORMAT,
+                      exclude: Iterable[str] = ()) -> Manifest:
+    """Pack a job folder into one archive and write its manifest.
+
+    Writes ``out_path`` (the archive), ``<out_path>.manifest.json``
+    (the machine-readable listing) and puts a ``MANIFEST.txt`` inside
+    the archive. Returns the manifest.
+
+    The archive and the manifest are excluded from the archive's own
+    contents: a package that contains itself is a corrupt package.
+    """
+    root = Path(root)
+    out_path = Path(out_path)
+    fmt = normalise_format(fmt)
+    if not root.is_dir():
+        raise PackageError(f"nothing to package: {root} is not a directory")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    excluded = {str(e) for e in exclude}
+    excluded.add(out_path.name)
+    excluded.add(out_path.name + ".manifest.json")
+    # A previous package of THIS job is a build artifact, not a source
+    # file: a zip that sits next to its own ``.manifest.json`` was made
+    # by the kernel, and packing a package inside a package is how a
+    # deliverable doubles in size every revision. A zip the CUSTOMER
+    # supplied has no sidecar, so it stays in the package.
+    for candidate in root.rglob("*"):
+        if not candidate.is_file():
+            continue
+        rel = candidate.relative_to(root).as_posix()
+        if rel + ".manifest.json" in {
+                p.relative_to(root).as_posix() for p in root.rglob("*.manifest.json")
+        }:
+            excluded.add(rel)
+    members = _safe_members(root, excluded)
+    # The manifest must describe EXACTLY what is in the archive, so it is
+    # built from the member list rather than from a second walk of the
+    # folder. A manifest that lists files the archive does not contain
+    # (or the other way round) is a manifest nobody can trust.
+    files = [_entry_for(path, rel) for path, rel in members]
+    manifest = Manifest(
+        format=fmt,
+        package=out_path.name,
+        file_count=len(files),
+        total_bytes=sum(f.size for f in files),
+        files=files,
+    )
+    # The manifest is written BEFORE the archive so the text inside the
+    # archive is the listing of exactly what is in it.
+    manifest_text = render_manifest_text(manifest)
+
+    tmp = out_path.with_suffix(out_path.suffix + ".tmp")
+    try:
+        if tmp.exists():
+            tmp.unlink()
+        if fmt == "zip":
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr(MANIFEST_NAME, manifest_text)
+                for path, rel in members:
+                    zf.write(path, rel)
+        else:
+            mode = "w:gz" if fmt == "tar.gz" else "w"
+            with tarfile.open(tmp, mode) as tf:
+                info = tarfile.TarInfo(MANIFEST_NAME)
+                data = manifest_text.encode("utf-8")
+                info.size = len(data)
+                info.mtime = 0
+                import io
+                tf.addfile(info, io.BytesIO(data))
+                for path, rel in members:
+                    tf.add(path, arcname=rel)
+        os.replace(tmp, out_path)
+    except PackageError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise PackageError(f"could not build the {fmt} package: {e}") from e
+
+    manifest.package = out_path.name
+    try:
+        out_path.with_name(out_path.name + ".manifest.json").write_text(
+            __import__("json").dumps(manifest.as_dict(), indent=2),
+            encoding="utf-8")
+    except OSError:
+        pass
+    return manifest
+
+
+def verify_package(archive: Path, manifest: Manifest,
+                   folder: Path | None = None) -> tuple[bool, list[str]]:
+    """Check that the archive really contains what the manifest claims.
+
+    The individual files are always downloadable, so a corrupt archive is
+    an inconvenience and not a loss. But the customer should be told
+    which one it is: "the zip is broken, download the files" is a
+    different message from "your deliverable is missing three files".
+
+    When ``folder`` is given, the folder is checked against the manifest
+    too: a package built before the last edit is a STALE package, and
+    shipping it means shipping yesterday's work.
+
+    Returns ``(ok, problems)``. An empty problem list means the
+    archive opens and every listed file is inside it at the right size.
+    """
+    archive = Path(archive)
+    problems: list[str] = []
+    if not archive.exists():
+        return False, [f"the archive {archive.name} does not exist"]
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            bad = zf.testzip()
+            if bad is not None:
+                problems.append(f"the archive is corrupt at {bad}")
+            names = {n for n in zf.namelist() if not n.endswith("/")}
+            sizes = {n: zf.getinfo(n).file_size for n in names}
+    except zipfile.BadZipFile as e:
+        return False, [f"the archive is not a readable zip: {e}"]
+    except Exception as e:  # noqa: BLE001
+        return False, [f"the archive could not be read: {e}"]
+
+    listed = {f.path for f in manifest.files}
+    missing = sorted(listed - names)
+    extra = sorted(n for n in names - listed - {MANIFEST_NAME})
+    for path in missing:
+        problems.append(f"{path} is listed in the manifest but not in the archive")
+    for path in extra:
+        problems.append(f"{path} is in the archive but not in the manifest")
+    for entry in manifest.files:
+        got = sizes.get(entry.path)
+        if got is not None and got != entry.size:
+            problems.append(
+                f"{entry.path} is {got} bytes in the archive but {entry.size} "
+                "in the manifest")
+
+    if folder is not None:
+        on_disk = set(list_files(Path(folder)))
+        for path in sorted(on_disk - listed):
+            problems.append(
+                f"{path} is in the deliverable folder but not in the package")
+        for path in sorted(listed - on_disk):
+            problems.append(
+                f"{path} is in the package but not in the deliverable folder")
+    return not problems, problems
+
+
+def serve_and_probe(folder: Path, entry: str = "index.html",
+                    expect_status: int = 200, expect_text: str = "",
+                    timeout: float = 10.0) -> tuple[bool, list[str]]:
+    """Serve a folder and fetch it -- does the deliverable actually RUN?
+
+    This is the check that separates a document from a product. A
+    landing page that says "the hero section goes here" passes every
+    text check there is and is worth nothing; a page that answers HTTP
+    200 with a real <h1> is a page somebody can publish.
+
+    The server is a throwaway on an ephemeral port, started in a thread
+    and stopped again. It serves the folder as a static site, which is
+    what a static deliverable is.
+
+    Returns ``(ok, problems)``.
+    """
+    import http.server
+    import socketserver
+    import threading
+    import urllib.error
+    import urllib.request
+
+    folder = Path(folder)
+    problems: list[str] = []
+    target = folder / str(entry or "index.html")
+    if not target.is_file():
+        return False, [f"the entry point {entry!r} is not in the deliverable"]
+
+    handler = _make_static_handler(folder)
+    try:
+        httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    except OSError as e:
+        return False, [f"could not start a local server for the deliverable: {e}"]
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{port}/{entry.lstrip('/')}"
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as resp:
+                status = resp.status
+                body = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            status = e.code
+            body = ""
+        except Exception as e:  # noqa: BLE001
+            return False, [f"the deliverable did not answer: {e}"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    if status != expect_status:
+        problems.append(
+            f"the deliverable answered HTTP {status}, expected {expect_status}")
+    if expect_text and expect_text.lower() not in body.lower():
+        problems.append(
+            f"the delivered page does not contain {expect_text!r}")
+    return not problems, problems
+
+
+def _make_static_handler(folder: Path):
+    """A static file handler bound to one folder."""
+    import http.server
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=str(folder), **kw)
+
+        def log_message(self, *a, **kw):  # silence the stderr spam
+            return
+
+    return Handler
+
+
+def list_package(archive: Path) -> list[str]:
+    """The names inside an archive, sorted. Empty when it cannot be read."""
+    archive = Path(archive)
+    try:
+        if archive.suffix.lower() == ".zip":
+            with zipfile.ZipFile(archive) as zf:
+                return sorted(n for n in zf.namelist() if not n.endswith("/"))
+        with tarfile.open(archive) as tf:
+            return sorted(m.name for m in tf.getmembers() if m.isfile())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def extract_package(archive: Path, dest: Path) -> list[str]:
+    """Extract an archive into ``dest``. Returns the extracted names.
+
+    Refuses an archive whose members escape ``dest``: a deliverable
+    that a customer opens must not be able to write outside the folder
+    it was extracted into.
+    """
+    archive = Path(archive)
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest.resolve()
+    written: list[str] = []
+    if archive.suffix.lower() == ".zip":
+        with zipfile.ZipFile(archive) as zf:
+            for name in zf.namelist():
+                if name.endswith("/"):
+                    continue
+                target = (dest / name).resolve()
+                if not str(target).startswith(str(dest_resolved)):
+                    raise PackageError(
+                        f"the archive contains an unsafe path: {name!r}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(name) as src, target.open("wb") as out:
+                    out.write(src.read())
+                written.append(name)
+    else:
+        with tarfile.open(archive) as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                target = (dest / member.name).resolve()
+                if not str(target).startswith(str(dest_resolved)):
+                    raise PackageError(
+                        f"the archive contains an unsafe path: {member.name!r}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                src = tf.extractfile(member)
+                if src is None:
+                    continue
+                with src, target.open("wb") as out:
+                    out.write(src.read())
+                written.append(member.name)
+    return sorted(written)

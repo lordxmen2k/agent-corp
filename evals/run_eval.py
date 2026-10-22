@@ -77,6 +77,14 @@ def run_fixture(briefs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "words": 0,
             })
             continue
+        # v2.2.55: a SET deliverable is scored on the whole reference
+        # folder, not on the entry point alone.
+        files = rubric.expected_files(brief)
+        if files is not None:
+            content = path.read_text(encoding="utf-8", errors="replace")
+            results.append(rubric.score(brief, content, path=str(path),
+                                         files=files))
+            continue
         results.append(rubric.score_file(brief, path))
     return results
 
@@ -121,15 +129,49 @@ def _dispatch(brief: dict[str, Any], base: str) -> tuple[str, dict[str, Any]]:
 
 
 def _fetch_deliverable(base: str, company_id: str, task_id: str,
-                       filename: str) -> tuple[str, str]:
-    """Fetch the shipped deliverable for a job. Returns (content, path)."""
+                       filename: str,
+                       want_files: list[str] | None = None
+                       ) -> tuple[str, str, dict[str, str]]:
+    """Fetch the shipped deliverable for a job.
+
+    Returns ``(content, path, files)``.
+
+    ``files`` is the WHOLE deliverable when the brief names the files of
+    a set deliverable -- a landing page is index.html AND styles.css
+    AND app.js, and a rubric that only ever sees the entry point is a
+    rubric that cannot tell a page from a paragraph. It is a mapping of
+    file name to content.
+    """
     folder = f"jobs/{task_id}"
     try:
         listing = _get(f"{base}/api/companies/{company_id}"
                        f"/deliverables?path={folder}")
     except Exception:
-        return "", ""
-    for entry in (listing.get("files") or []):
+        return "", "", {}
+    entries = listing.get("files") or []
+
+    def _read(rel: str) -> str:
+        try:
+            body = _get(f"{base}/api/companies/{company_id}"
+                        f"/deliverables/raw?path={rel}")
+        except Exception:
+            return ""
+        if isinstance(body, bytes):
+            body = body.decode("utf-8", errors="replace")
+        return str(body)
+
+    files: dict[str, str] = {}
+    if want_files:
+        for want in want_files:
+            want = str(want).lstrip("./")
+            for entry in entries:
+                raw = str(entry.get("path") or entry.get("name") or "")
+                if raw == want or raw.endswith("/" + want):
+                    rel = raw if "/" in raw else f"{folder}/{raw}"
+                    files[want] = _read(rel)
+                    break
+
+    for entry in entries:
         # The API returns the path RELATIVE TO THE WORKSPACE, e.g.
         # "jobs/<task>/<file>". It is already the path we want -- joining
         # it onto the folder again would ask for a file that does not
@@ -138,15 +180,9 @@ def _fetch_deliverable(base: str, company_id: str, task_id: str,
         if not raw.endswith(filename):
             continue
         rel = raw if "/" in raw else f"{folder}/{raw}"
-        try:
-            content = _get(f"{base}/api/companies/{company_id}"
-                           f"/deliverables/raw?path={rel}")
-        except Exception:
-            content = ""
-        if isinstance(content, bytes):
-            content = content.decode("utf-8", errors="replace")
-        return str(content), rel
-    return "", ""
+        content = _read(rel)
+        return content, rel, files
+    return "", "", files
 
 
 def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
@@ -179,8 +215,12 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
     deadline = time.time() + timeout_s
     content = ""
     path_used = ""
+    files: dict[str, str] = {}
     state = ""
     polls = 0
+    # v2.2.55: a brief that names the files of a set deliverable is
+    # scored on the WHOLE set, not on the entry point alone.
+    want_files = list((brief.get("rubric") or {}).get("required_files") or [])
     while time.time() < deadline:
         polls += 1
         try:
@@ -201,8 +241,8 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
         # fetched only once the job has actually shipped.
         if state in _TERMINAL_OK:
             if company_id and task_id:
-                content, path_used = _fetch_deliverable(
-                    base, company_id, task_id, filename)
+                content, path_used, files = _fetch_deliverable(
+                    base, company_id, task_id, filename, want_files)
             if content:
                 break
         time.sleep(poll_s)
@@ -230,7 +270,8 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
             "thread_id": thread_id, "task_id": task_id,
             "timed_out": timed_out, "attached": attached,
         }
-    result = rubric.score(brief, content or "", path=path_used or filename)
+    result = rubric.score(brief, content or "", path=path_used or filename,
+                           files=files or None)
     result["state"] = state
     result["thread_id"] = thread_id
     result["task_id"] = task_id

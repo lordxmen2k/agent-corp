@@ -2097,6 +2097,30 @@ class MessageBus:
                 f"jobs/{task_id}/{deliverable_filename} and report that "
                 f"exact path to QC."
             )
+        # v2.2.55: the FILE contract. A landing page, a web app, a game
+        # and an image set are SEVERAL files, and the COO is the one who
+        # decides how the work is split, so the COO has to know that the
+        # deliverable is a set and not a document.
+        try:
+            from . import brief as brief_contract
+            contract = brief_contract.contract_for(spec)
+        except Exception:  # noqa: BLE001
+            contract = {}
+        files = contract.get("required_files") or []
+        if files:
+            entry = str(contract.get("entry") or "")
+            text += (
+                "\n\nREQUIRED deliverable files: " + ", ".join(map(str, files))
+                + ". The deliverable is a SET OF FILES, not one document: "
+                "the worker must write every one of them, into "
+                f"jobs/{task_id}/, and report the folder."
+                + (f" The entry point is {entry}." if entry else "")
+            )
+            if contract.get("package_format"):
+                text += (
+                    f" The kernel will pack them into one "
+                    f"{contract['package_format']} archive."
+                )
 
         return {
             "text": text,

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "The agent-corp eval set. 20 briefs, each with a rubric that is checkable without a model. Six of them are seeded with the real, QC-passed deliverables from the end-to-end verification run; the rest are reference outputs written to the same standard.",
+  "description": "The agent-corp eval set. 21 briefs, each with a rubric that is checkable without a model. Six of them are seeded with the real, QC-passed deliverables from the end-to-end verification run; the rest are reference outputs written to the same standard.",
   "briefs": [
     {
       "id": "flowsync-landing-page",
@@ -14,9 +14,21 @@
         "At least 300 words"
       ],
       "rubric": {
-        "required_sections": ["Hero", "Problem", "Solution", "Features", "Call to Action"],
+        "required_sections": [
+          "Hero",
+          "Problem",
+          "Solution",
+          "Features",
+          "Call to Action"
+        ],
         "min_words": 300,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -32,10 +44,24 @@
         "On-asset text states the exact wordmark and its placement"
       ],
       "rubric": {
-        "required_sections": ["Concept", "Dimensions", "Palette", "Typography", "On-Asset Text"],
+        "required_sections": [
+          "Concept",
+          "Dimensions",
+          "Palette",
+          "Typography",
+          "On-Asset Text"
+        ],
         "min_words": 400,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["#"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "#"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -51,9 +77,21 @@
         "Three example social posts and one complete example email"
       ],
       "rubric": {
-        "required_sections": ["Personality", "Dos", "Don'ts", "Social Copy", "Email"],
+        "required_sections": [
+          "Personality",
+          "Dos",
+          "Don'ts",
+          "Social Copy",
+          "Email"
+        ],
         "min_words": 400,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -71,8 +109,17 @@
       "rubric": {
         "required_sections": [],
         "min_words": 100,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["Paso 1", "Paso 6"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "Paso 1",
+          "Paso 6"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -88,10 +135,26 @@
         "At least four edge cases covered"
       ],
       "rubric": {
-        "required_sections": ["Signature", "Parameters", "Returns", "Raises", "Worked Example", "Edge Cases"],
+        "required_sections": [
+          "Signature",
+          "Parameters",
+          "Returns",
+          "Raises",
+          "Worked Example",
+          "Edge Cases"
+        ],
         "min_words": 400,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["reconcile_wallet", "fee_bps"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "reconcile_wallet",
+          "fee_bps"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -107,10 +170,23 @@
         "Email 3 carries a clear deadline"
       ],
       "rubric": {
-        "required_sections": ["Email 1", "Email 2", "Email 3"],
+        "required_sections": [
+          "Email 1",
+          "Email 2",
+          "Email 3"
+        ],
         "min_words": 350,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["Subject:", "CTA"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "Subject:",
+          "CTA"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -126,10 +202,24 @@
         "At least 200 words in total"
       ],
       "rubric": {
-        "required_sections": ["Caption 1", "Caption 2", "Caption 3", "Caption 4", "Caption 5"],
+        "required_sections": [
+          "Caption 1",
+          "Caption 2",
+          "Caption 3",
+          "Caption 4",
+          "Caption 5"
+        ],
         "min_words": 200,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["#"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "#"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -145,10 +235,26 @@
         "Error hierarchy documented"
       ],
       "rubric": {
-        "required_sections": ["Installation", "Configuration", "Usage", "Methods", "Error Handling"],
+        "required_sections": [
+          "Installation",
+          "Configuration",
+          "Usage",
+          "Methods",
+          "Error Handling"
+        ],
         "min_words": 250,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["class BlueWaveClient", "import", "def send("]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "class BlueWaveClient",
+          "import",
+          "def send("
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -164,10 +270,25 @@
         "At least 220 words"
       ],
       "rubric": {
-        "required_sections": ["Overview", "Installation", "Quick Start", "Configuration", "Troubleshooting"],
+        "required_sections": [
+          "Overview",
+          "Installation",
+          "Quick Start",
+          "Configuration",
+          "Troubleshooting"
+        ],
         "min_words": 220,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["pip install", "codeforge build"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "pip install",
+          "codeforge build"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -183,10 +304,25 @@
         "At least 12 hashtags grouped by intent"
       ],
       "rubric": {
-        "required_sections": ["Week 1", "Week 2", "Posting Times", "Hashtag Bank"],
+        "required_sections": [
+          "Week 1",
+          "Week 2",
+          "Posting Times",
+          "Hashtag Bank"
+        ],
         "min_words": 250,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["Monday", "Friday", "#"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "Monday",
+          "Friday",
+          "#"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -202,9 +338,21 @@
         "At least 300 words"
       ],
       "rubric": {
-        "required_sections": ["Challenge", "Approach", "Results", "Customer Quote", "Key Takeaways"],
+        "required_sections": [
+          "Challenge",
+          "Approach",
+          "Results",
+          "Customer Quote",
+          "Key Takeaways"
+        ],
         "min_words": 300,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -220,10 +368,24 @@
         "Panels named and the primary action identified"
       ],
       "rubric": {
-        "required_sections": ["Concept", "Layout", "Palette", "Typography", "On-Asset Text"],
+        "required_sections": [
+          "Concept",
+          "Layout",
+          "Palette",
+          "Typography",
+          "On-Asset Text"
+        ],
         "min_words": 250,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["#"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "#"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -239,9 +401,25 @@
         "At least 350 words"
       ],
       "rubric": {
-        "required_sections": ["Overview", "Module 1", "Module 2", "Module 3", "Module 4", "Module 5", "Module 6", "Assessment", "Resources"],
+        "required_sections": [
+          "Overview",
+          "Module 1",
+          "Module 2",
+          "Module 3",
+          "Module 4",
+          "Module 5",
+          "Module 6",
+          "Assessment",
+          "Resources"
+        ],
         "min_words": 350,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -257,9 +435,21 @@
         "Founding year, location and what the studio makes"
       ],
       "rubric": {
-        "required_sections": ["Company", "Boilerplate", "Founders", "Key Facts", "Contact"],
+        "required_sections": [
+          "Company",
+          "Boilerplate",
+          "Founders",
+          "Key Facts",
+          "Contact"
+        ],
         "min_words": 220,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -275,10 +465,24 @@
         "At least 300 words"
       ],
       "rubric": {
-        "required_sections": ["Scope", "Data Handling", "Access Control", "Retention", "Sign-off"],
+        "required_sections": [
+          "Scope",
+          "Data Handling",
+          "Access Control",
+          "Retention",
+          "Sign-off"
+        ],
         "min_words": 300,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["[ ]"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "[ ]"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -294,9 +498,21 @@
         "Audit trail states what is recorded per run"
       ],
       "rubric": {
-        "required_sections": ["Overview", "Triggers", "Steps", "Failure Handling", "Audit Trail"],
+        "required_sections": [
+          "Overview",
+          "Triggers",
+          "Steps",
+          "Failure Handling",
+          "Audit Trail"
+        ],
         "min_words": 280,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -312,10 +528,26 @@
         "FAQ answers at least four questions including the quota question"
       ],
       "rubric": {
-        "required_sections": ["Overview", "Starter", "Growth", "Scale", "FAQ"],
+        "required_sections": [
+          "Overview",
+          "Starter",
+          "Growth",
+          "Scale",
+          "FAQ"
+        ],
         "min_words": 260,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["29", "99", "299"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "29",
+          "99",
+          "299"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -331,10 +563,26 @@
         "Rate limit and its consequence stated"
       ],
       "rubric": {
-        "required_sections": ["Base URL", "Authentication", "Endpoints", "Errors", "Rate Limits"],
+        "required_sections": [
+          "Base URL",
+          "Authentication",
+          "Endpoints",
+          "Errors",
+          "Rate Limits"
+        ],
         "min_words": 300,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["GET ", "POST ", "https://"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "GET ",
+          "POST ",
+          "https://"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -350,9 +598,21 @@
         "Rollback says how to disconnect and what data remains"
       ],
       "rubric": {
-        "required_sections": ["Prerequisites", "Setup", "Verification", "Troubleshooting", "Rollback"],
+        "required_sections": [
+          "Prerequisites",
+          "Setup",
+          "Verification",
+          "Troubleshooting",
+          "Rollback"
+        ],
         "min_words": 300,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ]
       },
       "pass_threshold": 0.8
     },
@@ -368,10 +628,63 @@
         "The breaking changes are stated plainly, not buried"
       ],
       "rubric": {
-        "required_sections": ["Summary", "Breaking Changes", "New Features", "Fixes", "Upgrade Notes"],
+        "required_sections": [
+          "Summary",
+          "Breaking Changes",
+          "New Features",
+          "Fixes",
+          "Upgrade Notes"
+        ],
         "min_words": 200,
-        "no_banned_phrases": ["TODO", "FIXME", "placeholder", "TBD", "lorem ipsum"],
-        "required_fields": ["half-up", "invoice.paid"]
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "half-up",
+          "invoice.paid"
+        ]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "ticoshop-landing-page",
+      "title": "Build a landing page for Tico Coffee Roasters (HTML + CSS + JS)",
+      "role": "Programmer",
+      "output_path": "index.html",
+      "brief": "Tico Coffee Roasters is a family-run Costa Rican single-origin coffee roaster in the Volcán Valley, shipping since 1987. Build them a one-page marketing site that a freelancer could hand over and the shop could publish the same day.\n\nThe page must have: a hero section with the headline 'Single-origin coffee, roasted in the Volcán Valley' and a call-to-action button labelled 'Shop the Roast'; a section on the three farms they buy from; a pricing section with a table of products, weights and prices; and a contact form with fields for name, email and message. The styling lives in a separate CSS file in warm earth tones (espresso brown, cream, volcanic red) and must be usable on a phone. index.html must link to both the stylesheet and the script, and both of those files must exist.\n\nDeliverable contract:\n  files: index.html, styles.css, app.js\n  entry: index.html\n  contains: Shop the Roast, Volcán Valley\n  package: zip\n\nWrite all three files into jobs/<task_id>/ and report the path of index.html to QC. Do not invent prices, customer names, awards or review counts: if you need a number and do not have it, leave the row out rather than making one up.",
+      "requirements": [
+        "index.html, styles.css and app.js are all written",
+        "index.html links to styles.css and app.js",
+        "A hero, a farms section, a pricing section and a contact form with name, email and message fields",
+        "A call-to-action button labelled 'Shop the Roast'",
+        "No invented prices, customer names, awards or review counts",
+        "The page answers HTTP 200 when it is served"
+      ],
+      "rubric": {
+        "required_files": [
+          "index.html",
+          "styles.css",
+          "app.js"
+        ],
+        "required_elements": [
+          "Shop the Roast",
+          "Volcán Valley",
+          "name",
+          "email",
+          "message"
+        ],
+        "min_bytes": 2000,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ]
       },
       "pass_threshold": 0.8
     }

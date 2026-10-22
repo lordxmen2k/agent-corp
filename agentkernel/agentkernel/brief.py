@@ -180,3 +180,209 @@ def checks_for(checks: Any, brief_sections: Any = None) -> dict[str, Any]:
     else:
         out.pop("required_sections", None)
     return out
+
+
+# ---- the FILE contract (v2.2.55) ----------------------------------------
+#
+# A document is one file. A landing page, a web app, a game and an image
+# set are SEVERAL files, and the checks that can judge them are not the
+# ones that judge a document: "does it run" and "is every file there"
+# cannot be asked of a paragraph.
+#
+# So a brief may declare a file contract, and the kernel enforces it.
+# Two ways to declare it, ONE reader:
+#
+#   1. a structured spec -- ``deliverable_spec`` on the task spec, which
+#      is what the v2 API and the dashboard send;
+#   2. a block in the brief itself, for a brief that came from a human::
+#
+#          Deliverable contract:
+#            files: index.html, styles.css, app.js
+#            entry: index.html
+#            contains: Pricing, Contact
+#            package: zip
+
+#: A line that DECLARES the files the deliverable must contain.
+_DECLARES_FILES = re.compile(
+    r"required\s+files|files\s+required|deliverable\s+files", re.I)
+
+#: The contract block header.
+_CONTRACT_BLOCK = re.compile(
+    r"^\s*deliverable\s+contract\s*:?\s*$", re.I | re.M)
+
+#: A key inside the contract block.
+_CONTRACT_KEY = re.compile(r"^\s*([a-z_]+)\s*:\s*(.+?)\s*$", re.I)
+
+
+def _split_list(value: str) -> list[str]:
+    """A comma or newline separated list, cleaned up."""
+    parts = re.split(r"[,\n]", value or "")
+    out: list[str] = []
+    for part in parts:
+        item = part.strip().strip("`\"'").strip()
+        if not item or item.startswith("#"):
+            continue
+        out.append(item)
+    return _unique(out)
+
+
+def declared_files(text: str) -> list[str]:
+    """The files a brief declares, in its declaration block.
+
+    A brief states its files one of two ways::
+
+        Required files:
+        index.html
+        styles.css
+
+    or, inline::
+
+        Required files: `index.html`, `styles.css`
+
+    A brief that declares nothing returns an empty list and the caller
+    falls back to the role card -- and, as with the sections, the
+    nineteen briefs that say nothing about files are unaffected.
+    """
+    lines = (text or "").splitlines()
+    for i, line in enumerate(lines):
+        if not _DECLARES_FILES.search(line):
+            continue
+        found: list[str] = []
+        # inline: `index.html`, `styles.css`
+        for match in re.finditer(r"`([^`\n]+?)`", line):
+            found.append(match.group(1))
+        if not found:
+            # the tail of the declaring line, comma separated
+            tail = re.sub(r"^.*?required\s+files\s*:?\s*", "", line, flags=re.I)
+            if tail.strip():
+                found.extend(_split_list(tail))
+        for nxt in lines[i + 1:]:
+            stripped = nxt.strip()
+            if not stripped:
+                if found:
+                    break
+                continue
+            if _LINE_HEADER.match(stripped) or _DECLARES.search(stripped) \
+                    or _DECLARES_FILES.search(stripped):
+                break
+            found.append(stripped.strip("`\"'"))
+        if found:
+            return _unique(found)
+    return []
+
+
+def declared_contract(text: str) -> dict[str, Any]:
+    """The contract block a brief carries, if it carries one.
+
+        Deliverable contract:
+          files: index.html, styles.css, app.js
+          entry: index.html
+          contains: Pricing, Contact
+          package: zip
+
+    Returns the keys it found, normalised. An empty dict means the brief
+    declared no file contract, and the deliverable keeps the old
+    single-file behaviour.
+    """
+    out: dict[str, Any] = {}
+    body = text or ""
+    match = _CONTRACT_BLOCK.search(body)
+    block = ""
+    if match:
+        tail = body[match.end():]
+        # The block ends at the first blank line followed by a non
+        # indented line, or at the next heading.
+        block_lines: list[str] = []
+        for line in tail.splitlines():
+            if not line.strip():
+                if block_lines:
+                    break
+                continue
+            if not line.startswith((" ", "\t")):
+                break
+            block_lines.append(line)
+        block = "\n".join(block_lines)
+    for line in block.splitlines():
+        km = _CONTRACT_KEY.match(line)
+        if not km:
+            continue
+        key = km.group(1).lower()
+        value = km.group(2)
+        if key in ("files", "required_files"):
+            out["required_files"] = _split_list(value)
+        elif key == "entry":
+            out["entry"] = value.strip().strip("`\"'")
+        elif key in ("contains", "must_contain"):
+            out["contains"] = _split_list(value)
+        elif key in ("package", "package_format", "format"):
+            out["package_format"] = value.strip().strip("`\"'")
+        elif key in ("status", "expect_status"):
+            try:
+                out["expect_status"] = int(value.strip())
+            except (TypeError, ValueError):
+                pass
+    if "required_files" not in out:
+        files = declared_files(body)
+        if files:
+            out["required_files"] = files
+    return out
+
+
+def contract_for(spec: Any) -> dict[str, Any]:
+    """The deliverable contract for a spec. THE reader.
+
+    A structured ``deliverable_spec`` on the spec wins over a block
+    parsed out of the brief text, because the structured form is
+    explicit and the parsed form is a guess. Both are merged, so a
+    brief can add to a structured contract without erasing it.
+    """
+    if not isinstance(spec, dict):
+        return {}
+    out: dict[str, Any] = {}
+    declared = declared_contract(brief_text(spec))
+    out.update({k: v for k, v in declared.items() if v})
+    structured = spec.get("deliverable_spec")
+    if isinstance(structured, str):
+        import json
+        try:
+            structured = json.loads(structured)
+        except Exception:  # noqa: BLE001
+            structured = None
+    if isinstance(structured, dict):
+        for key, value in structured.items():
+            if value in (None, "", [], {}):
+                continue
+            out[str(key)] = value
+    return out
+
+
+def contract_checks(contract: Any) -> dict[str, Any]:
+    """The machine checks a file contract implies.
+
+    * ``required_files``  -- every named file must be in the deliverable
+    * ``runs``            -- the entry point must be served and answer
+    * ``required_file_contains`` -- the entry point must contain the
+      strings the contract names
+    """
+    if not isinstance(contract, dict) or not contract:
+        return {}
+    out: dict[str, Any] = {}
+    files = contract.get("required_files")
+    if isinstance(files, (list, tuple)) and files:
+        out["required_files"] = [str(f) for f in files]
+    contains = contract.get("contains")
+    if isinstance(contains, str):
+        contains = [contains]
+    contains = ([str(c) for c in contains]
+                if isinstance(contains, (list, tuple)) and contains else [])
+    entry = str(contract.get("entry") or "")
+    if contains and entry:
+        out["required_file_contains"] = {entry: contains[0]}
+    if entry:
+        runs: dict[str, Any] = {"entry": entry}
+        if contains:
+            runs["expect_text"] = contains[0]
+        if contract.get("expect_status"):
+            runs["expect_status"] = int(contract["expect_status"])
+        out["runs"] = runs
+    return out
