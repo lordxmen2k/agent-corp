@@ -1028,3 +1028,72 @@ a worker that dropped the assignment.
 8 new tests in `agentkernel/tests/test_card_shapes.py` and 7 in
 `test_stall_recovery.py`; 6 of them fail on the old code. Kernel suite
 536 passed, 5 skipped.
+
+### 10.10 A rejected piece with nobody working on it (v2.2.49)
+
+The Lumen job (8a846b78) could neither finish nor fail.
+
+- The Designer's deliverable failed a deterministic check
+  ("missing required section: 'dimensions'"), so the subtask was
+  failed.
+- Nothing was running on the job.
+- The watchdog had **no case at all**.
+
+Why no case: the `qc_review` branch already knows that a failed
+subtask means the COO owes a revision. But a task whose phase was
+still `in_progress` never reached that branch, and the `in_progress`
+branch only fired for a subtask that was *running* with no file. A
+subtask that was **failed** was invisible to both.
+
+So the rule now matches the action: if a subtask was REJECTED and
+nothing is running, the COO is asked for a revision. If a subtask IS
+running, the COO has already re-planned and the watchdog stays out of
+it.
+
+The feedback the COO receives is the failed subtask's own
+`last_notes`, so a deterministic-check rejection carries its reason
+verbatim -- the COO is told "missing required section: 'dimensions'",
+not a generic "the QC rejected it".
+
+Live, 30 seconds after the deploy:
+
+```
+stall watchdog: task 8a846b78 has been in in_progress for 3388s with
+nobody acting -- re-asking COO
+```
+
+#### Two traps on the way to live
+
+Both of these have the same shape as the bugs above: something that
+looks fine until you check the thing that is actually running.
+
+**The kernel is baked into the image, not mounted.** The control-plane
+Dockerfile does `pip install /app/agentkernel`; only `/data` is a
+volume. So a container recreate does not pick up a hot-patched
+`stall.py` -- it replaces it with the copy inside the image. An image
+built before the change silently rolls the change back.
+
+Check the **image**, not the running container, before you recreate:
+
+```
+docker run --rm --entrypoint grep <image> -c v2.2.49 \
+    /usr/local/lib/python3.12/site-packages/agentkernel/stall.py
+```
+
+**The recreate gate was waiting for the wrong event.** The live eval
+opens a thread and dispatches it in two calls:
+
+```
+POST /api/v2/threads              -> {"id": "..."}   (legacy_job_id: null)
+POST /api/v2/threads/{id}/dispatch                   (legacy_job_id: set)
+```
+
+The old gate watched for a new *thread*. Recreating between those two
+calls takes the control plane down for the dispatch POST, and the eval
+runner does not retry a dispatch -- the brief is lost outright. The
+gate now waits for a thread that carries a `legacy_job_id`, which only
+the dispatch sets, plus a grace period for the company runtime to come
+up.
+
+4 new tests in `test_stall_recovery.py`; the positive one fails on the
+old code. Kernel suite 540 passed, 5 skipped.
