@@ -394,6 +394,94 @@ class TestWorkerThatNeverProducedAFile(unittest.TestCase):
         self.assertEqual(out, [])
 
 
+class TestABlockedSiblingMustNotHideAStuckWorker(unittest.TestCase):
+    """v2.2.47: the stall test is on the RUNNING subtasks, not on all.
+
+    Live symptom: the CodeForge job (``23b7654c``) had a Programmer
+    whose turn was killed by the 30-tool-call cap -- it never wrote a
+    file -- and a Copywriter waiting on it. The detection used to be
+    "every live subtask is running", so the blocked Copywriter made it
+    false and the Programmer was never re-asked. The job could neither
+    finish nor fail, and the eval runner gave up on it.
+
+    A subtask that is BLOCKED is waiting for a dependency. That is not
+    a stall, and it must not hide the one that is.
+    """
+
+    def _subs(self, other_state: str) -> list[dict[str, Any]]:
+        return [
+            {"id": "s1", "parent_id": "t1", "state": "running",
+             "deliverable_path": "", "assigned_to": "Programmer", "final": False},
+            {"id": "s2", "parent_id": "t1", "state": other_state,
+             "deliverable_path": "", "assigned_to": "Copywriter", "final": True},
+        ]
+
+    def test_a_blocked_sibling_does_not_hide_a_stuck_worker(self) -> None:
+        tasks = [_task("in_progress", at=1000.0)]
+        out = stalled_tasks(tasks, self._subs("blocked"), now=1000.0 + 3000,
+                            running_stall_seconds=2400)
+        self.assertEqual(len(out), 1, f"the stuck worker was not re-asked: {out}")
+        self.assertTrue(out[0]["redispatch_subtask"])
+
+    def test_the_role_is_the_stuck_worker(self) -> None:
+        tasks = [_task("in_progress", at=1000.0)]
+        out = stalled_tasks(tasks, self._subs("blocked"), now=1000.0 + 3000,
+                            running_stall_seconds=2400)
+        self.assertEqual(out[0]["role"], "Programmer")
+
+    def test_a_ready_sibling_does_not_hide_a_stuck_worker(self) -> None:
+        tasks = [_task("in_progress", at=1000.0)]
+        out = stalled_tasks(tasks, self._subs("ready"), now=1000.0 + 3000,
+                            running_stall_seconds=2400)
+        self.assertEqual(len(out), 1, f"the stuck worker was not re-asked: {out}")
+
+    def test_a_passed_sibling_does_not_hide_a_stuck_worker(self) -> None:
+        tasks = [_task("in_progress", at=1000.0)]
+        out = stalled_tasks(tasks, self._subs("passed"), now=1000.0 + 3000,
+                            running_stall_seconds=2400)
+        self.assertEqual(len(out), 1, f"the stuck worker was not re-asked: {out}")
+
+    def test_a_healthy_long_worker_with_a_blocked_sibling_is_not_disturbed(
+            self) -> None:
+        """The 40-minute threshold still holds. A blocked sibling must
+        not make the kernel impatient."""
+        tasks = [_task("in_progress", at=1000.0)]
+        out = stalled_tasks(tasks, self._subs("blocked"), now=1000.0 + 1200,
+                            running_stall_seconds=2400)
+        self.assertEqual(out, [])
+
+    def test_a_stuck_worker_next_to_a_worker_that_has_a_file_is_stalled(
+            self) -> None:
+        """One piece finished; the other never produced a file. The
+        stuck one is still stuck."""
+        tasks = [_task("in_progress", at=1000.0)]
+        subs = [
+            {"id": "s1", "parent_id": "t1", "state": "running",
+             "deliverable_path": "", "assigned_to": "Programmer", "final": False},
+            {"id": "s2", "parent_id": "t1", "state": "passed",
+             "deliverable_path": "jobs/t1/x.md", "assigned_to": "Copywriter",
+             "final": True},
+        ]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 3000,
+                            running_stall_seconds=2400)
+        self.assertEqual(len(out), 1, f"the stuck worker was not re-asked: {out}")
+        self.assertEqual(out[0]["role"], "Programmer")
+
+    def test_a_job_whose_workers_all_finished_is_not_stalled(self) -> None:
+        tasks = [_task("in_progress", at=1000.0)]
+        subs = [
+            {"id": "s1", "parent_id": "t1", "state": "passed",
+             "deliverable_path": "jobs/t1/x.md", "assigned_to": "Copywriter",
+             "final": True},
+            {"id": "s2", "parent_id": "t1", "state": "in_qc",
+             "deliverable_path": "jobs/t1/y.md", "assigned_to": "Designer",
+             "final": False},
+        ]
+        out = stalled_tasks(tasks, subs, now=1000.0 + 3000,
+                            running_stall_seconds=2400)
+        self.assertEqual(out, [])
+
+
 class TestStallWatchdogIsWired(unittest.TestCase):
     """The watchdog must actually run, and the boot must re-delegate."""
 

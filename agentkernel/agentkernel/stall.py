@@ -106,19 +106,40 @@ def stalled_tasks(
         # can legitimately spend half an hour on a long document.
         if phase == "in_progress":
             live = [s for s in parent_subs if str(s.get("state")) != "superseded"]
-            if live and all(str(s.get("state")) == "running" for s in live):
-                if not any(s.get("deliverable_path") for s in live):
-                    changed = phase_changed_at(t)
-                    waited = now - changed if changed else 0.0
-                    if changed and waited >= running_stall_seconds:
-                        out.append({
-                            "task_id": str(t.get("id") or ""),
-                            "phase": phase,
-                            "role": str(live[0].get("assigned_to") or "") or "COO",
-                            "reason": "the worker never produced a file",
-                            "waited": waited,
-                            "redispatch_subtask": True,
-                        })
+            # v2.2.47: the test is on the RUNNING subtasks, not on all
+            # of them.
+            #
+            # It used to be ``all(state == "running")`` over every live
+            # subtask. A subtask that is BLOCKED -- waiting on a
+            # dependency -- made that test false, so a worker that had
+            # dropped its assignment was invisible: the job had one
+            # running subtask with no file and one blocked sibling, and
+            # the watchdog decided there was nothing to re-ask.
+            #
+            # Live symptom: the CodeForge job (23b7654c) had a
+            # Programmer whose turn was killed by the 30-tool-call cap
+            # (it never wrote a file) and a Copywriter waiting on it.
+            # The Programmer was never re-asked, the job could neither
+            # finish nor fail, and the eval runner gave up on it.
+            #
+            # The rule now matches the ACTION: re-ask every running
+            # subtask that produced no file. A blocked subtask is not a
+            # stall -- it is waiting for a dependency -- and it must not
+            # hide the one that is.
+            running = [s for s in live if str(s.get("state")) == "running"]
+            without_file = [s for s in running if not s.get("deliverable_path")]
+            if without_file:
+                changed = phase_changed_at(t)
+                waited = now - changed if changed else 0.0
+                if changed and waited >= running_stall_seconds:
+                    out.append({
+                        "task_id": str(t.get("id") or ""),
+                        "phase": phase,
+                        "role": str(without_file[0].get("assigned_to") or "") or "COO",
+                        "reason": "the worker never produced a file",
+                        "waited": waited,
+                        "redispatch_subtask": True,
+                    })
             continue
 
         if not role:
