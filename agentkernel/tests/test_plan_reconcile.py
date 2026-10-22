@@ -344,5 +344,92 @@ class TestTheReplanReconcilesThePiecesItDropped(unittest.TestCase):
                          "delivery gate forever unless it is superseded")
 
 
+class TestTheWatchdogOnlyWorksThePlan(unittest.TestCase):
+    """v2.2.66: the watchdog must not work against the locked plan.
+
+    The live failure: a job whose plan named a piece that had since
+    been superseded kept a SECOND, running piece that no plan named.
+    The watchdog re-dispatched that orphan every 18 minutes -- and
+    because the company's workers are a shared pool, it pulled the
+    Programmer away from the job the customer was actually waiting for.
+    The other job's file was never written and both jobs stalled.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = Path(self.tmp.name)
+        self.cid = "co-test"
+        self.bus = MessageBus(self.root / "messages.jsonl")
+        self.bus._company_id = self.cid
+        self.store = TaskStore(self.root / "tasks.json")
+        self.bus.set_task_store(self.store)
+        self.bus._task_lookup_fn = self.store.get
+        self.task = Task.new("job-1", spec={}, created_by="test")
+        self.store.save(self.task)
+
+    def tearDown(self) -> None:
+        self.bus.close()
+        self.tmp.cleanup()
+
+    def _pieces(self) -> tuple[Subtask, Subtask]:
+        now = time.time()
+        # The plan's piece -- already superseded.
+        planned = _piece(self.task.id, "Programmer", SubtaskState.SUPERSEDED,
+                         now - 900, final=True)
+        planned.spec = {"output_path": "jobs/job-1/index.html"}
+        # The orphan: running, and named by NO plan.
+        orphan = _piece(self.task.id, "Programmer", SubtaskState.RUNNING,
+                        now - 600, final=True)
+        orphan.spec = {"output_path": "jobs/job-1/index.html"}
+        self.store._subtasks[planned.id] = planned
+        self.store._subtasks[orphan.id] = orphan
+        self.store._save_subtasks()
+        self.bus._existing_plans[self.task.id] = [
+            {"subtask_id": planned.id, "title": "the page",
+             "assigned_to": "Programmer", "final": True}]
+        return planned, orphan
+
+    def _redispatch(self) -> list:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(self.bus._publish_stall_recovery(
+                self.task.id, "Programmer", "revision needed",
+                redispatch=True, with_file=False))
+        finally:
+            loop.close()
+
+    def test_an_orphan_piece_is_not_re_dispatched(self) -> None:
+        _planned, orphan = self._pieces()
+        self._redispatch()
+        got = [m.body.get("subtask_id") for m in self.bus.replay(limit=100)
+               if m.to_role == "Programmer"]
+        self.assertNotIn(orphan.id, got,
+                         "the watchdog re-dispatched a piece the locked plan "
+                         "does not name, so it stole the worker pool from the "
+                         "job the customer was waiting for")
+
+    def test_a_job_with_no_plan_is_unchanged(self) -> None:
+        """A job with no locked plan has nothing else to enforce."""
+        _planned, orphan = self._pieces()
+        self.bus._existing_plans.pop(self.task.id, None)
+        self._redispatch()
+        got = [m.body.get("subtask_id") for m in self.bus.replay(limit=100)
+               if m.to_role == "Programmer"]
+        self.assertIn(orphan.id, got,
+                      "a job with no plan must still be re-dispatched, or it "
+                      "would hang instead of failing")
+
+    def test_the_plan_piece_is_still_re_dispatched(self) -> None:
+        """The rule must not stop the watchdog doing its job."""
+        planned, _orphan = self._pieces()
+        planned.state = SubtaskState.RUNNING
+        self.store.save_subtask(planned)
+        self._redispatch()
+        got = [m.body.get("subtask_id") for m in self.bus.replay(limit=100)
+               if m.to_role == "Programmer"]
+        self.assertIn(planned.id, got,
+                      "the plan's own piece must still be re-dispatched")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1334,9 +1334,40 @@ class MessageBus:
             # cannot review what it was never told about, so the
             # subtask goes back to the worker with the path, and the
             # only thing left to do is the hand-off.
+            #
+            # v2.2.66: the pieces the LOCKED PLAN names are the pieces
+            # that are the job's work. See the filter below.
+            plan_ids: set[str] | None = None
+            plan = self._existing_plans.get(task_id)
+            if plan:
+                try:
+                    from . import plan_reconcile as plan_reconcile
+                    plan_ids = plan_reconcile.plan_subtask_ids(plan)
+                except Exception:  # noqa: BLE001
+                    log.exception("stall watchdog: could not read the plan "
+                                  "for %s", task_id[:8])
+                    plan_ids = None
             for s in (self._task_store.all_subtasks(parent_id=task_id)
                       if self._task_store is not None else []):
                 if str(s.state.value) != "running":
+                    continue
+                # v2.2.66: the locked plan is the plan, and the watchdog
+                # must not work against it.
+                #
+                # The live failure: a job whose plan names a piece that
+                # has since been superseded kept a SECOND, running piece
+                # that no plan names. The watchdog re-dispatched that
+                # orphan every 18 minutes -- and because the company's
+                # workers are a shared pool, it pulled the Programmer
+                # away from the job the customer was actually waiting
+                # for. The other job's file was never written, and both
+                # jobs stalled.
+                #
+                # So: when the task has a locked plan, the watchdog only
+                # re-dispatches the pieces that plan names. A job with
+                # NO plan is unchanged -- there is nothing else to
+                # enforce.
+                if plan_ids is not None and str(s.id) not in plan_ids:
                     continue
                 if s.deliverable_path and not with_file:
                     continue
