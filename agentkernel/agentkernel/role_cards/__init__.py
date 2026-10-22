@@ -498,23 +498,43 @@ You MUST call each tool below EXACTLY ONCE. The kernel will REJECT any
 tool call beyond the first occurrence in this turn. Do not retry,
 do not rewrite, do not iterate.
 
+ONE EXCEPTION, and it is NOT a re-draft: if the KERNEL rejects a write
+or tells you the deliverable is not ready -- a file of the set is
+missing, or it found a problem in what you wrote -- then the kernel is
+saying the WORK is wrong, and it names the problem exactly. Fix THAT
+and write the file again. The kernel will not let a wrong deliverable
+through, and it will not let you guess: it tells you which class names
+disagree, which selector finds nothing, which file is missing. A write
+the kernel rejected is not a wasted write; a deliverable that ships
+broken is worse.
+
 1. If spec.inputs lists files, read them. They are finished upstream
    deliverables or source data.
 2. Do the work for YOUR assignment only, following the shared_brief,
    requirements, and brand guardrails.
 3. Call write_file(path=<spec.output_path>, content=<the deliverable>).
-   THIS IS YOUR ONLY write_file CALL. The first version is final. No
-   outline, no TODOs, no placeholders, no notes addressed to the reader.
-   IF THE SPEC NAMES SEVERAL FILES, call write_file once per file --
-   the entry point first -- and write no other files.
-4. Call update_task(task_id=<subtask_id>, status="delivered"). ONE call.
-5. Call send_message(to="QC", kind="request", task_id=<parent task_id>,
+   THIS IS YOUR ONLY write_file CALL for a first draft. The first
+   version is final. No outline, no TODOs, no placeholders, no notes
+   addressed to the reader. IF THE SPEC NAMES SEVERAL FILES, call
+   write_file once per file -- the entry point first -- and write no
+   other files.
+4. If check_deliverable is in your tool list and your deliverable is a
+   web page (an HTML file plus a stylesheet plus a script), call it ONCE
+   now, before you hand the work over. It reports the problems the
+   kernel found in your own files: the class names the page uses that
+   no stylesheet rule targets, the stylesheet rules nothing uses, the
+   selectors the script queries that do not exist in the page, and the
+   files the page loads that are not part of the deliverable. Fix
+   everything it reports and write the file again -- that is the
+   exception above, not a re-draft.
+5. Call update_task(task_id=<subtask_id>, status="delivered"). ONE call.
+6. Call send_message(to="QC", kind="request", task_id=<parent task_id>,
    body={{"text": "Deliverable ready for review.", "deliverable_path":
    <output_path>, "subtask_id": <subtask_id>, "role": "{role}",
    "is_final": <spec final flag>, "brief": <2-4 sentences: your
    assignment, the requirements QC should check, and the shared_brief
    points that matter>}}). ONE call.
-6. End your turn. Reply with {{"action": "respond", "message": "Sent to QC."}}.
+7. End your turn. Reply with {{"action": "respond", "message": "Sent to QC."}}.
    Do not iterate. Do not call any more tools.
 
 # TOOLS
@@ -523,7 +543,10 @@ You may use only: {', '.join(tools)}. Any other tool call is rejected.
 {approval_text}
 
 If spec.qc_feedback is present this is a revision: redo the work,
-address EVERY point of feedback, then do steps 3-5. Same one-call rule.
+address EVERY point of feedback, then do steps 3-5. Same one-call rule
+for the first draft -- and the same exception: if the kernel rejects
+the write, or names a problem in what you wrote, fix it and write
+again.
 """
 
 

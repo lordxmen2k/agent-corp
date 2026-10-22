@@ -2013,9 +2013,16 @@ to read them** -- the 3 the QC named and **18 the QC never mentioned**.
 
 #### What is an error, and what is only a warning
 
-This is the part that decides whether the check is usable. A class with
-no rule of its own is **not** an error: the element may inherit
-everything it needs from its parent. The live *good* landing page has
+This is the part that decides whether the check is usable. The
+unambiguous **error** is a **dead rule**: the stylesheet has a rule for
+a class that no element in the page has, so that rule applies to
+nothing and the styling never reaches the page.
+
+A class the page uses with no rule of its own is **not** an error. The
+element may inherit everything it needs from its parent, or be styled
+by a rule for its tag (`.field input` styles an input inside `.field`
+whether or not the input carries a class). The live *good* landing page
+has
 
 ```html
 <button class="nav-toggle"><span class="nav-toggle__icon"></span>
@@ -2026,22 +2033,41 @@ and the stylesheet has `.nav-toggle` and `.nav-toggle__icon` but no
 rule for `__label`. That page looks right -- the button carries the
 styling. Blocking it would be a false positive on a page that works.
 
-What **is** an error is the page and the stylesheet disagreeing about
-**names**: the page uses a class nothing styles, AND the stylesheet
-styles a class nothing uses. That is one author writing two
-vocabularies, and it is exactly how the live job shipped a page with
-no column width, no navigation styling and no farm cards. The two
-other errors are unambiguous: a selector that finds nothing, and a file
-the page loads that is not in the deliverable.
+It is not even a warning, because the name explains itself:
+`nav-toggle__label` is related to `nav-toggle`, and a rule for the
+parent or for the element's type is the usual explanation. A warning
+that says "this class has no rule of its own" sends the worker off
+adding a rule it does not need. So a class whose name is related to a
+class the stylesheet *does* style is not reported at all.
 
-So the checker is deliberately narrow, and it was tuned against real
-files, not against the broken one only:
+The other two errors are unambiguous: a selector that finds nothing,
+and a file the page loads that is not in the deliverable.
 
-| deliverable | errors | warnings |
+The checker was tuned against real files, not against the broken one
+only:
+
+| deliverable | errors | what it found |
 |---|---|---|
-| the broken live page | **1** (the mismatch) | 14 |
-| the repo's reference page (passes the rubric) | **0** | 0 |
-| the live good run | **0** | 1 (the inherited label) |
+| the live page (after the first fix) | **3** | two dead rules: `.contact-wrap` (the contact column never got its 44rem width) and `.wordmark-name` (the wordmark was never styled) |
+| the repo's reference page (passes the rubric) | **0** | -- |
+| the live good run | **0** | -- |
+| the old zombie job | **24** | its `index.html` contained **JavaScript**, so no CSS rule could ever match |
+
+Two parsing traps had to be closed to get there: a class named inside a
+CSS *comment* (`/* see index.html */`) and a class inside a `url()`
+(`url("cover.html")`) are not rules, and treating them as rules hides
+real dead rules behind phantom ones.
+
+When the page and the stylesheet disagree about names, the finding
+names the likely pairs, so the fix is an edit and not an expedition:
+
+```
+the page and the stylesheet disagree about class names. The page uses
+section-contact, ... and the stylesheet styles contact-wrap, which the
+page never uses, so those rules apply to nothing. Use ONE vocabulary
+across the HTML, the CSS and the JS. The likely pairs are:
+'section-contact' <-> 'contact-wrap'
+```
 
 #### What the kernel does with the finding
 

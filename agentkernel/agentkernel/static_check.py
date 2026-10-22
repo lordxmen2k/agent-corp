@@ -184,10 +184,22 @@ def _inline_styled(html: str) -> set[str]:
     return out
 
 
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_CSS_URL_RE = re.compile(r"url\(\s*(?:\"|')?[^)]*?\)?\s*\)", re.I)
+
+
 def _css_classes(css_text: str) -> set[str]:
-    """Every class the stylesheet has a rule for."""
+    """Every class the stylesheet has a rule for.
+
+    Comments and ``url(...)`` are stripped first: a comment that says
+    "see index.html" is not a class selector, and neither is the
+    ``.html`` inside ``url("index.html")``. Both would otherwise show
+    up as a class the page has to use.
+    """
+    text = _CSS_COMMENT_RE.sub(" ", css_text or "")
+    text = _CSS_URL_RE.sub(" ", text)
     out: set[str] = set()
-    for m in _CSS_CLASS_RE.finditer(css_text or ""):
+    for m in _CSS_CLASS_RE.finditer(text):
         name = m.group(1)
         if name:
             out.add(name)
@@ -269,6 +281,26 @@ def _is_external(url: str) -> bool:
     return not low or low.startswith(_EXTERNAL)
 
 
+def _related(a: str, b: str) -> bool:
+    """Do two class names look like the same thing spelled two ways?
+
+    ``field-input`` and ``field``; ``hero-title`` and ``hero``;
+    ``section-contact`` and ``contact-wrap``. Class names in real
+    stylesheets are built from a shared vocabulary, so a shared token
+    means the two names are about the same thing.
+    """
+    if a == b:
+        return True
+    at = [t for t in re.split(r"[-_]+", a or "") if t]
+    bt = [t for t in re.split(r"[-_]+", b or "") if t]
+    for x in at:
+        for y in bt:
+            if len(x) >= 3 and len(y) >= 3:
+                if x == y or x.startswith(y) or y.startswith(x):
+                    return True
+    return False
+
+
 def _split_kind(name: str) -> str:
     low = (name or "").lower()
     if low.endswith((".html", ".htm")):
@@ -295,21 +327,33 @@ def check_web_set(files: dict[str, str]) -> list[Finding]:
 
     What is an ERROR and what is only a WARNING, and why
     -------------------------------------------------
+    The unambiguous ERROR is a **dead rule**: the stylesheet has a rule
+    for a class that no element in the page has. That rule applies to
+    nothing, so the styling the author wrote never reaches the page.
+    It is not a matter of taste -- the rule is inert.
+
     A class the page uses with no rule of its own is NOT an error: the
-    element may inherit everything it needs from its parent. The live
-    "good" landing page has ``<span class="nav-toggle__label">Menu</span>``
-    with no rule for it, and it looks right -- the button around it
-    carries the styling. Blocking that would be a false positive on a
-    page that works.
+    element may inherit everything it needs from its parent, or be
+    styled by a rule for its tag (``.field input`` styles an input
+    inside ``.field`` whether or not the input carries a class). The
+    live "good" landing page has ``<span class="nav-toggle__label">Menu
+    </span>`` with no rule for it and looks right -- the button around
+    it carries the styling. Blocking that would be a false positive on
+    a page that works, so it is a WARNING, and it is suppressed
+    entirely when the class name is related to a class the stylesheet
+    does style, which is the usual explanation.
 
-    What IS an error is the page and the stylesheet disagreeing about
-    NAMES: the page uses a class nothing styles, AND the stylesheet
-    styles a class nothing uses. That is one author writing two
-    vocabularies, and it is exactly how the live job shipped a page
-    with no column width, no navigation styling and no farm cards.
+    The other two errors are unambiguous too: a selector that finds
+    nothing, and a file the page loads that is not in the deliverable.
 
-    The two other errors are unambiguous: a selector that finds nothing,
-    and a file the page loads that is not in the deliverable.
+    The live Tico Coffee job shows all of this. Its page had two dead
+    rules -- ``.contact-wrap`` (so the contact column never got its
+    44rem width) and ``.wordmark-name`` (so the wordmark was never
+    styled) -- and twelve classes with no rule of their own, ten of
+    which were styled through a parent or an element type. The two
+    dead rules are the defect; the twelve are a distraction, and a
+    checker that listed them as problems would send the worker off
+    adding rules it does not need.
     """
     if not files:
         return []
@@ -341,12 +385,18 @@ def check_web_set(files: dict[str, str]) -> list[Finding]:
         used_classes |= js_mentions
 
         # 1. A class the page uses with no rule of its own. A WARNING on
-        #    its own -- the element may be styled by inheritance.
+        #    its own -- the element may be styled by a rule for its
+        #    parent or for its tag. It is suppressed when the name is
+        #    related to a class the stylesheet DOES style, because that
+        #    is the usual explanation and the worker would otherwise go
+        #    and add a rule it does not need.
         if css_files:
             for name in sorted(html_classes):
                 if name in css_classes or name in inline:
                     continue
                 unstyled_classes.add(name)
+                if any(_related(name, c) for c in css_classes):
+                    continue
                 findings.append(Finding(
                     kind="unstyled_class",
                     severity="warn",
@@ -416,8 +466,8 @@ def check_web_set(files: dict[str, str]) -> list[Finding]:
                 file=html_name,
             ))
 
-    # 4. The stylesheet rules nothing uses -- the other half of a
-    #    rename mismatch, and the cheapest way to name the fix.
+    # 5. The stylesheet rules nothing uses. That is the ERROR: an inert
+    #    rule means the styling never reaches the page.
     if css_files and html_files:
         for css_name in css_files:
             for name in sorted(_css_classes(files.get(css_name) or "")):
@@ -426,29 +476,40 @@ def check_web_set(files: dict[str, str]) -> list[Finding]:
                 dead_classes.add(name)
                 findings.append(Finding(
                     kind="dead_selector",
-                    severity="warn",
+                    severity="error",
                     detail=(
                         f"the stylesheet has a rule for {name!r} but nothing "
-                        f"in the page uses that class"
+                        f"in the page uses that class, so the rule applies to "
+                        f"nothing"
                     ),
                     file=css_name,
                 ))
 
-    # 5. The page and the stylesheet disagree about NAMES. This is the
-    #    error: two vocabularies for one page.
-    if unstyled_classes and dead_classes:
-        findings.insert(0, Finding(
-            kind="class_mismatch",
-            severity="error",
-            detail=(
-                "the page and the stylesheet disagree about class names -- "
-                f"the page uses {', '.join(sorted(unstyled_classes))}, which "
-                f"nothing styles, while the stylesheet styles "
-                f"{', '.join(sorted(dead_classes))}, which nothing uses. "
-                "Use ONE vocabulary across the HTML, the CSS and the JS."
-            ),
-            file=",".join(css_files) or ",".join(html_files),
-        ))
+    # 6. The rename candidates: the page uses a class with no rule, and
+    #    the stylesheet has a dead rule with a related name. Naming the
+    #    pair turns "these two files disagree" into an edit.
+    if dead_classes and unstyled_classes:
+        pairs: list[str] = []
+        for dead in sorted(dead_classes):
+            for unstyled in sorted(unstyled_classes):
+                if _related(dead, unstyled):
+                    pairs.append(f"{unstyled!r} <-> {dead!r}")
+        if pairs:
+            findings.insert(0, Finding(
+                kind="class_mismatch",
+                severity="error",
+                detail=(
+                    "the page and the stylesheet disagree about class names. "
+                    "The page uses "
+                    f"{', '.join(sorted(unstyled_classes))} and the "
+                    f"stylesheet styles {', '.join(sorted(dead_classes))}, "
+                    "which the page never uses, so those rules apply to "
+                    "nothing. Use ONE vocabulary across the HTML, the CSS and "
+                    "the JS. The likely pairs are: "
+                    + "; ".join(pairs[:8])
+                ),
+                file=",".join(css_files) or ",".join(html_files),
+            ))
     return findings
 
 

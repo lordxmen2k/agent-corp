@@ -132,8 +132,51 @@ class TestTheCheckerFindsTheLiveDefect(unittest.TestCase):
         findings = check_web_set({"index.html": html, "styles.css": css})
         self.assertEqual([], errors_of(findings),
                          "an inherited class is not a broken page")
-        kinds = {f.kind for f in findings}
-        self.assertIn("unstyled_class", kinds)
+
+    def test_a_class_named_like_a_styled_one_is_not_even_a_warning(self):
+        """``nav-toggle__label`` is explained by ``.nav-toggle``.
+
+        A warning that says "this class has no rule of its own" sends
+        the worker off adding a rule it does not need. When the name is
+        related to a class the stylesheet DOES style -- which is the
+        usual explanation -- the checker says nothing at all.
+        """
+        html = ("<button class=\"nav-toggle\">"
+                "<span class=\"nav-toggle__label\">Menu</span>"
+                "</button>")
+        css = ".nav-toggle { display: none; }"
+        findings = check_web_set({"index.html": html, "styles.css": css})
+        self.assertEqual([], findings)
+
+    def test_an_unrelated_unstyled_class_is_a_warning(self):
+        html = ("<html><body><p class=\"mystery\">x</p>"
+                "<p class=\"stranger\">y</p></body></html>")
+        css = ".mystery { color: red; }"
+        findings = check_web_set({"index.html": html, "styles.css": css})
+        self.assertEqual([], errors_of(findings))
+        self.assertIn("unstyled_class", {f.kind for f in findings})
+
+    def test_a_dead_rule_is_an_error(self):
+        """A rule for a class nothing has applies to nothing."""
+        html = "<html><body><p class=\"real\">x</p></body></html>"
+        css = ".real { color: red; } .ghost { color: blue; }"
+        findings = check_web_set({"index.html": html, "styles.css": css})
+        errors = errors_of(findings)
+        self.assertTrue(errors, "a dead rule is a defect")
+        self.assertIn("dead_selector", {f.kind for f in errors})
+
+    def test_a_class_in_a_css_comment_is_not_a_rule(self):
+        """``/* see index.html */`` is not a class selector."""
+        html = "<html><body><p class=\"real\">x</p></body></html>"
+        css = "/* see index.html for the markup */ .real { color: red; }"
+        findings = check_web_set({"index.html": html, "styles.css": css})
+        self.assertEqual([], errors_of(findings))
+
+    def test_a_class_in_a_url_is_not_a_rule(self):
+        html = "<html><body><p class=\"real\">x</p></body></html>"
+        css = ".real { background: url(\"cover.html\"); }"
+        findings = check_web_set({"index.html": html, "styles.css": css})
+        self.assertEqual([], errors_of(findings))
 
     def test_a_selector_that_finds_nothing_is_an_error(self):
         findings = check_web_set({
@@ -370,6 +413,48 @@ class TestTheWorkerCanCheckItsOwnWork(unittest.TestCase):
         self.assertTrue(out.get("ok"))
         self.assertEqual(["app.js", "index.html", "styles.css"],
                          out.get("checked"))
+
+
+class TestThePromptTellsTheWorkerWhatToDoWhenTheKernelRefuses(unittest.TestCase):
+    """The prompt must not forbid the fix the kernel asks for.
+
+    v2.2.68, live evidence. The Programmer DID call ``check_deliverable``
+    and got exactly the right answer -- the mismatched class names on
+    both sides -- and then carried on re-deriving the same thing with
+    ``run_python`` for six more iterations without writing a byte.
+
+    The reason is the prompt. It said:
+
+        "THIS IS YOUR ONLY write_file CALL. The first version is
+         final." ... "Do not retry, do not rewrite, do not iterate."
+
+    while the kernel said "fix these and write the file again". The
+    kernel ALLOWED the rewrite (the refusal marks the set's paths as
+    rejected); the prompt FORBADE it. A rule the model can only
+    remember is not a rule -- and a prompt that contradicts the kernel
+    is worse than no prompt.
+    """
+
+    def _prompt(self) -> str:
+        from agentkernel.role_cards import load_catalog, render_worker_prompt
+        return render_worker_prompt(load_catalog()["Programmer"])
+
+    def test_the_prompt_allows_the_rewrite_the_kernel_asks_for(self):
+        prompt = self._prompt()
+        self.assertIn("write the file again", prompt)
+
+    def test_the_prompt_names_the_one_exception_to_the_one_call_rule(self):
+        prompt = self._prompt()
+        self.assertIn("ONE EXCEPTION", prompt)
+
+    def test_the_prompt_points_at_the_checker(self):
+        prompt = self._prompt()
+        self.assertIn("check_deliverable", prompt)
+
+    def test_the_prompt_still_forbids_a_blind_redraft(self):
+        prompt = self._prompt()
+        self.assertIn("Do not retry", prompt)
+        self.assertIn("do not iterate", prompt)
 
 
 if __name__ == "__main__":

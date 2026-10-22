@@ -298,6 +298,13 @@ class RealModelClient:
         if chain and chain[0].get("model_id") == model:
             chain = chain[1:]
         last_err_resp: ModelResponse | None = None
+        # The most recent failure that arrived as an EXCEPTION, across
+        # the whole chain. It is handed to the caller once the chain is
+        # exhausted, because the kernel's retry loop only fires on a
+        # raised exception. It is deliberately NOT reset per entry: if
+        # the primary raised a 500 and the fallback had no key, the
+        # primary's failure is still the one worth retrying.
+        last_exc: Exception | None = None
         for entry in [{"model_id": model, "prefer": thinking_mode}] + chain:
             m_id = entry.get("model_id") or model
             m_think = entry.get("prefer") or thinking_mode
@@ -322,12 +329,27 @@ class RealModelClient:
                     finish_reason="error",
                     model=m_id,
                 )
+                last_exc = e
             # If the response is a hard failure, try the next chain entry.
             if resp.finish_reason in ("error", "missing_key"):
                 last_err_resp = resp
                 continue
             return resp
-        # All chain entries failed; return the last error so callers see it.
+        # All chain entries failed.
+        #
+        # A provider error has to REACH the caller. The kernel's retry
+        # loop (agent.py) only fires on a raised exception, so returning
+        # the error as a ModelResponse left the documented retry on
+        # 429/5xx (AGENT_CALL_RETRIES) dead: the turn took the error
+        # text for the model's answer and carried on as if the model
+        # had replied.
+        #
+        # The chain still gets its turn above -- what is raised is the
+        # most recent failure that arrived as an EXCEPTION, from any
+        # entry. If the primary was down and the fallback merely had no
+        # key, the primary's failure is the one worth retrying.
+        if last_exc is not None:
+            raise last_exc
         return last_err_resp or ModelResponse(
             text=f"model chain exhausted for {model}",
             finish_reason="error",
