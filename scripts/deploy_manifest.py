@@ -24,6 +24,7 @@ PAIRS: list[tuple[str, str]] = [
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),
     ("agentkernel/agentkernel/prompts.py", f"{KERNEL}/prompts.py"),
+    ("agentkernel/agentkernel/roster.py", f"{KERNEL}/roster.py"),
     ("agentkernel/agentkernel/tools.py", f"{KERNEL}/tools.py"),
     ("agentkernel/agentkernel/task_flow.py", f"{KERNEL}/task_flow.py"),
     ("agentkernel/agentkernel/stall.py", f"{KERNEL}/stall.py"),
@@ -38,6 +39,13 @@ PAIRS: list[tuple[str, str]] = [
     # The role cards are DATA the kernel reads at import time. A card
     # that is edited on the host but not shipped means the live runtime
     # judges the deliverable against the old criteria.
+    #
+    # The card LOADER (``role_cards/__init__.py``) is code, not data, and
+    # it was missing from this list: a change to how a card renders (the
+    # COO's roster block) passed every test on the host and never
+    # reached the container. The drift check only scanned the top level
+    # of the package, so it did not notice either.
+    ("agentkernel/agentkernel/role_cards/__init__.py", f"{KERNEL}/role_cards/__init__.py"),
     ("agentkernel/agentkernel/role_cards/copywriter.yaml", f"{KERNEL}/role_cards/copywriter.yaml"),
     ("agentkernel/agentkernel/role_cards/designer.yaml", f"{KERNEL}/role_cards/designer.yaml"),
     ("agentkernel/agentkernel/role_cards/integrator.yaml", f"{KERNEL}/role_cards/integrator.yaml"),

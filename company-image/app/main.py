@@ -325,10 +325,16 @@ async def _start_agents() -> None:
     # which left jobs routed to "Programmer" stuck (no Programmer
     # agent existed).
     orchestrators = ["CEO", "CFO", "COO", "QC", "Sales", "Integrator"]
-    roster = s.config.get("roster") or [
-        "Copywriter", "Designer", "Engineer", "Marketer",
-        "Writer", "Researcher", "Programmer",
-    ]
+    # v2.2.46: the worker roster comes from the KERNEL, not from a
+    # literal copy in this file. The copy had drifted from the
+    # kernel's own list, and the kernel's COO prompt was rendered from
+    # a third list (the role cards) that named three roles no company
+    # ever staffed -- "Report Writer" among them. The COO assigned
+    # work to a hole, the bus dropped it, and the job died.
+    #
+    # One list: agentkernel.roster.WORKER_ROLES.
+    from agentkernel import roster as _roster
+    roster = s.config.get("roster") or list(_roster.WORKER_ROLES)
     roles = orchestrators + [r for r in roster if r not in orchestrators]
     # Always include Integrator for parallel-piece merging
     if "Integrator" not in roles:

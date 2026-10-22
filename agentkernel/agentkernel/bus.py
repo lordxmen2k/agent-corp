@@ -139,6 +139,18 @@ STATISTIC_COUNTERS = frozenset({
     # then scored 1.000 on every rubric dimension. One behaviour, one
     # counter.
     "terminal_subtask_pin_refused",
+    # v2.2.46: the kernel refusing an assignment to a role that has no
+    # agent. The model picked a role the company does not staff -- a
+    # mistake the PROMPT used to cause, because the roster it was
+    # given came from the role-card catalog while the company staffed
+    # a different list. The refusal names the legal roles so the model
+    # can fix it in the same turn.
+    #
+    # This is a statistic, not an intervention: the deliverable was
+    # never at risk, the kernel simply refused work that could not
+    # have started. Charging it against the quality budget would make
+    # the budget a measure of the prompt's accuracy.
+    "assignment_refused",
 })
 
 
@@ -1227,6 +1239,7 @@ class MessageBus:
             "all_final_passed_duplicate_blocked": 0,  # two QC instances tried to wake the CEO for one task
             "draft_kept_best": 0,             # a worse draft was refused; the better one was kept
             "draft_replaced": 0,              # a candidate took the pinned deliverable path
+            "assignment_refused": 0,          # a subtask was assigned to a role with no agent
             "draft_rejected": 0,              # a candidate was parked in a sidecar
             "model_time_budget_exhausted": 0,  # a turn used its whole model-time budget
             "crutch_budget_exceeded": 0,      # a job used more kernel interventions than its budget allows
@@ -1357,6 +1370,28 @@ class MessageBus:
     def unsubscribe(self, role: str, q: asyncio.Queue[Message]) -> None:
         if q in self._subscribers.get(role, []):
             self._subscribers[role].remove(q)
+
+    def live_roles(self) -> list[str]:
+        """The roles that currently have an agent.
+
+        This is the truth about who can receive work. The bus delivers
+        a message to the queues of a role's CURRENT subscribers, so a
+        message published to a role with no subscriber is written to
+        the log and dropped -- it is not an error, it is silence. That
+        silence is what killed the live BlueWave job: the COO assigned
+        a subtask to "Report Writer", a role the company never
+        staffed, and the assignment went nowhere until the stall
+        watchdog gave up on it.
+
+        Pseudo-roles ("DASHBOARD", the UI feed) are not agents and are
+        left out. A role whose queues have all been closed is not
+        live either.
+        """
+        from .roster import NON_ASSIGNABLE_ROLES
+        return sorted(
+            role for role, queues in self._subscribers.items()
+            if queues and role not in NON_ASSIGNABLE_ROLES
+        )
 
     # ---- publish ----
 

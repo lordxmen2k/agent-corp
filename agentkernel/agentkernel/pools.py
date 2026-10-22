@@ -41,11 +41,14 @@ from __future__ import annotations
 
 import os
 
+# v2.2.46: the canonical worker roster lives in agentkernel.roster. This
+# copy was missing "Programmer", so the role that writes code was never
+# pooled -- every code subtask queued behind the one before it while the
+# Designer, whose deliverable is a spec document, got three slots.
+from .roster import WORKER_ROLES as _CANONICAL_WORKER_ROLES
+
 # The worker roles that have always been pooled.
-WORKER_ROLES = frozenset({
-    "Copywriter", "Designer", "Engineer", "Marketer", "Writer",
-    "Researcher", "Integrator",
-})
+WORKER_ROLES = frozenset(_CANONICAL_WORKER_ROLES)
 
 DEFAULT_WORKER_CONCURRENCY = 3
 DEFAULT_QC_CONCURRENCY = 2

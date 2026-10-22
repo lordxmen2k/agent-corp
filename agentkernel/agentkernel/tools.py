@@ -20,9 +20,74 @@ from .budgets import EXT_LIMIT, EXT_MAX, HARD_CAP, add_task_extra, role_budget
 from .message import Message, MessageKind
 from .task import Task, TaskState
 from . import drafts
+from . import roster as role_roster
 from . import task_flow
 
 log = logging.getLogger("agentkernel")
+
+
+def _live_roles(ctx: "ToolContext") -> list[str]:
+    """The roles that actually have an agent right now.
+
+    The bus is the only honest source: it holds the queues of the
+    agents that are running. Returns ``[]`` when the bus cannot tell
+    (an offline test, a company that has not finished booting), and
+    the callers must then refuse nothing.
+    """
+    bus = getattr(ctx, "bus", None)
+    if bus is None:
+        return []
+    try:
+        live = bus.live_roles()
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        return [str(r) for r in (live or [])]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _assignment_refusal(ctx: "ToolContext", assigned_to: str) -> dict[str, Any] | None:
+    """Refuse an assignment to a role that has no agent.
+
+    An assignment to a role nobody holds can never finish: the bus
+    publishes it to a role with no subscriber, so the message is
+    written to the log and dropped. The subtask then sits in READY
+    until the stall watchdog re-asks it three times and fails the
+    whole job -- which is exactly what happened to the live BlueWave
+    job, where the COO assigned a revision to "Report Writer", a role
+    the company never staffed.
+
+    So the kernel refuses the assignment and names the roles that DO
+    exist. A refusal that says "no" starts another turn; a refusal
+    that says "no, use one of THESE" lets the model fix it in the same
+    turn. That is why the legal roles are in the message.
+
+    Returns ``None`` when the assignment is fine, or when the roster
+    is unknown (never refuse on a guess).
+    """
+    live = _live_roles(ctx)
+    if not live:
+        # Unknown roster: do not refuse. Refusing on a guess would
+        # break every headless run that has no bus subscribers.
+        return None
+    if role_roster.role_exists(assigned_to, live):
+        return None
+    legal = role_roster.assignable_roles(live)
+    try:
+        ctx.bus.crutch_counters["assignment_refused"] += 1
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "error": (
+            f"assigned_to '{assigned_to}' has no agent in this company, so "
+            f"that work could never start. Assign one of: "
+            f"{', '.join(legal) if legal else '(none)'}. Do not invent a "
+            f"role name."
+        ),
+        "assigned_to": assigned_to,
+        "assignable_roles": legal,
+    }
 
 
 def _pin_deliverable_filename(spec: dict[str, Any], parent_task: Any,
@@ -1305,6 +1370,13 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     if not assigned_to:
 
         return {"error": "create_subtask requires 'assigned_to' (role name)"}
+    # v2.2.46: refuse an assignment to a role that has no agent. The
+    # message would be dropped by the bus, and the subtask would rot
+    # until the stall watchdog failed the job. The refusal names the
+    # roles that exist so the model can fix it in this turn.
+    refusal = _assignment_refusal(ctx, str(assigned_to))
+    if refusal is not None:
+        return refusal
     # v3.8: reject subtask-as-parent. If parent_id matches a known
     # subtask but NOT a known task, the model is creating nested
     # subtasks (an infinite recursion bug we hit on the Ledgerline
@@ -1676,6 +1748,42 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         if item.get("spec") is None:
             return {"error": f"subtasks[{idx}] requires 'spec'"}
         valid_items.append(item)
+
+    # v2.2.46: refuse a plan that assigns work to a role with no agent.
+    #
+    # A plan is atomic -- one call creates every subtask -- so the
+    # refusal names EVERY bad role, not the first one. Fixing them one
+    # at a time would burn a turn per role, and the COO would keep
+    # rediscovering the same hole.
+    live = _live_roles(ctx)
+    if live:
+        bad: dict[str, list[int]] = {}
+        for idx, item in enumerate(valid_items):
+            role = str(item.get("assigned_to") or "")
+            if not role_roster.role_exists(role, live):
+                bad.setdefault(role, []).append(idx)
+        if bad:
+            legal = role_roster.assignable_roles(live)
+            try:
+                ctx.bus.crutch_counters["assignment_refused"] += 1
+            except Exception:  # noqa: BLE001
+                pass
+            details = "; ".join(
+                f"'{role}' (subtask {idxs[0]}"
+                + (f" and {len(idxs) - 1} more" if len(idxs) > 1 else "")
+                + ")"
+                for role, idxs in sorted(bad.items())
+            )
+            return {
+                "error": (
+                    f"{len(bad)} role(s) in this plan have no agent in this "
+                    f"company: {details}. That work could never start. "
+                    f"Assign one of: {', '.join(legal) if legal else '(none)'}. "
+                    f"Re-plan with roles from that list."
+                ),
+                "unassignable_roles": sorted(bad),
+                "assignable_roles": legal,
+            }
 
     # Phase 1.5: reject duplicate titles (case-insensitive) within the
     # same plan. This catches the "model rewrote the same plan twice

@@ -76,8 +76,15 @@ def source_only() -> int:
 
     pkg = Path(root) / KERNEL_PACKAGE_DIR
     if pkg.is_dir():
-        for p in sorted(pkg.glob("*.py")):
-            rel = f"{KERNEL_PACKAGE_DIR}/{p.name}"
+        # v2.2.46: scan the WHOLE package tree, not just its top level.
+        # The role-card loader lives in ``role_cards/__init__.py`` and was
+        # never in the manifest, so a change to how a card renders passed
+        # every test on the host and never reached the container -- the
+        # same failure this check exists to prevent, one directory down.
+        for p in sorted(pkg.rglob("*.py")):
+            if "__pycache__" in p.parts:
+                continue
+            rel = f"{KERNEL_PACKAGE_DIR}/{p.relative_to(pkg).as_posix()}"
             if p.name in KERNEL_PACKAGE_EXCLUDE:
                 continue
             if rel not in shipped:

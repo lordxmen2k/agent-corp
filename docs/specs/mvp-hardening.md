@@ -825,4 +825,82 @@ The four test problems were all stale expectations and a Windows pipe:
 Result: 10/10 control-plane boot tests, 8/8 smoke tests, 62/62 fast suite,
 482/482 kernel suite, CI green.
 
+### 10.7 A subtask was assigned to a role that does not exist (v2.2.46)
 
+The BlueWave job (`d1772d56`) could not finish. The COO assigned the
+revision to **"Report Writer"**, and the assignment went nowhere: the bus
+delivers a message to the queues of a role's **current subscribers**, and
+this company had never staffed a Report Writer. So the message was written
+to the log and dropped. No error, no reply, no trace.
+
+The subtask sat in `running` while the stall watchdog re-asked it four
+times (04:37, 04:52, 05:10, 05:25) and the boot replay asked once more
+(04:55) until the 3-reask cap failed the whole job.
+
+**Why the COO picked a role that does not exist.** Four copies of the
+worker roster lived in this repo, and they had drifted apart:
+
+| where | list | drift |
+| --- | --- | --- |
+| `budgets.WORKER_ROLES` | 8 roles | the token/iteration table |
+| `pools.WORKER_ROLES` | 7 roles | **missing "Programmer"**, so the role that writes code was never pooled |
+| the company image | 8 roles, hardcoded | a literal copy of a list that already had two other copies |
+| the role-card catalog | 7 cards | **what the COO's roster prompt was rendered from** |
+
+The prompt was built from the **cards**, and three of those roles
+("Report Writer", "Categorizer", "Reconciler") were roles no company ever
+staffed. The Programmer's own card says *"long design docs (use Report
+Writer)"* -- so the prompt taught the model to assign to a hole.
+
+This is the same failure as §10.5 in a different costume: **two copies of
+one list, and the copy nobody checks is the one that matters.** The
+enforcement layer (§10.5) caught the stale pointer; here nothing caught
+the stale *name*.
+
+**The fix is a contract, in four places.**
+
+1. **One list.** `agentkernel.roster` owns `ORCHESTRATOR_ROLES` and
+   `WORKER_ROLES`. `budgets.py`, `pools.py` and the company image import
+   it. There is no second copy to drift.
+2. **The runtime is the truth.** `MessageBus.live_roles()` reports the
+   roles that actually have a subscriber.
+3. **The kernel refuses an impossible assignment.** `create_subtask` and
+   `submit_plan` refuse an `assigned_to` with no agent and **name the
+   roles that do exist**, so the model can fix it in the same turn
+   instead of the job rotting until the watchdog gives up. A plan is
+   atomic, so `submit_plan` reports **every** bad role at once.
+4. **The prompt is the runtime.** The COO's ROSTER block is rendered from
+   the live roster, so the roles it names are the roles that exist.
+
+The refusal is a **statistic**, not an intervention: the deliverable was
+never at risk, the kernel simply refused work that could not have started.
+Charging it to the quality budget would make the budget a measure of the
+prompt's accuracy.
+
+**Two collateral bugs fell out of the same drift.** `pools.WORKER_ROLES`
+was missing "Programmer", so the company ran **one** Programmer while the
+Designer -- whose deliverable is a spec document -- ran three. And
+`role_cards/__init__.py`, the card **loader**, was not in the deploy
+manifest at all: a change to how a card renders passed every test on the
+host and never reached the container. The drift check only scanned the top
+level of the kernel package, so it could not see a missing file one
+directory down. Both are fixed: the manifest ships the loader, and the
+drift check now walks the whole package tree.
+
+**Proof, live.** The company now staffs **33** agents (was 28): Report
+Writer x3, which did not exist, and Programmer x3, which existed once.
+The boot replay re-dispatched the stalled subtask and, for the first time,
+the message was **delivered**:
+
+```
+05:31:09 put: msg.id=8c6149ed to=Report Writer qsize_before=0
+05:31:09 put-ok: msg.id=8c6149ed to=Report Writer qsize_after=1
+05:31:09 agent Report Writer started
+05:31:09 _wait[Report Writer]: got msg from inbox (nowait)
+```
+
+Before the fix there was no `put:` line for that role at all -- the
+message had nowhere to go.
+
+Result: 30 new tests (`agentkernel/tests/test_roster_contract.py`),
+**24 of which fail on the old code**. Kernel suite 514 passed, 5 skipped.

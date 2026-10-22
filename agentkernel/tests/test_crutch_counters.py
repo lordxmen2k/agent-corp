@@ -74,6 +74,8 @@ class TestCrutchCounters(unittest.TestCase):
             "terminal_subtask_pin_refused",
             "cross_job_write_refused",
             "settled_write_refused",
+            # v2.2.46
+            "assignment_refused",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

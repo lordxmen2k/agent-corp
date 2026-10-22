@@ -1830,7 +1830,17 @@ class Agent:
         # v2.2.44: the previous value must NOT survive a task switch --
         # see ``resolve_turn_scope`` for the live corruption this fixed.
         self.current_subtask_id = new_sub
-        sys = build_system_prompt(self.config.role, _company_from_agent(self))
+        # v2.2.46: the roster in the prompt comes from the bus -- the
+        # roles that actually have an agent -- so the COO is told about
+        # the workers this company really has, and not about the roles
+        # the role-card catalog happens to describe.
+        try:
+            live_roles = self.bus.live_roles()
+        except Exception:  # noqa: BLE001
+            live_roles = None
+        sys = build_system_prompt(
+            self.config.role, _company_from_agent(self), roster=live_roles,
+        )
         # CEO: inject a one-line "state" reminder so the model can resume
         # the workflow on a long run. Cheap, no model call.
         if self.config.role == "CEO" and self.current_task_id:

@@ -483,7 +483,14 @@ def render_roster_block(cards: list[dict[str, Any]]) -> str:
             lines.append(f"  Good for: {'; '.join(good_for)}")
         if not_for:
             lines.append(f"  Not for: {'; '.join(not_for)}")
-        lines.append(f"  Output: {output_format}. Finished means: {deliverable_standard}")
+        # v2.2.46: only state the output format when the card says what
+        # "finished" means. A role with no card on file has neither,
+        # and printing "Finished means: " with nothing after it reads
+        # like a truncated line rather than an honest gap.
+        if deliverable_standard:
+            lines.append(
+                f"  Output: {output_format}. Finished means: {deliverable_standard}"
+            )
     return "\n".join(lines)
 
 

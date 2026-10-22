@@ -49,17 +49,15 @@ _OWNER_BUDGET = int(os.environ.get("AGENT_BUDGET_OWNER", "3000000"))
 _ORCHESTRATOR_ITERS = int(os.environ.get("AGENT_MAX_IT_ORCHESTRATOR", "80"))
 _WORKER_ITERS = int(os.environ.get("AGENT_MAX_IT_WORKER", "60"))
 
-ORCHESTRATOR_ROLES = ("CEO", "CFO", "Sales", "COO", "QC")
-WORKER_ROLES = (
-    "Copywriter",
-    "Designer",
-    "Engineer",
-    "Marketer",
-    "Writer",
-    "Researcher",
-    "Integrator",
-    "Programmer",
+# v2.2.46: the role taxonomy now lives in ONE module (agentkernel.roster).
+# It used to be copied here, into pools.py, into the company image and --
+# worst of all -- into the role-card catalog that the COO's roster prompt
+# was rendered from. The copies drifted, and the drift cost us a job.
+from .roster import (  # noqa: F401  (re-exported for callers)
+    ORCHESTRATOR_ROLES,
+    WORKER_ROLES,
 )
+
 OWNER_ROLES = ("OWNER", "HARNESS")
 
 

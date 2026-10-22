@@ -195,18 +195,25 @@ class TestCompanyContainerBoot(unittest.TestCase):
             # The assertion used to be a hardcoded 7, which was true when
             # the company ran one agent per role. Workers now run in
             # pools of 3 (v2.1.6) and the QC has a pool of 2 (v2.2.34),
-            # so the roster is 28. Deriving the number from the same
+            # so the roster is 33. Deriving the number from the same
             # policy the company uses means the test breaks when the
             # POLICY changes, not when someone changes a number.
+            #
+            # v2.2.46: the ROLE LIST comes from the kernel's canonical
+            # roster too. This test carried a fourth copy of that list,
+            # and the copies had already drifted apart once -- which is
+            # how a job ended up assigned to a role no company staffs.
             from agentkernel import pools as _pools
-            roles = (["CEO", "CFO", "COO", "QC", "Sales", "Integrator"] +
-                     ["Copywriter", "Designer", "Engineer", "Marketer",
-                      "Writer", "Researcher", "Programmer"])
+            from agentkernel import roster as _roster
+            orchestrators = ["CEO", "CFO", "COO", "QC", "Sales", "Integrator"]
+            roles = orchestrators + [r for r in _roster.WORKER_ROLES
+                                     if r not in orchestrators]
             expected = sum(_pools.pool_size_for(role) for role in roles)
             self.assertEqual(len(agents), expected)
             # /api/agents returns the role name of every agent instance.
             names = set(agents)
-            for role in ("CEO", "CFO", "COO", "QC", "Sales", "Programmer"):
+            for role in ("CEO", "CFO", "COO", "QC", "Sales", "Programmer",
+                         "Report Writer"):
                 self.assertIn(role, names)
             # config endpoint
             r = urllib.request.urlopen(f"http://localhost:{port}/api/config", timeout=2.0)

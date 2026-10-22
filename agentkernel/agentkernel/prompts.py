@@ -50,7 +50,57 @@ def _load_data_job_prompts() -> dict[str, str]:
     return _DATA_JOB_PROMPTS
 
 
-def build_system_prompt(role: str, company: dict[str, Any]) -> str:
+def _effective_roster(company: dict[str, Any], live: list[str] | None) -> list[str]:
+    """The roles the prompt should name: the ones the company really has.
+
+    Three sources, in order of truthfulness:
+
+    1. ``live`` -- the bus's subscribers. This is what the runtime has,
+       so this is what the prompt must say.
+    2. the company's configured roster.
+    3. the kernel's canonical roster.
+
+    The order matters more than it looks. A prompt that names a role
+    the company does not staff is worse than no prompt at all: the
+    model trusts it, assigns the work, and the assignment is dropped
+    by the bus without an error.
+    """
+    from . import roster as role_roster
+    if live:
+        names = role_roster.assignable_roles(live)
+        if names:
+            return names
+    configured = company.get("roster") or []
+    if configured:
+        return [str(r) for r in configured]
+    return list(role_roster.WORKER_ROLES)
+
+
+def _roster_card(role: str) -> dict[str, Any]:
+    """A card-shaped view of a role, even when no card is on file.
+
+    Four of the roles the company staffs (Engineer, Marketer,
+    Researcher, Writer) have no role card, so the renderer must still
+    produce something honest for them instead of dropping them. A role
+    missing from the roster block is a role the COO will not consider
+    -- and the job then waits for a worker who was never told.
+    """
+    from .role_cards import get_card
+    card = get_card(role)
+    if card:
+        return card
+    return {
+        "role": role,
+        "description": "(generalist -- no role card on file; brief it precisely)",
+        "good_for": [],
+        "not_for": [],
+        "output": {},
+        "deliverable_standard": "",
+    }
+
+
+def build_system_prompt(role: str, company: dict[str, Any],
+                        roster: list[str] | None = None) -> str:
     # v3.7: workers (kind=worker) use role cards from the catalog.
     # The orchestrator roles (CEO, COO, Sales, CFO, QC, Integrator)
     # keep their fixed prompts in this file.
@@ -66,24 +116,30 @@ def build_system_prompt(role: str, company: dict[str, Any]) -> str:
     # v3.7: inject the company roster into the COO prompt so the
     # planner knows which roles it may assign. For the CEO, inject
     # a short names list for context.
+    #
+    # v2.2.46: THE ROSTER IN THE PROMPT MUST BE THE ROSTER THE RUNTIME
+    # HAS. It used to be built from the role-card catalog, which
+    # offered three roles the company never staffed ("Report Writer",
+    # "Categorizer", "Reconciler"). The COO assigned a subtask to
+    # "Report Writer", the bus published it to a role with no
+    # subscriber, and the job sat there until the stall watchdog
+    # failed it. `roster` is the live role list from the bus; the
+    # company's configured roster is second; the canonical roster is
+    # the last-resort fallback.
+    roster_names = _effective_roster(company, roster)
     if role == "COO":
-        roster_names = company.get("roster") or list_roles("worker")
-        catalog = {n: get_card(n) for n in roster_names if get_card(n)}
-        cards_list = [c for c in catalog.values() if c]
+        cards_list = [_roster_card(n) for n in roster_names]
         if cards_list:
             roster_text = render_roster_block(cards_list)
             base = base.replace(
                 "# ROSTER (the ONLY roles you may assign)\n\nThe company has the following worker roles. You may assign ONLY roles in this roster. Each role has a `good_for` and `not_for` — match the subtask to the role's strengths.",
-                f"# ROSTER (the ONLY roles you may assign)\n\nThe company has the following worker roles. You may assign ONLY roles in this roster. Each role has a `good_for` and `not_for` — match the subtask to the role's strengths.\n\n{roster_text}",
+                f"# ROSTER (the ONLY roles you may assign)\n\nThese are the worker roles this company actually has. You may assign ONLY roles in this roster. Where a role lists a `good_for` and `not_for`, match the subtask to the role's strengths. A role with no detail is a generalist — brief it precisely.\n\n{roster_text}",
             )
     elif role == "CEO":
-        roster_names = company.get("roster") or list_roles("worker")
-        catalog = {n: get_card(n) for n in roster_names if get_card(n)}
-        cards_list = [c for c in catalog.values() if c]
-        if cards_list:
+        if roster_names:
             base = base + (
                 "\n\n# YOUR COMPANY'S ROLES (for context only. You never assign them.)\n"
-                + render_roster_names(cards_list)
+                + ", ".join(roster_names)
                 + "\nIf the job clearly needs something none of these roles can do, tell OWNER and STOP. Do not try to improvise it."
             )
     ctx = _company_context_block(company)
