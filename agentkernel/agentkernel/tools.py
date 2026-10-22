@@ -12,6 +12,7 @@ import inspect
 import hashlib
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
@@ -89,6 +90,128 @@ def _assignment_refusal(ctx: "ToolContext", assigned_to: str) -> dict[str, Any] 
         "assigned_to": assigned_to,
         "assignable_roles": legal,
     }
+
+
+def _reject_unresolvable_plan(ctx: Any, created: list[tuple[Any, dict]],
+                              sub: Any, dep: Any,
+                              candidates: list[tuple[str, str, str]]
+                              ) -> dict[str, Any]:
+    """Roll a plan back whole and tell the COO what it may call the pieces.
+
+    v2.2.56. A plan is atomic: one call creates every subtask. When a
+    dependency could not be resolved, the old code failed ONE subtask
+    and returned -- leaving the others created and never dispatched, so
+    the job had pieces nobody was working on and the watchdog had
+    nothing to wake. The job stranded.
+
+    So the plan is rolled back: the subtasks this call created are
+    marked superseded, and the COO is told which names it can use. The
+    previous state of the job is intact, and the COO can re-plan in one
+    more turn.
+    """
+    from .task import SubtaskState as _SS
+    rolled = 0
+    for other, _item in created:
+        try:
+            if other.state in (_SS.PASSED, _SS.SUPERSEDED):
+                continue
+            was = other.state.value
+            other.state = _SS.SUPERSEDED
+            other.updated_at = time.time()
+            other.history.append({
+                "at": time.time(), "from": was, "to": _SS.SUPERSEDED.value,
+                "by": "kernel",
+                "note": "the plan was rolled back: a dependency could not "
+                        "be resolved",
+            })
+            ctx.tasks.save_subtask(other)
+            rolled += 1
+        except Exception:  # noqa: BLE001
+            log.exception("could not roll back a subtask of a bad plan")
+    log.warning(
+        "submit_plan: rolled back %d subtask(s) -- dependency %r could not "
+        "be resolved", rolled, dep)
+    return {
+        "error": (
+            f"the dependency {str(dep)!r} does not match any piece in this "
+            f"plan, so the plan was rolled back and NOTHING was started. "
+            f"Call a dependency by the sibling's output file name without "
+            f"its extension, or by its exact title. The names you can use "
+            f"are: {_dependency_names(candidates)}. Re-plan with those."
+        ),
+        "unresolvable_dependency": str(dep),
+        "dependency_names": _dependency_names(candidates),
+        "rolled_back": rolled,
+    }
+
+
+def _norm_dep(text: Any) -> str:
+    """A dependency name reduced to what it actually identifies.
+
+    "Design system", "design-system", "design_system" and "DesignSystem"
+    are the same piece of work. The kernel used to compare dependency
+    names literally, so a COO that named its pieces the way a human
+    writes them produced a plan the kernel could not resolve.
+    """
+    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
+def _resolve_dependency(dep: Any,
+                        candidates: list[tuple[str, str, str]]) -> str | None:
+    """Resolve one dependency reference to a subtask id.
+
+    ``candidates`` are ``(id, title, output_path)`` triples.
+
+    v2.2.56. The live symptom: the COO planned a landing page as three
+    pieces -- a design system, the page copy and the page -- and wrote
+    the dependencies the way a human would: ``["design-system",
+    "page-copy"]``. The kernel matched an id exactly, an output_path
+    basename WITH its extension, or a title that literally CONTAINED
+    the dependency text, so "design-system" matched neither the file
+    "design-system.md" nor the title "Design system". The plan was
+    rejected, the subtask was marked failed, the other two subtasks were
+    created but NEVER dispatched, and the job sat there forever.
+
+    So the matching is now: the id, the output file name with or
+    without its extension, and the title compared with punctuation and
+    spacing collapsed.
+    """
+    want = _norm_dep(dep)
+    if not want:
+        return None
+    raw = str(dep or "").strip()
+    for cid, _title, _out in candidates:
+        if cid == raw:
+            return cid
+    for cid, _title, out in candidates:
+        if not out:
+            continue
+        base = out.split("/")[-1]
+        stem = base.rsplit(".", 1)[0] if "." in base else base
+        if _norm_dep(base) == want or _norm_dep(stem) == want:
+            return cid
+    for cid, title, _out in candidates:
+        if _norm_dep(title) == want:
+            return cid
+    for cid, title, _out in candidates:
+        norm = _norm_dep(title)
+        if norm and (want in norm or norm in want):
+            return cid
+    return None
+
+
+def _dependency_names(candidates: list[tuple[str, str, str]]) -> str:
+    """The names a plan may use, for an actionable error message."""
+    names = []
+    for _cid, title, out in candidates:
+        stem = ""
+        if out:
+            base = out.split("/")[-1]
+            stem = base.rsplit(".", 1)[0] if "." in base else base
+        label = stem or title
+        if label:
+            names.append(f"'{label}'")
+    return ", ".join(names) if names else "(none)"
 
 
 def _pin_deliverable_filename(spec: dict[str, Any], parent_task: Any,
@@ -1571,39 +1694,42 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     )
     # Validate deps exist (if named). v3.8.1: auto-resolve file-path /
     # title-string deps to a sibling subtask id, same as _submit_plan.
+    #
+    # v2.2.56: the resolution is the SAME one the plan uses, so a
+    # dependency named the way a human writes it ("design-system" for
+    # the file "design-system.md" or the title "Design system") resolves
+    # here too. And an unresolvable dependency no longer FAILS the
+    # subtask: a failed subtask strands the job, because the pieces
+    # that depend on it never start and nothing wakes the job again.
     if depends_on:
         all_subs = {s.id: s for s in ctx.tasks.all_subtasks(parent_id=parent_id)}
         all_subs[sub.id] = sub  # include self for the just-created one
+        candidates = [
+            (s.id, s.title or "", (s.spec or {}).get("output_path", "") or "")
+            for s in all_subs.values() if s.id != sub.id
+        ]
         resolved_deps = []
         for dep_id in depends_on:
             if dep_id in all_subs:
                 resolved_deps.append(dep_id)
                 continue
-            dep_basename = dep_id.split("/")[-1] if "/" in dep_id else dep_id
-            resolved = None
-            for sib in all_subs.values():
-                if sib.id == sub.id:
-                    continue
-                sib_out = (sib.spec or {}).get("output_path", "")
-                if sib_out and sib_out.split("/")[-1] == dep_basename:
-                    resolved = sib.id
-                    break
+            resolved = _resolve_dependency(dep_id, candidates)
             if resolved is None:
-                dep_lower = dep_id.lower()
-                for sib in all_subs.values():
-                    if sib.id == sub.id:
-                        continue
-                    if dep_lower in (sib.title or "").lower():
-                        resolved = sib.id
-                        break
-            if resolved is None:
-                sub.transition(SubtaskState.FAILED, by="harness",
-                               note=f"unknown dependency: {dep_id}")
-                ctx.tasks.save_subtask(sub)
-                return {"error": f"unknown dependency: {dep_id}", "subtask_id": sub.id}
+                return {
+                    "error": (
+                        f"the dependency {str(dep_id)!r} does not match any "
+                        f"sibling subtask of this job, so NOTHING was "
+                        f"created. Call a dependency by the sibling's output "
+                        f"file name without its extension, or by its exact "
+                        f"title. The names you can use are: "
+                        f"{_dependency_names(candidates)}."
+                    ),
+                    "unresolvable_dependency": str(dep_id),
+                    "dependency_names": _dependency_names(candidates),
+                }
             log.warning(
-                "create_subtask: resolved dep '%s' to subtask %s (file/title match)",
-                dep_id, resolved[:8],
+                "create_subtask: resolved dep '%s' to subtask %s "
+                "(file/title match)", dep_id, resolved[:8],
             )
             resolved_deps.append(resolved)
         depends_on = resolved_deps
@@ -1974,6 +2100,41 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # failed originals do not keep the task from shipping
     # (``_delivery_is_allowed`` and ``all_finals_passed`` ignore
     # superseded subtasks).
+    #
+    # v2.2.56: the dependencies are resolved FIRST, and a plan that
+    # cannot resolve one is ROLLED BACK rather than half-created.
+    #
+    # The old order created the subtasks, then resolved the deps, then
+    # returned an error -- so the error left the other subtasks created
+    # but never dispatched, and the job sat there forever. A plan that
+    # cannot be resolved is not a plan: it is rolled back whole, and the
+    # COO is told what it may call the pieces.
+    candidates: list[tuple[str, str, str]] = [
+        (s.id, s.title or "", (s.spec or {}).get("output_path", "") or "")
+        for s, _item in created
+    ]
+    for sub, item in created:
+        siblings = [c for c in candidates if c[0] != sub.id]
+        wanted: list[str] = []
+        raw_deps = list(sub.depends_on or [])
+        title_deps = list(item.get("depends_on_titles") or [])
+        for dep in raw_deps:
+            hit = _resolve_dependency(dep, siblings)
+            if hit is None:
+                hit = _resolve_dependency(dep, candidates)
+            if hit is None:
+                return _reject_unresolvable_plan(
+                    ctx, created, sub, dep, candidates)
+            wanted.append(hit)
+        for dep in title_deps:
+            hit = _resolve_dependency(dep, siblings)
+            if hit is None:
+                return _reject_unresolvable_plan(
+                    ctx, created, sub, dep, candidates)
+            wanted.append(hit)
+        sub.depends_on = wanted
+        ctx.tasks.save_subtask(sub)
+
     if revision_targets:
         from .task import SubtaskState as _SS
         for old in ctx.tasks.all_subtasks(parent_id=task_id):
@@ -1993,20 +2154,11 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             log.info("submit_plan: superseded subtask %s (replaced by a revision)",
                      old.id[:8])
 
-    # Phase 2.5: translate depends_on_titles to depends_on ids
-    for sub, item in created:
-        dep_titles = item.get("depends_on_titles") or []
-        if dep_titles:
-            dep_ids = []
-            for dt in dep_titles:
-                norm_dt = (dt or "").strip().lower()
-                if norm_dt not in title_to_sub:
-                    return {
-                        "error": f"unknown title in depends_on_titles: '{dt}'"
-                    }
-                dep_ids.append(title_to_sub[norm_dt].id)
-            sub.depends_on = dep_ids
-            ctx.tasks.save_subtask(sub)
+    # Phase 2.5 was: translate `depends_on_titles` to ids. v2.2.56
+    # moved that translation ABOVE, into the single resolution pass, so
+    # there is one place that resolves a dependency name and one place
+    # that refuses a plan it cannot resolve. Two readers of a
+    # dependency name is how the two disagreed.
 
     # Phase 3: validate deps now that all subtasks exist. v3.8.1:
     # auto-resolve deps that look like file paths ("01-categorized.csv")

@@ -406,6 +406,14 @@ The company has the following worker roles. You may assign ONLY roles in this ro
      ...
    ])
    Every subtask gets a UNIQUE output_path.
+
+   `depends_on` names the pieces this one WAITS FOR. Name each one by
+   the sibling's output file name WITHOUT its extension ("design-system",
+   not "design-system.md"), or by that sibling's exact title. If a name
+   does not match any piece in your plan, the WHOLE plan is rolled back
+   and nothing starts -- and the error message lists the names you may
+   use, so a second attempt fixes it. Never invent a name that is not
+   in the plan.
 2. After submit_plan succeeds, the kernel force-ends your turn. Do not call send_message to CEO — submit_plan already notified the CEO.
 3. If you cannot plan this job, call send_message(to="CEO", kind="response", task_id=<task_id>, body={"status": "error", "text": <reason>}). End your turn.
 

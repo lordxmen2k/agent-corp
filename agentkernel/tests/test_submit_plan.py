@@ -115,7 +115,12 @@ class TestSubmitPlan(unittest.TestCase):
         self.assertIn("duplicate", result["error"])
 
     def test_submit_plan_rejects_unknown_dep(self):
-        """depends_on_titles references a title not in the plan."""
+        """depends_on_titles references a title not in the plan.
+
+        v2.2.56: the plan is now ROLLED BACK rather than half-created.
+        The old behaviour failed one subtask and left the others
+        created and never dispatched, which stranded the job.
+        """
         result = self._run(lambda ctx: _submit_plan.fn({
             "task_id": "task-1",
             "subtasks": [
@@ -124,7 +129,13 @@ class TestSubmitPlan(unittest.TestCase):
             ],
         }, ctx))
         self.assertIn("error", result)
-        self.assertIn("unknown title", result["error"])
+        self.assertIn("does not match any piece", result["error"])
+        # Nothing is left behind: no subtask is left running, and none
+        # was marked failed -- a failed piece is what strands the job.
+        from agentkernel.task import SubtaskState
+        for sub in self.tasks.all_subtasks(parent_id="task-1"):
+            self.assertNotEqual(sub.state, SubtaskState.FAILED)
+            self.assertEqual(sub.state, SubtaskState.SUPERSEDED)
 
     def test_submit_plan_requires_non_empty(self):
         result = self._run(lambda ctx: _submit_plan.fn({
