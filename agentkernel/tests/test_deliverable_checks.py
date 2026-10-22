@@ -45,7 +45,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agentkernel import drafts  # noqa: E402
 from agentkernel.bus import MessageBus  # noqa: E402
-from agentkernel.task import Subtask, SubtaskState, Task  # noqa: E402
+from agentkernel.task import (  # noqa: E402
+    Subtask,
+    SubtaskState,
+    Task,
+    TaskState,
+)
 from agentkernel.task_store import TaskStore  # noqa: E402
 from agentkernel.tools import ToolContext  # noqa: E402
 
@@ -278,6 +283,110 @@ class TestAFailedSubtaskOwesARevision(unittest.TestCase):
                 for e in events),
             "a failed subtask must wake the CEO for a revision; the job "
             "would otherwise strand: %s" % events)
+
+
+class TestTheDeliverableMustBeCompleteToShip(unittest.TestCase):
+    """QC passing every final subtask is not enough -- the FILES the brief
+    declared must be on disk.
+
+    v2.2.75. The auto-deliver watchdog checked that each subtask's OWN
+    file was on disk. It never checked the SET the customer asked for.
+
+    Live proof: the Rainshadow Coffee job. The brief declared
+    ``index.html`` + ``styles.css`` + ``app.js``. The plan degraded to a
+    copy deck, and at 21:59:06 the watchdog delivered the job with
+    ``copy-deck.md`` as the WHOLE deliverable. The customer was told the
+    job shipped, and what shipped was not the landing page.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self._old = os.environ.get("AGENT_CORP_DATA")
+        os.environ["AGENT_CORP_DATA"] = str(self.root)
+        self.cid = "c1"
+        self.store = TaskStore(self.root / "tasks.json")
+        self.bus = MessageBus(self.root / "messages.jsonl")
+        self.bus.set_task_store(self.store)
+        self.spec = {
+            "brief": "Build the page.",
+            "deliverable_spec": {
+                "required_files": ["index.html", "styles.css", "app.js"],
+                "entry": "index.html",
+                "package_format": "zip",
+            },
+        }
+        self.task = Task.new("job", spec=self.spec, created_by="OWNER")
+        self.store.save(self.task)
+        self.folder = (self.root / "companies" / self.cid / "workspace"
+                       / "jobs" / self.task.id)
+        self.folder.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        try:
+            self.bus.close()
+        except Exception:  # noqa: BLE001
+            pass
+        if self._old is None:
+            os.environ.pop("AGENT_CORP_DATA", None)
+        else:
+            os.environ["AGENT_CORP_DATA"] = self._old
+        self._tmp.cleanup()
+
+    def test_a_missing_declared_file_is_reported(self):
+        from agentkernel.tools import missing_deliverable_files
+
+        (self.folder / "copy-deck.md").write_text("a deck", encoding="utf-8")
+        missing = missing_deliverable_files(self.cid, self.task.id, self.spec)
+        self.assertEqual(
+            {"index.html", "styles.css", "app.js"}, set(missing),
+            "a job that produced a copy deck has produced NONE of the "
+            "files the brief asked for")
+
+    def test_a_complete_set_reports_nothing_missing(self):
+        from agentkernel.tools import missing_deliverable_files
+
+        for name in ("index.html", "styles.css", "app.js"):
+            (self.folder / name).write_text("x", encoding="utf-8")
+        self.assertEqual([], missing_deliverable_files(
+            self.cid, self.task.id, self.spec))
+
+    def test_a_brief_with_no_file_contract_is_unaffected(self):
+        from agentkernel.tools import missing_deliverable_files
+
+        self.assertEqual([], missing_deliverable_files(
+            self.cid, self.task.id, {"brief": "Write a memo."}))
+
+    def test_the_ceo_cannot_deliver_an_incomplete_set(self):
+        import asyncio
+
+        from agentkernel.tools import _update_task
+
+        (self.folder / "copy-deck.md").write_text("a deck", encoding="utf-8")
+        sub = Subtask.new(
+            parent_id=self.task.id, assigned_to="Writer", title="Writer",
+            final=True,
+            spec={"brief": "Build the page.",
+                  "output_path": f"jobs/{self.task.id}/copy-deck.md"})
+        sub.transition(SubtaskState.RUNNING, by="Writer")
+        sub.transition(SubtaskState.IN_QC, by="Writer")
+        sub.transition(SubtaskState.PASSED, by="QC")
+        sub.deliverable_path = f"jobs/{self.task.id}/copy-deck.md"
+        self.store.save_subtask(sub)
+
+        class _State:
+            calls: list = []
+
+        ctx = ToolContext(
+            role="CEO", company_id=self.cid, bus=self.bus, tasks=self.store,
+            state=_State(), meter=None, current_task_id=self.task.id)
+        out = asyncio.run(_update_task.fn(
+            {"task_id": self.task.id, "status": "delivered"}, ctx))
+        self.assertIn("error", out, out)
+        self.assertIn("styles.css", out["error"])
+        self.assertNotEqual(TaskState.DELIVERED.value,
+                            self.store.get(self.task.id).state.value,
+                            "the job must not ship without its files")
 
 
 if __name__ == "__main__":

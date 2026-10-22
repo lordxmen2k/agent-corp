@@ -713,6 +713,33 @@ class MessageBus:
                         log.info("auto-deliver watchdog: task %s missing files: %s",
                                  t["id"][:8], missing_files)
                         continue
+                    # v2.2.75: the brief's FILE CONTRACT is part of the
+                    # deliverable.
+                    #
+                    # The checks above ask "is each subtask's own file on
+                    # disk". They never ask "are the files the customer
+                    # asked for on disk" -- and the two are not the same
+                    # question when the plan delivers a part.
+                    #
+                    # Live proof: the Rainshadow Coffee job. The brief
+                    # declared index.html + styles.css + app.js. The plan
+                    # degraded to a copy deck, and at 21:59:06 the
+                    # watchdog delivered the job with copy-deck.md as the
+                    # WHOLE deliverable: the customer was told the job
+                    # shipped, and what shipped was not the landing page.
+                    try:
+                        from .tools import missing_deliverable_files
+                        contract_missing = missing_deliverable_files(
+                            self._company_id or "", t["id"],
+                            t.get("spec") or {})
+                    except Exception:  # noqa: BLE001
+                        contract_missing = []
+                    if contract_missing:
+                        log.info(
+                            "auto-deliver: task %s is missing the declared "
+                            "file(s) %s; skipping", t["id"][:8],
+                            contract_missing)
+                        continue
                     # Age check: task must be at least 60s old
                     import time as _time
                     try:

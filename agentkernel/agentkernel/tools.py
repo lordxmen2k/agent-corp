@@ -1639,6 +1639,37 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 "task_id": task_id,
                 "state": old.value,
             }
+        # v2.2.75: QC passing every final subtask is not enough -- the
+        # FILES the brief declared must be on disk.
+        #
+        # The QC ruled on the pieces it was given. If the plan delivered
+        # a part, the job can pass QC and still not contain the landing
+        # page the customer asked for.
+        #
+        # Live proof: the Rainshadow Coffee job was delivered at 21:59:06
+        # with copy-deck.md as the whole deliverable. The brief declared
+        # index.html + styles.css + app.js.
+        try:
+            task_obj = ctx.tasks.get(task_id)
+            spec = getattr(task_obj, "spec", None) or {}
+        except Exception:  # noqa: BLE001
+            spec = {}
+        contract_missing = missing_deliverable_files(
+            ctx.company_id, task_id, spec)
+        if contract_missing:
+            ctx.bus.crutch_counters["premature_delivery_blocked"] = (
+                ctx.bus.crutch_counters.get("premature_delivery_blocked", 0) + 1
+            )
+            return {
+                "error": (
+                    f"task {task_id[:8]} cannot be delivered yet: the "
+                    f"deliverable is missing the file(s) the brief "
+                    f"declared: {', '.join(contract_missing)}. Write every "
+                    f"declared file before handing the job over."
+                ),
+                "task_id": task_id,
+                "state": old.value,
+            }
         # v2.2.35: the per-job QUALITY BUDGET.
         #
         # Every kernel intervention is a place where the model did not do
@@ -3697,6 +3728,30 @@ def _declared_set_paths(ctx: Any, pinned: str) -> set[str]:
     """
     paths, _entry = _declared_set(ctx, pinned)
     return paths
+
+
+def missing_deliverable_files(company_id: str, task_id: str,
+                               spec: dict[str, Any]) -> list[str]:
+    """The files the brief declared for this deliverable that are NOT on disk.
+
+    v2.2.75. The brief declares the file contract and ``brief.py`` is the
+    ONE reader of it. This asks that reader and checks the job folder.
+
+    Both delivery paths use it, so there is one place that decides
+    whether the deliverable is complete.
+
+    A brief that declares no files returns an empty list: nothing changes
+    for the deliverable that never had a file contract.
+    """
+    class _Ctx:
+        pass
+
+    ctx = _Ctx()
+    ctx.company_id = company_id
+    try:
+        return _missing_declared_files(ctx, task_id, spec or {})
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _delivers_the_whole_set(ctx: Any, sub: Any, parent_id: str) -> bool:

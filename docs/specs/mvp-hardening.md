@@ -2412,6 +2412,51 @@ scorer tests as its own step.
 
 ---
 
+### 10.74 The deliverable must be COMPLETE to ship (v2.2.75)
+
+The Rainshadow Coffee job shipped at **21:59:06** -- and what shipped was
+a copy deck.
+
+The brief declared the file contract:
+
+```
+Deliverable contract:
+  files: index.html, styles.css, app.js
+  entry: index.html
+```
+
+The plan degraded (Copywriter -> Engineer -> Integrator -> Programmer ->
+Writer), and the auto-deliver watchdog asked the only question it knew
+how to ask: *is each subtask's own file on disk?* The last subtask had
+written `copy-deck.md`, so the answer was yes, and the watchdog shipped
+the job.
+
+**None of the three declared files existed.** The customer was told the
+job shipped, and what shipped was not the landing page.
+
+QC passing every final subtask is not enough either: the QC ruled on the
+pieces it was given. If the plan delivers a part, the job can pass QC and
+still not contain what was ordered.
+
+So the file contract is now part of the delivery gate, in BOTH paths:
+
+* the auto-deliver watchdog, and
+* the CEO's own `update_task(delivered)`.
+
+Both ask the same reader -- `brief.py`, which is the one reader of a
+brief's contract -- through one function,
+`missing_deliverable_files(company_id, task_id, spec)`. A brief that
+declares no files is unaffected: the list is empty and nothing changes.
+
+#### Test
+
+`agentkernel/tests/test_deliverable_checks.py` -- 14 tests, **11 fail on
+the old code**. The one that matters is behavioural: it drives the real
+`update_task(delivered)` with every final subtask PASSED and a copy deck
+on disk, and asserts the job is refused and stays undelivered.
+
+---
+
 ## 11. The MVP score, measured
 
 ### 11.1 Which instrument is which
