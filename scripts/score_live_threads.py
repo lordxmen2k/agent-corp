@@ -7,19 +7,18 @@ finishes. A 20-brief live run takes hours, and a runner that dies at
 brief 19 takes the report with it -- along with the only record of what
 the other 19 produced.
 
-This script does not depend on the runner at all. It reads the threads the
-run created, fetches the deliverable each one shipped, and scores it with
-the same rubric. It is a reconstruction, not a replacement: the runner's
-report is authoritative when it exists, and this exists so that a dead
-runner does not also destroy the evidence.
+This script does not depend on the runner at all. It reads the threads
+the run created, fetches the deliverable each one shipped, and scores
+it with the same rubric. It is a reconstruction, not a replacement: the
+runner's report is authoritative when it exists, and this exists so that
+a dead runner does not also destroy the evidence.
 
 Matching a brief to its thread
 ------------------------------
-A thread records the brief's title and the deliverable filename, so the
-pair identifies the brief. ``--since`` bounds the run window, because the
-same brief has been run more than once. When more than one thread matches
-a brief inside the window, the NEWEST wins -- that is the one this run
-created.
+A thread records the brief's title, so the title identifies the brief.
+``--since`` bounds the run window, because the same brief has been run
+more than once. When more than one thread matches a brief inside the
+window, the NEWEST wins -- that is the one this run created.
 """
 from __future__ import annotations
 
@@ -64,23 +63,36 @@ def _all_threads(base: str, page: int = 100) -> list[dict[str, Any]]:
 
 
 def _created(thread: dict[str, Any]) -> float:
-    for key in ("created_at", "created", "created_ts"):
-        value = thread.get(key)
-        if isinstance(value, (int, float)):
-            return float(value)
-        if isinstance(value, str) and value:
-            try:
-                from datetime import datetime
-                return datetime.fromisoformat(
-                    value.replace("Z", "+00:00")).timestamp()
-            except ValueError:
-                return 0.0
+    value = thread.get("created_at")
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value:
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(
+                value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return 0.0
     return 0.0
 
 
 def _fetch_deliverable(base: str, company_id: str, task_id: str,
                        filename: str) -> tuple[str, str]:
+    """The shipped file's text and its workspace-relative path.
+
+    The live view already carries the file's content, so it is tried
+    first; the raw file endpoint is the fallback.
+    """
     folder = f"jobs/{task_id}"
+    try:
+        live = _get(f"{base}/api/v2/threads/"
+                    f"{task_id and ''}").get("files", [])
+    except Exception:  # noqa: BLE001
+        live = []
+    for entry in live:
+        raw = str(entry.get("path") or entry.get("name") or "")
+        if raw.endswith(filename):
+            return str(entry.get("content") or ""), raw
     try:
         listing = _get(f"{base}/api/companies/{company_id}"
                        f"/deliverables?path={folder}")
@@ -102,6 +114,22 @@ def _fetch_deliverable(base: str, company_id: str, task_id: str,
     return "", ""
 
 
+def _deliverable_from_live(base: str, thread_id: str,
+                           filename: str) -> tuple[str, str]:
+    try:
+        live = _get(f"{base}/api/v2/threads/{thread_id}/live")
+    except Exception:  # noqa: BLE001
+        return "", ""
+    for entry in (live.get("deliverables") or []):
+        name = str(entry.get("name") or "")
+        path = str(entry.get("path") or "")
+        if name == filename or path.endswith(filename):
+            content = entry.get("content")
+            if content:
+                return str(content), path
+    return "", ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Score a live eval run from the control plane's state.")
@@ -117,31 +145,30 @@ def main() -> int:
     briefs = rubric.load_briefs()
     threads = _all_threads(base)
 
-    # Index by (title, deliverable filename) -> newest thread.
-    index: dict[tuple[str, str], dict[str, Any]] = {}
+    # Newest thread per brief title, inside the run window.
+    index: dict[str, dict[str, Any]] = {}
     for th in threads:
-        title = str(th.get("title") or "")
-        fname = str(th.get("deliverable_filename") or "")
         if _created(th) < args.since:
             continue
-        key = (title, fname)
-        prev = index.get(key)
+        title = str(th.get("title") or "")
+        if not title:
+            continue
+        prev = index.get(title)
         if prev is None or _created(th) >= _created(prev):
-            index[key] = th
+            index[title] = th
 
     results: list[dict[str, Any]] = []
     for brief in briefs:
         fname = Path(str(brief.get("output_path") or "")).name
-        th = index.get((str(brief.get("title") or ""), fname))
+        th = index.get(str(brief.get("title") or ""))
+        threshold = float(brief.get("pass_threshold",
+                                    rubric.DEFAULT_PASS_THRESHOLD))
         if th is None:
             results.append({
                 "id": brief.get("id"), "title": brief.get("title"),
                 "role": brief.get("role"),
                 "scores": {d: 0.0 for d in rubric.DIMENSIONS},
-                "total": 0.0,
-                "threshold": float(brief.get("pass_threshold",
-                                             rubric.DEFAULT_PASS_THRESHOLD)),
-                "passed": False,
+                "total": 0.0, "threshold": threshold, "passed": False,
                 "issues": ["the brief was never dispatched in this run"],
                 "words": 0, "state": "not_started",
                 "thread_id": "", "task_id": "",
@@ -155,33 +182,31 @@ def main() -> int:
         except Exception as e:  # noqa: BLE001
             live = {"error": str(e)}
         company_id = str(live.get("legacy_company_id") or "")
-        task_id = str(live.get("legacy_task_id") or "")
-        state = str(live.get("state") or live.get("legacy_task_state") or "")
+        task_id = str(live.get("legacy_task_id") or th.get("legacy_job_id") or "")
+        thread_state = str(live.get("state") or "")
+        task_state = str(live.get("legacy_task_state") or "")
+        shipped = task_state in _TERMINAL_OK or thread_state in _TERMINAL_OK
 
-        content, path_used = "", ""
-        if company_id and task_id:
+        content, path_used = _deliverable_from_live(base, thread_id, fname)
+        if not content and company_id and task_id:
             content, path_used = _fetch_deliverable(
                 base, company_id, task_id, fname)
 
-        if state in _TERMINAL_OK and content:
+        if shipped and content:
             result = rubric.score(brief, content, path=path_used or fname)
-            result["state"] = state
         else:
+            state = task_state or thread_state or "unknown"
             result = {
                 "id": brief.get("id"), "title": brief.get("title"),
                 "role": brief.get("role"),
                 "scores": {d: 0.0 for d in rubric.DIMENSIONS},
-                "total": 0.0,
-                "threshold": float(brief.get("pass_threshold",
-                                             rubric.DEFAULT_PASS_THRESHOLD)),
-                "passed": False,
-                "issues": [f"the job did not ship (state: {state or 'unknown'})"],
-                "words": 0,
+                "total": 0.0, "threshold": threshold, "passed": False,
+                "issues": [f"the job did not ship (state: {state})"],
+                "words": 0, "state": state,
             }
-            result["state"] = state
         result["thread_id"] = thread_id
         result["task_id"] = task_id
-        result["timed_out"] = state not in _TERMINAL_OK
+        result["timed_out"] = not shipped
         result["attached"] = False
         results.append(result)
 

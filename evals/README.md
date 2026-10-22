@@ -111,6 +111,34 @@ python evals/run_eval.py --mode live --brief saltwater-press-kit \
 A job that outlives the runner can still be scored. `scripts/show_job_durations.py`
 prints the measured span of every job, so the timeout starts from data.
 
+#### The runner writes its report at the end, so there is a second scorer
+
+`run_eval.py` writes `live-report-*.json` only after the **last** brief
+finishes. A twenty-brief live run takes hours, and a runner that dies at
+brief nineteen takes the report with it — along with the only record of
+what the other nineteen produced.
+
+`scripts/score_live_threads.py` does not depend on the runner. It reads
+the threads the run created, fetches the deliverable each one shipped,
+and scores it with the same rubric:
+
+```bash
+python scripts/score_live_threads.py --since 1792627200
+python scripts/score_live_threads.py --since 1792627200 \
+  --report evals/live-report-all20.json
+```
+
+`--since` is a unix epoch and bounds the run window, because the same
+brief has been run more than once. It is a reconstruction, not a
+replacement: the runner's report is authoritative when it exists, and
+this exists so that a dead runner does not also destroy the evidence.
+
+It also answers a question the runner cannot. The runner gives up on a
+brief at its timeout and moves on, but the **job** keeps working — the
+company runtime is not the runner's subordinate. A brief the runner
+scored as "did not ship" may well ship an hour later. This scorer reads
+the company's own state, so it reports what actually happened.
+
 ## The 20 briefs
 
 | Brief | Role | Deliverable |

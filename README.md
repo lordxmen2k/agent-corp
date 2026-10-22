@@ -1060,13 +1060,13 @@ If Docker isn't available, the control plane falls back to subprocess mode: each
 ```bash
 cd agentkernel
 python3 -m pytest tests -q
-# → 464 passed, 5 skipped
+# → 482 passed, 5 skipped
 
 cd ../control-plane
 python3 -m pytest tests -q \
   --ignore=tests/test_smoke.py \
   --ignore=tests/test_control_plane_boot.py
-# → 55 passed
+# → 62 passed
 ```
 
 The kernel is pure standard library. The only test dependencies are
@@ -1074,7 +1074,19 @@ The kernel is pure standard library. The only test dependencies are
 
 The two control-plane boot tests are excluded because they start a real
 control plane and a real company — the container stack, not a unit test.
-Run them by hand when the stack is what you are changing.
+Run them by hand when the stack is what you are changing:
+
+```bash
+cd control-plane
+python3 -m pytest tests/test_smoke.py tests/test_control_plane_boot.py -v
+# → 18 passed
+```
+
+They pass on Windows and Linux. They did not, once: the company writes
+~4 KB of boot log and a Windows pipe buffer is 4 KB, so a subprocess
+started with `stdout=PIPE` blocks on write before it finishes starting.
+The boot tests now give the child a file for its output. See
+`docs/specs/mvp-hardening.md` §10.6.
 
 ### The eval set (20 briefs, a rubric, CI)
 

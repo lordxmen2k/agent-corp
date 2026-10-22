@@ -13,11 +13,14 @@ needs a running company:
     python evals/run_eval.py --mode live
 
 The control-plane suite is in here because the control plane is half the
-product: 55 tests, no network, no container, about three seconds. The two
+product: 62 tests, no network, no container, about four seconds. The two
 boot tests (test_smoke.py, test_control_plane_boot.py) are NOT -- they
 start a real control plane and a real company, which is the container
 stack this script promises not to touch. Run them by hand when the stack
-is what you are changing.
+is what you are changing::
+
+    cd control-plane
+    python -m pytest tests/test_smoke.py tests/test_control_plane_boot.py -v
 """
 from __future__ import annotations
 

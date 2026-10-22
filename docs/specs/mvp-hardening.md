@@ -712,4 +712,117 @@ sank back into the list — the opposite of what "pin it to the top" means.
 The browser check is what caught it: the API had the pinned job first and
 the screen had it third.
 
+### 10.5 One job's file was written by another job (v2.2.44)
+
+The worst bug the live run found, and the quietest: the FlowSync landing
+page — already shipped, QC-passed, `delivered` — was replaced with the
+**Bolt brand voice guide**. Nothing noticed. The job still said
+`delivered`, the QC had already ruled, and the auto-deliver watchdog had
+already shipped it. A silent corruption of a shipped artifact.
+
+The cause is one line of context handling:
+
+```python
+self.current_subtask_id = event.body.get("subtask_id") or self.current_subtask_id
+```
+
+One agent instance serves **every** task in the company, so the Copywriter
+that finished the FlowSync brief is the same object that picked up the Bolt
+brief. The Bolt event carried no `subtask_id`, so the old value survived —
+and the deliverable contract, which pins a worker's path to its subtask's
+`output_path`, followed it into the other job. The kernel said so itself,
+in the tool result the model received, and did it anyway:
+
+> "You asked for jobs/<bolt>/bolt-brand-voice.md, but this subtask's
+> deliverable must be jobs/<flowsync>/flowsync-landing-page.md. It was
+> written there."
+
+The fix is three layers, because one is not enough:
+
+1. **The source** — `agentkernel.agent.resolve_turn_scope` decides the task
+   and the subtask together, so a subtask id cannot survive a task switch.
+   A stale subtask id is a cross-job pointer, and the contract must never
+   follow one.
+2. **The enforcement point** — `tools._pinned_output_path` refuses a pin
+   whose subtask belongs to another task, and refuses a **passed** subtask:
+   its file has already shipped, so it is not a contract anybody may write
+   to.
+3. **The last guard** — `tools._write_file` refuses any write into another
+   job's folder, and any write over a passed subtask's deliverable. A
+   *failed* or *superseded* file is not settled, so the revision loop still
+   works.
+
+The shipped FlowSync file was repaired from the archive the kernel itself
+wrote — but only because that archive matched the content hash the QC
+recorded when it passed the subtask. A hash match is proof it is the
+document that shipped; without it, restoring is a guess, and a guess is how
+a wrong file gets shipped.
+
+Two tools came out of it, and both are about detection rather than
+prevention, because a state that says `delivered` is a *claim* about an
+artifact and not a guarantee that the artifact is still there:
+
+- `scripts/audit_contamination.py` — walks every shipped deliverable and
+  reports any that mention another brief's subject. A subject must be a
+  proper noun claimed by exactly one brief, or the audit is noise.
+  45 deliverables in 118 jobs: 0 contaminated.
+- `scripts/repair_deliverable.py` — restores a file from the archive, and
+  refuses to do so without the hash match.
+
+### 10.6 Stopping a company could kill an unrelated process (v2.2.44)
+
+The two heavy boot tests (`test_smoke.py`, `test_control_plane_boot.py`)
+had never been run on Windows. Running them for the first time found four
+problems in the tests and one in the product.
+
+The product one: `stop_company_container` killed the company by the PID in
+`container.pid` — a file the module's own comment calls "a hint that can
+go stale" — and used `os.kill(pid, 0)` as its liveness check.
+
+`os.kill(pid, 0)` is the POSIX way to **ask** "does this process exist?".
+On Windows, CPython maps any signal other than `CTRL_C_EVENT` /
+`CTRL_BREAK_EVENT` to `TerminateProcess(handle, signal)`, so
+`os.kill(pid, 0)` **terminates the process with exit code 0** and never
+raises `ProcessLookupError`. The code that meant to look at the company
+killed it instead — and, once the PID was stale, it killed whatever process
+owned that PID now. The live run logged `stop failed: [WinError 5] Access
+denied` and then the test runner disappeared: no traceback, no output, just
+gone.
+
+The fix: `_pid_alive()` asks the question without signalling (on Windows it
+opens a `SYNCHRONIZE` handle, which needs no terminate rights, and reads
+the exit code), and `stop_company_container` stops the company through the
+**registry**, which holds the real process object and therefore can only
+ever hit the process we started. The PID file is a fallback for a company
+whose registry entry is gone, and even then the PID is checked first.
+
+The four test problems were all stale expectations and a Windows pipe:
+
+- Both tests started the company with `stdout=PIPE` and never drained it.
+  The company writes ~4 KB of boot log and a **Windows pipe buffer is
+  4 KB**, so the child blocked on write *before* it finished starting, and
+  the health check timed out on a company that was working fine. On Linux
+  (64 KB buffer) the same test passed, which is why it was never noticed.
+  The output now goes to a file, which has no buffer limit.
+- `test_minimax_in_catalog` asserted the catalog offers `MiniMax-M1`. It
+  does not any more; the provider list moved to M2 and M3. The test now
+  checks the models the catalog actually carries, and the *form* of the id,
+  which is what it was really about.
+- `test_company_container_boots` asserted the company boots 7 agents. It
+  boots 28: workers run in pools of 3 (v2.1.6) and the QC has a pool of 2
+  (v2.2.34). The count is now derived from the kernel's own pool policy, so
+  it breaks when the *policy* changes rather than when someone changes a
+  number.
+- `test_control_plane_boot` depended on test ordering. unittest — which
+  pytest uses for `TestCase` classes — runs methods in **alphabetical**
+  order, and `company` sorts before `create` and `delete` before `get`. So
+  the three proxy tests had **always** skipped (they looked for a company
+  that did not exist yet), and `test_get_company` failed whenever
+  `test_delete_company` had already removed the company. Every test that
+  needs a company now makes its own, so the class is order-independent —
+  and the three proxy tests run for the first time.
+
+Result: 10/10 control-plane boot tests, 8/8 smoke tests, 62/62 fast suite,
+482/482 kernel suite, CI green.
+
 
