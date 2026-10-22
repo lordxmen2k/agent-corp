@@ -355,6 +355,60 @@ class TestTheRevisionSubtaskFindsTheEntryInTheBrief(unittest.TestCase):
             f"customer must still get the page (got {got})")
 
 
+class TestTheQcVerdictRecordsTheEntry(unittest.TestCase):
+    """v2.2.64: the QC's verdict is recorded against the ENTRY.
+
+    The live proof: the QC reviewed the right files and wrote a
+    meticulous verdict -- and recorded
+    ``deliverable_path: jobs/<task>/app.js``. The brief explicitly
+    forbids misreporting a non-entry file as the package, and the
+    customer would have been pointed at the wrong file.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.h = _SetHarness(self.tmp.name, pin=False)
+
+    def tearDown(self) -> None:
+        self.h.close()
+        self.tmp.cleanup()
+
+    def _write_the_whole_set(self) -> None:
+        self.h.write("index.html", "<html><body>Shop the Roast</body></html>")
+        self.h.write("styles.css", "body{color:#2b1b12}")
+        self.h.write("app.js", "console.log('Tico');")
+
+    def _rule(self, reported: str) -> dict:
+        from agentkernel.tools import _qc_verdict
+        ctx = self.h.ctx()
+        ctx.role = "QC"
+        ctx.current_subtask_id = self.h.sub.id
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(_qc_verdict.fn({
+                "verdict": "pass",
+                "notes": "the page is good",
+                "deliverable_path": reported,
+                "subtask_id": self.h.sub.id,
+            }, ctx))
+        finally:
+            loop.close()
+
+    def test_a_non_entry_file_is_corrected_to_the_entry(self) -> None:
+        self._write_the_whole_set()
+        out = self._rule(f"jobs/{self.h.task.id}/app.js")
+        self.assertEqual(
+            out.get("deliverable_path"),
+            f"jobs/{self.h.task.id}/index.html",
+            f"the verdict recorded the wrong file: {out}")
+
+    def test_the_entry_is_recorded_as_is(self) -> None:
+        self._write_the_whole_set()
+        out = self._rule(f"jobs/{self.h.task.id}/index.html")
+        self.assertEqual(out.get("deliverable_path"),
+                         f"jobs/{self.h.task.id}/index.html")
+
+
 class TestTheOtherNineteenBriefsAreUnaffected(unittest.TestCase):
     """A brief that declares no files hands over exactly as before."""
 

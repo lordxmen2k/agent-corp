@@ -656,8 +656,14 @@ async def _qc_verdict(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
             "task_id": ctx.current_task_id,
         }
 
-    path = str(args.get("deliverable_path")
-               or getattr(sub, "deliverable_path", "") or "")
+    # v2.2.64: the deliverable path of a SET is its ENTRY, and the
+    # resolver is the ONE place that knows it. The QC's verdict used
+    # the path it was HANDED -- so the live QC reviewed the right files
+    # and recorded the wrong one ("app.js" instead of "index.html"),
+    # and the brief explicitly forbids misreporting a non-entry file.
+    path = _resolve_deliverable_path(
+        ctx, sub, str(args.get("deliverable_path")
+                     or getattr(sub, "deliverable_path", "") or ""))
 
     # The kernel checks the file, so the QC never has to read it.
     if path:
@@ -721,6 +727,10 @@ async def _qc_verdict(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "notes": notes,
         "subtask_id": sub.id,
         "task_id": sub.parent_id,
+        # v2.2.64: the path the verdict was RECORDED against. The QC
+        # should be able to see it, so a wrong path is visible to the
+        # model that produced it and not only to the kernel.
+        "deliverable_path": path,
         "note": ("Verdict recorded and the CEO notified. End your turn -- "
                  "do not call any more tools."),
     }
@@ -3210,7 +3220,7 @@ def _resolve_deliverable_path(ctx: Any, sub: Any, reported: str) -> str:
     # entry point index.html" -- and the QC rejected the hand-off for
     # misreporting it. So the kernel resolves the entry itself instead
     # of letting a worker pick a member of the set.
-    set_paths, set_entry = _declared_set(ctx, pinned)
+    set_paths, set_entry = _declared_set(ctx, pinned, sub)
     if set_entry:
         candidates.append(set_entry)
     if pinned:
@@ -3378,7 +3388,7 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, A
     return {"handed": bool(out and out.get("sent")), "missing": []}
 
 
-def _declared_set(ctx: Any, pinned: str) -> tuple[set[str], str]:
+def _declared_set(ctx: Any, pinned: str, sub: Any = None) -> tuple[set[str], str]:
     """The paths a SET deliverable may be written to, and its ENTRY.
 
     v2.2.58. When the brief declares a set of files, the pinned path
@@ -3401,10 +3411,11 @@ def _declared_set(ctx: Any, pinned: str) -> tuple[set[str], str]:
     not depend on a pin, a plan or a composition.
     """
     try:
-        sub_id = getattr(ctx, "current_subtask_id", None)
-        if not sub_id:
-            return set(), ""
-        sub = ctx.tasks.get_subtask(sub_id)
+        if sub is None:
+            sub_id = getattr(ctx, "current_subtask_id", None)
+            if not sub_id:
+                return set(), ""
+            sub = ctx.tasks.get_subtask(sub_id)
         if sub is None:
             return set(), ""
         parent_id = str(getattr(sub, "parent_id", "") or "")
