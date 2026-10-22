@@ -207,6 +207,13 @@ DELIVERABLE_RISK_COUNTERS = frozenset({
 })
 
 
+# v2.2.59: how many times the kernel may ask a worker to finish an
+# incomplete deliverable set. Every ask starts a turn, so this has to
+# be bounded: a worker that cannot write the missing files must not
+# spin forever.
+MAX_SET_ASKS = 5
+
+
 class CrutchCounters(dict):
     """The kernel's intervention counters, with per-job attribution.
 
@@ -1110,6 +1117,77 @@ class MessageBus:
             ids.append(s.id)
             feedback[s.id] = str(getattr(s, "last_notes", "") or "")[:4000]
         return ids, feedback
+
+    async def request_incomplete_set(self, task_id: str, subtask: Any,
+                                     missing: list[str]) -> bool:
+        """Tell the worker its deliverable SET is not finished.
+
+        v2.2.59. The kernel refuses to hand a half-written set to the
+        reviewer, and it tells the worker what is missing. The worker
+        reads that and ends its turn anyway.
+
+        Live symptom: the Tico Coffee landing page (59861840). The
+        Programmer wrote ``index.html``, was told "still missing
+        styles.css, app.js", and ended the turn. The job then sat for
+        the full stall threshold (18 minutes) before the watchdog
+        re-asked it -- and the watchdog only asks for a HAND-OVER, not
+        for the missing files.
+
+        So the kernel asks itself, as soon as it knows the set is
+        incomplete. The message goes into the worker's inbox and starts
+        a turn when the current one ends: the worker knows the file
+        names, the paths, and that the set -- not the file -- is the
+        deliverable.
+
+        Bounded: at most ``MAX_SET_ASKS`` per subtask, so a worker that
+        cannot write the missing files does not spin forever.
+        """
+        from .message import Message, MessageKind
+
+        if not missing or subtask is None:
+            return False
+        sub_id = str(getattr(subtask, "id", "") or "")
+        if not sub_id:
+            return False
+        asks = getattr(self, "_incomplete_set_asks", None)
+        if asks is None:
+            asks = {}
+            self._incomplete_set_asks = asks
+        if asks.get(sub_id, 0) >= MAX_SET_ASKS:
+            return False
+        asks[sub_id] = asks.get(sub_id, 0) + 1
+        role = str(getattr(subtask, "assigned_to", "") or "")
+        if not role:
+            return False
+        body: dict[str, Any] = {
+            "subtask_id": sub_id,
+            "task_id": task_id,
+            "title": getattr(subtask, "title", ""),
+            "spec": getattr(subtask, "spec", None),
+            "redispatch": True,
+            "text": (
+                "Your deliverable is a SET of files and it is not finished. "
+                f"Still missing: {', '.join(missing)}. Write EVERY missing "
+                "file (one write_file call per file, into the job folder), "
+                "then hand the set over to the QC. The set is the "
+                "deliverable: a page that references a stylesheet or script "
+                "you did not write is not finished."
+            ),
+            "missing_files": list(missing),
+        }
+        try:
+            await self.publish(Message.new(
+                from_role="HARNESS", to_role=role,
+                kind=MessageKind.REQUEST, body=body, task_id=task_id,
+                company_id=self._company_id_for(task_id) or "",
+            ))
+        except Exception:  # noqa: BLE001
+            log.exception("could not ask %s to finish its deliverable set",
+                          role)
+            return False
+        log.info("asked %s to finish the deliverable set for %s -- missing: %s",
+                 role, sub_id[:8], ", ".join(missing))
+        return True
 
     def _file_on_disk(self, task_id: str, path: str) -> bool:
         """True when the deliverable really is on disk.

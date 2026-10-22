@@ -82,6 +82,7 @@ class _SetHarness:
         self.bus.set_task_lookup(self.store.get)
         self.bus._company_id = "c1"
         self.qc_inbox = self.bus.subscribe("QC")
+        self.worker_inbox = self.bus.subscribe("Programmer")
         self.written: set[str] = set()
 
     def close(self) -> None:
@@ -213,6 +214,45 @@ class TestTheExplicitHandOffWaitsForTheSet(unittest.TestCase):
         self.assertNotIn("error", out, f"the hand-over was refused: {out}")
         self.assertEqual(self.h.store.get_subtask(self.h.sub.id).state,
                          SubtaskState.IN_QC)
+
+
+class TestTheKernelAsksForTheMissingFiles(unittest.TestCase):
+    """v2.2.59: the worker reads the note and ends its turn anyway."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.h = _SetHarness(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.h.close()
+        self.tmp.cleanup()
+
+    def _worker_inbox(self) -> list[dict]:
+        out = []
+        while not self.h.worker_inbox.empty():
+            msg = self.h.worker_inbox.get_nowait()
+            if isinstance(msg.body, dict):
+                out.append(msg.body)
+        return out
+
+    def test_the_worker_is_asked_for_the_missing_files(self) -> None:
+        self.h.write("index.html", "<html><body>hi</body></html>")
+        bodies = self._worker_inbox()
+        self.assertTrue(bodies, "the kernel must ask the worker to finish "
+                                "the set, not just refuse the hand-off")
+        body = bodies[-1]
+        self.assertIn("styles.css", str(body.get("missing_files")))
+        self.assertIn("app.js", str(body.get("missing_files")))
+
+    def test_the_ask_is_bounded(self) -> None:
+        """A worker that cannot write the missing files must not spin."""
+        from agentkernel.bus import MAX_SET_ASKS
+        for _ in range(MAX_SET_ASKS + 3):
+            self.h.write("index.html", "<html><body>hi</body></html>")
+        asks = len(self._worker_inbox())
+        self.assertLessEqual(asks, MAX_SET_ASKS,
+                             "the kernel asked for the missing files more "
+                             "than the cap allows")
 
 
 class TestTheOtherNineteenBriefsAreUnaffected(unittest.TestCase):

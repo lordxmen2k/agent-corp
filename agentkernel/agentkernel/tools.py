@@ -1418,6 +1418,14 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                         ctx.bus.crutch_counters.get(
                             "deliverable_incomplete_blocked", 0) + 1
                     )
+                    # v2.2.59: ask the worker for the missing files, so
+                    # the refusal is not the end of the conversation.
+                    try:
+                        await ctx.bus.request_incomplete_set(
+                            str(getattr(sub, "parent_id", "") or ""), sub, _missing)
+                    except Exception:  # noqa: BLE001
+                        log.exception("could not ask for the missing files of %s",
+                                      str(getattr(sub, "id", ""))[:8])
                     return {
                         "error": (
                             "this deliverable is a SET of files and it is not "
@@ -2649,11 +2657,35 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         # move on to the hand-off.
         note = (
             f"{path} was already written in this turn. Do NOT call "
-            "write_file again. The file on disk is the deliverable. "
+            "write_file again for THIS file. The file on disk is the "
+            "deliverable. "
             "Call update_task(task_id=<subtask_id>, status=\"delivered\") "
             "then send_message(to=\"QC\", kind=\"request\", body={...}) with "
             f"deliverable_path=\"{path}\"."
         )
+        # v2.2.58: when the deliverable is a SET, this message used to
+        # stop the worker. It said "the file on disk is the deliverable"
+        # -- and the worker believed it, so it handed over one file of
+        # three and the reviewer failed it for the two that were never
+        # written.
+        #
+        # So the message has to say what is STILL yours to write.
+        try:
+            _sub = ctx.tasks.get_subtask(getattr(ctx, "current_subtask_id", "") or "")
+            _spec = getattr(_sub, "spec", None) if _sub is not None else None
+            if isinstance(_spec, dict):
+                _missing = _missing_declared_files(
+                    ctx, str(getattr(_sub, "parent_id", "") or ""), _spec)
+                if _missing:
+                    note = (
+                        f"{path} was already written in this turn. Do NOT call "
+                        "write_file again for THIS file. But this deliverable "
+                        f"is a SET and it is not finished: still missing "
+                        f"{', '.join(_missing)}. Write every missing file (one "
+                        "write_file call per file), then hand it over."
+                    )
+        except Exception:  # noqa: BLE001
+            pass
         return {
             "path": str(p),
             "already_written": True,
@@ -3160,6 +3192,13 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, A
         log.info("auto hand-off: subtask %s is not finished yet -- %d "
                  "declared file(s) still missing: %s",
                  sub_id[:8], len(missing), ", ".join(missing))
+        # v2.2.59: the worker reads the note and often ends its turn
+        # anyway, so the kernel asks for the missing files itself.
+        try:
+            await ctx.bus.request_incomplete_set(parent_id, subtask, missing)
+        except Exception:  # noqa: BLE001
+            log.exception("could not ask for the missing files of %s",
+                          sub_id[:8])
         return {"handed": False, "missing": missing}
     brief = spec.get("brief") or spec.get("assignment") or ""
     requirements = spec.get("requirements")
