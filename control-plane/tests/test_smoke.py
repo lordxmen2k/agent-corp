@@ -30,6 +30,38 @@ os.environ["AGENT_CORP_DATA"] = str(_TEST_DATA)
 os.environ["AGENT_CORP_PORT"] = "18080"
 
 
+def _spawn_company(env: dict):
+    """Start the company container with its output going to a FILE.
+
+    v2.2.44. The container writes about 4 KB of boot log, and a Windows
+    pipe buffer is 4 KB. Nothing drains the pipe until the test FAILS,
+    so the child blocked on write BEFORE it finished starting -- and the
+    health check timed out on a container that was working fine. On
+    Linux (64 KB buffer) the same test passed, which is why it was
+    never noticed.
+
+    A file has no buffer limit, so the child never blocks, and the
+    failure path can still read what it printed.
+    """
+    log_path = _TEST_DATA / f"company-{env.get('COMPANY_PORT', 'x')}.log"
+    log_file = open(log_path, "wb")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "app.main"],
+        cwd=str(ROOT / "company-image"),
+        env=env,
+        stdout=log_file, stderr=subprocess.STDOUT,
+    )
+    return proc, log_file, log_path
+
+
+def _read_log(log_path) -> str:
+    try:
+        return Path(log_path).read_text(
+            encoding="utf-8", errors="ignore")[:3000]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 class TestCatalog(unittest.TestCase):
     def test_catalog_has_all_capabilities(self):
         from app import catalog
@@ -52,8 +84,19 @@ class TestCatalog(unittest.TestCase):
         ids = {m["model_id"] for m in catalog.CATALOG}
         # The MiniMax API accepts these model names (no minimax- prefix,
         # no slash). The wrong form "minimax-MiniMax-M3" returns HTTP 400.
+        #
+        # v2.2.44: the assertion was on "MiniMax-M1", which the catalog
+        # no longer offers -- the provider list moved on to M2 and M3.
+        # The point of the test is the FORM of the id, so it now checks
+        # the models the catalog actually carries. A test that pins a
+        # model the product has dropped tests the catalogue's history,
+        # not the catalogue.
         self.assertIn("MiniMax-M3", ids)
-        self.assertIn("MiniMax-M1", ids)
+        self.assertIn("MiniMax-M2", ids)
+        for model_id in ids:
+            if model_id.startswith("MiniMax"):
+                self.assertNotIn("minimax-", model_id)
+                self.assertNotIn("/", model_id)
 
 
 class TestKeys(unittest.TestCase):
@@ -122,12 +165,7 @@ class TestCompanyContainerBoot(unittest.TestCase):
             "COMPANY_NETWORK_ALIAS": f"company-{self.company_id}",
             "AGENT_CORP_DATA": str(_TEST_DATA),
         })
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "app.main"],
-            cwd=str(ROOT / "company-image"),
-            env=env,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )
+        proc, log_file, log_path = _spawn_company(env)
         # Wait for it to be ready (up to 20s — the kernel boots 7 agents)
         ready = False
         for _ in range(100):
@@ -141,8 +179,9 @@ class TestCompanyContainerBoot(unittest.TestCase):
             time.sleep(0.2)
         if not ready:
             proc.terminate()
-            stdout = proc.stdout.read().decode(errors="ignore") if proc.stdout else ""
-            self.fail(f"company container didn't boot in 20s. output:\n{stdout[:3000]}")
+            log_file.close()
+            self.fail("company container didn't boot in 20s. output:\n"
+                      f"{_read_log(log_path)}")
         try:
             r = urllib.request.urlopen(f"http://localhost:{port}/api/health", timeout=2.0)
             data = json.loads(r.read())
@@ -151,10 +190,24 @@ class TestCompanyContainerBoot(unittest.TestCase):
             # agents endpoint
             r = urllib.request.urlopen(f"http://localhost:{port}/api/agents", timeout=2.0)
             agents = json.loads(r.read())
-            self.assertEqual(len(agents), 7)
-            self.assertIn("CEO", agents)
-            self.assertIn("CFO", agents)
-            self.assertIn("Sales", agents)
+            # v2.2.44: the count comes from the kernel's own pool policy.
+            #
+            # The assertion used to be a hardcoded 7, which was true when
+            # the company ran one agent per role. Workers now run in
+            # pools of 3 (v2.1.6) and the QC has a pool of 2 (v2.2.34),
+            # so the roster is 28. Deriving the number from the same
+            # policy the company uses means the test breaks when the
+            # POLICY changes, not when someone changes a number.
+            from agentkernel import pools as _pools
+            roles = (["CEO", "CFO", "COO", "QC", "Sales", "Integrator"] +
+                     ["Copywriter", "Designer", "Engineer", "Marketer",
+                      "Writer", "Researcher", "Programmer"])
+            expected = sum(_pools.pool_size_for(role) for role in roles)
+            self.assertEqual(len(agents), expected)
+            # /api/agents returns the role name of every agent instance.
+            names = set(agents)
+            for role in ("CEO", "CFO", "COO", "QC", "Sales", "Programmer"):
+                self.assertIn(role, names)
             # config endpoint
             r = urllib.request.urlopen(f"http://localhost:{port}/api/config", timeout=2.0)
             cfg = json.loads(r.read())
@@ -165,6 +218,7 @@ class TestCompanyContainerBoot(unittest.TestCase):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+            log_file.close()
 
     def test_company_container_submits_job(self):
         import urllib.request
@@ -177,12 +231,7 @@ class TestCompanyContainerBoot(unittest.TestCase):
             "COMPANY_NETWORK_ALIAS": f"company-{self.company_id}",
             "AGENT_CORP_DATA": str(_TEST_DATA),
         })
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "app.main"],
-            cwd=str(ROOT / "company-image"),
-            env=env,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )
+        proc, log_file, _log_path = _spawn_company(env)
         for _ in range(100):
             try:
                 r = urllib.request.urlopen(f"http://localhost:{port}/api/health", timeout=1.0)
@@ -211,6 +260,7 @@ class TestCompanyContainerBoot(unittest.TestCase):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+            log_file.close()
 
 
 if __name__ == "__main__":

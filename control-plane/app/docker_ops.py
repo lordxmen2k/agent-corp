@@ -21,6 +21,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -368,36 +369,137 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
     )
 
 
-def stop_company_container(volume: Path) -> bool:
-    pid_file = volume / "container.pid"
-    if not pid_file.exists():
-        # v0.8.18: still clear any registry entry for this company —
-        # the volume path encodes the company_id.
-        _unregister_subprocess(volume.name)
+def _pid_alive(pid: int) -> bool:
+    """Is this pid still running? WITHOUT signalling it.
+
+    v2.2.44. ``os.kill(pid, 0)`` is the POSIX way to ask "does this
+    process exist?", and on Windows it is the opposite: CPython maps any
+    signal other than CTRL_C_EVENT / CTRL_BREAK_EVENT to
+    ``TerminateProcess(handle, signal)``. So ``os.kill(pid, 0)`` on
+    Windows TERMINATES the process with exit code 0, and it never
+    raises ProcessLookupError. The old liveness loop was therefore
+    both wrong and dangerous -- it killed a process it meant to look
+    at.
+
+    This asks the question without touching the process: on Windows it
+    opens a SYNCHRONIZE handle (which needs no terminate rights) and
+    checks the exit code; on POSIX the old behaviour is correct.
+    """
+    if pid <= 0:
         return False
-    try:
-        pid = int(pid_file.read_text(encoding="utf-8").strip())
-        os.kill(pid, 15)
-        # give it 5s to die cleanly
-        for _ in range(50):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                pid_file.unlink(missing_ok=True)
-                _unregister_subprocess(volume.name)
-                return True
-            time.sleep(0.1)
-        # SIGKILL
+    if os.name == "nt":
         try:
-            os.kill(pid, 9)
-        except ProcessLookupError:
-            pass
-        pid_file.unlink(missing_ok=True)
-        _unregister_subprocess(volume.name)
-        return True
-    except Exception as e:
-        log.warning("stop failed: %s", e)
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            SYNCHRONIZE = 0x00100000
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            handle = k32.OpenProcess(
+                SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                False, pid)
+            if not handle:
+                return False
+            try:
+                code = wintypes.DWORD()
+                if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return False
+                STILL_ACTIVE = 259
+                return code.value == STILL_ACTIVE
+            finally:
+                k32.CloseHandle(handle)
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        # It exists; we just may not signal it.
+        return True
+    return True
+
+
+def stop_company_container(volume: Path) -> bool:
+    """Stop the company subprocess that belongs to ``volume``.
+
+    v2.2.44. The company is stopped through the REGISTRY, not through
+    the PID file.
+
+    The PID file was always a hint -- the module's own comment says so
+    ("the PID file is just a hint that can go stale"). But it was the
+    thing we KILLED, and a stale PID on Windows is a loaded gun:
+
+    * ``os.kill(pid, 15)`` on a PID the OS has already recycled opens
+      whatever process now owns that PID with PROCESS_ALL_ACCESS and
+      terminates it. The live boot test lost its own test process
+      this way -- no traceback, no output, just gone.
+    * ``os.kill(pid, 0)`` is not a liveness check on Windows at all; it
+      is TerminateProcess with exit code 0. The old loop meant to ASK
+      whether the company was still alive, and KILLED it instead.
+
+    So: if the registry knows the process, we use the process object
+    (``proc.terminate()`` / ``proc.kill()``), which can only ever hit
+    the process we started. The PID file is a fallback for a company
+    whose registry entry is gone -- a control-plane restart -- and even
+    then it is verified with ``_pid_alive`` first.
+    """
+    company_id = volume.name
+    pid_file = volume / "container.pid"
+    rec = get_subprocess_record(company_id)
+    stopped = False
+
+    if rec is not None and rec.proc.poll() is None:
+        # The registry has the real process object. Use it: it cannot
+        # possibly refer to an unrelated process.
+        try:
+            rec.proc.terminate()
+            try:
+                rec.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                rec.proc.kill()
+                try:
+                    rec.proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            stopped = True
+        except Exception as e:  # noqa: BLE001
+            log.warning("stop failed for %s: %s", company_id, e)
+    else:
+        # No registry record -- a company started by an earlier control
+        # plane. The PID file is the only handle we have, and it may
+        # be stale, so it is used carefully.
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+        except Exception:  # noqa: BLE001
+            pid = None
+        if pid and _pid_alive(pid):
+            try:
+                if os.name == "nt":
+                    os.kill(pid, signal.SIGTERM)
+                else:
+                    os.kill(pid, 15)
+                for _ in range(50):
+                    if not _pid_alive(pid):
+                        break
+                    time.sleep(0.1)
+                else:
+                    if os.name == "nt":
+                        os.kill(pid, signal.SIGTERM)
+                    else:
+                        os.kill(pid, 9)
+                stopped = True
+            except Exception as e:  # noqa: BLE001
+                log.warning("stop failed for %s (pid %s): %s",
+                            company_id, pid, e)
+        elif pid:
+            log.info("stop: %s (pid %s) is already gone", company_id, pid)
+
+    try:
+        pid_file.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
+    _unregister_subprocess(company_id)
+    return stopped
 
 
 def is_container_running(volume: Path) -> bool:

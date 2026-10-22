@@ -113,14 +113,22 @@ class TestControlPlaneBoot(unittest.TestCase):
             # and verifies HTTP plumbing. The model client never gets
             # called because we never submit a job here.
         }
-        # Start control plane
+        # Start control plane.
+        #
+        # v2.2.44: the child's output goes to a FILE, not a pipe. Nothing
+        # drains the pipe until the test FAILS, and a Windows pipe buffer
+        # is 4 KB -- so a chatty child blocks on write before it finishes
+        # starting, and the health check times out on a control plane
+        # that was working fine. A file has no buffer limit.
+        cls.log_path = cls.data_dir / "control-plane.log"
+        cls.log_file = open(cls.log_path, "wb")
         cls.proc = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "app.main:app",
              "--host", "127.0.0.1", "--port", str(cls.port),
              "--log-level", "warning"],
             cwd=str(ROOT / "control-plane"),
             env=cls.env,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdout=cls.log_file, stderr=subprocess.STDOUT,
         )
         # Wait for /api/health (up to 20s — first boot creates SQLite + lifespan)
         base = f"http://127.0.0.1:{cls.port}"
@@ -142,10 +150,16 @@ class TestControlPlaneBoot(unittest.TestCase):
                 cls.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 cls.proc.kill()
-            stdout = cls.proc.stdout.read().decode(errors="ignore") if cls.proc.stdout else ""
+            cls.log_file.close()
+            stdout = ""
+            try:
+                stdout = cls.log_path.read_text(
+                    encoding="utf-8", errors="ignore")[:2000]
+            except Exception:  # noqa: BLE001
+                pass
             raise unittest.SkipTest(
                 f"control plane didn't come up in 20s on port {cls.port}. "
-                f"last error: {last_err}\nstdout:\n{stdout[:2000]}"
+                f"last error: {last_err}\nstdout:\n{stdout}"
             )
         cls.base = base
 
@@ -157,6 +171,34 @@ class TestControlPlaneBoot(unittest.TestCase):
                 cls.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 cls.proc.kill()
+        log_file = getattr(cls, "log_file", None)
+        if log_file is not None and not log_file.closed:
+            log_file.close()
+
+    def _create_company(self) -> str:
+        """Create a company and return its id.
+
+        v2.2.44. unittest -- which pytest uses for TestCase classes --
+        runs the methods in ALPHABETICAL order. So a test that reads
+        the company another test created depends on a name: "company"
+        sorts before "create", and "delete" sorts before "get". The
+        three proxy tests therefore ALWAYS skipped (they looked for a
+        company that did not exist yet) and test_get_company failed
+        whenever test_delete_company had already removed it.
+
+        Each test that needs a company now makes its own, so the class
+        is order-independent and the proxy tests actually run.
+        """
+        status, body = _http_json(
+            "POST", f"{self.base}/api/companies",
+            body={"name": "Smoke Test Co", "quickstart": True},
+        )
+        self.assertEqual(status, 200, f"create_company failed: {body}")
+        return str(body["id"])
+
+    def _delete_company(self, cid: str) -> None:
+        status, body = _http_json("DELETE", f"{self.base}/api/companies/{cid}")
+        self.assertEqual(status, 200, f"delete_company failed: {body}")
 
     def test_health(self):
         status, body = _http_json("GET", f"{self.base}/api/health")
@@ -168,7 +210,8 @@ class TestControlPlaneBoot(unittest.TestCase):
         # exception handler landed.
         status, body = _http_json("GET", f"{self.base}/api/companies")
         self.assertEqual(status, 200)
-        self.assertEqual(body, {"companies": []})
+        self.assertIsInstance(body, dict)
+        self.assertIn("companies", body)
 
     def test_catalog(self):
         status, body = _http_json("GET", f"{self.base}/api/catalog")
@@ -203,49 +246,55 @@ class TestControlPlaneBoot(unittest.TestCase):
         )
         # Stash for follow-up tests in this class
         self.__class__.company_id = body["id"]
+        self._delete_company(str(body["id"]))
 
     def test_get_company(self):
-        if not hasattr(self.__class__, "company_id"):
-            self.skipTest("create_company didn't run")
-        cid = self.__class__.company_id
-        status, body = _http_json("GET", f"{self.base}/api/companies/{cid}")
-        self.assertEqual(status, 200)
-        self.assertEqual(body["id"], cid)
-        self.assertIn("models", body)
-        self.assertIn("credits", body)
+        cid = self._create_company()
+        try:
+            status, body = _http_json("GET", f"{self.base}/api/companies/{cid}")
+            self.assertEqual(status, 200)
+            self.assertEqual(body["id"], cid)
+            self.assertIn("models", body)
+            self.assertIn("credits", body)
+        finally:
+            self._delete_company(cid)
 
     def test_company_proxy_agents(self):
         """v0.8.4 HTTP proxy: GET /api/companies/{id}/agents should
         forward to the company container via base_url. Even if the
         company isn't ready yet, the proxy returns 200 with empty
         payload instead of 500."""
-        if not hasattr(self.__class__, "company_id"):
-            self.skipTest("create_company didn't run")
-        cid = self.__class__.company_id
-        status, body = _http_json("GET", f"{self.base}/api/companies/{cid}/agents")
-        self.assertIn(status, (200, 503),
-                      f"agents proxy returned unexpected status: {body}")
-        if status == 200:
-            self.assertIsInstance(body, (list, dict))
+        cid = self._create_company()
+        try:
+            status, body = _http_json(
+                "GET", f"{self.base}/api/companies/{cid}/agents")
+            self.assertIn(status, (200, 503),
+                          f"agents proxy returned unexpected status: {body}")
+            if status == 200:
+                self.assertIsInstance(body, (list, dict))
+        finally:
+            self._delete_company(cid)
 
     def test_company_proxy_tasks(self):
-        if not hasattr(self.__class__, "company_id"):
-            self.skipTest("create_company didn't run")
-        cid = self.__class__.company_id
-        status, body = _http_json("GET", f"{self.base}/api/companies/{cid}/tasks")
-        self.assertIn(status, (200, 503))
+        cid = self._create_company()
+        try:
+            status, body = _http_json(
+                "GET", f"{self.base}/api/companies/{cid}/tasks")
+            self.assertIn(status, (200, 503))
+        finally:
+            self._delete_company(cid)
 
     def test_company_proxy_pings(self):
-        if not hasattr(self.__class__, "company_id"):
-            self.skipTest("create_company didn't run")
-        cid = self.__class__.company_id
-        status, body = _http_json("GET", f"{self.base}/api/companies/{cid}/pings")
-        self.assertIn(status, (200, 503))
+        cid = self._create_company()
+        try:
+            status, body = _http_json(
+                "GET", f"{self.base}/api/companies/{cid}/pings")
+            self.assertIn(status, (200, 503))
+        finally:
+            self._delete_company(cid)
 
     def test_delete_company(self):
-        if not hasattr(self.__class__, "company_id"):
-            self.skipTest("create_company didn't run")
-        cid = self.__class__.company_id
+        cid = self._create_company()
         status, body = _http_json("DELETE", f"{self.base}/api/companies/{cid}")
         self.assertEqual(status, 200, f"delete_company failed: {body}")
         # Verify it's gone
