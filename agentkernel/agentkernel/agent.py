@@ -356,6 +356,32 @@ class Agent:
     # v2.2.5: advisors the CEO has already asked in the current turn.
     # When it covers Sales+CFO the fan-out is complete and the turn ends.
     _turn_fanout_targets: set[str] = field(default_factory=set)
+    # v2.2.79: the ONE pending inbox get for this agent.
+    #
+    # It exists because of a message-loss race. The wait used to be
+    # `await asyncio.wait_for(self.config.inbox.get(), timeout=d)`.
+    # When the timeout fired at the same moment a message arrived, the
+    # cancellation landed on the `get()` AFTER it had already taken the
+    # item off the queue -- and the message was gone. Not logged, not
+    # counted, never delivered.
+    #
+    # Live proof: the Verdem Coffee job (83f44f0f), 23:19:34. The
+    # Programmer wrote index.html; the kernel asked it to write the two
+    # remaining files of the set ("asked Programmer to finish the
+    # deliverable set -- missing: styles.css, app.js"); the message was
+    # put on the Programmer's queue (qsize 0 -> 1); and one second later
+    # the agent's wait timed out with qsize=0. The message had been
+    # swallowed by the cancelled get(). The Programmer has been idle
+    # ever since and the job could never finish.
+    #
+    # The fix: the pending get is NEVER cancelled. It is shielded from
+    # the wait's timeout and reused by the next wait, so a message that
+    # arrives during the timeout window is still there when the agent
+    # looks again.
+    _pending_inbox_get: Any = None
+    # The same for the wake-up queue: a barrier wake-up that is lost is
+    # a CEO that never wakes up.
+    _pending_wakeup_get: Any = None
     # v2.2.9: files already written in the current turn. A worker drafts
     # its deliverable once; a same-turn re-draft of the same path is
     # refused.
@@ -527,35 +553,68 @@ class Agent:
         import logging
         log = logging.getLogger("agentkernel")
         try:
-            # v3.7: check inbox with get_nowait first (avoids the
-            # wait_for cancellation race where the item is in the
-            # queue but get() is blocked). If empty, fall through
-            # to a short wait_for get() to wait for new items.
+            # v2.2.79: the pending get is NEVER cancelled.
+            #
+            # The old code was:
+            #
+            #     msg = self.config.inbox.get_nowait()      # fast path
+            #     msg = await asyncio.wait_for(
+            #         self.config.inbox.get(), timeout=deadline)
+            #
+            # The fast path was added to dodge a cancellation race, but
+            # it only dodged HALF of it. When the timeout fired at the
+            # same moment a message arrived, the cancellation landed on
+            # the `get()` AFTER it had already taken the item off the
+            # queue. The message was gone -- not logged, not counted,
+            # never delivered -- and the agent went back to sleep on an
+            # empty inbox.
+            #
+            # Live proof: the Verdem Coffee job (83f44f0f), 23:19:34.
+            # The kernel asked the Programmer to write the two missing
+            # files of the set; the message was put on its queue
+            # (qsize 0 -> 1); one second later the agent's wait timed
+            # out with qsize=0. The message had been swallowed by the
+            # cancelled get(), and the job could never finish.
+            #
+            # Now there is ONE pending get per agent. It is shielded
+            # from the wait's timeout and reused by the next wait, so a
+            # message that arrives during the timeout window is still
+            # there when the agent looks again.
+            if self._pending_inbox_get is None:
+                self._pending_inbox_get = asyncio.ensure_future(
+                    self.config.inbox.get())
             try:
-                msg = self.config.inbox.get_nowait()
-                if isinstance(msg, Message):
-                    log.info("_wait[%s]: got msg from inbox (nowait)", self.config.role)
-                    return msg
-            except asyncio.QueueEmpty:
-                pass
-            # No immediate item; wait briefly for one
-            inbox_coro = self.config.inbox.get()
-            try:
-                msg = await asyncio.wait_for(inbox_coro, timeout=deadline)
-                if isinstance(msg, Message):
-                    log.info("_wait[%s]: got msg from inbox", self.config.role)
-                    return msg
+                msg = await asyncio.wait_for(
+                    asyncio.shield(self._pending_inbox_get),
+                    timeout=deadline)
             except asyncio.TimeoutError:
-                log.info("_wait[%s]: inbox timeout (qsize=%d)", self.config.role, self.config.inbox.qsize())
-            # No inbox message; try wakeup
+                msg = None
+            except asyncio.CancelledError:
+                # The agent itself is being cancelled: leave the pending
+                # get alone and let it go.
+                raise
+            if isinstance(msg, Message):
+                self._pending_inbox_get = None
+                log.info("_wait[%s]: got msg from inbox", self.config.role)
+                return msg
+            log.info("_wait[%s]: inbox timeout (qsize=%d)", self.config.role,
+                     self.config.inbox.qsize())
+            # No inbox message; try wakeup. The wake-up queue gets the
+            # SAME treatment: a lost barrier wake-up is a CEO that never
+            # wakes up, which is a job that never finishes.
             if wakeup_q is not None:
-                wakeup_coro = wakeup_q.get()
+                if self._pending_wakeup_get is None:
+                    self._pending_wakeup_get = asyncio.ensure_future(
+                        wakeup_q.get())
                 try:
-                    evt = await asyncio.wait_for(wakeup_coro, timeout=0.1)
-                    if isinstance(evt, dict):
-                        return self._wakeup_to_message(evt)
+                    evt = await asyncio.wait_for(
+                        asyncio.shield(self._pending_wakeup_get),
+                        timeout=0.1)
                 except asyncio.TimeoutError:
-                    pass
+                    evt = None
+                if isinstance(evt, dict):
+                    self._pending_wakeup_get = None
+                    return self._wakeup_to_message(evt)
             return None
         except Exception as e:
             log.warning("_wait[%s]: error: %s", self.config.role, e)

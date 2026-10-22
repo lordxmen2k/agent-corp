@@ -101,6 +101,11 @@ class Manifest:
     file_count: int = 0
     total_bytes: int = 0
     files: list[FileEntry] = field(default_factory=list)
+    # v2.2.78: which VERSION of the deliverable this is. Version 1 is
+    # the first delivery; a customer change request produces the next
+    # one, and the earlier version stays downloadable. The manifest is
+    # the document the customer reads, so the version belongs on it.
+    version: int = 1
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -108,6 +113,7 @@ class Manifest:
             "package": self.package,
             "file_count": self.file_count,
             "total_bytes": self.total_bytes,
+            "version": self.version,
             "files": [f.as_dict() for f in self.files],
         }
 
@@ -240,6 +246,7 @@ def render_manifest_text(manifest: Manifest) -> str:
         f"files      : {manifest.file_count}",
         f"total bytes: {manifest.total_bytes}",
         f"format     : {manifest.format}",
+        f"version    : {manifest.version}",
         "",
     ]
     width = max((len(f.path) for f in manifest.files), default=10)
@@ -318,7 +325,8 @@ def _safe_members(root: Path, exclude: Iterable[str] = ()) -> list[tuple[Path, s
 
 def package_directory(root: Path, out_path: Path,
                       fmt: str = DEFAULT_PACKAGE_FORMAT,
-                      exclude: Iterable[str] = ()) -> Manifest:
+                      exclude: Iterable[str] = (),
+                      version: int = 1) -> Manifest:
     """Pack a job folder into one archive and write its manifest.
 
     Writes ``out_path`` (the archive), ``<out_path>.manifest.json``
@@ -327,6 +335,8 @@ def package_directory(root: Path, out_path: Path,
 
     The archive and the manifest are excluded from the archive's own
     contents: a package that contains itself is a corrupt package.
+
+    ``version`` is which version of the deliverable this is (v2.2.78).
     """
     root = Path(root)
     out_path = Path(out_path)
@@ -363,6 +373,7 @@ def package_directory(root: Path, out_path: Path,
         file_count=len(files),
         total_bytes=sum(f.size for f in files),
         files=files,
+        version=int(version),
     )
     # The manifest is written BEFORE the archive so the text inside the
     # archive is the listing of exactly what is in it.

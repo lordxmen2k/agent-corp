@@ -38,6 +38,13 @@ PAIRS: list[tuple[str, str]] = [
     # reach the container, and the live runtime would quietly keep the
     # orphans of a replaced plan blocking the job forever.
     ("agentkernel/agentkernel/plan_reconcile.py", f"{KERNEL}/plan_reconcile.py"),
+    # v2.2.78: the CHANGE REQUESTS -- the record of what the customer
+    # asked for about a finished job, the version snapshot that keeps
+    # the old deliverable downloadable, and the reopen that produces the
+    # next version. A module that is not in this list does not reach the
+    # container, and the live runtime would keep refusing to change a
+    # shipped job.
+    ("agentkernel/agentkernel/changes.py", f"{KERNEL}/changes.py"),
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),

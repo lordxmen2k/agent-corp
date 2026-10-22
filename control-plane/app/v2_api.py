@@ -503,6 +503,107 @@ async def release_thread(thread_id: str, body: dict[str, Any] | None = None):
     }
 
 
+@router.get("/threads/{thread_id}/changes")
+async def thread_changes(thread_id: str):
+    """The CHANGES area of a job: what the customer asked for, and
+    every version of the deliverable.
+
+    v2.2.78. A customer who has received a landing page and then says
+    "the image is not centred" must not have to open a new job. The job
+    is the unit of work; the change is a request against it.
+
+    The decision of what happens to a request is in the KERNEL
+    (``agentkernel.changes``), not here. This endpoint forwards to the
+    company runtime and returns what the kernel decided.
+    """
+    import httpx
+    from app.db import Company, make_session
+    from app.thread_activity import resolve_legacy_binding
+
+    with get_bot_session() as s:
+        t = s.query(Thread).filter_by(id=thread_id).first()
+        if not t:
+            raise HTTPException(404, "thread not found")
+        recorded = (getattr(t, "legacy_job_id", "") or "").strip()
+
+    legacy_id, task_id = resolve_legacy_binding(thread_id)
+    task_id = task_id or recorded
+    if not legacy_id or not task_id:
+        return {"changes": [], "versions": [],
+                "note": "this thread has no job yet"}
+
+    with make_session() as s:
+        legacy = s.query(Company).filter_by(id=legacy_id).first()
+        if not legacy:
+            raise HTTPException(404, "company not found")
+        base = (legacy.base_url
+                or f"http://localhost:{legacy.container_port}").rstrip("/")
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            r = await client.get(f"{base}/api/tasks/{task_id}/changes")
+    except Exception as e:
+        raise HTTPException(502, f"company runtime unreachable: {e}")
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, r.text)
+    return r.json()
+
+
+@router.post("/threads/{thread_id}/changes")
+async def create_thread_change(thread_id: str, body: dict[str, Any]):
+    """Ask for a change (or ask a question) about a finished job.
+
+    v2.2.78. The kernel decides what happens: a CHANGE re-opens the job
+    and produces the next version of the deliverable (the version the
+    customer already has stays downloadable); a QUESTION goes to the CEO
+    and does not touch the deliverable.
+    """
+    import httpx
+    from app.db import Company, make_session
+    from app.thread_activity import resolve_legacy_binding
+
+    body = body or {}
+    text = str(body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "describe what you want changed")
+    kind = str(body.get("kind") or "change").strip().lower()
+    if kind not in ("change", "question"):
+        raise HTTPException(400, f"unknown kind: {kind}")
+
+    with get_bot_session() as s:
+        t = s.query(Thread).filter_by(id=thread_id).first()
+        if not t:
+            raise HTTPException(404, "thread not found")
+        recorded = (getattr(t, "legacy_job_id", "") or "").strip()
+
+    legacy_id, task_id = resolve_legacy_binding(thread_id)
+    task_id = task_id or recorded
+    if not legacy_id or not task_id:
+        raise HTTPException(409, "this thread has no job to change")
+
+    with make_session() as s:
+        legacy = s.query(Company).filter_by(id=legacy_id).first()
+        if not legacy:
+            raise HTTPException(404, "company not found")
+        base = (legacy.base_url
+                or f"http://localhost:{legacy.container_port}").rstrip("/")
+
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            r = await client.post(f"{base}/api/tasks/{task_id}/changes", json={
+                "text": text,
+                "kind": kind,
+                "requested_by": str(body.get("requested_by") or "OWNER"),
+                "target": str(body.get("target") or ""),
+            })
+    except Exception as e:
+        raise HTTPException(502, f"company runtime unreachable: {e}")
+    if r.status_code >= 400:
+        # The kernel's refusal is the answer: it says what went wrong.
+        raise HTTPException(r.status_code, r.text)
+    return r.json()
+
+
 @router.get("/threads/{thread_id}/deliverable")
 def thread_deliverable(thread_id: str):
     """Return the latest deliverable file content for a thread.

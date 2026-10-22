@@ -2799,3 +2799,128 @@ control plane, provider fault injection at the transport, an API that
 requires authentication by default rather than by configuration, a
 reviewer that can SEE a rendered image, and a quality score in the
 product's own UI rather than only in CI.
+
+---
+
+### 10.78 A shipped job can be CHANGED (v2.2.78)
+
+The customer asked for a new area:
+
+> *"We need an area inside each job where even after its finished we can
+> make suggestions or changes or updates -- maybe the image it generated
+> is not centered correctly -- without having to create a brand new job
+> from scratch."*
+
+The naming: the area is **Changes**, one item is a **change request**,
+the button is **Request a change**, and the result is **Version 2**.
+
+**Why "Changes" and not "Revisions":** the kernel already uses "revision"
+for the company replacing its own rejected draft. Giving that word to the
+customer's request would give one word two owners. "Revisions" is also
+the marketplace-native word (a Fiverr buyer adds a *revision* to an
+order), so it was the runner-up.
+
+#### The rule
+
+> **A shipped job is final -- until the CUSTOMER asks for a change.**
+
+v2.2.71 made a shipped job final: the manifest, the archive and the files
+on disk must agree, and no worker may write into a shipped job. That
+rule is right, and it is why a change request is an EXPLICIT, VERSIONED
+reopening rather than an un-ship:
+
+1. the customer describes the change;
+2. the kernel snapshots the version they already have, so it stays
+   downloadable -- a change must never cost the customer what they
+   already got;
+3. the kernel creates the REVISION subtask ITSELF and dispatches the
+   worker. The customer does not have to wait for a CEO and a COO to
+   decide that a change is a change (that is exactly how the Verdem job
+   stalled);
+4. the worker revises, the QC rules on the CHANGED file (a verdict is
+   tied to the content it judged), and the job is delivered again as the
+   next version;
+5. the kernel rebuilds the package at delivery, so the archive describes
+   the files as they are now.
+
+A **question** shares the area and does none of that: it goes to the
+CEO, who answers, and the deliverable is untouched.
+
+#### Where the decision lives
+
+`agentkernel/changes.py` -- the record, the store, the version snapshot
+and the reopen. The HTTP layers do not decide:
+
+* the company runtime: `GET/POST /api/tasks/{task_id}/changes`;
+* the control plane: `GET/POST /api/v2/threads/{thread_id}/changes`
+  (forwards, and reports the kernel's refusal as an error -- the
+  customer pressed a button; a silent no-op is the worst answer);
+* the dashboard: the **Changes** panel on the job, with the list of
+  requests, the versions, and the form.
+
+The manifest now records the version (`version: 2`), because the manifest
+is the document the customer reads.
+
+#### Test
+
+`agentkernel/tests/test_change_requests.py` -- 11 tests (the module does
+not exist on the old code, so every one of them fails there).
+`control-plane/tests/test_change_requests_endpoint.py` -- 9 tests against
+a REAL local HTTP server standing in for the company runtime, because the
+shape of the request and the response is the contract.
+
+---
+
+### 10.79 A message must not be lost when the wait times out (v2.2.79)
+
+While proving v2.2.78 end to end, the Verdem Coffee job (83f44f0f)
+stalled with the Programmer idle and the job unable to finish. The log
+says exactly what happened:
+
+```
+23:19:34  auto hand-off: subtask 5aef3e89 is not finished yet --
+          2 declared file(s) still missing: styles.css, app.js
+23:19:34  put: msg.id=b4431b1a to=Programmer qsize_before=0
+23:19:34  put-ok: msg.id=b4431b1a to=Programmer qsize_after=1
+23:19:34  asked Programmer to finish the deliverable set for 5aef3e89
+23:19:35  _wait[Programmer]: inbox timeout (qsize=0)
+```
+
+The message was put on the Programmer's queue. One second later the
+queue was EMPTY and the message had never been delivered. The agent had
+been waiting with:
+
+```python
+await asyncio.wait_for(self.config.inbox.get(), timeout=deadline)
+```
+
+**When the timeout fires at the same moment a message arrives, the
+cancellation lands on the `get()` AFTER it has already taken the item off
+the queue. The message is gone** -- not logged, not counted, never
+delivered -- and the worker goes back to sleep on an empty inbox.
+
+A fast path (`get_nowait()` first) had been added earlier to dodge HALF
+of this race: it covers a message that arrives BEFORE the `get()` is
+called, and not a message that arrives while the `get()` is blocked. The
+half that was covered hid the half that was not.
+
+#### The fix
+
+**The pending get is never cancelled.** There is ONE pending get per
+agent. It is shielded from the wait's timeout and reused by the next
+wait, so a message that arrives during the timeout window is still there
+when the agent looks again. The wake-up queue gets the same treatment: a
+lost barrier wake-up is a CEO that never wakes up.
+
+#### Test
+
+`agentkernel/tests/test_message_loss.py` -- 2 tests, both fail on the old
+code. The queue in the test takes the item off the queue and then waits,
+which is the exact state the agent was in when its wait timed out.
+
+```
+FAILED test_message_loss.py::...::test_a_message_that_arrives_during_the_timeout_is_still_delivered
+FAILED test_message_loss.py::...::test_the_pending_get_is_never_cancelled
+```
+
+---

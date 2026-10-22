@@ -109,6 +109,29 @@ export interface ThreadPage {
   offset: number;
 }
 
+// v2.2.78: the CHANGES area of a finished job.
+export interface ChangeRequest {
+  id: string;
+  task_id: string;
+  kind: "change" | "question";
+  text: string;
+  requested_by: string;
+  created_at: number;
+  status: "open" | "working" | "done" | "declined";
+  version: number;
+  subtask_id?: string;
+  answer?: string;
+  notes?: string;
+  target?: string;
+}
+
+export interface DeliverableVersion {
+  version: number;
+  snapshot: string;
+  live: boolean;
+  files: { path: string; bytes: number }[];
+}
+
 export interface Routine {
   id: string;
   owner_user_id: string;
@@ -372,6 +395,22 @@ export const api = {
     http<{ thread_id: string; from: string; to: string; released: boolean }>(
       `/api/v2/threads/${id}/release`,
       { method: "POST", body: JSON.stringify(body || {}) },
+    ),
+
+  // v2.2.78: the CHANGES area of a finished job. A change request
+  // re-opens the job and produces the next version of the deliverable;
+  // the version the customer already has stays downloadable.
+  threadChanges: (id: string) =>
+    http<{ changes: ChangeRequest[]; versions: DeliverableVersion[] }>(
+      `/api/v2/threads/${id}/changes`,
+    ),
+  createThreadChange: (
+    id: string,
+    body: { text: string; kind?: "change" | "question"; target?: string },
+  ) =>
+    http<{ change_request: ChangeRequest; version: number; action?: string }>(
+      `/api/v2/threads/${id}/changes`,
+      { method: "POST", body: JSON.stringify(body) },
     ),
 
   // routines

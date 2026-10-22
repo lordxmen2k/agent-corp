@@ -1,0 +1,565 @@
+"""A DELIVERED job can be changed, and the old version stays downloadable.
+
+v2.2.78.
+
+A customer who receives a landing page and then says "the image is not
+centred" should not have to open a new job from scratch. The job is the
+unit of work; the change is a request against it.
+
+The rule this module exists to enforce:
+
+    **A shipped job is final -- until the CUSTOMER asks for a change.**
+
+v2.2.71 made a shipped job final: the manifest, the archive and the
+files on disk must agree, and no worker may write into a shipped job.
+That rule is right, and it is why this module does not "un-ship"
+anything. A change request is an EXPLICIT, VERSIONED reopening:
+
+  1. the customer describes the change;
+  2. the kernel snapshots the version they already have, so it stays
+     downloadable (a corrupt or unwanted new version must never cost
+     the customer the old one);
+  3. the kernel creates the REVISION subtask itself and dispatches the
+     worker -- the customer does not have to wait for a CEO and a COO
+     to decide that a change is a change;
+  4. the worker revises, the QC rules on the CHANGED file (a verdict is
+     tied to the content it judged), and the job is delivered again as
+     the next version;
+  5. the package is rebuilt by the kernel at delivery, so the archive
+     describes the files as they are now.
+
+Two kinds of request share the area:
+
+  * ``change`` -- the above. It produces the next version.
+  * ``question`` -- routed to the CEO, who answers. It does NOT reopen
+    the job and it does NOT touch the deliverable.
+
+Everything here is in the kernel, not in the HTTP layer: the API
+endpoint calls ``open_change_request`` and reports what it decided. The
+dashboard is a view of this, not a second implementation of it.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+VERSIONS_DIR = ".versions"
+
+# The kinds of request the area accepts.
+KIND_CHANGE = "change"
+KIND_QUESTION = "question"
+
+# The lifecycle of a request.
+STATUS_OPEN = "open"          # recorded, not started
+STATUS_WORKING = "working"    # the company is on it
+STATUS_DONE = "done"          # answered, or the new version shipped
+STATUS_DECLINED = "declined"  # the company will not do it
+
+
+def _data_root() -> Path:
+    return Path(os.environ.get("AGENT_CORP_DATA",
+                                "/tmp/agent-corp-data/control-plane"))
+
+
+def company_dir(company_id: str) -> Path:
+    return _data_root() / "companies" / str(company_id)
+
+
+def job_folder(company_id: str, task_id: str) -> Path:
+    return company_dir(company_id) / "workspace" / "jobs" / str(task_id)
+
+
+def store_path(company_id: str) -> Path:
+    return company_dir(company_id) / "change_requests.json"
+
+
+# ---- the record -----------------------------------------------------------
+
+@dataclass
+class ChangeRequest:
+    """One request against a finished job.
+
+    One list, one record type: a change and a question are the same
+    kind of thing the customer said about the job, and they are listed
+    together in the area. The kind says what happens next.
+    """
+
+    id: str
+    task_id: str
+    kind: str = KIND_CHANGE
+    text: str = ""
+    requested_by: str = "OWNER"
+    created_at: float = 0.0
+    status: str = STATUS_OPEN
+    version: int = 0          # the deliverable version this produced (0: none)
+    subtask_id: str = ""      # the revision subtask it created
+    answer: str = ""          # the reply, for a question
+    notes: str = ""
+    target: str = ""          # the file the customer named, if any
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @staticmethod
+    def from_dict(d: dict[str, Any]) -> "ChangeRequest":
+        known = {f for f in ChangeRequest.__dataclass_fields__}  # type: ignore[attr-defined]
+        return ChangeRequest(**{k: v for k, v in d.items() if k in known})
+
+
+# ---- the store ------------------------------------------------------------
+
+class ChangeRequestStore:
+    """The change requests of one company, on disk.
+
+    The file is re-read when it changes on disk, so the API process and
+    the agent loop never disagree about what the customer asked for.
+    """
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._cache: dict[str, ChangeRequest] | None = None
+        self._mtime = -1.0
+
+    def _load(self) -> dict[str, ChangeRequest]:
+        try:
+            mtime = self.path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        if self._cache is not None and mtime == self._mtime:
+            return self._cache
+        data: dict[str, Any] = {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            data = {}
+        items = data.get("change_requests") if isinstance(data, dict) else None
+        out: dict[str, ChangeRequest] = {}
+        for d in items or []:
+            if isinstance(d, dict) and d.get("id"):
+                try:
+                    cr = ChangeRequest.from_dict(d)
+                except Exception:  # noqa: BLE001
+                    continue
+                out[cr.id] = cr
+        self._cache = out
+        self._mtime = mtime
+        return out
+
+    def _write(self) -> None:
+        items = [cr.to_dict() for cr in self._load().values()]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"change_requests": items},
+                                  indent=2, ensure_ascii=False),
+                       encoding="utf-8")
+        tmp.replace(self.path)
+        self._mtime = -1.0
+
+    def all(self, task_id: str | None = None) -> list[ChangeRequest]:
+        items = list(self._load().values())
+        if task_id is not None:
+            items = [c for c in items if c.task_id == task_id]
+        items.sort(key=lambda c: c.created_at)
+        return items
+
+    def get(self, cr_id: str) -> ChangeRequest | None:
+        return self._load().get(cr_id)
+
+    def add(self, cr: ChangeRequest) -> ChangeRequest:
+        self._load()[cr.id] = cr
+        self._write()
+        return cr
+
+    def save(self, cr: ChangeRequest) -> ChangeRequest:
+        self._load()[cr.id] = cr
+        self._write()
+        return cr
+
+    def open_for(self, task_id: str, kind: str | None = None) -> list[ChangeRequest]:
+        return [c for c in self.all(task_id)
+                if c.status in (STATUS_OPEN, STATUS_WORKING)
+                and (kind is None or c.kind == kind)]
+
+
+def store_for(company_id: str) -> ChangeRequestStore:
+    return ChangeRequestStore(store_path(company_id))
+
+
+# ---- versions -------------------------------------------------------------
+
+def version_dir(company_id: str, task_id: str, version: int) -> Path:
+    return job_folder(company_id, task_id) / VERSIONS_DIR / f"v{int(version)}"
+
+
+def current_version(company_id: str, task_id: str) -> int:
+    """The version of the deliverable that is LIVE right now.
+
+    Version 1 is the first delivery. Every change request snapshots the
+    live version and produces the next one.
+    """
+    base = job_folder(company_id, task_id) / VERSIONS_DIR
+    snaps = 0
+    try:
+        for p in base.glob("v*"):
+            if p.is_dir():
+                snaps += 1
+    except OSError:
+        pass
+    return snaps + 1
+
+
+def list_versions(company_id: str, task_id: str) -> list[dict[str, Any]]:
+    """Every version of this job's deliverable, oldest first.
+
+    The last entry is the LIVE one (the files in the job folder); the
+    others are the snapshots.
+    """
+    out: list[dict[str, Any]] = []
+    base = job_folder(company_id, task_id) / VERSIONS_DIR
+    try:
+        snaps = sorted(p for p in base.glob("v*") if p.is_dir())
+    except OSError:
+        snaps = []
+    for p in snaps:
+        try:
+            n = int(p.name[1:])
+        except ValueError:
+            continue
+        files = []
+        try:
+            for f in sorted(p.rglob("*")):
+                if f.is_file():
+                    files.append({"path": str(f.relative_to(p)),
+                                  "bytes": f.stat().st_size})
+        except OSError:
+            pass
+        out.append({"version": n, "snapshot": str(p), "files": files,
+                    "live": False})
+    live = current_version(company_id, task_id)
+    folder = job_folder(company_id, task_id)
+    files = []
+    try:
+        for f in sorted(folder.rglob("*")):
+            if not f.is_file():
+                continue
+            rel = str(f.relative_to(folder))
+            if rel.startswith(VERSIONS_DIR + "/") or rel.startswith(".revisions/"):
+                continue
+            files.append({"path": rel, "bytes": f.stat().st_size})
+    except OSError:
+        pass
+    out.append({"version": live, "snapshot": str(folder), "files": files,
+                "live": True})
+    return out
+
+
+def snapshot_version(company_id: str, task_id: str,
+                     version: int) -> list[str]:
+    """Copy the live deliverable into ``.versions/v<version>/``.
+
+    What the customer has must stay downloadable. The snapshot is taken
+    BEFORE the revision writes, so it is exactly what they received.
+
+    The draft history (``.revisions/``) is internal and is not copied;
+    the archive and its manifest ARE copied, because the archive is part
+    of what was delivered.
+    """
+    folder = job_folder(company_id, task_id)
+    if not folder.is_dir():
+        return []
+    dest = version_dir(company_id, task_id, version)
+    dest.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+    try:
+        for f in sorted(folder.rglob("*")):
+            if not f.is_file():
+                continue
+            rel = str(f.relative_to(folder))
+            if rel.startswith(VERSIONS_DIR + "/"):
+                continue
+            if rel.startswith(".revisions/"):
+                continue
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(f, target)
+                copied.append(rel)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return copied
+
+
+# ---- opening a change -----------------------------------------------------
+
+def _deliverable_subtask(tasks: Any, task_id: str,
+                         target: str = "") -> Any:
+    """The subtask that produced the deliverable, for a revision.
+
+    The one marked ``final`` and passed is the one the customer
+    received. If the customer named a file, the subtask that wrote it
+    wins.
+    """
+    try:
+        subs = tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001
+        subs = []
+    from .task import SubtaskState
+
+    def _is_passed(s: Any) -> bool:
+        state = getattr(s, "state", None)
+        if state == SubtaskState.PASSED:
+            return True
+        return str(getattr(state, "value", state) or "") == "passed"
+
+    passed = [s for s in subs if _is_passed(s)]
+    if target:
+        want = str(target).replace("\\", "/").lstrip("/")
+        for s in passed:
+            paths = [str(getattr(s, "deliverable_path", "") or ""),
+                     str((getattr(s, "spec", None) or {}).get("output_path") or "")]
+            for p in paths:
+                if p and p.replace("\\", "/").lstrip("/").endswith(want):
+                    return s
+    finals = [s for s in passed if getattr(s, "final", False)]
+    if finals:
+        return finals[-1]
+    if passed:
+        return passed[-1]
+    return None
+
+
+async def open_change_request(
+    company_id: str,
+    task_id: str,
+    text: str,
+    kind: str = KIND_CHANGE,
+    requested_by: str = "OWNER",
+    target: str = "",
+    tasks: Any = None,
+    bus: Any = None,
+    store: ChangeRequestStore | None = None,
+) -> dict[str, Any]:
+    """Record a request against a finished job, and act on it.
+
+    Returns a dict with the change request and what the kernel decided
+    to do with it. On refusal it returns ``{"error": ...}`` and changes
+    nothing -- a refusal must never look like a delivery.
+    """
+    body = str(text or "").strip()
+    if not body:
+        return {"error": "a change request needs a description"}
+    kind = str(kind or KIND_CHANGE).strip().lower()
+    if kind not in (KIND_CHANGE, KIND_QUESTION):
+        return {"error": f"unknown kind: {kind}"}
+    if tasks is None:
+        return {"error": "no task store"}
+    task = tasks.get(task_id)
+    if task is None:
+        return {"error": f"job {task_id} not found"}
+
+    from .task import TaskState
+
+    if kind == KIND_CHANGE and task.state not in TaskState.terminal():
+        return {"error": ("the job is still running -- wait for it to "
+                           "ship before asking for a change")}
+
+    st = store or store_for(company_id)
+    cr = ChangeRequest(
+        id=str(uuid.uuid4()),
+        task_id=task_id,
+        kind=kind,
+        text=body,
+        requested_by=str(requested_by or "OWNER"),
+        created_at=time.time(),
+        status=STATUS_OPEN,
+        target=str(target or ""),
+    )
+
+    if kind == KIND_QUESTION:
+        st.add(cr)
+        await _ask_the_ceo(company_id, task, cr, bus)
+        cr.status = STATUS_WORKING
+        st.save(cr)
+        return {"change_request": cr.to_dict(), "action": "asked the CEO",
+                "version": 0}
+
+    # ---- a change: version the deliverable and revise it ----
+    sub = _deliverable_subtask(tasks, task_id, target)
+    if sub is None:
+        return {"error": ("this job has no delivered work to change -- "
+                           "ask a question instead")}
+
+    live = current_version(company_id, task_id)
+    copied = snapshot_version(company_id, task_id, live)
+    cr.version = live + 1
+    st.add(cr)
+
+    # The revision subtask. The kernel creates it -- the customer asked
+    # for a change, and making the CEO and the COO agree that a change
+    # is a change is how the job used to stall.
+    from .task import Subtask, SubtaskState
+
+    old_spec = dict(getattr(sub, "spec", None) or {})
+    old_spec["revision_of"] = sub.id
+    old_spec["change_request"] = cr.id
+    old_spec["qc_feedback"] = body
+    old_spec["change_note"] = (
+        "The customer asked for a change to the delivered work:\n\n"
+        f"{body}\n\n"
+        "Make the change and keep everything else that was approved. "
+        "This is version %d of the deliverable; version %d stays "
+        "downloadable." % (live + 1, live))
+    out_path = (str(old_spec.get("output_path") or "")
+                or str(getattr(sub, "deliverable_path", "") or ""))
+    if out_path:
+        old_spec["output_path"] = out_path
+    old_spec["brief"] = (str(old_spec.get("brief") or "")
+                         + "\n\nCUSTOMER CHANGE REQUEST:\n" + body)
+
+    new_sub = Subtask.new(
+        parent_id=task_id,
+        assigned_to=str(getattr(sub, "assigned_to", "") or "Programmer"),
+        title="%s (customer change)" % str(getattr(sub, "title", "") or "the work"),
+        spec=old_spec,
+        final=bool(getattr(sub, "final", False)),
+        supersedes=sub.id,
+    )
+    new_sub.state = SubtaskState.READY
+    new_sub.deliverable_path = out_path
+    tasks.save_subtask(new_sub)
+    cr.subtask_id = new_sub.id
+    cr.status = STATUS_WORKING
+
+    # The job re-opens. This is the EXPLICIT reopening -- force=True,
+    # because the job is terminal and this is the one path allowed to
+    # say so.
+    task.transition(TaskState.IN_PROGRESS, by="OWNER", force=True,
+                    note=("re-opened by change request %s (%s)"
+                          % (cr.id[:8], body[:80])))
+    tasks.save(task)
+
+    st.save(cr)
+    await _dispatch_revision(company_id, task_id, new_sub, sub, body, bus)
+    return {
+        "change_request": cr.to_dict(),
+        "action": "revision dispatched",
+        "version": cr.version,
+        "previous_version": live,
+        "previous_version_files": copied,
+        "subtask_id": new_sub.id,
+    }
+
+
+async def _dispatch_revision(company_id: str, task_id: str, new_sub: Any,
+                              old_sub: Any, body: str, bus: Any) -> None:
+    """Wake the worker with the revision.
+
+    Same contract as the plan's dispatch: the agent reads the subtask
+    id from the event body, and the kernel hands it the previous draft
+    so it never has to read a file.
+    """
+    if bus is None:
+        return
+    from .message import Message, MessageKind
+
+    payload: dict[str, Any] = {
+        "subtask_id": new_sub.id,
+        "task_id": task_id,
+        "title": new_sub.title,
+        "spec": new_sub.spec,
+    }
+    old_path = str(getattr(old_sub, "deliverable_path", "") or "")
+    if old_path:
+        p = job_folder(company_id, task_id) / old_path.replace(
+            "jobs/%s/" % task_id, "", 1)
+        try:
+            if p.is_file():
+                payload["previous_draft"] = p.read_text(
+                    encoding="utf-8", errors="replace")[:24000]
+                payload["previous_draft_path"] = old_path
+        except OSError:
+            pass
+    msg = Message.new(
+        from_role="CEO",
+        to_role=str(new_sub.assigned_to),
+        kind=MessageKind.REQUEST,
+        body=payload,
+        task_id=task_id,
+        company_id=company_id,
+    )
+    try:
+        await bus.publish(msg)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _ask_the_ceo(company_id: str, task: Any, cr: ChangeRequest,
+                       bus: Any) -> None:
+    """A question goes to the CEO, who answers the customer."""
+    if bus is None:
+        return
+    from .message import Message, MessageKind
+
+    msg = Message.new(
+        from_role="OWNER",
+        to_role="CEO",
+        kind=MessageKind.REQUEST,
+        body={
+            "change_request_id": cr.id,
+            "text": cr.text,
+            "question": True,
+            "task_id": cr.task_id,
+            "job_title": str(getattr(task, "title", "") or ""),
+            "note": ("The customer asked about the delivered job. Answer "
+                     "them with send_message(to=\"OWNER\", kind=\"response\", "
+                     "body={\"text\": \"...\"}). Do not change the "
+                     "deliverable -- this is a question."),
+        },
+        task_id=cr.task_id,
+        company_id=company_id,
+    )
+    try:
+        await bus.publish(msg)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def close_shipped_version(company_id: str, task_id: str, version: int) -> None:
+    """The version that just shipped closes the request that asked for it.
+
+    Called from ``refresh_task_package`` -- the ONE place that decides
+    "the job shipped, here is its package". A request that is still open
+    after its version shipped is a request the customer thinks is being
+    worked on and is not.
+    """
+    st = store_for(company_id)
+    for cr in st.open_for(task_id, KIND_CHANGE):
+        if cr.version and cr.version <= int(version):
+            cr.status = STATUS_DONE
+            cr.notes = ("version %d shipped" % int(version))
+            st.save(cr)
+
+
+def record_answer(company_id: str, task_id: str, text: str) -> ChangeRequest | None:
+    """Record the CEO's answer to an open question.
+
+    Called from the ONE place that decides a message was sent
+    (``tools._send_message``), so a reply to the customer cannot be
+    lost because another path answered it.
+    """
+    st = store_for(company_id)
+    for cr in st.open_for(task_id, KIND_QUESTION):
+        cr.answer = str(text or "")
+        cr.status = STATUS_DONE
+        cr.notes = "answered"
+        st.save(cr)
+        return cr
+    return None

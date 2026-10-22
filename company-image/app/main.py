@@ -886,6 +886,62 @@ async def retire_job(task_id: str):
     return {"retired": task_id}
 
 
+# ---- v2.2.78: the CHANGES area ----
+#
+# A customer who has received a landing page and then says "the image
+# is not centred" must not have to open a new job. The job is the unit
+# of work; the change is a request against it.
+#
+# The decision of WHAT happens is in the kernel (``agentkernel.changes``),
+# not here: this endpoint reports what the kernel decided. The dashboard
+# is a view of the same thing, not a second implementation of it.
+class ChangeRequestIn(BaseModel):
+    text: str
+    kind: str = "change"          # "change" -> a new version; "question" -> the CEO answers
+    requested_by: str = "OWNER"
+    target: str = ""              # the file the customer named, if any
+
+
+@app.get("/api/tasks/{task_id}/changes")
+def list_changes(task_id: str):
+    """The requests the customer has made against this job."""
+    from agentkernel.changes import list_versions, store_for
+
+    s = _state()
+    company_id = s.config.get("id") or os.environ.get("COMPANY_ID", "unknown")
+    store = store_for(company_id)
+    return {
+        "task_id": task_id,
+        "changes": [c.to_dict() for c in store.all(task_id)],
+        "versions": list_versions(company_id, task_id),
+    }
+
+
+@app.post("/api/tasks/{task_id}/changes")
+async def create_change(task_id: str, body: ChangeRequestIn):
+    """Ask for a change (or ask a question) about a finished job."""
+    from agentkernel.changes import open_change_request, store_for
+
+    s = _state()
+    company_id = s.config.get("id") or os.environ.get("COMPANY_ID", "unknown")
+    result = await open_change_request(
+        company_id=company_id,
+        task_id=task_id,
+        text=body.text,
+        kind=body.kind,
+        requested_by=body.requested_by,
+        target=body.target,
+        tasks=s.tasks,
+        bus=s.bus,
+        store=store_for(company_id),
+    )
+    if result.get("error"):
+        # A refusal is a refusal: it says what went wrong and it does
+        # not claim that anything was sent.
+        raise HTTPException(409, str(result["error"]))
+    return result
+
+
 # v3.1: extend / override the deadline on a running job. The
 # dashboard uses this when a job needs more time. The kernel will
 # auto-decline a job if its deadline passes; this lets the user push

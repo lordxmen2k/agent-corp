@@ -1,6 +1,6 @@
 ﻿import React, { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, Bot, Thread, ThinkingMode } from "../lib/api";
+import { api, Bot, ChangeRequest, DeliverableVersion, Thread, ThinkingMode } from "../lib/api";
 import { BotPortrait } from "../BotPortrait";
 import { WorkPanel } from "../components/WorkPanel";
 
@@ -512,6 +512,38 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
   const [crewCount, setCrewCount] = useState(0);
   const [pinned, setPinned] = useState(!!thread.pinned);
   const [releasing, setReleasing] = useState(false);
+  // v2.2.78: the CHANGES area.
+  const [changes, setChanges] = useState<ChangeRequest[]>([]);
+  const [versions, setVersions] = useState<DeliverableVersion[]>([]);
+  const [changeText, setChangeText] = useState("");
+  const [changeKind, setChangeKind] = useState<"change" | "question">("change");
+  const [sendingChange, setSendingChange] = useState(false);
+  const [changeErr, setChangeErr] = useState<string | null>(null);
+
+  // Load the changes area whenever the job's state moves. The kernel
+  // is the source of truth: this panel is a view of it.
+  const changeKey = `${thread.id}:${thread.state}:${live?.state || ""}`;
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .threadChanges(thread.id)
+      .then((r) => {
+        if (cancelled) return;
+        setChanges(r.changes || []);
+        setVersions(r.versions || []);
+      })
+      .catch(() => {
+        // A thread with no job yet has no changes. That is not an error
+        // worth showing the customer.
+        if (!cancelled) {
+          setChanges([]);
+          setVersions([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [changeKey]);
 
   const bot_ = bots.find((b) => thread.assigned_bots.includes(b.id));
   const hs = humanState(thread, live);
@@ -554,6 +586,28 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
     } catch (e: any) {
       setPinned(!next);
       setErr(String(e));
+    }
+  };
+
+  // v2.2.78: ask for a change on a finished job -- or ask a question
+  // about it. The kernel decides what happens; this sends the request
+  // and shows what came back.
+  const sendChange = async () => {
+    const text = changeText.trim();
+    if (!text) return;
+    setSendingChange(true);
+    setChangeErr(null);
+    try {
+      await api.createThreadChange(thread.id, { text, kind: changeKind });
+      setChangeText("");
+      await refresh();
+      const r = await api.threadChanges(thread.id);
+      setChanges(r.changes || []);
+      setVersions(r.versions || []);
+    } catch (e: any) {
+      setChangeErr(String(e));
+    } finally {
+      setSendingChange(false);
     }
   };
 
@@ -738,6 +792,121 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
       )}
 
       {err && <div className="mt-4 text-danger text-sm">{err}</div>}
+
+      {/* v2.2.78: THE CHANGES AREA.
+          A job that has shipped can still be changed. The customer
+          asks here instead of opening a new job from scratch; the
+          kernel produces the next version of the deliverable, and the
+          version they already have stays downloadable. */}
+      {live?.legacy_job_id && (
+        <div className="mt-6">
+          <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1.5">
+            Changes
+            {versions.length > 1 && (
+              <span className="ml-2 normal-case tracking-normal text-text-dim">
+                — {versions.length} versions
+              </span>
+            )}
+          </div>
+
+          {/* the versions: the live one, and the ones the customer
+              already has. The old ones stay downloadable -- a change
+              must never cost the customer what they already got. */}
+          {versions.length > 1 && (
+            <div className="mb-3 space-y-1">
+              {versions
+                .slice()
+                .reverse()
+                .map((v) => (
+                  <div
+                    key={v.version}
+                    className="flex items-center gap-2 text-[11px] text-text-dim"
+                  >
+                    <span className="font-mono text-text-muted">
+                      v{v.version}
+                    </span>
+                    <span>
+                      {v.live ? "current" : "superseded"} ·{" "}
+                      {v.files.length} file{v.files.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                ))}
+            </div>
+          )}
+
+          {/* what the customer asked for */}
+          {changes.length > 0 && (
+            <div className="mb-3 space-y-2">
+              {changes.map((c) => (
+                <div
+                  key={c.id}
+                  className="rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2"
+                >
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-[10px] uppercase tracking-wider text-text-muted">
+                      {c.kind === "question" ? "Question" : "Change"}
+                    </span>
+                    <span className="text-[10px] text-text-dim font-mono">
+                      {c.status}
+                      {c.version > 0 && c.kind === "change"
+                        ? ` · v${c.version}`
+                        : ""}
+                    </span>
+                  </div>
+                  <div className="text-sm text-text whitespace-pre-wrap break-words">
+                    {c.text}
+                  </div>
+                  {c.answer && (
+                    <div className="mt-2 pl-2 border-l-2 border-accent/40 text-sm text-text-muted whitespace-pre-wrap break-words">
+                      {c.answer}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* the ask */}
+          <div className="rounded-lg border border-[var(--border)] bg-bg-elev p-3">
+            <textarea
+              value={changeText}
+              onChange={(e) => setChangeText(e.target.value)}
+              rows={3}
+              placeholder={
+                changeKind === "question"
+                  ? "Ask a question about this job…"
+                  : "Describe what you want changed…"
+              }
+              className="w-full rounded bg-bg border border-[var(--border)] px-2 py-1.5 text-sm font-mono resize-y"
+            />
+            <div className="mt-2 flex items-center gap-2">
+              <button
+                onClick={() => setChangeKind(changeKind === "change" ? "question" : "change")}
+                className="px-2 py-1 rounded text-[10px] font-mono bg-bg-elev text-text-dim hover:text-text border border-[var(--border)]"
+                title="A change produces the next version of the deliverable. A question is answered and leaves the deliverable alone."
+              >
+                {changeKind === "change" ? "Change" : "Question"}
+              </button>
+              <button
+                disabled={sendingChange || !changeText.trim()}
+                onClick={sendChange}
+                className="px-3 py-1 rounded text-[11px] font-medium bg-accent text-bg hover:bg-accent/90 disabled:opacity-50"
+              >
+                {sendingChange
+                  ? "Sending…"
+                  : changeKind === "question"
+                    ? "Ask"
+                    : "Request a change"}
+              </button>
+              {changeErr && (
+                <span className="text-[11px] text-danger truncate">
+                  {changeErr}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Actions */}
       <div className="mt-6 flex flex-wrap items-center gap-2">

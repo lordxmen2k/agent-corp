@@ -1446,6 +1446,27 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     if to_norm == "QC" and kind_enum == MessageKind.REQUEST and effective_task_id:
         task_flow.on_qc_request(ctx.tasks, effective_task_id, by=ctx.role)
 
+    # v2.2.78: the customer's QUESTION is answered here.
+    #
+    # The Changes area holds questions as well as changes, and a
+    # question is answered by the CEO sending a reply to the OWNER.
+    # This is the ONE place that decides a message was sent, so the
+    # answer is recorded here -- a reply that went out but was never
+    # recorded leaves the customer waiting for an answer they already
+    # got.
+    if to_norm == "OWNER" and kind_enum == MessageKind.RESPONSE \
+            and effective_task_id:
+        try:
+            from . import changes as change_requests
+            text = ""
+            if isinstance(body, dict):
+                text = str(body.get("text") or body.get("message") or "")
+            if text:
+                change_requests.record_answer(
+                    ctx.company_id, effective_task_id, text)
+        except Exception:  # noqa: BLE001
+            log.exception("could not record the answer to a change request")
+
     await ctx.bus.publish(msg)
     return {"sent": True, "message_id": msg.id}
 
@@ -4045,9 +4066,19 @@ def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], l
                else "tar" if low.endswith(".tar") else "zip")
 
     try:
+        # v2.2.78: the version of the deliverable this package holds.
+        # Version 1 is the first delivery; every customer change request
+        # produces the next one, and the earlier version stays
+        # downloadable in ``.versions/``.
+        try:
+            from . import changes as _changes
+            version = _changes.current_version(ctx.company_id, task_id)
+        except Exception:  # noqa: BLE001
+            version = 1
         manifest = _pkg.package_directory(
             folder, archive, fmt,
-            exclude=[archive.name, archive.name + ".manifest.json"])
+            exclude=[archive.name, archive.name + ".manifest.json"],
+            version=version)
     except Exception as e:  # noqa: BLE001
         log.warning("could not refresh the package for %s: %s",
                     task_id[:8], e)
@@ -4056,6 +4087,16 @@ def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], l
     if not ok:
         log.warning("the refreshed package for %s did not verify: %s",
                     task_id[:8], problems)
+    # v2.2.78: the version that just shipped closes the change request
+    # that asked for it. This is the ONE place that decides "the job
+    # shipped, here is its package", so it is the one place that says
+    # the request is done.
+    try:
+        from . import changes as _changes
+        _changes.close_shipped_version(ctx.company_id, task_id, version)
+    except Exception:  # noqa: BLE001
+        log.exception("could not close the change request for %s",
+                      task_id[:8])
     rel = f"jobs/{task_id}/{archive.name}"
     return rel, manifest.as_dict(), problems
 
