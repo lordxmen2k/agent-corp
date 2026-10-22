@@ -203,6 +203,66 @@ def _crutch_scoped(fn):
     return wrapper
 
 
+def resolve_turn_scope(current_task_id: str | None,
+                       current_subtask_id: str | None,
+                       event: Any) -> tuple[str | None, str | None, bool]:
+    """Decide which task and which subtask this turn belongs to.
+
+    Returns ``(task_id, subtask_id, switched)``.
+
+    The task rule is old and correct: adopt the event's task, and switch
+    when it differs from the one being worked on.
+
+    The subtask rule is v2.2.44, and it exists because of a live
+    corruption. One agent instance serves every task in the company, so
+    the Copywriter that just finished the FlowSync brief is the same
+    Copywriter that picks up the Bolt brief. The subtask id travelled in
+    the event body, and the old code kept the PREVIOUS value whenever
+    the new event carried none::
+
+        self.current_subtask_id = event.body.get("subtask_id") or self.current_subtask_id
+
+    So the Bolt turn was still pinned to the FlowSync subtask, and the
+    deliverable contract rewrote the Bolt worker's path into the already
+    shipped FlowSync landing page. The kernel said so itself and did it
+    anyway::
+
+        "You asked for jobs/<bolt>/bolt-brand-voice.md, but this
+         subtask's deliverable must be jobs/<flowsync>/flowsync-
+         landing-page.md. It was written there."
+
+    A stale subtask id is a cross-job pointer, and the contract must
+    never follow one. So:
+
+    * an event that names a subtask wins;
+    * an event for a DIFFERENT task drops the previous subtask;
+    * an event for the SAME task keeps it -- a wake-up barrier carries
+      no subtask id, and that turn is still the same subtask.
+    """
+    body = getattr(event, "body", None)
+    event_task = getattr(event, "task_id", "") or (
+        body.get("task_id") if isinstance(body, dict) else None)
+
+    task_id = current_task_id
+    switched = False
+    if not task_id:
+        if event_task:
+            task_id = event_task
+            switched = True
+    elif event_task and event_task != task_id:
+        task_id = event_task
+        switched = True
+
+    event_sub = body.get("subtask_id") if isinstance(body, dict) else None
+    if event_sub:
+        subtask_id: str | None = event_sub
+    elif switched:
+        subtask_id = None
+    else:
+        subtask_id = current_subtask_id
+    return task_id, subtask_id, switched
+
+
 @dataclass
 class AgentConfig:
     role: str
@@ -1731,23 +1791,24 @@ class Agent:
         #      deadline has expired while it was processing other work.
         #      Wake-up barriers (task_id matches the current task) keep
         #      the same task_id so the model can resume the workflow.
-        new_tid = event.task_id or (event.body.get("task_id") if isinstance(event.body, dict) else None)
-        switched = False
-        if not self.current_task_id:
-            if new_tid:
-                self.current_task_id = new_tid
-                switched = True
-        elif new_tid and new_tid != self.current_task_id:
+        #
+        # v2.2.44: the task AND the subtask are decided together, by
+        # ``resolve_turn_scope``, so the subtask id can never survive a
+        # task switch. A stale subtask id is a pointer into another
+        # job, and the deliverable contract follows it -- which is how
+        # one job's document ended up inside another job's shipped file.
+        new_tid, new_sub, switched = resolve_turn_scope(
+            self.current_task_id, self.current_subtask_id, event)
+        if switched and new_tid and new_tid != self.current_task_id:
             log.info(
                 "agent %s: switching current_task_id %s -> %s (new event)",
                 self.config.role, self.current_task_id, new_tid,
             )
-            self.current_task_id = new_tid
             # v2.1.9: reset the per-task model iteration counter when the
             # agent picks up a different task so the force-progress gate
             # doesn't carry stale counts across unrelated events.
             self._model_iters_on_task = 0
-            switched = True
+        self.current_task_id = new_tid
         # v2.2.12: the agent's own history belongs to the PREVIOUS task.
         #
         # The history holds the assistant messages (with reasoning and
@@ -1765,10 +1826,10 @@ class Agent:
             self.history = []
         # v2.2.13: remember the subtask this turn belongs to. It travels
         # in the event body ("subtask_id"), not in the message's task_id.
-        self.current_subtask_id = (
-            event.body.get("subtask_id")
-            if isinstance(event.body, dict) else None
-        ) or self.current_subtask_id
+        #
+        # v2.2.44: the previous value must NOT survive a task switch --
+        # see ``resolve_turn_scope`` for the live corruption this fixed.
+        self.current_subtask_id = new_sub
         sys = build_system_prompt(self.config.role, _company_from_agent(self))
         # CEO: inject a one-line "state" reminder so the model can resume
         # the workflow on a long run. Cheap, no model call.

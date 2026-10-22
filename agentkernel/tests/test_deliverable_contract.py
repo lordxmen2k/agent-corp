@@ -68,6 +68,17 @@ class _Harness:
         self.store = TaskStore(Path(tmp) / "tasks.json")
         self.task = Task.new("job", spec={}, created_by="test")
         self.store.save(self.task)
+        # v2.2.44: the deliverable folder IS the task id.
+        #
+        # The kernel pins ``jobs/<parent id>/<declared filename>`` and
+        # rewrites a bare filename to ``jobs/<current task id>/<file>``.
+        # The old fixture used a literal "T-1" folder while the task id
+        # was a generated uuid -- a world the kernel cannot produce, and
+        # one in which a write into another job's folder went unnoticed.
+        self.pinned_path = ""
+        if out_path:
+            self.pinned_path = f"jobs/{self.task.id}/{Path(out_path).name}"
+            out_path = self.pinned_path
         self.sub = Subtask.new(
             parent_id=self.task.id, assigned_to="Copywriter",
             title="Write the copy",
@@ -129,14 +140,14 @@ class TestPinnedOutputPath(unittest.TestCase):
         import os
         from unittest import mock
 
-        h = _Harness(self.tmp.name, out_path="jobs/T-1/declared-name.md")
+        h = _Harness(self.tmp.name, out_path="declared-name.md")
         try:
             with mock.patch.dict(os.environ, {"AGENT_CORP_DATA": self.tmp.name}):
                 out = _write(h.ctx(), "some-other-name.md",
                              "# Title\n\n" + ("word " * 40))
             self.assertTrue(
                 str(out["path"]).replace("\\", "/").endswith(
-                    "jobs/T-1/declared-name.md"),
+                    h.pinned_path),
                 f"wrote to {out['path']}")
             self.assertIn("written_to_pinned_path", out)
         finally:
@@ -169,7 +180,7 @@ def _write(ctx, path: str, content: str) -> dict:
 class TestKernelHandsOffToQc(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.h = _Harness(self.tmp.name, out_path="jobs/T-1/declared-name.md")
+        self.h = _Harness(self.tmp.name, out_path="declared-name.md")
 
     def tearDown(self) -> None:
         self.h.bus.close()
@@ -180,7 +191,7 @@ class TestKernelHandsOffToQc(unittest.TestCase):
         from unittest import mock
 
         with mock.patch.dict(os.environ, {"AGENT_CORP_DATA": self.tmp.name}):
-            out = _write(self.h.ctx(), "jobs/T-1/declared-name.md",
+            out = _write(self.h.ctx(), self.h.pinned_path,
                          "# Title\n\n" + ("word " * 40))
         self.assertTrue(out.get("qc_notified"),
                         f"QC was not notified: {out}")
@@ -189,18 +200,18 @@ class TestKernelHandsOffToQc(unittest.TestCase):
         msg = self.h.qc_q.get_nowait()
         self.assertEqual(msg.to_role, "QC")
         self.assertEqual(msg.body["subtask_id"], self.h.sub.id)
-        self.assertEqual(msg.body["deliverable_path"], "jobs/T-1/declared-name.md")
+        self.assertEqual(msg.body["deliverable_path"], self.h.pinned_path)
 
     def test_the_subtask_is_marked_as_with_qc(self) -> None:
         import os
         from unittest import mock
 
         with mock.patch.dict(os.environ, {"AGENT_CORP_DATA": self.tmp.name}):
-            _write(self.h.ctx(), "jobs/T-1/declared-name.md",
+            _write(self.h.ctx(), self.h.pinned_path,
                    "# Title\n\n" + ("word " * 40))
         sub = self.h.store.get_subtask(self.h.sub.id)
         self.assertEqual(sub.state, SubtaskState.IN_QC)
-        self.assertEqual(sub.deliverable_path, "jobs/T-1/declared-name.md")
+        self.assertEqual(sub.deliverable_path, self.h.pinned_path)
 
     def test_a_second_write_is_refused_without_an_error(self) -> None:
         import os
@@ -208,8 +219,8 @@ class TestKernelHandsOffToQc(unittest.TestCase):
 
         ctx = self.h.ctx()
         with mock.patch.dict(os.environ, {"AGENT_CORP_DATA": self.tmp.name}):
-            _write(ctx, "jobs/T-1/declared-name.md", "# Title\n\n" + ("word " * 40))
-            out = _write(ctx, "jobs/T-1/declared-name.md", "# Title\n\n" + ("word " * 80))
+            _write(ctx, self.h.pinned_path, "# Title\n\n" + ("word " * 40))
+            out = _write(ctx, self.h.pinned_path, "# Title\n\n" + ("word " * 80))
         self.assertNotIn("error", out)
         self.assertTrue(out.get("already_written"))
 

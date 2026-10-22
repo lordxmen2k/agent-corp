@@ -1980,6 +1980,78 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     if pinned and _norm_rel(path) != _norm_rel(pinned):
         rewritten_to = path
         path = pinned
+    # v2.2.44: a job's folder belongs to that job.
+    #
+    # The last guard. Even with the pin fixed and the context fixed, a
+    # worker must not be able to write into ANOTHER job's folder --
+    # that is how the Bolt guide ended up inside the already shipped
+    # FlowSync landing page. A path under jobs/<id>/ may only be
+    # written by the turn whose job is <id>.
+    #
+    # The deliverable folder IS the task id: the kernel pins
+    # ``jobs/<parent id>/<declared filename>`` and rewrites a bare
+    # filename to ``jobs/<current task id>/<filename>``. So the owner of
+    # a folder is the task id, and there is no other one.
+    #
+    # The owner is the CURRENT TASK and nothing else. The current
+    # subtask's parent is deliberately NOT an owner: a stale subtask id
+    # is exactly the cross-job pointer this is here to stop, so it must
+    # not be allowed to widen the set.
+    current_task = str(getattr(ctx, "current_task_id", "") or "")
+    if current_task:
+        parts = _norm_rel(path).split("/")
+        if len(parts) >= 2 and parts[0] == "jobs" and parts[1] != current_task:
+            try:
+                ctx.bus.crutch_counters["cross_job_write_refused"] = (
+                    ctx.bus.crutch_counters.get("cross_job_write_refused", 0) + 1
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            note = (
+                f"You asked for {path}, but that file belongs to another job "
+                f"({parts[1]}). This job is {current_task}, so its deliverable "
+                f"must be written to jobs/{current_task}/<file>. The file was "
+                f"NOT written. Write it to jobs/{current_task}/<file> instead."
+            )
+            return {
+                "error": note,
+                "path": path,
+                "refused": "cross_job_path",
+                "note": note,
+                "message": note,
+            }
+    # v2.2.44: a DELIVERED file is final.
+    #
+    # A subtask the QC has passed has shipped its deliverable. Writing
+    # over it is what happened on the live run: the FlowSync landing
+    # page was passed, shipped, and then replaced by the Bolt guide
+    # while the job still said "delivered".
+    #
+    # A FAILED or SUPERSEDED subtask's file is NOT final -- the
+    # revision that replaces a rejected draft writes to the same path,
+    # and that revision is a NEW subtask, so the check below only
+    # blocks a file whose subtask has actually PASSED.
+    if current_task:
+        settled = _settled_deliverable_path(ctx, current_task, path)
+        if settled:
+            try:
+                ctx.bus.crutch_counters["settled_write_refused"] = (
+                    ctx.bus.crutch_counters.get("settled_write_refused", 0) + 1
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            note = (
+                f"{path} has already shipped: the QC passed that deliverable. "
+                f"A delivered file is final and must not be overwritten. "
+                f"Write a NEW file, or do not write at all."
+            )
+            return {
+                "error": note,
+                "path": path,
+                "refused": "settled_deliverable",
+                "note": note,
+                "message": note,
+            }
     p = base / path
     p.parent.mkdir(parents=True, exist_ok=True)
     # ---- v2.2.32: keep the best draft ----
@@ -2228,12 +2300,61 @@ async def _ping_owner_about_quality_budget(ctx: Any, task_id: str,
     )
 
 
+def _settled_deliverable_path(ctx: Any, task_id: str, path: str) -> str:
+    """The path if it is a deliverable this job has already SHIPPED.
+
+    v2.2.44. A subtask the QC passed has shipped its file, and a
+    shipped file is final. The live run overwrote the passed FlowSync
+    landing page with the Bolt brand voice guide while the job still
+    said "delivered".
+
+    Only PASSED counts. A failed or superseded subtask's file is
+    waiting for its revision -- and the revision writes to the same
+    path -- so refusing those would break the revision loop.
+    """
+    target = _norm_rel(path)
+    if not target:
+        return ""
+    try:
+        from .task import SubtaskState
+        subs = ctx.tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001
+        return ""
+    for sub in subs or []:
+        if getattr(sub, "state", None) is not SubtaskState.PASSED:
+            continue
+        candidates = [str(getattr(sub, "deliverable_path", "") or "")]
+        spec = getattr(sub, "spec", None)
+        if isinstance(spec, dict):
+            candidates.append(str(spec.get("output_path") or ""))
+        for cand in candidates:
+            if cand and _norm_rel(cand) == target:
+                return target
+    return ""
+
+
 def _pinned_output_path(ctx: Any) -> str:
     """The output path the current subtask's contract pins, if any.
 
     v2.2.13: the subtask spec's ``output_path`` is the file the
     deliverable MUST land in. ``_pin_deliverable_filename`` set it to
     jobs/<parent id>/<declared filename> for final subtasks.
+
+    v2.2.44: the pin belongs to ONE job.
+
+    The contract means "THIS subtask's deliverable must be at THIS
+    path". If the subtask the context remembers is not a subtask of the
+    task this turn is working on, there is no contract to enforce -- and
+    enforcing one rewrites the worker's path into ANOTHER job's
+    deliverable. That is not a hypothetical: on the live run the Bolt
+    guide was written over the already shipped FlowSync landing page,
+    and the kernel's own note said "this subtask's deliverable must be
+    jobs/<flowsync>/flowsync-landing-page.md" while the worker was on
+    the Bolt brief.
+
+    A stale context is fixed at the source (the agent drops the subtask
+    id on a task switch), and THIS check makes the consequence
+    impossible even if a stale context arrives by some other route.
     """
     sub_id = getattr(ctx, "current_subtask_id", None)
     if not sub_id:
@@ -2244,6 +2365,39 @@ def _pinned_output_path(ctx: Any) -> str:
         return ""
     if sub is None:
         return ""
+    # The pin must belong to the task this turn is working on.
+    current_task = str(getattr(ctx, "current_task_id", "") or "")
+    parent = str(getattr(sub, "parent_id", "") or "")
+    if current_task and parent and parent != current_task:
+        try:
+            ctx.bus.crutch_counters["stale_subtask_pin_refused"] = (
+                ctx.bus.crutch_counters.get("stale_subtask_pin_refused", 0) + 1
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+    # A subtask that has already finished has already shipped its file.
+    #
+    # The live corruption: the pin named the FLOWSYNC subtask, which the
+    # QC had already PASSED. Its file was a shipped deliverable, and the
+    # Bolt turn overwrote it. A terminal subtask is not a contract
+    # anybody may write to -- the revision that replaces a rejected
+    # draft is a NEW subtask with the same path, and it is this
+    # subtask that would be pinned.
+    state = getattr(sub, "state", None)
+    try:
+        from .task import SubtaskState
+        if state in SubtaskState.terminal():
+            try:
+                ctx.bus.crutch_counters["terminal_subtask_pin_refused"] = (
+                    ctx.bus.crutch_counters.get(
+                        "terminal_subtask_pin_refused", 0) + 1
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return ""
+    except Exception:  # noqa: BLE001
+        pass
     spec = getattr(sub, "spec", None) or {}
     if not isinstance(spec, dict):
         return ""
