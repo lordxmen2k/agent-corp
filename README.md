@@ -278,11 +278,14 @@ PATCH  /api/v2/bots/{bot_id}           # update name / tagline / model_chain / t
 POST   /api/v2/bots/{bot_id}/toggle    # pause / resume
 DELETE /api/v2/bots/{bot_id}
 
-GET    /api/v2/threads                 # all threads
+GET    /api/v2/threads                 # list threads — ?limit= &offset= → {threads,total,limit,offset}, ordered pinned DESC, updated_at DESC
 POST   /api/v2/threads                 # open new thread (title, assigned_bots, thinking_mode_override)
 GET    /api/v2/threads/{thread_id}
+PATCH  /api/v2/threads/{thread_id}     # set { pinned: true } to float a job to the top of the list
 POST   /api/v2/threads/{thread_id}/dispatch   # send to a legacy company runtime
 GET    /api/v2/threads/{thread_id}/live       # poll latest task event
+GET    /api/v2/threads/{thread_id}/activity  # the crew + the inter-agent conversation for this job
+POST   /api/v2/threads/{thread_id}/release   # release a job parked for a human (operator override)
 
 GET    /api/v2/routines                # list cron + interval routines
 POST   /api/v2/routines                # create (name, schedule_kind, schedule_expr, instruction, assigned_bots)
@@ -323,7 +326,7 @@ no raw JSON is shown unless you open Advanced.
 |---|---|---|
 | `/v2` or `/v2/home` | **Home** | Big "What would you like done?" submit box, quick-prompt chips, Balanced/Thorough/Quick thinking chips, **pending approvals banner** (one-click Approve/Deny), **Skills section** (one-click runs of any starter skill), active + recent work, ⌘+↵ to send. |
 | `/v2/team` | **Team** | Bot roster cards (left) + detail panel (right). Each Bot shows `What I do` chips (capabilities), `What I won't do` (guardrails), editable system prompt, thinking chips, Recent work (latest threads assigned to that Bot). **Advanced** reveals model chain with per-model catalog pricing, last heartbeat, container port, base URL. |
-| `/v2/work` | **Work** | Conversation list with **human state labels** ("Working on it" / "Waiting on you" / "Done" / "Failed" / "Declined") and filter tabs (all / active / waiting / done). Friendly detail panel hides log JSON by default; Advanced reveals raw state + full live payload. Click a thread from anywhere with `/v2/work?thread=<id>` to deep-link. |
+| `/v2/work` | **Work** | The job list shows **20 jobs** and archives the rest in pages of 20 ("Showing 20 of 233 jobs", "Latest 20" / "Archive 2"). **Any job can be pinned** — the star in the row, or the Pin button in the detail — and a pinned job floats to the top of the list. Filter tabs (all / active / waiting / done) and **human state labels** ("Working on it" / "Waiting on you" / "Done" / "Failed" / "Declined"). The detail panel opens with a **Live work** panel: the whole crew on that job with a portrait, a state dot and what each agent is doing, plus the **inter-agent conversation** as a timeline — who said what to whom, newest first, read from the bus itself. A job parked for a human gets an **Approve & ship** button, so the last mile is one click instead of an API call against the company runtime. Advanced reveals raw state + full live payload. Click a thread from anywhere with `/v2/work?thread=<id>` to deep-link. |
 | `/v2/schedules` | **Schedules** | Routines with natural-language cadence ("Cron: 0 9 * * *" or "Every 30m"), next-run pill, success rate, Run now / Pause / Edit. New schedule dialog uses cadence buttons (hourly/daily/weekdays/weekly/monthly/custom cron) + at-hour picker — no raw cron until the user opts in. |
 | `/v2/connections` | **Connections** | Real MCP plugin manager with four tabs. **Connect**: friendly preset cards (Notion, GitHub, Slack, Google Calendar, Linear, Filesystem, Fetch, Postgres) — one-click install opens an env-var modal per preset. **Installed**: every plugin with status badge (Running/Starting/Unhealthy/Crashed), call count, avg latency, tool list, Test/Manage. **Library**: built-in plugins (web_search, datetime_now, safe_read_file, safe_run_python, echo) with one-click "Add to Library". **Create**: full form for custom MCP server (name, command, args, env, cwd, description, icon). Manage modal exposes enable/disable, tool list, **per-Bot enablement grid**, and an advanced tool-call debug panel. |
 | `/v2/settings` | **Settings** | Display name, per-user thinking-tokens budget per hour, force-thinking-everywhere toggle, accent color, master API key indicator. |
@@ -1057,11 +1060,21 @@ If Docker isn't available, the control plane falls back to subprocess mode: each
 ```bash
 cd agentkernel
 python3 -m pytest tests -q
-# → 383 passed, 5 skipped
+# → 464 passed, 5 skipped
+
+cd ../control-plane
+python3 -m pytest tests -q \
+  --ignore=tests/test_smoke.py \
+  --ignore=tests/test_control_plane_boot.py
+# → 55 passed
 ```
 
 The kernel is pure standard library. The only test dependencies are
 `pytest` and `pytest-asyncio`.
+
+The two control-plane boot tests are excluded because they start a real
+control plane and a real company — the container stack, not a unit test.
+Run them by hand when the stack is what you are changing.
 
 ### The eval set (20 briefs, a rubric, CI)
 
