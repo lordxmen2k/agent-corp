@@ -1165,3 +1165,17 @@ import first.
 fail on the old code, including the one that proves a deliverable
 satisfying its own brief was rejected. Kernel suite 564 passed,
 5 skipped.
+
+**Live.** The Lumen job shipped at 1.000 on all five rubric dimensions
+after the fix. The re-ask produced a real revision -- subtask
+`de67bd67`, `revision_of` the rejected piece, the QC's reason carried
+verbatim -- and the check passed. The last `deterministic QC failed`
+in the whole company log is the one from 06:21, BEFORE the fix; there
+is no section-check failure after it.
+
+Worth noting: the revision added a `## Dimensions` section, because
+the QC feedback it was given said so. The brief says "nothing else at
+level 2". A superset passes the rubric, which checks presence, but the
+job was repaired by the feedback and not by the brief -- which is the
+point. The brief is the contract, and the feedback is what the worker
+was told.
