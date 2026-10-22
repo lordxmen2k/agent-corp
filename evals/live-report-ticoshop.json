@@ -1,0 +1,41 @@
+{
+  "summary": {
+    "briefs": 1,
+    "passed": 0,
+    "pass_rate": 0.0,
+    "mean_total": 0.0,
+    "dimensions": {
+      "contract": 0.0,
+      "structure": 0.0,
+      "substance": 0.0,
+      "fidelity": 0.0,
+      "completeness": 0.0
+    }
+  },
+  "results": [
+    {
+      "id": "ticoshop-landing-page",
+      "title": "Build a landing page for Tico Coffee Roasters (HTML + CSS + JS)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 2400s timeout; last state: working:delivered"
+      ],
+      "words": 0,
+      "state": "working:delivered",
+      "thread_id": "ae6b17a5b808",
+      "task_id": "f409f69e-131d-402e-b285-d1dfada87a0e",
+      "timed_out": true,
+      "attached": false
+    }
+  ]
+}

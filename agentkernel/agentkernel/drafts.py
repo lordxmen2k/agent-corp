@@ -85,6 +85,36 @@ _MD_LINK = re.compile(r"\[[^\]\n]*\]\([^)\n]*\)")
 _MD_REFDEF = re.compile(r"^[ \t]*\[[^\]\n]+\]:[ \t]+\S+.*$", re.MULTILINE)
 
 
+_PROSE_SUFFIXES = (".md", ".markdown", ".txt", ".text", ".rst", ".adoc", ".org")
+
+
+def is_prose_path(path: str) -> bool:
+    """Is this deliverable PROSE, or is it code/data?
+
+    v2.2.58. The word-count and required-section checks are PROSE
+    checks: "the document must have at least 30 words" means something
+    for a press kit and nothing at all for a stylesheet.
+
+    The live symptom: the Programmer's card carries ``min_words: 30``,
+    and that card is the one that builds landing pages. So a complete,
+    correct ``app.js`` of twenty lines was failed by the reviewer with
+    "word count 20 < min 30" -- a fact about prose, applied to a
+    script. A check that cannot be right must not be run.
+
+    A file with no extension counts as prose: that is what a document
+    usually is, and the strict reading is the safe one there.
+    """
+    name = str(path or "").strip().lower()
+    if not name:
+        return True
+    if "/" in name:
+        name = name.rsplit("/", 1)[-1]
+    if "." not in name:
+        return True
+    suffix = name[name.rfind("."):]
+    return suffix in _PROSE_SUFFIXES
+
+
 def find_template_slots(content: str) -> list[str]:
     """The unfilled template slots in a document.
 
@@ -166,6 +196,7 @@ def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str
     failures: list[str] = []
     checks = checks or {}
     is_csv = str(path or "").lower().endswith(".csv")
+    is_prose = is_prose_path(path)
     if not is_csv and not checks.get("allow_template_slots"):
         slots = find_template_slots(content)
         if slots:
@@ -202,19 +233,19 @@ def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str
                 # "no placeholders".
                 if re.search(r"\b" + re.escape(str(phrase).lower()) + r"\b", text):
                     failures.append(f"contains banned phrase: '{phrase}'")
-        if checks.get("min_words") and not is_csv:
+        if checks.get("min_words") and not is_csv and is_prose:
             word_count = len(content.split())
             if word_count < checks["min_words"]:
                 failures.append(
                     f"word count {word_count} < min {checks['min_words']}"
                 )
-        if checks.get("max_words") and not is_csv:
+        if checks.get("max_words") and not is_csv and is_prose:
             word_count = len(content.split())
             if word_count > checks["max_words"]:
                 failures.append(
                     f"word count {word_count} > max {checks['max_words']}"
                 )
-        if checks.get("required_sections") and not is_csv:
+        if checks.get("required_sections") and not is_csv and is_prose:
             for section in checks["required_sections"]:
                 if str(section).lower() not in content.lower():
                     failures.append(f"missing required section: '{section}'")

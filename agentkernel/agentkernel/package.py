@@ -457,6 +457,13 @@ def verify_package(archive: Path, manifest: Manifest,
 
     if folder is not None:
         on_disk = set(list_files(Path(folder)))
+        # v2.2.58: the archive and its manifest sidecar LIVE in the
+        # deliverable folder, so they are on disk and not in the package
+        # -- an archive cannot contain itself. Reporting that as a
+        # problem made every good package look broken, and the QC saw
+        # "the package did not verify" on a package that was perfect.
+        on_disk = {p for p in on_disk
+                   if p not in (archive.name, archive.name + ".manifest.json")}
         for path in sorted(on_disk - listed):
             problems.append(
                 f"{path} is in the deliverable folder but not in the package")

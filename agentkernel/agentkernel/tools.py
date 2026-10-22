@@ -147,13 +147,32 @@ def _reject_unresolvable_plan(ctx: Any, created: list[tuple[Any, dict]],
 
 def _norm_dep(text: Any) -> str:
     """A dependency name reduced to what it actually identifies.
-
     "Design system", "design-system", "design_system" and "DesignSystem"
     are the same piece of work. The kernel used to compare dependency
     names literally, so a COO that named its pieces the way a human
     writes them produced a plan the kernel could not resolve.
     """
     return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
+# v2.2.57: the words that make two titles look alike WITHOUT saying
+# anything about the work.
+#
+# The plan dedupe compares two titles by the fraction of their words
+# they share. "Build the page" and "the Programmer piece" share exactly
+# one word -- "the" -- and that was enough to score 0.33 and make the
+# kernel reuse the FAILED piece instead of creating its replacement.
+# The revision then did nothing at all, in silence.
+#
+# So the overlap is measured over the words that carry meaning.
+_DEDUPE_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "into", "that", "this", "your",
+    "our", "its", "are", "was", "were", "will", "not", "but", "you", "all",
+    "any", "can", "has", "have", "his", "her", "him", "them", "they",
+    "who", "how", "what", "when", "where", "which", "one", "two", "new",
+    "add", "adds", "added", "make", "makes", "made", "update", "updates",
+    "using", "use", "via", "per", "out", "over", "under", "after", "before",
+})
 
 
 def _resolve_dependency(dep: Any,
@@ -1379,6 +1398,37 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 "note": (f"this subtask is already {sub.state.value}; the state "
                          "was not changed. Your file is already with QC."),
             }
+        # v2.2.58: the explicit hand-off waits for the whole SET too.
+        #
+        # "delivered" means IN_QC: the worker is finished and the file is
+        # with QC. When the deliverable is a SET of files, the worker is
+        # not finished until the SET is on disk. The kernel's own
+        # automatic hand-off already refuses an incomplete set; this is
+        # the same rule on the route the worker takes by itself.
+        #
+        # The refusal names what is left, because a refusal that only
+        # says "no" costs the worker another turn to learn nothing.
+        if new_state == SubtaskState.IN_QC:
+            _spec = getattr(sub, "spec", None) or {}
+            if isinstance(_spec, dict):
+                _missing = _missing_declared_files(
+                    ctx, str(getattr(sub, "parent_id", "") or ""), _spec)
+                if _missing:
+                    ctx.bus.crutch_counters["deliverable_incomplete_blocked"] = (
+                        ctx.bus.crutch_counters.get(
+                            "deliverable_incomplete_blocked", 0) + 1
+                    )
+                    return {
+                        "error": (
+                            "this deliverable is a SET of files and it is not "
+                            f"finished: still missing {', '.join(_missing)}. "
+                            "Write every missing file first (one write_file "
+                            "call per file), then hand it over."
+                        ),
+                        "subtask_id": sub.id,
+                        "missing_files": _missing,
+                        "refused": "deliverable_incomplete",
+                    }
         sub.transition(new_state, by=ctx.role, note=note)
         ctx.tasks.save_subtask(sub)
         # If a subtask just became PASSED, release dependents that were BLOCKED.
@@ -2046,7 +2096,8 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         # it instead of creating a duplicate. Also dedupe on
         # high keyword overlap.
         norm_title = (item.get("title") or "").strip().lower()
-        new_words = set(w for w in norm_title.split() if len(w) > 2)
+        new_words = set(w for w in norm_title.split()
+                        if len(w) > 2 and w not in _DEDUPE_STOPWORDS)
         existing = None
         for s in existing_for_dedupe:
             # v2.2.21: the subtask a revision replaces must NOT be
@@ -2056,13 +2107,32 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             # silently do nothing.
             if s.id in revision_targets:
                 continue
+            # v2.2.57: a FAILED piece is never "the same piece".
+            #
+            # The dedupe exists to avoid creating a DUPLICATE of a piece
+            # that is already there. A failed piece is not a duplicate:
+            # it is an attempt that the QC rejected, and the plan that
+            # asks for that work again is a REVISION. Reusing it made
+            # the revision silently do nothing -- the plan "succeeded",
+            # the failed piece stayed failed, and the job could neither
+            # ship nor fail.
+            #
+            # Live symptom: the first landing-page run (f409f69e). The
+            # COO re-planned "Build the page" for the Programmer; the
+            # old piece was titled "the Programmer piece"; the two
+            # titles shared the word "the", the overlap ratio was 0.33,
+            # and the plan REUSED the failed piece instead of replacing
+            # it.
+            if s.state == SubtaskState.FAILED:
+                continue
             if s.assigned_to.lower() != item["assigned_to"].lower():
                 continue
             ex_norm = (s.title or "").strip().lower()
             if ex_norm == norm_title:
                 existing = s
                 break
-            ex_words = set(w for w in ex_norm.split() if len(w) > 2)
+            ex_words = set(w for w in ex_norm.split()
+                           if len(w) > 2 and w not in _DEDUPE_STOPWORDS)
             if not new_words or not ex_words:
                 continue
             overlap = len(new_words & ex_words)
@@ -2250,6 +2320,27 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # Phase 5: lock the plan
     ctx.bus.lock_plan(task_id, plan_record)
 
+    # v2.2.57: a re-plan drops the pieces of the plan it replaces.
+    #
+    # The kernel only ever superseded the ONE piece whose output_path a
+    # revision reused. Every other piece of the old plan stayed in the
+    # table as ``ready`` or ``failed``: nobody would ever dispatch it
+    # (the plan is locked and only a plan dispatches), and the delivery
+    # gate refused to ship the job because of it. Live symptom: the
+    # first landing-page run had three orphans from a replaced plan and
+    # the watchdog logged "has FAILED subtask; skipping" every 15
+    # seconds, forever.
+    #
+    # So the plan that is locked is the plan that is enforced: the
+    # pieces it does not name, and that cannot move on their own, are
+    # superseded.
+    try:
+        from . import plan_reconcile as plan_reconcile
+        plan_reconcile.reconcile(ctx.tasks, task_id, plan_record)
+    except Exception:  # noqa: BLE001 -- bookkeeping must never break a plan
+        log.exception("submit_plan: plan reconciliation failed for %s",
+                      str(task_id)[:8])
+
     deferred = [s.id for s, _ in created if s.id not in dispatched]
     return {
         "task_id": task_id,
@@ -2398,8 +2489,23 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     pinned = _pinned_output_path(ctx)
     rewritten_to = None
     if pinned and _norm_rel(path) != _norm_rel(pinned):
-        rewritten_to = path
-        path = pinned
+        # v2.2.58: a deliverable that is a SET has a SET of pins.
+        #
+        # The pin exists so the file the reviewer gets is the file the
+        # plan asked for. But a landing page is THREE files, and the
+        # single pin forced every write onto index.html: the worker
+        # wrote index.html, then wrote styles.css -- which the kernel
+        # rewrote to index.html -- and was told "already written in this
+        # turn". The second and third file could not be written at all.
+        #
+        # So when the brief declares a set, the pin is the set: each
+        # declared file may be written at its own path, and anything
+        # OUTSIDE the set still lands on the pinned path, exactly as
+        # before.
+        allowed = _declared_set_paths(ctx, pinned)
+        if not (allowed and _norm_rel(path) in allowed):
+            rewritten_to = path
+            path = pinned
     # v2.2.44: a job's folder belongs to that job.
     #
     # The last guard. Even with the pin fixed and the context fixed, a
@@ -2660,7 +2766,26 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     # update_task and send to QC; the kernel recognises the duplicate
     # and does not queue a second review.
     handed = await _auto_hand_off_to_qc(ctx, sub=p, rel_path=path)
-    if handed:
+    if isinstance(handed, dict):
+        if handed.get("handed"):
+            out["qc_notified"] = True
+        else:
+            missing = list(handed.get("missing") or [])
+            if missing:
+                # v2.2.58: the deliverable is a SET and the set is not
+                # finished. Say so, and say what is left -- a worker
+                # that is not told will hand over a half-written set
+                # and the reviewer will fail it for a reason that is
+                # about to stop being true.
+                out["deliverable_incomplete"] = True
+                out["missing_files"] = missing
+                out["note"] = (
+                    f"Wrote {path}. This deliverable is a SET of files and "
+                    f"it is not finished: still missing {', '.join(missing)}. "
+                    "Write every missing file (one write_file call per "
+                    "file) before you hand the work over."
+                )
+    elif handed:
         out["qc_notified"] = True
     return out
 
@@ -2980,7 +3105,7 @@ def _resolve_deliverable_path(ctx: Any, sub: Any, reported: str) -> str:
     return reported or existing or ""
 
 
-async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> bool:
+async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, Any]:
     """Hand a freshly written deliverable to QC.
 
     v2.2.13: the worker is supposed to do this with two tool calls.
@@ -2989,30 +3114,55 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> bool:
     the request (through ``_send_message``, so the deterministic QC
     checks still run first).
 
-    Returns True when the hand-off happened.
+    v2.2.58: the hand-off waits for the WHOLE SET.
+
+    Live symptom: the Tico Coffee landing page (f409f69e), three
+    attempts in a row. The worker wrote ``index.html``, the kernel
+    handed it to the QC at once, and the QC's deterministic check said
+    "the deliverable is missing the file 'styles.css'; the deliverable
+    is missing the file 'app.js'". The subtask was failed -- WHILE THE
+    WORKER WAS STILL IN ITS TURN, about to write the other two files.
+
+    So the job failed for a reason that was about to stop being true,
+    three times, and the worker never learned it had simply not
+    finished.
+
+    A deliverable that is a SET of files is only ready when the SET is
+    on disk. The declared set comes from the brief's contract (one
+    reader: ``brief.contract_for``), and the files are checked in the
+    job folder -- the same place the package is built from.
+
+    Returns ``{"handed": bool, "missing": [...]}``.
     """
     sub_id = getattr(ctx, "current_subtask_id", None)
     if not sub_id:
-        return False
+        return {"handed": False, "missing": []}
     try:
         subtask = ctx.tasks.get_subtask(sub_id)
     except Exception:  # noqa: BLE001
-        return False
+        return {"handed": False, "missing": []}
     if subtask is None:
-        return False
+        return {"handed": False, "missing": []}
     from .task import SubtaskState
     if subtask.state in (SubtaskState.PASSED, SubtaskState.SUPERSEDED):
-        return False
+        return {"handed": False, "missing": []}
     # Already with QC (the kernel or the worker handed it over).
     if subtask.state == SubtaskState.IN_QC and getattr(subtask, "deliverable_path", ""):
-        return False
+        return {"handed": False, "missing": []}
     spec = getattr(subtask, "spec", None) or {}
     if not isinstance(spec, dict):
         spec = {}
-    brief = spec.get("brief") or spec.get("assignment") or ""
-    requirements = spec.get("requirements")
     parent_id = str(getattr(subtask, "parent_id", "")
                     or getattr(ctx, "current_task_id", "") or "")
+    # v2.2.58: the set must be COMPLETE before the reviewer sees it.
+    missing = _missing_declared_files(ctx, parent_id, spec)
+    if missing:
+        log.info("auto hand-off: subtask %s is not finished yet -- %d "
+                 "declared file(s) still missing: %s",
+                 sub_id[:8], len(missing), ", ".join(missing))
+        return {"handed": False, "missing": missing}
+    brief = spec.get("brief") or spec.get("assignment") or ""
+    requirements = spec.get("requirements")
     body: dict[str, Any] = {
         "text": f"Deliverable ready for review: {getattr(subtask, 'title', '')}",
         "deliverable_path": rel_path,
@@ -3050,22 +3200,111 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> bool:
     try:
         subtask.transition(SubtaskState.IN_QC, by="kernel",
                            note="deliverable written; handed to QC")
-        subtask.deliverable_path = rel_path
+        # v2.2.58: for a SET, the deliverable path is the ENTRY -- the
+        # pinned path -- not whichever file happened to be written last.
+        # The delivery gate and the customer both look for the entry.
+        subtask.deliverable_path = _pinned_output_path(ctx) or rel_path
         ctx.tasks.save_subtask(subtask)
     except Exception:  # noqa: BLE001
         log.exception("auto hand-off could not mark %s as in QC", sub_id[:8])
-        return False
+        return {"handed": False, "missing": []}
     try:
         out = await _send_message.fn(
             {"to": "QC", "kind": "request", "body": body}, ctx)
     except Exception:  # noqa: BLE001
         log.exception("auto hand-off to QC failed for %s", sub_id[:8])
-        return False
+        return {"handed": False, "missing": []}
     if isinstance(out, dict) and out.get("error"):
         # The deterministic check refused the file. The subtask was
         # auto-failed; the worker will be told and revise.
-        return False
-    return bool(out and out.get("sent"))
+        return {"handed": False, "missing": []}
+    return {"handed": bool(out and out.get("sent")), "missing": []}
+
+
+def _declared_set_paths(ctx: Any, pinned: str) -> set[str]:
+    """The paths a SET deliverable may be written to.
+
+    v2.2.58. When the brief declares a set of files, the pinned path
+    is only the ENTRY of that set, not the whole contract. The set is
+    the declared file names, each in the job folder of the task.
+
+    Returns an empty set when the brief declares no set, which keeps
+    the old behaviour exactly: one path, everything else rewritten
+    onto it.
+    """
+    if not pinned:
+        return set()
+    try:
+        sub_id = getattr(ctx, "current_subtask_id", None)
+        if not sub_id:
+            return set()
+        sub = ctx.tasks.get_subtask(sub_id)
+        if sub is None:
+            return set()
+        spec = getattr(sub, "spec", None)
+        if not isinstance(spec, dict):
+            return set()
+        from . import brief as brief_contract
+        contract = brief_contract.contract_for(spec)
+        required = contract.get("required_files") or []
+        if not isinstance(required, (list, tuple)) or len(required) < 2:
+            return set()
+        parent_id = str(getattr(sub, "parent_id", "") or "")
+        folder = _norm_rel(pinned).rsplit("/", 1)[0] if "/" in _norm_rel(pinned) else ""
+        if not folder and parent_id:
+            folder = f"jobs/{parent_id}"
+        out: set[str] = set()
+        for raw in required:
+            name = str(raw or "").strip()
+            if not name:
+                continue
+            if name.startswith("jobs/"):
+                out.add(_norm_rel(name))
+            elif folder:
+                out.add(_norm_rel(f"{folder}/{name}"))
+        return out if len(out) >= 2 else set()
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> list[str]:
+    """The declared files of this deliverable that are NOT on disk yet.
+
+    v2.2.58. The contract comes from the brief (one reader:
+    ``brief.contract_for``), and the files live in the job folder -- the
+    same folder the package is built from, so "the set is complete" and
+    "the package contains the set" are the same truth.
+
+    A brief that declares no files returns an empty list, and the caller
+    falls back to the old behaviour: hand over as soon as a file is
+    written.
+    """
+    try:
+        from . import brief as brief_contract
+        contract = brief_contract.contract_for(spec)
+    except Exception:  # noqa: BLE001
+        return []
+    required = contract.get("required_files") or []
+    if not isinstance(required, (list, tuple)) or not required:
+        return []
+    folder = _job_folder(ctx, parent_id)
+    workspace = _workspace_root(ctx.company_id)
+    missing: list[str] = []
+    for raw in required:
+        name = str(raw or "").strip()
+        if not name:
+            continue
+        if name.startswith("jobs/"):
+            path = workspace / name
+        else:
+            path = folder / name
+        try:
+            present = path.is_file()
+        except OSError:
+            present = False
+        if not present and name not in missing:
+            missing.append(name)
+    return missing
 
 
 # ---- the deliverable PACKAGE -------------------------------------------

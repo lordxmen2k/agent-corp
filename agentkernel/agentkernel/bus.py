@@ -446,6 +446,33 @@ class MessageBus:
                         TaskState.AWAITING_USER_APPROVAL.value,
                     ):
                         continue
+                    # v2.2.57: reconcile the plan BEFORE reading the
+                    # pieces.
+                    #
+                    # The delivery gate used to read EVERY piece ever
+                    # created for this task. A plan the COO has already
+                    # replaced leaves its pieces behind -- ``ready``
+                    # (nobody will dispatch them, the plan is locked)
+                    # and ``failed`` (they block the gate forever). So
+                    # the job could neither ship nor fail, and the
+                    # watchdog logged "has FAILED subtask; skipping"
+                    # every 15 seconds, forever.
+                    #
+                    # The plan that is LOCKED is the plan that is
+                    # enforced. The pieces it dropped, and that cannot
+                    # move on their own, are superseded here -- which
+                    # also cleans up the residue a job picked up before
+                    # this rule existed, without needing a re-plan.
+                    store = getattr(self, "_task_store", None)
+                    if store is not None:
+                        try:
+                            from . import plan_reconcile as plan_reconcile
+                            plan_reconcile.reconcile(
+                                store, t["id"], self._existing_plans.get(t["id"]))
+                        except Exception:  # noqa: BLE001
+                            log.exception(
+                                "auto-deliver: plan reconciliation failed for %s",
+                                t["id"][:8])
                     parent_subs = subs_by_parent.get(t["id"], [])
                     # v2.2.40: the subtask guards below read subtask
                     # state, so they must read it from the single writer
@@ -469,6 +496,24 @@ class MessageBus:
                                 }
                                 for s in live_subs
                             ]
+                    # v2.2.57: a SUPERSEDED piece is not a piece of the
+                    # job.
+                    #
+                    # It was replaced by a revision, so it is neither
+                    # work in flight nor work that has to be on disk.
+                    # The file check below read it as a piece with no
+                    # deliverable -- "no path: the Designer piece" --
+                    # and refused the job. So a job whose earlier
+                    # attempt was replaced could never ship, even after
+                    # the plan was reconciled.
+                    #
+                    # This is the same rule the delivery helpers
+                    # (``_delivery_is_allowed``, ``all_finals_passed``)
+                    # already follow: a superseded piece is excluded.
+                    parent_subs = [
+                        s for s in parent_subs
+                        if str(s.get("state") or "") != SubtaskState.SUPERSEDED.value
+                    ]
                     # v2.1.4: tolerate tasks that have NO subtasks
                     # yet (e.g. Sales Yellow verdict + COO produced a
                     # final output as the parent task itself, not as a
@@ -1399,6 +1444,10 @@ class MessageBus:
             "terminal_subtask_pin_refused": 0,  # a pin named a subtask the QC had ruled
             "cross_job_write_refused": 0,     # a write aimed at another job's folder
             "settled_write_refused": 0,       # a write aimed at a shipped deliverable
+            # v2.2.58: the worker tried to hand over a deliverable whose
+            # SET was not on disk yet. It is a statistic, not a rescue:
+            # the kernel refused politely and named the missing files.
+            "deliverable_incomplete_blocked": 0,
         })
         # v2.2.34: the tasks whose ``all_final_passed`` event has already
         # been emitted, mapped to the final-subtask ids that were passed
