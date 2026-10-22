@@ -306,19 +306,69 @@ class MessageBus:
                 now = asyncio.get_event_loop().time() if hasattr(asyncio, "get_event_loop") else 0
 
                 for t in tasks:
+                    # v2.2.40: consult the SINGLE WRITER for the state.
+                    #
+                    # The guard used to read the state from the raw JSON
+                    # snapshot this loop had just read from disk, while
+                    # the transition itself used the TaskStore object.
+                    # Those two can disagree: the store is the
+                    # authoritative in-memory copy, and the disk snapshot
+                    # can be stale.
+                    #
+                    # The symptom was large. A task the operator had
+                    # RETIRED was still "in_progress" in the snapshot, so
+                    # the watchdog tried to auto-deliver it every 15
+                    # seconds, Task.transition refused each time, and
+                    # every refusal appended a REJECTED history entry
+                    # and rewrote tasks.json. The live company had
+                    # accumulated 958 of them -- 87% of ALL the refused
+                    # transitions in the task history -- for jobs that
+                    # were never going to ship.
+                    store = getattr(self, "_task_store", None)
+                    task_obj = store.get(t["id"]) if store is not None else None
+                    state = (task_obj.state.value if task_obj is not None
+                             else str(t.get("state") or ""))
                     # v2.2.31: only a task that is still OPEN can be
                     # shipped. The watchdog skipped DELIVERED but not
                     # DECLINED / RETIRED / FAILED, so a task the OWNER
                     # had retired was auto-delivered behind the
                     # operator's back.
-                    if str(t.get("state") or "") in (
+                    #
+                    # v2.2.41: a task PARKED for a human is not ours to
+                    # ship either. It is waiting for a decision, and
+                    # the decision is the operator's -- the whole point
+                    # of parking it was to stop it shipping unattended.
+                    if state in (
                         TaskState.DELIVERED.value,
                         TaskState.DECLINED.value,
                         TaskState.RETIRED.value,
                         TaskState.FAILED.value,
+                        TaskState.AWAITING_USER_APPROVAL.value,
                     ):
                         continue
                     parent_subs = subs_by_parent.get(t["id"], [])
+                    # v2.2.40: the subtask guards below read subtask
+                    # state, so they must read it from the single writer
+                    # too. A subtask the QC just passed lives in the
+                    # store before the disk snapshot catches up, and a
+                    # stale "in_qc" makes the watchdog skip a job that
+                    # is ready to ship.
+                    if store is not None:
+                        try:
+                            live_subs = store.all_subtasks(t["id"])
+                        except Exception:
+                            live_subs = []
+                        if live_subs:
+                            parent_subs = [
+                                {
+                                    "id": s.id,
+                                    "state": s.state.value,
+                                    "deliverable_path": s.deliverable_path,
+                                    "spec": s.spec or {},
+                                    "title": s.title,
+                                }
+                                for s in live_subs
+                            ]
                     # v2.1.4: tolerate tasks that have NO subtasks
                     # yet (e.g. Sales Yellow verdict + COO produced a
                     # final output as the parent task itself, not as a
@@ -441,6 +491,33 @@ class MessageBus:
                             "(%s); not shipping it unattended",
                             t["id"][:8], detail,
                         )
+                        # v2.2.41: PARK the job for the human.
+                        #
+                        # Before this, the job stayed in whatever phase it
+                        # was in, the owner got a ping, and the release
+                        # was a manual API call nobody knew about. The
+                        # task now parks in awaiting_user_approval, the
+                        # dashboard shows "Waiting on you" with a release
+                        # button, and the watchdog skips it from here on
+                        # -- so parking it actually stops the job from
+                        # shipping unattended.
+                        if store is not None and task_obj is not None:
+                            try:
+                                if task_obj.state not in TaskState.terminal():
+                                    task_obj.transition(
+                                        TaskState.AWAITING_USER_APPROVAL,
+                                        by="kernel",
+                                        note=("parked for human approval: "
+                                              "quality budget exceeded"),
+                                    )
+                                    store.save(task_obj)
+                                    t["state"] = (
+                                        TaskState.AWAITING_USER_APPROVAL.value)
+                            except Exception:  # noqa: BLE001
+                                log.exception(
+                                    "auto-deliver: could not park task %s",
+                                    t["id"][:8],
+                                )
                         try:
                             await self.publish(Message.new(
                                 from_role="kernel",
@@ -453,9 +530,9 @@ class MessageBus:
                                     "suggested_action": (
                                         "The kernel had to intervene unusually "
                                         "often on this job, so it will not ship "
-                                        "unattended. Review the deliverable, "
-                                        "then release the job by setting its "
-                                        "state to delivered."
+                                        "unattended. Review the deliverable in "
+                                        "the dashboard, then release the job "
+                                        "with the Approve button."
                                     ),
                                 },
                                 task_id=t["id"],
@@ -479,28 +556,69 @@ class MessageBus:
                     # Writing the file straight from this snapshot could
                     # clobber a phase change that landed in between, and
                     # the job would appear to slide back to "submitted".
-                    store = getattr(self, "_task_store", None)
-                    if store is not None:
-                        task_obj = store.get(t["id"])
-                        if task_obj is not None:
-                            task_obj.transition(
-                                TaskState.DELIVERED, by="kernel",
-                                note="auto-delivered by kernel watchdog: deliverable files exist",
-                            )
-                            store.save(task_obj)
-                            t["state"] = TaskState.DELIVERED.value
-                            t["updated_at"] = _time.time()
-                            continue
+                    #
+                    # v2.2.40: the store object was already resolved
+                    # above for the state guard -- the same object, so
+                    # the guard and the transition can never disagree.
+                    if store is not None and task_obj is not None:
+                        task_obj.transition(
+                            TaskState.DELIVERED, by="kernel",
+                            note="auto-delivered by kernel watchdog: deliverable files exist",
+                        )
+                        store.save(task_obj)
+                        t["state"] = TaskState.DELIVERED.value
+                        t["updated_at"] = _time.time()
+                        continue
                     new_state = TaskState.DELIVERED.value
-                    history = t.setdefault("history", [])
-                    history.append({
-                        "from_state": t["state"], "to_state": new_state,
-                        "by": "kernel", "at": _time.time(),
-                        "note": "auto-delivered by kernel watchdog: deliverable files exist",
-                    })
-                    t["state"] = new_state
-                    t["updated_at"] = _time.time()
-                    tasks_path.write_text(json.dumps({"tasks": tasks}, indent=2, default=str))
+                    # v2.2.40: the fallback write must not clobber.
+                    #
+                    # This branch runs when the store does not know the
+                    # task. It used to write the WHOLE snapshot this
+                    # tick read back over tasks.json -- and that snapshot
+                    # is minutes old by the time the write happens. Any
+                    # state change that landed in between (a task the
+                    # operator retired, the kernel delivering another
+                    # job) was silently reverted on disk.
+                    #
+                    # That is how a RETIRED task came back to life: the
+                    # store still said "retired", the file said
+                    # "in_progress", and the watchdog spent the next
+                    # hour trying to deliver a job nobody was ever
+                    # going to ship -- one refused transition, and one
+                    # full rewrite of tasks.json, every 15 seconds.
+                    #
+                    # So: re-read the file, change ONLY this task, and
+                    # write that back. Everything else on disk stays
+                    # exactly as it is.
+                    try:
+                        fresh = json.loads(tasks_path.read_text()).get("tasks", [])
+                    except Exception:
+                        fresh = list(tasks)
+                    for entry in fresh:
+                        if entry.get("id") != t["id"]:
+                            continue
+                        entry.setdefault("history", []).append({
+                            "from_state": entry.get("state"), "to_state": new_state,
+                            "by": "kernel", "at": _time.time(),
+                            "note": "auto-delivered by kernel watchdog: deliverable files exist",
+                        })
+                        entry["state"] = new_state
+                        entry["updated_at"] = _time.time()
+                        break
+                    else:
+                        fresh.append({
+                            "id": t["id"], "title": t.get("title", ""),
+                            "spec": t.get("spec", {}), "state": new_state,
+                            "created_at": t.get("created_at", _time.time()),
+                            "updated_at": _time.time(),
+                            "created_by": t.get("created_by", "kernel"),
+                            "history": [{
+                                "from_state": t.get("state"), "to_state": new_state,
+                                "by": "kernel", "at": _time.time(),
+                                "note": "auto-delivered by kernel watchdog: deliverable files exist",
+                            }],
+                        })
+                    tasks_path.write_text(json.dumps({"tasks": fresh}, indent=2, default=str))
             except Exception as e:
                 log.exception("auto_deliver_watchdog: %s", e)
                 continue
@@ -989,6 +1107,7 @@ class MessageBus:
             "ceo_task_id_corrected": 0,      # CEO sent a stale task id; corrected to the current task
             "duplicate_write_blocked": 0,    # worker tried to re-draft a file it already wrote this turn
             "backward_phase_blocked": 0,     # model tried to drag a task back down the phase ladder
+            "phase_write_refused": 0,        # a model tried to set a kernel-owned phase
             "stale_task_id_corrected": 0,    # a non-CEO role named a finished task instead of the current one
             "duplicate_qc_verdict_blocked": 0,  # QC re-ruled on an unchanged deliverable
             "stall_recovery_redelegate": 0,  # the stall watchdog re-asked a role that stopped working

@@ -217,6 +217,74 @@ _PROGRESS: tuple[TaskState, ...] = (
 )
 
 
+# v2.2.41: the phase ladder is the KERNEL's, and the outcomes are the
+# MODEL's.
+#
+# The kernel advances a task when it observes the workflow event that
+# PROVES the phase happened: a worker was dispatched, a file went to
+# QC, every final passed QC. A model that sets a phase is asserting
+# something the kernel can check for itself -- and the live run showed
+# exactly what happens when it does.
+#
+# The CEO slid a qc_review task back to in_progress 46 times and an
+# in_progress task back to coo_assigned 36 times; Sales tried to set
+# "quoted" on jobs that were already delivered or retired. All 139
+# were refused transitions, and every refusal cost a model turn to
+# learn nothing the refusal could have said up front.
+#
+# So the contract is split:
+#   * MODEL_SETTABLE_STATES -- the outcomes a model may set.
+#   * PHASE_STATES          -- the kernel sets these, a model may not.
+#
+# A refusal that only says "no" is a loop; a refusal that names the
+# legal options ends it. See ``forward_options``.
+#
+# The states a model is allowed to set on a task.
+#
+# ``delivered``   -- the work is done and reviewed.
+# ``declined``    -- the work should not happen (Sales said red).
+# ``failed``      -- the work could not be done.
+# ``retired``     -- the job is being abandoned on purpose.
+# ``awaiting_user_approval`` -- a HUMAN has to decide. The kernel pings
+#                   the owner and the dashboard offers the release.
+MODEL_SETTABLE_STATES: tuple[TaskState, ...] = (
+    TaskState.DELIVERED,
+    TaskState.DECLINED,
+    TaskState.FAILED,
+    TaskState.RETIRED,
+    TaskState.AWAITING_USER_APPROVAL,
+)
+
+# DELIVERED is on the ladder (it is the last rung) AND it is an
+# outcome a model may set, so the phase set is the ladder MINUS the
+# outcomes. "Delivered" is a decision; "qc_review" is bookkeeping.
+PHASE_STATES: frozenset[TaskState] = (
+    frozenset(_PROGRESS) - frozenset(MODEL_SETTABLE_STATES)
+)
+
+
+def is_phase(state: Any) -> bool:
+    """True when ``state`` is a kernel-owned phase."""
+    s = _coerce(state)
+    return s is not None and s in PHASE_STATES
+
+
+def forward_options(current: Any) -> list[str]:
+    """The lifecycle states a task in ``current`` may still move to.
+
+    Used in the refusal the kernel hands a model that tried to move a
+    task by hand. The refusal names the legal next states, because a
+    refusal that only says "no" costs the model another turn.
+    """
+    cur = _coerce(current)
+    if cur is None:
+        return []
+    r = rank(cur)
+    if r < 0:
+        return []
+    return [s.value for s in _PROGRESS if rank(s) > r]
+
+
 def is_backward(current: Any, target: Any) -> bool:
     """True when moving from ``current`` to ``target`` slides backwards.
 

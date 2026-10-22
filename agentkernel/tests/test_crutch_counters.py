@@ -46,6 +46,8 @@ class TestCrutchCounters(unittest.TestCase):
             "duplicate_write_blocked",
             # v2.2.12
             "backward_phase_blocked",
+            # v2.2.41
+            "phase_write_refused",
             "stale_task_id_corrected",
             # v2.2.18
             "duplicate_qc_verdict_blocked",

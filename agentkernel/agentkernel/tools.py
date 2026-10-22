@@ -1006,12 +1006,24 @@ async def _read_messages(args: dict[str, Any], ctx: ToolContext) -> dict[str, An
 
 @tool(
     name="update_task",
-    description="Update a task's state, notes, or assigned agent.",
+    description=(
+        "Update a task's outcome. Set status to ONE of: "
+        + ", ".join(s.value for s in task_flow.MODEL_SETTABLE_STATES)
+        + ". The task's PHASE (quoting, quoted, sales_review, "
+          "coo_assigned, in_progress, qc_review, customer_sim, "
+          "ceo_review) is set by the KERNEL when it observes the "
+          "workflow event -- do not set it by hand. To report that a "
+          "worker finished its own piece, call update_task with the "
+          "SUBTASK id and status \"delivered\"."
+    ),
     parameters={
         "type": "object",
         "properties": {
             "task_id": {"type": "string"},
-            "status": {"type": "string", "enum": [s.value for s in TaskState]},
+            "status": {
+                "type": "string",
+                "enum": [s.value for s in task_flow.MODEL_SETTABLE_STATES],
+            },
             "note": {"type": "string"},
         },
         "required": ["task_id", "status"],
@@ -1102,6 +1114,40 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     except ValueError:
         return {"error": f"update_task: invalid status {status!r}, must be one of: " + ", ".join(s.value for s in TaskState)}
     old = t.state
+    # v2.2.41: the PHASE is the kernel's.
+    #
+    # The tool no longer offers a phase as a legal status, but a model
+    # can still name one -- it read a phase somewhere else, or it
+    # invented it. The live run showed what that costs: the CEO slid
+    # a qc_review task back to in_progress 46 times and an
+    # in_progress task back to coo_assigned 36 times, and Sales tried
+    # to set "quoted" on jobs that were already delivered or retired.
+    # All 139 were refused transitions, and every one of them cost a
+    # model turn to learn nothing.
+    #
+    # So the refusal names the way out: what the model MAY set, and
+    # where the task actually is. A refusal that names the options
+    # ends the loop; a refusal that only says "no" starts another
+    # turn.
+    if task_flow.is_phase(new_state):
+        ctx.bus.count_crutch("phase_write_refused", task_id)
+        options = ", ".join(s.value for s in task_flow.MODEL_SETTABLE_STATES)
+        forwards = task_flow.forward_options(old)
+        return {
+            "error": (
+                f"task {task_id[:8]} is {old.value}, and you cannot set a "
+                f"phase. The kernel owns the phase ladder -- it advances a "
+                f"task when it observes the work happen. You may set the "
+                f"outcome only: {options}."
+                + (f" The task can still move forward to: "
+                   f"{', '.join(forwards)}." if forwards else "")
+                + " Do NOT call update_task again to move the phase; "
+                  "keep working and end your turn."
+            ),
+            "task_id": task_id,
+            "state": old.value,
+            "refused": "phase_write",
+        }
     # v2.2.13: a task may only be delivered once QC has ruled on it.
     #
     # Live failure: the worker never received its subtask id (the
@@ -1170,11 +1216,16 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         ctx.bus.crutch_counters["backward_phase_blocked"] = (
             ctx.bus.crutch_counters.get("backward_phase_blocked", 0) + 1
         )
+        forwards = task_flow.forward_options(old)
+        options = ", ".join(s.value for s in task_flow.MODEL_SETTABLE_STATES)
         return {
             "error": (
                 f"task {task_id[:8]} is already {old.value}; it does not go "
                 f"back to {new_state.value}. The lifecycle only moves "
-                "forward. Do not set a phase by hand -- the kernel sets it."
+                "forward. Do not set a phase by hand -- the kernel sets it. "
+                + (f"It can still move forward to: {', '.join(forwards)}. "
+                   if forwards else "")
+                + f" You may set the outcome only: {options}."
             ),
             "task_id": task_id,
             "state": old.value,
@@ -1204,6 +1255,25 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         task_id=t.id,
         company_id=ctx.company_id,
     ))
+    # v2.2.41: parking a task for a human is a first-class outcome.
+    #
+    # The kernel used to leave a job that needed a human in whatever
+    # phase it happened to be in, ping the owner, and leave it there.
+    # The operator then had to call the company runtime's API by hand
+    # to release it -- the last mile of every escalated job was manual.
+    #
+    # Now the task PARKS in awaiting_user_approval, the owner is told
+    # what to decide, and the dashboard offers the release button.
+    if new_state == TaskState.AWAITING_USER_APPROVAL:
+        await _ping_owner(
+            ctx, task_id,
+            reason="awaiting human approval",
+            detail=note or "an agent parked this job for a human decision.",
+            suggested_action=(
+                "This job needs a human decision. Review it in the "
+                "dashboard and release it when you are happy with it."
+            ),
+        )
     return {"task_id": t.id, "state": new_state.value}
 
 
@@ -2106,6 +2176,33 @@ def _norm_rel(path: str) -> str:
     return str(path or "").replace("\\", "/").strip().lstrip("/")
 
 
+async def _ping_owner(ctx: Any, task_id: str, reason: str, detail: str,
+                      suggested_action: str) -> None:
+    """Tell the owner that a job needs a human decision.
+
+    v2.2.41. The ping is what turns "the last mile is manual" into
+    "the last mile is a button": the task parks in
+    ``awaiting_user_approval``, this message says what the owner has to
+    decide, and the dashboard offers the release.
+    """
+    try:
+        await ctx.bus.publish(Message.new(
+            from_role=str(getattr(ctx, "role", "") or "kernel"),
+            to_role="OWNER",
+            kind=MessageKind.PING_USER,
+            body={
+                "reason": reason,
+                "task_id": task_id,
+                "detail": detail,
+                "suggested_action": suggested_action,
+            },
+            task_id=task_id,
+            company_id=ctx.company_id,
+        ))
+    except Exception:  # noqa: BLE001
+        log.exception("could not notify the owner (%s)", reason)
+
+
 async def _ping_owner_about_quality_budget(ctx: Any, task_id: str,
                                             detail: str) -> None:
     """Tell the owner that a job is over its quality budget.
@@ -2114,27 +2211,21 @@ async def _ping_owner_about_quality_budget(ctx: Any, task_id: str,
     its phase, the owner is told what happened, and the operator can
     release it explicitly (``POST /api/tasks/{id}/state`` with
     ``{"state": "delivered"}``).
+
+    v2.2.41: the job now also PARKS in ``awaiting_user_approval`` so
+    the dashboard shows the release button instead of leaving the
+    operator to read the log.
     """
-    try:
-        await ctx.bus.publish(Message.new(
-            from_role=str(getattr(ctx, "role", "") or "kernel"),
-            to_role="OWNER",
-            kind=MessageKind.PING_USER,
-            body={
-                "reason": "quality budget exceeded",
-                "task_id": task_id,
-                "detail": detail,
-                "suggested_action": (
-                    "The kernel had to intervene unusually often on this job, "
-                    "so it will not ship unattended. Review the deliverable, "
-                    "then release the job by setting its state to delivered."
-                ),
-            },
-            task_id=task_id,
-            company_id=ctx.company_id,
-        ))
-    except Exception:  # noqa: BLE001
-        log.exception("could not notify the owner about the quality budget")
+    await _ping_owner(
+        ctx, task_id,
+        reason="quality budget exceeded",
+        detail=detail,
+        suggested_action=(
+            "The kernel had to intervene unusually often on this job, "
+            "so it will not ship unattended. Review the deliverable, "
+            "then release the job by setting its state to delivered."
+        ),
+    )
 
 
 def _pinned_output_path(ctx: Any) -> str:

@@ -213,6 +213,20 @@ class TestAgentContextIsTaskScoped(unittest.TestCase):
 
 
 class TestBackwardPhaseIsRefused(unittest.TestCase):
+    """The phase ladder belongs to the KERNEL (v2.2.41).
+
+    Before v2.2.41 a model could set any phase, and the kernel only
+    blocked the BACKWARD ones. The live run showed what the model did
+    with that freedom: the CEO slid a qc_review task back to
+    in_progress 46 times and an in_progress task back to coo_assigned
+    36 times, and Sales tried to set "quoted" on jobs that were
+    already delivered or retired -- 139 refused transitions, each one
+    a model turn spent learning nothing.
+
+    Now the model may set the OUTCOME only. The kernel advances the
+    phase when it observes the work happen.
+    """
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.store = TaskStore(Path(self.tmp.name) / "tasks.json")
@@ -247,14 +261,18 @@ class TestBackwardPhaseIsRefused(unittest.TestCase):
         out = self._update("quoted")
         self.assertIn("error", out)
         self.assertEqual(self.store.get(self.task.id).state, TaskState.IN_PROGRESS)
-        self.assertEqual(self.bus.crutch_counters["backward_phase_blocked"], 1)
+        self.assertEqual(self.bus.crutch_counters["phase_write_refused"], 1)
 
-    def test_forward_move_is_allowed(self) -> None:
+    def test_a_model_cannot_set_a_phase_even_forwards(self) -> None:
+        """The kernel owns the ladder, so even a legal-looking phase
+        write is refused -- otherwise the model keeps using the tool
+        to move bookkeeping it has no business touching."""
         self.task.transition(TaskState.IN_PROGRESS, by="kernel")
         self.store.save(self.task)
         out = self._update("qc_review")
-        self.assertNotIn("error", out)
-        self.assertEqual(self.store.get(self.task.id).state, TaskState.QC_REVIEW)
+        self.assertIn("error", out)
+        self.assertEqual(self.store.get(self.task.id).state, TaskState.IN_PROGRESS)
+        self.assertEqual(out.get("refused"), "phase_write")
 
     def test_terminal_moves_are_always_allowed(self) -> None:
         self.task.transition(TaskState.IN_PROGRESS, by="kernel")
@@ -270,11 +288,20 @@ class TestBackwardPhaseIsRefused(unittest.TestCase):
         self.assertNotIn("error", out)
         self.assertEqual(self.store.get(self.task.id).state, TaskState.DECLINED)
 
-    def test_rejection_is_recorded(self) -> None:
+    def test_the_refusal_names_the_legal_options(self) -> None:
+        """A refusal that only says "no" costs the model another turn.
+
+        The refusal has to name what the model MAY set, and where the
+        task actually is.
+        """
         self.task.transition(TaskState.IN_PROGRESS, by="kernel")
         self.store.save(self.task)
-        self._update("quoted")
-        self.assertIn("REJECTED", self.store.get(self.task.id).history[-1]["note"])
+        out = self._update("quoted")
+        msg = out["error"]
+        self.assertIn("in_progress", msg)
+        self.assertIn("delivered", msg)
+        self.assertIn("awaiting_user_approval", msg)
+        self.assertIn("Do NOT call update_task again", msg)
 
 
 class TestStaleTaskIdCorrectionForOtherRoles(unittest.TestCase):
