@@ -16,6 +16,13 @@ is the key the drawn portraits are already organised by.
 The files live beside the control plane's data, on the same volume that
 holds the database, so an avatar survives a container rebuild.
 
+**The filesystem is the only source of truth.** There is deliberately no
+database table: a row saying "Copywriter -> Copywriter.png" next to the
+file itself is a second copy of the same list, and a second copy is
+where the drift starts. The file's name carries the key, its extension
+carries the format, and its mtime is the version that busts the
+browser cache.
+
 **Security.** The upload is a file the server will later serve back on
 the dashboard's own origin, so:
 

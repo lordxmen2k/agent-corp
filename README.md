@@ -539,7 +539,10 @@ kept in one place (`dashboard/src/v2/roles.ts`).
 
 **Where the files live.** Beside the control plane's data, on the same
 volume as the database (`$AGENT_CORP_DATA/avatars/`), so an avatar survives
-a container rebuild.
+a container rebuild. The filesystem is the only source of truth — there is
+no database table, because a row saying "Copywriter → Copywriter.png"
+next to the file itself is a second copy of the same list, and second
+copies are where the drift starts.
 
 ### Avatar REST endpoints
 
@@ -1112,7 +1115,7 @@ If Docker isn't available, the control plane falls back to subprocess mode: each
 ```bash
 cd agentkernel
 python3 -m pytest tests -q
-# → 521 passed, 5 skipped
+# → 536 passed, 5 skipped
 
 cd ../control-plane
 python3 -m pytest tests -q \

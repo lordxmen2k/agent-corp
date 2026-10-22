@@ -125,27 +125,6 @@ class BotCreditAccount(BotBase):
     bot: Mapped[Bot] = relationship(back_populates="credit")
 
 
-# ---- Avatar (a custom portrait image) ----
-class BotAvatar(BotBase):
-    """A custom portrait image, keyed by the PORTRAIT KEY.
-
-    The key is the name the dashboard's drawn portraits are organised by
-    ("Copywriter", "Finance", "CEO"). It is deliberately a name and not
-    a bot id: the legacy crew (CEO, CFO, Copywriter, ...) has no row
-    anywhere -- it is a runtime role -- while the v2 Bots do, and the
-    name is the one key both surfaces share.
-
-    The image bytes live on disk beside the database; this row records
-    which file belongs to which key.
-    """
-    __tablename__ = "bot_avatar"
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    filename: Mapped[str] = mapped_column(String(160), default="")
-    content_type: Mapped[str] = mapped_column(String(64), default="image/png")
-    created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
-    updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
-
-
 # ---- Thread (renamed Job/Task) ----
 class Thread(BotBase):
     __tablename__ = "thread"

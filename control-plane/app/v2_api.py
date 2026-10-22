@@ -35,6 +35,7 @@ Routes:
 from __future__ import annotations
 
 import os
+import time
 import uuid
 from datetime import datetime
 from typing import Any
@@ -45,7 +46,7 @@ from fastapi.responses import Response
 
 from app import avatars
 from app.bot_models import (
-    Bot, BotAvatar, BotCreditAccount, BotModel, BotEvent,
+    Bot, BotCreditAccount, BotModel, BotEvent,
     Routine, Thread, Plugin, UserAccount,
     Skill, ApprovalRequest,
     get_bot_session, make_bot_session,
@@ -1638,18 +1639,7 @@ async def upload_avatar(key: str, request: Request) -> dict[str, Any]:
         filename, content_type = avatars.save_avatar(safe, body)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    with get_bot_session() as s:
-        row = s.get(BotAvatar, safe)
-        now = datetime.now().timestamp()
-        if row is None:
-            row = BotAvatar(id=safe, filename=filename, content_type=content_type,
-                            created_at=now, updated_at=now)
-            s.add(row)
-        else:
-            row.filename = filename
-            row.content_type = content_type
-            row.updated_at = now
-        s.commit()
+    now = time.time()
     return {
         "key": safe,
         "filename": filename,
@@ -1666,11 +1656,6 @@ def delete_avatar(key: str) -> dict[str, Any]:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     removed = avatars.delete_avatar(safe)
-    with get_bot_session() as s:
-        row = s.get(BotAvatar, safe)
-        if row is not None:
-            s.delete(row)
-            s.commit()
     return {"key": safe, "removed": removed}
 
 
