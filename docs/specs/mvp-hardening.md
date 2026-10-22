@@ -904,3 +904,56 @@ message had nowhere to go.
 
 Result: 30 new tests (`agentkernel/tests/test_roster_contract.py`),
 **24 of which fail on the old code**. Kernel suite 514 passed, 5 skipped.
+
+### 10.8 A blocked sibling could hide a stuck worker (v2.2.47)
+
+The CodeForge job (`23b7654c`) could neither finish nor fail. The
+Programmer's turn was killed by the 30-tool-call cap -- it never wrote a
+file -- and the Copywriter was waiting on it. The stall watchdog never
+re-asked the Programmer, so the job sat in `in_progress` until the
+eval runner gave up on it after 60 minutes.
+
+The detection was:
+
+```python
+if live and all(str(s.get("state")) == "running" for s in live):
+    if not any(s.get("deliverable_path") for s in live):
+        ...re-ask...
+```
+
+A subtask that is **blocked** -- waiting on a dependency -- is not
+running, so `all(...)` was false, and the watchdog concluded there was
+nothing to re-ask. The rule was written for the single-subtask case and
+never met a dependency chain.
+
+The **action** was already right: `_publish_stall_recovery` re-dispatches
+every subtask that is running and has no deliverable. Only the
+**detection** was wrong, and it did not match the action. The rule now
+looks at exactly the subtasks the action would re-dispatch, so the two
+cannot disagree again.
+
+A blocked subtask is waiting for a dependency. That is not a stall, and
+it must not hide the one that is.
+
+**Live, 30 seconds after the company restarted:**
+
+```
+06:00:09 re-dispatched running subtask b776f99b to Programmer
+06:00:39 stall watchdog: re-dispatched subtask b776f99b to Programmer
+        (the worker never produced a file)
+```
+
+7 new tests in `agentkernel/tests/test_stall_recovery.py`, 5 of which fail
+on the old code. Kernel suite 521 passed, 5 skipped.
+
+#### The brief behind it
+
+The CodeForge brief asks for a README for a static site generator that
+**does not exist in the workspace**. The COO split it into "fact-check
+the real source" and "write the README", so the Programmer was sent to
+look for a `codeforge/` directory, a `pyproject.toml` and a
+`setup.py` -- and burned its whole turn on a search that cannot succeed.
+The assignment does say a clearly marked "not verified" is a pass, so a
+worker that gave up and wrote the sheet would have been fine. That is a
+brief the model mishandled, not a contract the kernel failed to state,
+and the fixed watchdog now re-asks it instead of letting it hang.
