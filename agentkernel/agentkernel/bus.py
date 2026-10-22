@@ -23,6 +23,7 @@ from typing import Any, AsyncIterator
 
 from .message import Message, MessageKind, OWNER
 from .budgets import max_stall_reasks as _max_stall_reasks
+from . import brief as brief_contract
 from . import task_flow
 
 # v2.2.4: module-level logger. The rotation helper ran before a logger was
@@ -1060,7 +1061,7 @@ class MessageBus:
                     "title": getattr(task, "title", ""),
                     "failed_subtask_ids": failed,
                     "qc_feedback": feedback,
-                    "brief": spec.get("brief") or spec.get("assignment") or "",
+                    "brief": brief_contract.brief_text(spec),
                     "shared_brief": spec.get("shared_brief", ""),
                     "limits": spec.get("limits", {}),
                     "is_revision": True,
@@ -1105,7 +1106,7 @@ class MessageBus:
                 "text": (f"Deliverable ready for review: {getattr(task, 'title', '')}"),
                 "deliverable_path": path,
                 "subtask_id": sub_id,
-                "brief": spec.get("brief") or spec.get("assignment") or "",
+                "brief": brief_contract.brief_text(spec),
                 "stall_recovery": True,
             }
             if spec.get("requirements"):
@@ -2094,7 +2095,12 @@ class MessageBus:
         """Pull (brief_text, full_spec_dict) out of a Task. The task
         spec format varies (legacy kernel uses {text: ...}, v2 dispatch
         passes {brief, requirements, limits}, and free-form dicts are
-        also possible). We do our best to surface something readable."""
+        also possible). We do our best to surface something readable.
+
+        v2.2.50: the brief is read by the ONE reader in
+        ``agentkernel.brief``, so this method and the revision path
+        can never disagree about what a task's brief is.
+        """
         if task is None:
             return "", {}
         title = ""
@@ -2106,11 +2112,9 @@ class MessageBus:
                 spec = raw
         except Exception:
             return title or "", {}
-        # Common shapes, in priority order:
-        if isinstance(spec.get("brief"), str) and spec["brief"].strip():
-            return spec["brief"].strip(), spec
-        if isinstance(spec.get("text"), str) and spec["text"].strip():
-            return spec["text"].strip(), spec
+        text = brief_contract.brief_text(spec)
+        if text:
+            return text, spec
         if title:
             return title, spec
         return "", spec

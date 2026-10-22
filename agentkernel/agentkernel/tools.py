@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable
 from .budgets import EXT_LIMIT, EXT_MAX, HARD_CAP, add_task_extra, role_budget
 from .message import Message, MessageKind
 from .task import Task, TaskState
+from . import brief as brief_contract
 from . import drafts
 from . import roster as role_roster
 from . import task_flow
@@ -948,6 +949,13 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 # the QC: the file was written, the QC was never told,
                 # and the job stranded. See role_cards.card_checks.
                 checks = card_checks(card)
+                # v2.2.50: the brief's contract wins where it disagrees
+                # with the card. The card describes the TYPICAL
+                # deliverable for a role; the brief states the contract
+                # for THIS one. A brief that says "use EXACTLY these
+                # headers and nothing else" cannot be satisfied by a
+                # card that demands a header the brief forbids.
+                checks = brief_contract.checks_for(checks, _brief_sections_for(sub, ctx))
                 if checks:
                     ctx.bus.crutch_counters["deterministic_qc_check"] += 1
                 failures = _run_deterministic_checks(
@@ -2518,6 +2526,34 @@ def _pinned_output_path(ctx: Any) -> str:
     return str(out) if out else ""
 
 
+def _brief_sections_for(sub: Any, ctx: Any) -> list[str]:
+    """The sections the BRIEF for this subtask requires, if it states any.
+
+    v2.2.50. The task's spec is the brief of record: the v2 bridge
+    puts the brief there verbatim. The subtask's spec is the worker's
+    composition of it, and a composition is a second copy -- copies
+    drift. So the task is asked first, and the subtask is the
+    fallback.
+
+    Without this, a brief dispatched through the v2 bridge (which
+    stores it under ``text``) declared nothing, and the role card's
+    list was the only contract the checker knew -- even when the brief
+    forbade a section the card demanded.
+    """
+    specs: list[Any] = []
+    try:
+        parent_id = str(getattr(sub, "parent_id", "") or "")
+        tasks = getattr(ctx, "tasks", None)
+        if parent_id and tasks is not None:
+            task = tasks.get(parent_id)
+            if task is not None:
+                specs.append(getattr(task, "spec", None))
+    except Exception:  # noqa: BLE001
+        pass
+    specs.append(getattr(sub, "spec", None))
+    return brief_contract.required_sections(*specs)
+
+
 def _deterministic_checks_for(ctx: Any) -> dict[str, Any]:
     """The deterministic checks the current subtask's role card defines.
 
@@ -2525,6 +2561,10 @@ def _deterministic_checks_for(ctx: Any) -> dict[str, Any]:
     path uses, so the kernel and the rubric can never disagree about what
     "good" means. A role with no card (or a card with no checks) has no
     objective criteria at all.
+
+    v2.2.50: the brief's contract is applied here too, for the same
+    reason -- the card's required sections are a DEFAULT, and a brief
+    that says otherwise wins.
     """
     sub_id = getattr(ctx, "current_subtask_id", None)
     if not sub_id:
@@ -2537,7 +2577,8 @@ def _deterministic_checks_for(ctx: Any) -> dict[str, Any]:
         return {}
     from .role_cards import get_card, card_checks
     card = get_card(str(getattr(sub, "assigned_to", "") or "")) or {}
-    return card_checks(card)
+    checks = card_checks(card)
+    return brief_contract.checks_for(checks, _brief_sections_for(sub, ctx))
 
 
 def _owns_path(ctx: Any, path: str) -> bool:
@@ -3072,7 +3113,14 @@ async def _dispatch(sub, ctx) -> None:
         # v2.2.48: coerced, for the same reason as the QC path -- a
         # card that lists its checks as prose used to crash here too.
         checks = card_checks(card)
-        wanted = [str(x) for x in (checks.get("required_sections") or [])]
+        # v2.2.50: inject the sections that will actually be CHECKED.
+        # Injecting the card's list while checking the brief's list
+        # tells the worker two different contracts, and the one it is
+        # measured against is the one it was never told.
+        wanted = brief_contract.effective_sections(
+            [str(x) for x in (checks.get("required_sections") or [])],
+            _brief_sections_for(sub, ctx),
+        )
         if wanted:
             spec_copy = dict(body.get("spec") or {})
             line = ("Required sections (use these exact markdown headings): "
@@ -3173,7 +3221,7 @@ async def _emit_qc_failed(task_id: str, ctx) -> None:
             "title": getattr(task, "title", ""),
             "failed_subtask_ids": [s.id for s in failed],
             "qc_feedback": {s.id: (s.last_notes or "")[:4000] for s in failed},
-            "brief": spec.get("brief") or spec.get("assignment") or "",
+            "brief": brief_contract.brief_text(spec),
             "shared_brief": spec.get("shared_brief", ""),
             "limits": spec.get("limits", {}),
             "is_revision": True,

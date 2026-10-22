@@ -20,6 +20,7 @@ PAIRS: list[tuple[str, str]] = [
     ("agentkernel/agentkernel/agent.py", f"{KERNEL}/agent.py"),
     ("agentkernel/agentkernel/bus.py", f"{KERNEL}/bus.py"),
     ("agentkernel/agentkernel/budgets.py", f"{KERNEL}/budgets.py"),
+    ("agentkernel/agentkernel/brief.py", f"{KERNEL}/brief.py"),
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),

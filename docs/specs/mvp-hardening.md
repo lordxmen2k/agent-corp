@@ -1097,3 +1097,71 @@ up.
 
 4 new tests in `test_stall_recovery.py`; the positive one fails on the
 old code. Kernel suite 540 passed, 5 skipped.
+
+### 10.11 The brief's contract beats the role card's default (v2.2.50)
+
+The Lumen job (8a846b78) shipped a 1263-word spec with exactly the
+five headings its brief asked for -- Concept, Layout, Palette,
+Typography, On-Asset Text -- and the deterministic check REJECTED it
+for a missing section called `dimensions`.
+
+The Designer's card asks for `dimensions`. The brief asks for `Layout`
+and says:
+
+> Use EXACTLY these markdown headers, in this order, as level-2
+> headers and nothing else at level 2.
+
+The brief FORBADE the very section the check demanded, so the brief
+could never pass. The job sat in the revision loop until the runner
+gave up on it.
+
+Two contracts, and the kernel enforced the wrong one:
+
+- the role card's `required_sections` -- a DEFAULT describing the
+  typical deliverable for a role, and
+- the brief's own declaration -- the contract for THIS deliverable.
+
+This is the same shape as the roster contract (§10.7) and the alias
+table: one reader, and the specific contract wins.
+
+**The fix.** `agentkernel/agentkernel/brief.py` is now the one reader
+for a brief. It knows the three shapes a brief arrives in (`text` for
+the legacy kernel and the v2 bridge, `brief` for the v2 dispatch,
+`assignment` for a subtask spec) and it reads a brief's declared
+sections in both forms a brief states them -- a block of markdown
+headers, or inline backticked headers.
+
+The rule is narrow on purpose:
+
+- a card WITH a section list and a brief that declares one -- the
+  brief's list wins where they disagree;
+- a card with a list and a brief that declares none -- the card's list
+  is unchanged;
+- a card with NO list -- it keeps having none. The card defines the
+  kernel's machine checks, and a role with no card has no objective
+  criteria at all.
+
+Only `designer.yaml` carries a section list, so this touches one role.
+The other nineteen briefs are byte-for-byte unchanged -- and
+`scripts/probe_brief_card_conflicts.py` shows why: for 19 of 20 briefs
+the card asks for a SUBSET of what the brief asks for, and for
+`lumen-dashboard-spec` the card asks for a section the brief forbids.
+
+**The second half of the bug was an EMPTY brief.** The revision
+request the COO receives was built with
+`spec.get("brief") or spec.get("assignment")`, but a job dispatched
+through the v2 bridge stores its brief under `text` -- so the revision
+request went out with no contract in it at all. Every reader of a brief
+now goes through `brief.brief_text`.
+
+**A note on the shadowing.** `tools.py` has a local named `brief` in
+`_send_message` (the brief it is about to assign), so the module is
+imported as `brief as brief_contract` -- the same trick as `roster as
+role_roster`. A module-level import that a local shadows is an
+`UnboundLocalError` waiting for the one code path that reaches the
+import first.
+
+24 new tests in `agentkernel/tests/test_brief_contract.py`; 3 of them
+fail on the old code, including the one that proves a deliverable
+satisfying its own brief was rejected. Kernel suite 564 passed,
+5 skipped.
