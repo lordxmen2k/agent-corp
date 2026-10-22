@@ -1115,7 +1115,7 @@ If Docker isn't available, the control plane falls back to subprocess mode: each
 ```bash
 cd agentkernel
 python3 -m pytest tests -q
-# → 536 passed, 5 skipped
+# → 540 passed, 5 skipped
 
 cd ../control-plane
 python3 -m pytest tests -q \
@@ -1609,6 +1609,7 @@ In v0.8.x, the new Bot inherits the legacy dispatch bridge — the Chief of Staf
 | v0.8.5 | Schema migration: `_run_light_migrations()` in app.db adds missing columns to existing SQLite DBs at boot. Fixes `no such column: company.base_url` 500s on every request for users with v0.8.2-era data. No data loss — legacy rows get `base_url=''` and the fallback helper takes over |
 | v0.8.20 | Supervisor port-probe patch (is_container_running now uses `host.docker.internal` reachability so spawn-mode companies in the control-plane container don't get false-negative dead-flag). Programmer role card added (first card with `thinking: required` and `shell` + `apply_patch` tools). v2 thread dispatcher endpoint (POST /api/v2/threads/{id}/dispatch) bridges v2 Threads into the legacy /api/jobs handler. croniter dep added for the v2 routine scheduler |
 | **v2.0.0** | **Bot-first rewrite: Bot/Thread/Routine/Plugin/UserAccount schema, `/api/v2/*` surface, real MiniMax pricing (35 entries) + `reasoning_supported`/`reasoning_default` flags, per-Bot `model_chain` + `thinking_mode_override` honored by `_call_minimax`, v2 dashboard at `/v2/*` (Bots/Threads/Routines/Plugins/Settings) with 10-Bot default pack seed, kernel YAML parser fix for multi-key dict items in lists, per-event `current_task_id` switching so a stale expired task no longer stalls the CEO** |
+| **v2.2.0** | **Live work view (`/v2/work`) — every agent on a job as it runs: crew strip, inter-agent conversation feed, brief and deliverable. Custom portraits: upload a picture for any role, v2 Bot or legacy crew member, and it replaces the drawn portrait everywhere that role appears. Job list keeps 20 and pages the rest in groups of 20, and any job can be pinned. Kernel hardening: one canonical roster (`agentkernel/roster.py`), a role card that can no longer crash the hand-off to the QC, a stall watchdog whose detection matches the action it takes, and a cross-job write that can no longer overwrite a shipped deliverable** |
 
 See `V0.*_REPORT.md` in this repo for the per-version breakdown.
 
