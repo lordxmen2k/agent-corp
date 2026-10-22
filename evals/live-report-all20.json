@@ -1,0 +1,581 @@
+{
+  "summary": {
+    "briefs": 20,
+    "passed": 19,
+    "pass_rate": 0.95,
+    "mean_total": 0.99,
+    "dimensions": {
+      "contract": 1.0,
+      "structure": 1.0,
+      "substance": 1.0,
+      "fidelity": 0.95,
+      "completeness": 1.0
+    }
+  },
+  "results": [
+    {
+      "id": "flowsync-landing-page",
+      "title": "Write high-converting landing page for FlowSync (the realtime operations platform)",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 369,
+      "thread_id": "ad8e5d60299e",
+      "task_id": "53d230d6-be5d-401e-84a8-dfe1e3cd1878",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "tico-logo",
+      "title": "Design minimalist company logo for Tico Coffee Roasters",
+      "role": "Designer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1512,
+      "thread_id": "526f57e99086",
+      "task_id": "3cbb362b-969e-4461-bec3-c8de254af13d",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "bolt-brand-voice",
+      "title": "Write brand voice and messaging guide for Bolt Bicycle Co.",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 847,
+      "thread_id": "6f28eeb8f5c3",
+      "task_id": "b48a0d33-713a-41a1-869b-3060c5de569a",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "miratent-translation",
+      "title": "Translate MiraTent user manual excerpt English to Spanish",
+      "role": "Writer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 127,
+      "thread_id": "7c6f7dcfefcb",
+      "task_id": "a729d52b-79fd-4051-a593-2263faface71",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "reconcile-wallet-docs",
+      "title": "Write API documentation for reconcile_wallet Python function",
+      "role": "Reconciler",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1289,
+      "thread_id": "4f4129dc0f8a",
+      "task_id": "ba643abe-05a6-40ca-a358-d7cba66ef4df",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "pawpal-emails",
+      "title": "Write 3-email re-engagement sequence for PawPal",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 700,
+      "thread_id": "2175eed3866c",
+      "task_id": "875cf598-42f0-4453-824f-ed4d959c0d22",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "verdant-health-captions",
+      "title": "Write 5 Instagram captions for Verdant Health's telehealth launch",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 356,
+      "thread_id": "1486b0bab764",
+      "task_id": "184f93ef-a9e9-44da-b6e6-4fcacd440685",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "bluewave-api-client",
+      "title": "Write a Python API client for the BlueWave messaging API",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 0.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": false
+      },
+      "failed_gates": [
+        "fidelity"
+      ],
+      "total": 0.8,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "contains banned phrase: 'placeholder'"
+      ],
+      "words": 2859,
+      "thread_id": "3363fbd8562c",
+      "task_id": "d1772d56-9b0c-41e5-a31e-b51193fc516e",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "codeforge-readme",
+      "title": "Write the README for CodeForge, a static site generator",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 649,
+      "thread_id": "2a3a8623e141",
+      "task_id": "23b7654c-7e95-4c21-b7d9-2841b1c61a0f",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "sunlit-social-calendar",
+      "title": "Build a 2-week social content calendar for Sunlit Media",
+      "role": "Marketer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1066,
+      "thread_id": "1b1c284e18ce",
+      "task_id": "07104d88-5249-4d59-988f-75b1fff23611",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "ironclad-case-study",
+      "title": "Write a case study for Ironclad Logistics' onboarding redesign",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 475,
+      "thread_id": "46295f14d23f",
+      "task_id": "60db10c2-355d-4bee-9d2a-07bb0709671e",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "lumen-dashboard-spec",
+      "title": "Design a spec for Lumen Analytics' ops dashboard",
+      "role": "Designer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1657,
+      "thread_id": "d38dbbfff85f",
+      "task_id": "8a846b78-5237-452f-9f1a-085faeb52fc1",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "northstar-course-outline",
+      "title": "Outline a 6-week course on writing useful API documentation",
+      "role": "Researcher",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1125,
+      "thread_id": "99e4a3c01f57",
+      "task_id": "5b89d506-0449-4c1c-bece-3f7b95009b08",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "saltwater-press-kit",
+      "title": "Write the press kit for Saltwater Creative",
+      "role": "Writer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 409,
+      "thread_id": "8a9d3a38382e",
+      "task_id": "1a061036-1fce-4ca3-b2b6-23cdcfb5b372",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "foundry-compliance-checklist",
+      "title": "Write a data-retention compliance checklist for Foundry Legal",
+      "role": "Researcher",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 798,
+      "thread_id": "b643b9e9fc8b",
+      "task_id": "5b49715b-7e1b-4809-b219-662ddf3b71e5",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "ledgerline-tax-workflow",
+      "title": "Document Ledgerline's quarterly tax filing workflow",
+      "role": "Engineer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1045,
+      "thread_id": "e643ff2c9d9a",
+      "task_id": "12a368ad-f5f7-4bfd-ae4a-7967c929be59",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "acme-pricing-page",
+      "title": "Write the pricing page copy for Acme Analytics",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 451,
+      "thread_id": "c1356166ae01",
+      "task_id": "0245a6d0-73cc-44c6-b9c2-8a6d14f3dfd8",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "meridian-api-reference",
+      "title": "Write the API reference for the Meridian freight platform",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1419,
+      "thread_id": "b74903f85313",
+      "task_id": "2ee9554a-d94a-4b55-a36a-5827851d20b0",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "atlas-integration-guide",
+      "title": "Write the integration guide for connecting Atlas to a CRM",
+      "role": "Integrator",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1412,
+      "thread_id": "5ae2c9c6ff22",
+      "task_id": "b436b45a-946d-41d6-8521-99bbd99b3761",
+      "timed_out": false,
+      "attached": false
+    },
+    {
+      "id": "juniper-release-notes",
+      "title": "Write the release notes for Juniper 3.2",
+      "role": "Writer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 424,
+      "thread_id": "5093954ec81b",
+      "task_id": "32f166cf-b166-42fe-9700-154b4e708f3a",
+      "timed_out": false,
+      "attached": false
+    }
+  ]
+}
