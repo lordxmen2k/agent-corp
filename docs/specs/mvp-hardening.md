@@ -1349,6 +1349,31 @@ stated here rather than papered over.
 13 new tests in `agentkernel/tests/test_quality_budget_risk.py`; 8 of
 them fail on the old code. Kernel suite 598 passed, 5 skipped.
 
+**Verified live, after the deploy.** One brief was run through the real
+product path on the rebuilt image (`evals/live-report-codeforge.json`):
+
+```
+codeforge-readme   Programmer  1.00 1.00 1.00 1.00 1.00   1.000  ok
+```
+
+and the job's own state file says it went through the whole chain --
+`quoting -> quoted -> sales_review -> coo_assigned -> in_progress ->
+qc_review -> ceo_review -> delivered` -- with **no**
+`awaiting_user_approval` anywhere in it and zero quality-budget events.
+Its per-job counters were 13 interventions (all housekeeping) and **0
+deliverable-risk events**, so the new gate never fired and the job
+shipped unattended.
+
+That run also showed the recovery path working for real. The COO first
+routed the README to the Writer, which tried to ground itself in
+`setup.py` and `README.md` -- files that do not exist, because the brief
+describes a fictional project. Four consecutive `read_file` errors
+tripped the stuck-on-errors guard, the turn ended with a reason, the COO
+re-planned, and the Report Writer wrote the deliverable, which the QC
+passed. One role failing is not a job failing; the point of the
+orchestrator is that somebody else picks it up.
+
+
 ---
 
 ## 11. The MVP score, measured

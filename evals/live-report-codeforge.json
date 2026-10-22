@@ -1,0 +1,46 @@
+{
+  "summary": {
+    "briefs": 1,
+    "passed": 1,
+    "pass_rate": 1.0,
+    "mean_total": 1.0,
+    "dimensions": {
+      "contract": 1.0,
+      "structure": 1.0,
+      "substance": 1.0,
+      "fidelity": 1.0,
+      "completeness": 1.0
+    }
+  },
+  "results": [
+    {
+      "id": "codeforge-readme",
+      "title": "Write the README for CodeForge, a static site generator",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 565,
+      "state": "done",
+      "thread_id": "32076191af60",
+      "task_id": "e9851534-12a3-49c8-9b4b-89b5e6665f4c",
+      "timed_out": false,
+      "attached": false
+    }
+  ]
+}
