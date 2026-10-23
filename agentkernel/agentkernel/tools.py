@@ -3149,6 +3149,59 @@ async def _ping_owner_about_quality_budget(ctx: Any, task_id: str,
     )
 
 
+def _change_request_may_rewrite(ctx: Any, task_id: str) -> bool:
+    """Is this write the work of an OPEN customer change request?
+
+    v2.2.85. "A delivered file is final" -- but the customer can ask
+    for a change, and the kernel then creates the revision piece that
+    writes the new version to the SAME path. The old version is
+    snapshotted into ``.versions/v<N>/`` first, so it stays
+    downloadable.
+
+    Live proof: the Tico Coffee job (fd52ea79). The customer asked for
+    a change; the kernel created the revision piece and dispatched it;
+    the Programmer wrote the new version -- and the kernel REFUSED it::
+
+        {"error": "jobs/fd52ea79.../index.html has already shipped: the
+          QC passed that deliverable. A delivered file is final and must
+          not be overwritten.",
+         "refused": "settled_deliverable"}
+
+    So the kernel created a job it then forbade, and the Changes area
+    could not ship a single version. The Programmer burned its whole
+    model budget writing a file that was refused twice.
+
+    The rule stays: a delivered file is final -- unless the CUSTOMER
+    asked for it to change, the old version is safely snapshotted, and
+    the kernel itself created the piece that is doing the work.
+    """
+    sub_id = str(getattr(ctx, "current_subtask_id", "") or "")
+    if not sub_id:
+        return False
+    try:
+        sub = ctx.tasks.get_subtask(sub_id)
+    except Exception:  # noqa: BLE001
+        return False
+    if sub is None:
+        return False
+    spec = getattr(sub, "spec", None)
+    spec = spec if isinstance(spec, dict) else {}
+    cr_id = str(spec.get("change_request") or "")
+    if not cr_id:
+        return False
+    try:
+        from . import changes as changes_contract
+        store = changes_contract.store_for(
+            str(getattr(ctx, "company_id", "") or ""))
+        cr = store.get(cr_id)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the change request %s", cr_id[:8])
+        return False
+    if cr is None:
+        return False
+    return str(getattr(cr, "status", "")) == changes_contract.STATUS_WORKING
+
+
 def _settled_deliverable_path(ctx: Any, task_id: str, path: str) -> str:
     """The path if it is a deliverable this job has already SHIPPED.
 
@@ -3163,6 +3216,13 @@ def _settled_deliverable_path(ctx: Any, task_id: str, path: str) -> str:
     """
     target = _norm_rel(path)
     if not target:
+        return ""
+    # v2.2.85: a file the CUSTOMER asked to change is not final. The
+    # kernel creates the revision piece for a change request and the
+    # new version lands on the same path -- with the old version
+    # snapshotted, so it stays downloadable. Without this the kernel
+    # forbade the very write its own Changes area depends on.
+    if _change_request_may_rewrite(ctx, task_id):
         return ""
     try:
         from .task import SubtaskState

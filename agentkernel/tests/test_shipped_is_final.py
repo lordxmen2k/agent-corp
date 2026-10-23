@@ -383,5 +383,116 @@ class TestThePackageMatchesTheFilesAtDelivery(unittest.TestCase):
             "that was there when the QC was called")
 
 
+class TestTheCustomerMayChangeAShippedJob(unittest.TestCase):
+    """v2.2.85: a shipped file is final -- until the CUSTOMER says otherwise.
+
+    The live proof: the Tico Coffee job (fd52ea79). The customer asked
+    for a change; the kernel created the revision piece and dispatched
+    it; the Programmer wrote the new version -- and the kernel refused
+    the write::
+
+        {"error": "jobs/fd52ea79.../index.html has already shipped: the
+          QC passed that deliverable. A delivered file is final and must
+          not be overwritten.",
+         "refused": "settled_deliverable"}
+
+    So the kernel created a job it then forbade, and the Changes area
+    could not ship a single version. The Programmer burned its whole
+    model budget writing a file that was refused twice.
+
+    The rule that is left: a delivered file is final -- unless the
+    CUSTOMER asked for it to change, the old version is snapshotted
+    into ``.versions/v<N>/``, and the kernel itself created the piece
+    that is doing the work.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.h = _Harness(self._tmp.name)
+        self.h.write_set(1)
+
+    def tearDown(self):
+        self.h.close()
+        self._tmp.cleanup()
+
+    def _ship(self) -> None:
+        """The job ships: the QC passed and the CEO delivered it."""
+        self.h.sub.deliverable_path = f"jobs/{self.h.task.id}/index.html"
+        self.h.sub.transition(SubtaskState.IN_QC, by="Programmer")
+        self.h.sub.transition(SubtaskState.PASSED, by="QC")
+        self.h.store.save_subtask(self.h.sub)
+        self.h.task.transition(TaskState.IN_PROGRESS, by="CEO")
+        self.h.task.transition(TaskState.DELIVERED, by="CEO")
+        self.h.store.save(self.h.task)
+
+    def _open_change_request(self) -> dict:
+        import asyncio
+
+        from agentkernel.changes import open_change_request
+        return asyncio.run(open_change_request(
+            company_id=self.h.cid, task_id=self.h.task.id,
+            text="the hero image is not centred",
+            tasks=self.h.store, bus=self.h.bus))
+
+    def _write_as(self, subtask_id: str, path: str,
+                  content: str) -> dict:
+        from agentkernel.tools import _write_file
+        ctx = ToolContext(
+            role="Programmer", company_id=self.h.cid, bus=self.h.bus,
+            tasks=self.h.store, state=_StubState(), meter=None,
+            current_task_id=self.h.task.id, current_subtask_id=subtask_id,
+            turn_written_paths=set(),
+        )
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(
+                _write_file.fn({"path": path, "content": content}, ctx))
+        finally:
+            loop.close()
+
+    def test_the_change_may_rewrite_the_shipped_file(self):
+        """THE DEFECT: the kernel refused the write it had asked for."""
+        self._ship()
+        result = self._open_change_request()
+        self.assertNotIn("error", result, result)
+        rev_id = result["subtask_id"]
+
+        out = self._write_as(rev_id, f"jobs/{self.h.task.id}/index.html",
+                              "<html><body><h1>Page 2</h1></body></html>")
+        self.assertNotIn(
+            "refused", out,
+            "the kernel refused the write its own change request asked for: "
+            "the Changes area could never ship a version")
+        self.assertNotIn("error", out, out)
+
+    def test_the_old_version_is_still_downloadable_after_the_change(self):
+        """The point of the snapshot: v1 does not disappear."""
+        self._ship()
+        self._open_change_request()
+        rev_id = self.h.store.all_subtasks(parent_id=self.h.task.id)
+        rev_id = [s.id for s in rev_id if s.state != SubtaskState.PASSED][0]
+        self._write_as(rev_id, f"jobs/{self.h.task.id}/index.html",
+                       "<html><body><h1>Page 2</h1></body></html>")
+        snap = self.h.folder / ".versions" / "v1" / "index.html"
+        self.assertTrue(snap.is_file(),
+                        "the delivered version was not snapshotted")
+        self.assertIn("Page 1", snap.read_text(encoding="utf-8"))
+
+    def test_a_shipped_file_is_still_final_without_a_change_request(self):
+        """THE OLD CASE MUST KEEP WORKING.
+
+        The rule that protects the customer's delivery is untouched: a
+        worker with no change request behind it still cannot rewrite a
+        shipped file.
+        """
+        self._ship()
+        out = self._write_as(self.h.sub.id,
+                              f"jobs/{self.h.task.id}/index.html",
+                              "<html>new</html>")
+        self.assertIn("refused", out, out)
+        self.assertEqual("<html><body><h1>Page 1</h1></body></html>",
+                         (self.h.folder / "index.html").read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3252,3 +3252,63 @@ regardless. The company image wires it (`main.py`:
 the cap is tested for real.
 
 ---
+
+### 10.85 The kernel must not forbid the write its own Changes area needs (v2.2.85)
+
+**Live symptom.** The Tico Coffee job (`fd52ea79`). The customer asked
+for a change, the kernel created the revision piece, the Programmer was
+dispatched -- and the Programmer wrote the new version, and the kernel
+**refused the write**:
+
+```json
+{"error": "jobs/fd52ea79.../index.html has already shipped: the QC
+            passed that deliverable. A delivered file is final and must
+            not be overwritten. Write a NEW file, or do not write at
+            all.",
+ "refused": "settled_deliverable"}
+```
+
+Twice. The Programmer then spent its remaining budget hunting for a
+legal path, and the job sat there with no version 2.
+
+**The contradiction.** Two kernel rules, both right on their own:
+
+* v2.2.71: a delivered file is final. It must not be overwritten after
+  the customer has been told the job shipped -- the live run replaced
+  the passed FlowSync landing page with the Bolt guide *after* the
+  shipment, and the customer's archive stopped matching the files.
+* v2.2.78: a customer change request is an EXPLICIT, VERSIONED
+  reopening. The kernel creates the revision piece itself, snapshots
+  the delivered version into `.versions/v<N>/`, and the new version
+  lands on the SAME path -- because the deliverable contract is the
+  file list, and a change request changes the content of those files,
+  not their names.
+
+So the kernel created a job and then forbade it. **The Changes area
+could not ship a single version.**
+
+**The fix.** The rule stays: a delivered file is final. It has one
+exception, and the exception is the CUSTOMER's: when the kernel has
+created the revision piece for an OPEN change request, the write is the
+change -- the old version is safely snapshotted, and it stays
+downloadable.
+
+The kernel knows this without being told: the revision piece's spec
+carries `change_request`, and the change request's status says whether
+it is still open. The guard asks the change-request record, so the two
+features agree by construction.
+
+#### Test
+
+`agentkernel/tests/test_shipped_is_final.py` -- three new tests. The
+first fails on the old code with the exact live error:
+
+```
+FAILED ...::test_the_change_may_rewrite_the_shipped_file
+```
+
+The other two are guards: the old version is still downloadable after
+the change, and a shipped file is STILL final for a worker with no
+change request behind it.
+
+---
