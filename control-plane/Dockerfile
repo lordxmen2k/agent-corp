@@ -28,6 +28,18 @@ RUN pip install --no-cache-dir /app/agentkernel && \
     pip install --no-cache-dir -e /app && \
     pip install --no-cache-dir docker httpx fastapi uvicorn pydantic croniter
 
+# v2.2.127: Pillow, HERE and not only in the company image.
+#
+# The kernel runs in THIS container: the companies are SUBPROCESSES of
+# the control plane (USE_DOCKER is false), so `from PIL import Image`
+# inside the kernel resolves against THIS image's site-packages. With
+# Pillow only in the company image, the render could not be re-encoded
+# to the format the job declared, and the live Marigold cover was
+# saved as "marigold-hero.jpg" -- a JPEG under the name the customer
+# asked to be a PNG. The fallback (name the file after the truth) is
+# the right last resort, but the customer asked for a PNG.
+RUN pip install --no-cache-dir "pillow>=10,<13"
+
 # v0.8.19: copy the role_cards YAMLs into the installed package
 # AFTER pip install. Setuptools' `packages.find` only ships `*.py`
 # by default and the catalog loader silently returns an empty worker

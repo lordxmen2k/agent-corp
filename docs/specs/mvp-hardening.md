@@ -2800,6 +2800,14 @@ requires authentication by default rather than by configuration, a
 reviewer that can SEE a rendered image, and a quality score in the
 product's own UI rather than only in CI.
 
+**All six of those are now closed** -- section 11.5 measures the gap
+list again, item by item, with the evidence. The score above is
+unchanged at 9.5/10 because the INSTRUMENT has not changed, and an
+unchanged instrument cannot report a change it cannot see: with 19 of
+20 briefs at 1.000 the eval set is a floor check, not a benchmark
+(limit 2, below). What changed is the evidence base, and section 11.5
+says exactly what it is and what it is not.
+
 ### 11.4 The gap list, re-measured (v2.2.90-v2.2.93)
 
 The score above is the INSTRUMENT (the eight operational properties).
@@ -5562,3 +5570,116 @@ at.
 
 **Measured.** 4 tests, 3 fail on the old code. The one that passes is
 the case that did not change: a reviewed job is still shipped.
+
+### 11.5 The gap list, re-measured again (v2.2.115 - v2.2.127)
+
+Section 11.4 measured the named gap list at v2.2.90-v2.2.93 and left
+six items. This is the same list, measured again, after the second
+provider, the second live company, the Changes-area ship, the score
+panel and the image workload family.
+
+**The instrument is unchanged.** `python scripts/score_mvp_properties.py`
+still returns MET for all eight properties, and the live company
+directory is bounded.
+
+#### 11.5.1 The six gaps of 11.4, closed or not
+
+| Gap | Status | Evidence |
+|-----|--------|----------|
+| The API requires authentication by default | **CLOSED** | Unchanged from 11.4, and now also the DASHBOARD's key: the server sends the file's key, the browser holds nothing (section 10.119). |
+| A reviewer that can SEE a rendered image | **CLOSED** | Unchanged from 11.4. The reviewer now also sees a file that agrees with its name (section 10.125). |
+| A quality score in the product's own UI | **CLOSED** | Unchanged from 11.4, and the score now says what it MEASURED: a criterion with nothing behind it says "the brief asked for nothing" (section 10.122). |
+| Provider fault injection at the transport | **CLOSED** | Unchanged from 11.4. |
+| **A second provider, proven live** | **CLOSED** | `OPENAI_API_KEY` in `config/secrets.env`; job `6c4497b3` ran the Copywriter on **gpt-4o** (3 model calls), the QC failed it twice -- one failure caught a force-progress placeholder -- and the third revision passed. `evals/live-report-openai.json`: total 1.000, passed. |
+| **A second company running live against the same control plane** | **CLOSED** | Northwind (`102bef24c1ec`) runs as a second company subprocess under the same control plane, and job `61a93056` was delivered by it. |
+
+And the item that was IN FLIGHT at 11.4 -- **the Changes area's
+end-to-end ship** -- is closed: on the Tico job (`fd52ea79`) the
+customer asked for a change, the kernel created a versioned revision,
+the revision shipped as **v2**, and the QC passed it 25/25. The v1
+files are still downloadable, byte for byte.
+
+#### 11.5.2 The limits of 11.3, re-measured
+
+Limit 3 said: *"One company, one provider, one workload family. The
+three real jobs are all 'a web thing for a fictional shop'."* That is
+now three limits, not one, and two of them are closed:
+
+* **One company** -- CLOSED. Two companies run live against the same
+  control plane.
+* **One provider** -- CLOSED. MiniMax and OpenAI have each carried a
+  real job to a delivered deliverable.
+* **One workload family** -- CLOSED for the document and the image.
+  The Marigold Press cover is a real image job: the Designer rendered
+  it with the kernel's image tool and the customer downloaded a real
+  358 KB PNG named `marigold-hero.png`. The provider's format is not
+  fixed -- one render came back as PNG and the next as JPEG -- which
+  is exactly why the kernel now reads the BYTES and makes the file
+  agree with its name (section 10.125), and why Pillow had to be in
+  the CONTROL-PLANE image and not only in the company image: the
+  companies are subprocesses of the control plane, so that is where
+  the kernel's code actually runs (section 10.127).
+
+Limit 1 ("the quality gate measures risk, not quality") and limit 2
+("the eval set is a floor check, not a benchmark") are stated in 11.3
+and are still true. The spread below is the instrument that starts to
+answer limit 2.
+
+Limit 4 -- a multi-file deliverable does not converge on the first
+pass -- is still true, and the image job added a fifth: the provider
+returns JPEG and the customer asked for a PNG, which took a kernel
+fix rather than a prompt (section 10.125).
+
+#### 11.5.3 The score
+
+**9.5/10 as a shippable MVP is still the score, and that is the honest
+number.** The eight operational properties are all MET, and the gap
+between 9.5 and 10.0 is no longer a list of missing features. It is a
+list of behaviours that are PROVEN ONCE rather than proven as a
+property:
+
+* the eval set is a floor check (19 of 20 briefs at 1.000 cannot rank
+  a good document against a great one);
+* a live image job is one job, not a benchmark;
+* the whole live corpus is one provider per company, even though two
+  providers have now each carried a job.
+
+A score of 10.0 would need the SPREAD, not another fix.
+
+### 10.128 The kernel runs where the kernel runs (v2.2.127)
+
+**The symptom.** The second Marigold cover job rendered a JPEG and the
+customer received ``marigold-hero.jpg`` -- a JPEG under a name the brief
+asked to be a PNG. The first job had produced a real 358 KB PNG, so the
+provider's format is not fixed: one render came back as PNG, the next as
+JPEG.
+
+The kernel was supposed to make the file agree with its name (section
+10.125). It did not, and the reason was not in the kernel:
+
+    docker exec agent-corp-control-plane python -c "import PIL"
+    ModuleNotFoundError: No module named 'PIL'
+
+**The root cause.** Pillow had been installed in the **company image**.
+But the companies are SUBPROCESSES of the control plane -- ``USE_DOCKER``
+is false, so the company runs as ``python -m app.main`` inside the
+control-plane container. The kernel's code therefore executes against the
+**control-plane** image's site-packages, where Pillow was not installed.
+So ``from PIL import Image`` raised, the kernel took its last-resort
+branch, and it renamed the file after the truth.
+
+That last-resort branch is correct -- a file that never lies -- and it
+did its job. But the customer asked for a PNG.
+
+**The fix.** Pillow is in the control-plane image as well, and the
+deployment check now asks the control plane itself whether it has it:
+
+    docker exec agent-corp-control-plane python -c "import PIL; print(PIL.__version__)"
+
+**The lesson, which is the same one as section 11.4.1.** The unit test
+for the re-encode ran on the HOST, where Pillow happened to be
+installed, and it passed. **A verification that runs where the failure
+cannot happen is not a verification.** The behaviour was right in the
+test and wrong in the product, because the product runs somewhere else.
+The deployment check now asks the deployed container the same question
+the test asked the host.
