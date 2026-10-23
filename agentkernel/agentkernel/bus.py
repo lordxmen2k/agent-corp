@@ -1205,8 +1205,52 @@ class MessageBus:
                     # fast and says why. After AGENT_STALL_MAX_REASKS
                     # re-asks the kernel gives up ON PURPOSE: the job
                     # fails, the reason is recorded, the owner is told.
-                    tries = self._stall_reask_count.get(task_id, 0) + 1
-                    self._stall_reask_count[task_id] = tries
+                    #
+                    # v2.2.84: the budget counts the re-asks that
+                    # HAPPENED.
+                    #
+                    # The count used to be charged BEFORE the recovery
+                    # ran. A recovery that found nothing to act on
+                    # (v2.2.82: it required a QC verdict, and the piece
+                    # had none) did not re-ask anybody -- and the job
+                    # was charged for it anyway. So the Verdem job
+                    # (83f44f0f) had spent its whole budget on phantom
+                    # re-asks, and the first REAL re-ask found the job
+                    # already over its cap and gave up on it.
+                    #
+                    # A counter that is charged for something that did
+                    # not happen is not a budget; it is a countdown to
+                    # the wrong thing.
+                    tries = self._stall_reask_count.get(task_id, 0)
+                    if tries >= _max_stall_reasks():
+                        await self._fail_stalled_task(task_id, role, tries)
+                        continue
+                    published = False
+                    try:
+                        published = await self._publish_stall_recovery(
+                            task_id, role, item.get("reason", ""),
+                            redispatch=bool(item.get("redispatch_subtask")),
+                            with_file=bool(item.get("redispatch_with_file")),
+                            include_ready=bool(item.get("redispatch_ready")),
+                        )
+                    except Exception:  # noqa: BLE001
+                        log.exception("stall watchdog: could not re-ask %s for %s",
+                                      role, task_id[:8])
+                    if not published:
+                        # The watchdog DETECTED a stall and the recovery
+                        # found nothing to act on. That is a
+                        # contradiction, and it must be visible: the
+                        # log must not say it re-asked somebody when it
+                        # did not.
+                        log.warning(
+                            "stall watchdog: task %s owes %s a re-ask but "
+                            "nothing was published; the budget was NOT "
+                            "charged",
+                            task_id[:8], role)
+                        continue
+                    self._stall_reasked[task_id] = _time.time()
+                    self.count_crutch("stall_recovery_redelegate", task_id)
+                    self._stall_reask_count[task_id] = tries + 1
                     # v2.2.69: persist the count. It was in memory, so a
                     # restart reset it and the cap was not a cap: a job
                     # that cannot finish was re-asked forever, and it
@@ -1217,26 +1261,11 @@ class MessageBus:
                     except Exception:  # noqa: BLE001
                         log.exception("stall watchdog: could not persist the "
                                       "re-ask count for %s", task_id[:8])
-                    if tries > _max_stall_reasks():
-                        await self._fail_stalled_task(task_id, role, tries)
-                        continue
-                    self._stall_reasked[task_id] = _time.time()
-                    self.count_crutch("stall_recovery_redelegate", task_id)
                     log.warning(
                         "stall watchdog: task %s has been in %s for %ds "
                         "with nobody acting -- re-asking %s",
                         task_id[:8], item["phase"], int(item["waited"]), role,
                     )
-                    try:
-                        await self._publish_stall_recovery(
-                            task_id, role, item.get("reason", ""),
-                            redispatch=bool(item.get("redispatch_subtask")),
-                            with_file=bool(item.get("redispatch_with_file")),
-                            include_ready=bool(item.get("redispatch_ready")),
-                        )
-                    except Exception:  # noqa: BLE001
-                        log.exception("stall watchdog: could not re-ask %s for %s",
-                                      role, task_id[:8])
             except Exception as e:
                 log.debug("stall_watchdog: %s", e)
                 continue
@@ -1666,8 +1695,21 @@ class MessageBus:
                                        reason: str = "",
                                        redispatch: bool = False,
                                        with_file: bool = False,
-                                       include_ready: bool = False) -> None:
-        """Ask ``role`` to pick ``task_id`` up again."""
+                                       include_ready: bool = False) -> bool:
+        """Ask ``role`` to pick ``task_id`` up again.
+
+        v2.2.84. Returns whether a message was ACTUALLY published.
+
+        The watchdog's budget counts the re-asks that HAPPENED. A
+        recovery that finds nothing to act on did not re-ask anybody,
+        so it must not be charged -- and the log must say so.
+
+        Live proof: the Verdem job (83f44f0f). The recovery required a
+        QC verdict, so it found no failed piece and returned silently
+        (v2.2.82). The watchdog had already charged the job for those
+        phantom re-asks, so when the recovery started working the job
+        was already over its cap and the kernel gave up on it.
+        """
         from .message import Message, MessageKind
 
         task = None
@@ -1678,7 +1720,7 @@ class MessageBus:
             except Exception:  # noqa: BLE001
                 task = None
         if task is None:
-            return
+            return False
         spec = task.spec if isinstance(task.spec, dict) else {"text": str(task.spec or "")}
 
         if redispatch:
@@ -1729,6 +1771,7 @@ class MessageBus:
                                   "for %s", task_id[:8])
                     plan_ids = None
                     plan_cutoff = 0.0
+            published = False
             for s in all_subs:
                 # v2.2.81: a READY subtask can be re-dispatched too.
                 #
@@ -1905,6 +1948,7 @@ class MessageBus:
                     task_id=s.parent_id,
                     company_id=self._company_id_for(s.parent_id) or "",
                 ))
+                published = True
                 # v2.2.81: a re-dispatched READY subtask moves to
                 # RUNNING, so the state says what is true. Otherwise the
                 # job has a subtask that is "ready" and a worker working
@@ -1927,7 +1971,10 @@ class MessageBus:
                     else ("the file was never handed to the QC" if with_file
                           else "the worker never produced a file"),
                 )
-            return
+            # v2.2.84: the caller charges its budget on this. A
+            # recovery that found nothing to re-dispatch did not re-ask
+            # anybody.
+            return published
 
         if role == "COO":
             if reason == "revision needed":
@@ -1953,7 +2000,7 @@ class MessageBus:
                         "stall watchdog: task %s owes a revision but no "
                         "failed subtask was found; nobody was re-asked",
                         task_id[:8])
-                    return
+                    return False
                 body = {
                     "text": ("Revision needed. A piece of this job failed "
                              "-- the notes for each failed subtask say "
@@ -1978,7 +2025,7 @@ class MessageBus:
                     body=body, task_id=task_id,
                     company_id=self._company_id_for(task_id) or "",
                 ))
-                return
+                return True
             body = self._build_coo_delegation_body(
                 task_id=task_id,
                 barrier_id="",
@@ -2008,7 +2055,7 @@ class MessageBus:
                 body=body, task_id=task_id,
                 company_id=self._company_id_for(task_id) or "",
             ))
-            return
+            return True
 
         if role == "QC":
             # Re-notify the QC about the deliverable that is waiting.
@@ -2023,7 +2070,7 @@ class MessageBus:
             except Exception:  # noqa: BLE001
                 pass
             if not path:
-                return
+                return False
             body = {
                 "text": (f"Deliverable ready for review: {getattr(task, 'title', '')}"),
                 "deliverable_path": path,
@@ -2046,7 +2093,7 @@ class MessageBus:
                 body=body, task_id=task_id,
                 company_id=self._company_id_for(task_id) or "",
             ))
-            return
+            return True
 
         # CEO
         await self.publish(Message.new(
@@ -2061,6 +2108,7 @@ class MessageBus:
             task_id=task_id,
             company_id=self._company_id_for(task_id) or "",
         ))
+        return True
 
     def start_watchdog(self, company_id: str) -> None:
         """Start the auto-deliver watchdog. Call once at company startup."""

@@ -271,6 +271,12 @@ class TestTheWatchdogGivesUp(unittest.TestCase):
         self.bus._company_id = self.cid
         self.store = TaskStore(self.base / "tasks.json")
         self.bus.set_task_store(self.store)
+        # v2.2.84: the recovery needs to be able to FIND the task before
+        # it can re-ask anybody. The company image wires this up
+        # (main.py: `s.bus.set_task_lookup(s.tasks.get)`); without it
+        # the recovery publishes nothing, and the watchdog must not
+        # charge the job for an ask that never happened.
+        self.bus.set_task_lookup(self.store.get)
         self.owner_q = self.bus.subscribe("OWNER")
         self._write_stalled()
 

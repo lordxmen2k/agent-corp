@@ -3179,3 +3179,76 @@ guards: a piece waiting on live work, and a piece waiting on a
 dependency that passed, are NOT dead plans.
 
 ---
+
+### 10.84 The re-ask budget must count the re-asks that HAPPENED (v2.2.84)
+
+**Live symptom.** The Verdem Coffee job (`83f44f0f`):
+
+```
+00:32:40  stall watchdog: task 83f44f0f has been in in_progress for 4765s
+           with nobody acting -- re-asking COO
+00:39:37  stall watchdog: giving up on task 83f44f0f -- no progress: COO
+           never produced the file after 4 re-asks (limit 3)
+```
+
+The job was given up after FOUR re-asks -- and at most ONE of them had
+actually reached anybody.
+
+**The defect.** The watchdog charged the job for the re-ask BEFORE it
+made it:
+
+```python
+tries = self._stall_reask_count.get(task_id, 0) + 1   # charged here
+self._stall_reask_count[task_id] = tries
+...
+await self._publish_stall_recovery(...)               # asked here
+```
+
+So the phantom re-asks -- the ones the recovery silently dropped
+(v2.2.82: it required a QC verdict and the piece had none) -- spent the
+whole budget. The first REAL re-ask found the job already over its cap
+and gave up on it.
+
+**The second face.** The v2.2.66 rule (the watchdog must not work
+against the locked plan) means the recovery can find NOTHING to
+re-dispatch on purpose: a running piece the plan does not name is
+dropped. That dropped re-ask re-asked nobody -- and the job was charged
+for it anyway. So a job whose only orphan piece was correctly ignored
+would be FAILED by the watchdog for "no progress", after the watchdog
+had done nothing at all.
+
+**The fix.** `_publish_stall_recovery` returns whether it actually
+published a message, and the budget is charged only on a published
+re-ask. A recovery that found nothing to act on logs it -- and the log
+must not say it re-asked somebody when it did not.
+
+The give-up decision is unchanged: after the cap of REAL re-asks the
+job fails, the reason is recorded and the owner is told. A job that
+hangs is worse than a job that fails fast and says why.
+
+A counter charged for something that did not happen is not a budget. It
+is a countdown to the wrong thing.
+
+#### Test
+
+`agentkernel/tests/test_budget_counts_what_happened.py` -- 3 tests, and
+**all 3 fail on the old code**:
+
+```
+FAILED ...::test_a_dropped_re_ask_is_not_charged
+FAILED ...::test_a_real_re_ask_is_charged
+FAILED ...::test_the_recovery_says_whether_it_published
+```
+
+The first test asserts that the stall rule DID fire (so the test cannot
+pass for the wrong reason) and that the job was still not charged.
+
+One existing test had to be repaired:
+`test_network_and_stall.py::TestTheWatchdogGivesUp` never wired the
+bus's task lookup, so the recovery could never publish anything -- and
+the test passed on the old code only because the budget was charged
+regardless. The company image wires it (`main.py`:
+`s.bus.set_task_lookup(s.tasks.get)`), so the fixture now does too, and
+the cap is tested for real.
+
+---
