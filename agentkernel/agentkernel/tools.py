@@ -785,18 +785,26 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
 
     # v2.2.18: hash the deliverable so we can tell a re-review of a
     # CHANGED file from a second opinion on an UNCHANGED one.
+    #
+    # v2.2.121: hash the WHOLE DELIVERABLE. A landing page is a SET
+    # (index.html + styles.css + app.js) and the QC is handed the
+    # ENTRY, so hashing the entry alone let the verdict stand while the
+    # worker changed the stylesheet -- the job shipped with a file
+    # nobody had looked at. The set's fingerprint covers every DECLARED
+    # file; a document job (no declared set) keeps the plain content
+    # hash of its file, byte for byte.
     content_hash = ""
     path = str(deliverable_path or getattr(sub, "deliverable_path", "") or "")
     if path:
-        try:
-            p = _resolve_workspace_file(ctx.company_id, path,
-                                        ctx.current_task_id,
-                                        extra_job_ids=_scope_job_ids(ctx),
-                                        bus=ctx.bus)
-        except Exception:  # noqa: BLE001
-            p = None
-        if p is not None and p.exists():
-            content_hash = _content_hash(p)
+        content_hash = _deliverable_fingerprint(
+            ctx.company_id, str(ctx.current_task_id or ""), path,
+            effective_deliverable_spec(
+                ctx.company_id,
+                str(getattr(sub, "parent_id", "") or "")
+                or str(ctx.current_task_id or ""),
+                getattr(sub, "spec", None),
+                getattr(ctx, "tasks", None)),
+            extra_job_ids=_scope_job_ids(ctx), bus=ctx.bus)
 
     # The verdict already stands and the file has not changed: keep it.
     #
@@ -4128,6 +4136,155 @@ def _content_hash(path: Any) -> str:
         return _content_hash_bytes(Path(path).read_bytes())
     except Exception:  # noqa: BLE001
         return ""
+
+
+# The marker a file of a SET contributes when it cannot be read. It is
+# part of the fingerprint, not an absence: a set with a missing file is
+# a DIFFERENT set from the set that was judged, and the QC has to be
+# allowed to rule on it again.
+_MISSING_FILE = "missing"
+
+
+def _set_member_file(company_id: str, task_id: str, name: str,
+                      entry_file: Any,
+                      extra_job_ids: list[str] | None = None,
+                      bus: Any = None) -> Any:
+    """The file a declared member of a deliverable SET is on disk, or None.
+
+    A bare name is the file the worker wrote NEXT TO THE ENTRY: a set
+    lives in one folder. A name the brief spelled out as a path is
+    resolved with the SAME helper ``write_file`` uses, so the kernel
+    fingerprints the file the worker actually wrote.
+
+    Nothing here is a guess. A member that cannot be found is None, and
+    the fingerprint says so with a marker -- the verdict is not lost to
+    a file that happens to be unreadable.
+    """
+    from pathlib import Path
+    rel = str(name or "").replace("\\", "/").strip()
+    if not rel:
+        return None
+    if "/" not in rel and entry_file is not None:
+        try:
+            sibling = Path(entry_file).parent / rel
+            if sibling.is_file():
+                return sibling
+        except OSError:
+            pass
+    try:
+        p = _resolve_workspace_file(company_id, rel, task_id,
+                                    extra_job_ids=extra_job_ids, bus=bus)
+    except Exception:  # noqa: BLE001
+        p = None
+    if p is None:
+        return None
+    try:
+        return p if p.is_file() else None
+    except OSError:
+        return None
+
+
+def _deliverable_fingerprint(company_id: str, task_id: str,
+                             deliverable_path: str, spec: Any,
+                             extra_job_ids: list[str] | None = None,
+                             bus: Any = None) -> str:
+    """The fingerprint of a DELIVERABLE: the whole SET, not one file of it.
+
+    v2.2.121. A verdict is final for the CONTENT it judged, and the
+    content it judged is the WHOLE deliverable -- for a landing page
+    that is index.html + styles.css + app.js, not index.html alone.
+
+    The live failure: the QC rules "pass" on the ENTRY, the worker then
+    changes the stylesheet, the entry's hash does not move, so the
+    verdict STANDS and the job ships with a stylesheet nobody ever
+    looked at. The customer gets a page that was never reviewed.
+
+    So the fingerprint of a SET covers every DECLARED file (the entry
+    included) plus the entry path. A piece that declares no set -- a
+    document job -- keeps the plain content hash of its file, byte for
+    byte, so the verdicts already on disk stay comparable and nothing
+    re-reviews for no reason.
+
+    The value is stable across processes and restarts: it is built from
+    NAMES and content hashes only -- no absolute path, no dict order, no
+    timestamp.
+
+    ONE implementation. The verdict handler writes this value and
+    ``bus._file_hash`` computes this value with the same inputs, so the
+    two sides cannot disagree: a fingerprint written by one and compared
+    by the other is worth nothing if they can.
+
+    A set judged by the OLD kernel carries a plain content hash, which is
+    a different string from this one. The pair does not match, so the QC
+    is allowed to rule once more on that piece -- which is the SAFE
+    direction (a re-review, never a blind pass).
+    """
+    from . import brief as brief_contract
+    try:
+        contract = brief_contract.contract_for(spec or {})
+    except Exception:  # noqa: BLE001
+        contract = {}
+    names = contract.get("required_files") or []
+    declared: list[str] = []
+    if isinstance(names, (list, tuple)):
+        for raw in names:
+            name = str(raw or "").strip()
+            if name and name not in declared:
+                declared.append(name)
+
+    entry_path = str(deliverable_path or "")
+    try:
+        entry_file = _resolve_workspace_file(
+            company_id, entry_path, task_id,
+            extra_job_ids=extra_job_ids, bus=bus)
+    except Exception:  # noqa: BLE001
+        entry_file = None
+
+    # A DOCUMENT job: the deliverable is one file, and its fingerprint is
+    # that file's content hash -- exactly what the kernel stored before,
+    # so the verdicts already on disk stay comparable.
+    #
+    # A set of ONE declared file is a document job too: the file IS the
+    # whole deliverable, and fingerprinting it as a set would only churn
+    # the stored value for no gain.
+    if len(declared) < 2:
+        if entry_file is not None and entry_file.exists():
+            return _content_hash(entry_file)
+        return ""
+
+    # A SET: every declared file, the entry included, plus the entry
+    # path -- so the same files delivered under a different entry are a
+    # different deliverable.
+    parts: list[str] = ["entry-path=" + _norm_rel(entry_path)]
+    entry_hash = ""
+    if entry_file is not None and entry_file.exists():
+        entry_hash = _content_hash(entry_file)
+    parts.append("entry=" + (entry_hash or _MISSING_FILE))
+    for name in sorted(declared):
+        member = _set_member_file(company_id, task_id, name, entry_file,
+                                   extra_job_ids=extra_job_ids, bus=bus)
+        member_hash = _content_hash(member) if member is not None else ""
+        parts.append("file=" + name + "=" + (member_hash or _MISSING_FILE))
+    return _content_hash_bytes("\n".join(parts).encode("utf-8"))
+
+
+def effective_deliverable_spec(company_id: str, parent_id: str, spec: Any,
+                                tasks: Any = None) -> dict[str, Any]:
+    """The spec that carries the file contract this deliverable really has.
+
+    v2.2.121. The piece's own spec often does NOT carry the contract: the
+    contract is the JOB's brief of record, and the COO's composition of
+    it is a second copy (v2.2.64, v2.2.104). So the fingerprint asks the
+    SAME question the missing-file check asks -- otherwise the verdict
+    would fingerprint "no set" for a deliverable the kernel elsewhere
+    calls a set of three files.
+
+    ONE implementation: the verdict handler and ``bus._file_hash`` both
+    come through here, so both sides fingerprint the same set.
+    """
+    ctx = _SetContext(company_id, tasks)
+    return _effective_set_spec(ctx, str(parent_id or ""),
+                                spec if isinstance(spec, dict) else {})
 
 
 def _resolve_deliverable_path(ctx: Any, sub: Any, reported: str) -> str:

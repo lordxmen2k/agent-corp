@@ -544,7 +544,10 @@ class TestTheContractAndTheEntry(unittest.TestCase):
         self.assertEqual({"score", "max_score", "band", "criteria", "scored"},
                          set(data))
         for criterion in data["criteria"]:
-            self.assertEqual({"name", "score", "max"}, set(criterion))
+            # "note" says what the criterion measured -- a criterion the
+            # brief said nothing about says so. It is the difference
+            # between a perfect measurement and five empty ones.
+            self.assertEqual({"name", "score", "max", "note"}, set(criterion))
 
     def test_the_endpoint_never_leaks_the_brief(self) -> None:
         """The response is the score, not the contract it was judged

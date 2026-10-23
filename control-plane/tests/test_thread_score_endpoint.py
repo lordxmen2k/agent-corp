@@ -233,7 +233,10 @@ class TestTheScoreEndpoint(unittest.TestCase):
                          set(data))
         self.assertIsInstance(data["criteria"], list)
         for criterion in data["criteria"]:
-            self.assertEqual({"name", "score", "max"}, set(criterion))
+            # "note" says what the criterion measured: a criterion the
+            # brief said nothing about says so, so a full set of marks
+            # cannot be mistaken for a full set of measurements.
+            self.assertEqual({"name", "score", "max", "note"}, set(criterion))
             self.assertIsInstance(criterion["name"], str)
             self.assertIsInstance(criterion["score"], float)
             self.assertEqual(1.0, criterion["max"])

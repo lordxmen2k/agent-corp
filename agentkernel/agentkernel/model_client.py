@@ -1084,18 +1084,48 @@ class RealModelClient:
         """Download a URL to a local file. Used by image_generate to
         persist the temp image to the agent's workspace. Returns
         {"path": str, "bytes": int, "error": str|None}.
+
+        A download that fails ONCE is not a failed download.
+
+        The image host is a CDN behind a name that does not always
+        resolve from the container: the Docker resolver forwards to the
+        host's resolver, which occasionally answers "temporary failure in
+        name resolution". Measured on the live deployment: five
+        resolutions, one failure, and a rendered image that had already
+        been PAID for lost to a DNS blip -- so the customer either pays
+        twice for the same picture or gets nothing at all.
+
+        So the download is retried, a capped number of times, with a
+        short pause between attempts. Only a NETWORK-level failure is
+        retried: a 404 means the file is not there, and asking again
+        will not make it appear.
         """
+        import asyncio
         from pathlib import Path
+        import urllib.error
         import urllib.request
-        try:
-            with urllib.request.urlopen(url, timeout=60) as r:
-                body = r.read()
-            p = Path(dest_path)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(body)
-            return {"path": str(p), "bytes": len(body), "error": None}
-        except Exception as e:
-            return {"path": None, "bytes": 0, "error": f"{type(e).__name__}: {e}"}
+
+        attempts = 3
+        last = "download failed"
+        for attempt in range(1, attempts + 1):
+            try:
+                with urllib.request.urlopen(url, timeout=60) as r:
+                    body = r.read()
+                p = Path(dest_path)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(body)
+                return {"path": str(p), "bytes": len(body), "error": None}
+            except urllib.error.HTTPError as e:
+                last = f"{type(e).__name__}: {e}"
+                if e.code < 500:
+                    # The file is not there. Retrying will not make it
+                    # appear, and a paid render is not worth a loop.
+                    break
+            except Exception as e:  # noqa: BLE001
+                last = f"{type(e).__name__}: {e}"
+            if attempt < attempts:
+                await asyncio.sleep(1.5 * attempt)
+        return {"path": None, "bytes": 0, "error": last}
 
     # ---- error helpers ----
 

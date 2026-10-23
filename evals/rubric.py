@@ -372,6 +372,84 @@ def _constraints_score(brief: dict[str, Any], content: str,
     return 0.0, "; ".join(failures[:6])
 
 
+# ---- what the brief actually asked for ---------------------------------
+#
+# A criterion the brief said NOTHING about cannot be measured, and the
+# rubric's rule for it was "the brief asked for nothing", which it
+# scored as a perfect 1.0. That is how a product job -- whose brief is
+# PROSE, and whose rubric brief therefore declares a file name, maybe a
+# file set, maybe a couple of strings -- came back with six perfect
+# criteria, five of which had nothing behind them at all. The number
+# was real and it was misleading: a customer could not tell a perfect
+# measurement from five empty ones.
+#
+# So the rubric now SAYS so, per dimension: a note that says the brief
+# asked for nothing. The note is ADDITIVE. The scores, the total, the
+# gates and the verdict do not move by a thousandth, so the eval
+# numbers are exactly what they were, and a brief that says everything
+# has no notes at all.
+#
+# "Did the brief state something" is decided HERE, in ONE place, from
+# the brief and by the same keys the dimension functions read. If the
+# two ever disagreed, the note and the score would drift apart -- and a
+# note that says "nothing was measured" next to a number that says
+# otherwise is worse than no note at all.
+NOTHING_STATED = "the brief asked for nothing"
+
+
+def _int_or_zero(value: Any) -> int:
+    """An int, or zero when the brief says something that is not one."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _stated_dimensions(brief: dict[str, Any]) -> dict[str, bool]:
+    """Which dimensions the brief stated something about.
+
+    The keys are the ones the dimension functions read:
+
+      ``contract``      the file the brief named (``output_path``) or
+                        the set it declared (``required_files``)
+      ``structure``     ``required_elements`` or ``required_sections``
+      ``substance``     ``min_bytes`` or ``min_words``
+      ``fidelity``      ``no_banned_phrases``
+      ``completeness``  ``required_fields``
+      ``constraints``   any of the ``CONSTRAINT_KEYS``
+
+    ``fidelity`` deserves a word. The kernel's own check is always on
+    -- an unfilled template slot fails a deliverable whatever the brief
+    said -- so the DIMENSION always measures something. The note is
+    about what the BRIEF stated, and the brief stated no banned
+    phrases. The kernel's rule still shows up in ``issues`` when it
+    fires; it is not this note's job to repeat it.
+    """
+    rubric = brief.get("rubric") or {}
+    return {
+        "contract": bool(str(brief.get("output_path") or "")
+                         or rubric.get("required_files")),
+        "structure": bool(rubric.get("required_elements")
+                          or rubric.get("required_sections")),
+        "substance": bool(_int_or_zero(rubric.get("min_bytes"))
+                          or _int_or_zero(rubric.get("min_words"))),
+        "fidelity": bool(rubric.get("no_banned_phrases")),
+        "completeness": bool(rubric.get("required_fields")),
+        "constraints": _has_constraints(brief),
+    }
+
+
+def _notes(brief: dict[str, Any]) -> dict[str, str]:
+    """What each dimension did NOT measure.
+
+    One note per dimension: "" when the brief stated something for it,
+    and the note that says so when it did not.
+    """
+    stated = _stated_dimensions(brief)
+    return {name: ("" if stated.get(name) else NOTHING_STATED)
+            for name in DIMENSIONS}
+
+
 def score(brief: dict[str, Any], content: str,
           path: str | None = None,
           files: dict[str, str] | None = None) -> dict[str, Any]:
@@ -383,7 +461,10 @@ def score(brief: dict[str, Any], content: str,
     the twenty document briefs are untouched.
 
     Returns ``{"scores": {...}, "total": float, "passed": bool,
-    "issues": [...], "threshold": float}``.
+    "issues": [...], "threshold": float, "notes": {...}}``.
+
+    The ``notes`` map is ADDITIVE: one note per dimension, saying what
+    the brief did NOT ask for. It changes nothing that is scored.
     """
     if files:
         content = _package_content(files)
@@ -444,6 +525,7 @@ def score(brief: dict[str, Any], content: str,
         "passed": (not failed_gates) and total >= threshold,
         "issues": issues,
         "words": len(content.split()),
+        "notes": _notes(brief),
     }
 
 

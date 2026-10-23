@@ -1449,7 +1449,12 @@ class MessageBus:
             # The QC never recorded a hash for the piece this revises,
             # so there is nothing to compare against. Do NOT guess.
             return None
-        current = self._file_hash(task_id, path)
+        # v2.2.121: the fingerprint is computed with the SPEC of the piece
+        # that was JUDGED -- the one whose hash is stored above. A set
+        # deliverable is fingerprinted as a whole set, and the set is
+        # what that piece's spec declares.
+        current = self._file_hash(task_id, path,
+                                  spec=getattr(old, "spec", None))
         if not current or current != old_hash:
             # The file changed (or cannot be hashed): the worker has
             # written a new version.
@@ -1556,8 +1561,9 @@ class MessageBus:
                           str(task_id)[:8])
             return ""
 
-    def _file_hash(self, task_id: str, rel_path: str) -> str:
-        """The fingerprint of a deliverable file, or "" if it cannot be read.
+    def _file_hash(self, task_id: str, rel_path: str,
+                   spec: dict[str, Any] | None = None) -> str:
+        """The fingerprint of a deliverable, or "" if it cannot be read.
 
         The path is resolved with the SAME helper ``write_file`` used
         (v2.2.51), so the kernel hashes the file the worker actually
@@ -1567,16 +1573,28 @@ class MessageBus:
         The two sides used different algorithms (truncated sha256 versus
         the full sha256), so they could never be equal and every
         "has this file changed?" question answered wrongly.
+
+        v2.2.121: a SET deliverable is fingerprinted as the WHOLE SET, so
+        the piece's ``spec`` is needed: it says which files the set has.
+        A piece that declares no set keeps the plain content hash of its
+        file, byte for byte.
+
+        The value comes from ``tools._deliverable_fingerprint`` -- ONE
+        implementation, the same one the verdict handler stores -- so the
+        two sides cannot disagree.
         """
         if not rel_path:
             return ""
         try:
-            from .tools import _content_hash, _resolve_workspace_file
-            p = _resolve_workspace_file(self._company_id or "", rel_path,
-                                        task_id)
-            if p is None or not Path(p).is_file():
-                return ""
-            return _content_hash(p)
+            from .tools import (_deliverable_fingerprint,
+                                effective_deliverable_spec)
+            company_id = (self._company_id_for(task_id)
+                          or getattr(self, "_company_id", "") or "")
+            effective = effective_deliverable_spec(
+                company_id, task_id, spec or {},
+                getattr(self, "_task_store", None))
+            return _deliverable_fingerprint(
+                company_id, task_id, rel_path, effective)
         except Exception:  # noqa: BLE001
             return ""
 
@@ -2195,6 +2213,12 @@ class MessageBus:
                     # The rule reads the piece from the store: the hash
                     # test needs the piece's OWN record (its qc_content_hash
                     # and the piece it revises), not the flat table row.
+                    #
+                    # v2.2.121: this piece's spec says WHICH piece it
+                    # revises; the spec of THAT piece says what the
+                    # deliverable is (a set of files, or one document),
+                    # and the fingerprint has to be computed with it --
+                    # the stored hash was computed with it.
                     try:
                         sub = self._task_store.get_subtask(
                             str(s.get("id") or ""))

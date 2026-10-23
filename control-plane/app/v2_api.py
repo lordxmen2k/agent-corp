@@ -1221,9 +1221,16 @@ def _score_thread(facts: dict[str, Any],
         return _unscored()
 
     scores = result.get("scores") or {}
+    # The rubric says, per dimension, what it did NOT measure: a
+    # criterion the brief said nothing about is a perfect 1.0 for no
+    # reason, and the customer has to be able to tell a perfect
+    # measurement from an empty one. The note is "" when there is
+    # nothing to say.
+    notes = result.get("notes") or {}
     criteria = [{"name": str(name),
                  "score": round(float(scores.get(name, 0.0)), 4),
-                 "max": 1.0}
+                 "max": 1.0,
+                 "note": str(notes.get(name) or "")}
                 for name in mod.DIMENSIONS]
     total = round(float(result.get("total") or 0.0), 4)
     return {"score": total, "max_score": 1.0, "band": _score_band(total),

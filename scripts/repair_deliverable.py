@@ -92,6 +92,9 @@ def main() -> int:
                     print("  (dry run -- pass --apply to restore)")
                 return 0
         print("  no archive matches the recorded hash")
+        print("  (note: a SET deliverable is fingerprinted over every file it "
+              "contains, so its recorded value matches no single file. For a "
+              "set, use the kernel's own fingerprint.)")
     return 1
 
 

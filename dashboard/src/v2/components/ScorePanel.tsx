@@ -19,9 +19,16 @@
  * The panel keeps reading the score while it is open: a job is scored
  * after it ships, so a single read on mount would say "not scored
  * yet" for most of the life of a job.
+ *
+ * And a criterion the brief said NOTHING about says so under its bar.
+ * A product job's brief is prose, so its rubric brief declares very
+ * little, and a criterion with nothing behind it is a perfect 1.0 for
+ * no reason. Six perfect bars and five empty ones read exactly like
+ * six perfect bars that were all measured -- so the note is shown, in
+ * the muted style the panel already uses for secondary text.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { api, ThreadScore } from "../lib/api";
+import { api, ScoreCriterion, ThreadScore } from "../lib/api";
 import {
   criteriaOf,
   formatScore,
@@ -33,6 +40,17 @@ import {
 
 /** How often the panel re-reads the score. */
 const POLL_MS = 5000;
+
+/**
+ * A criterion, plus the note that says what it did NOT measure.
+ *
+ * The server may add the note: a criterion the brief said nothing
+ * about is a perfect 1.0 for no reason, and the customer has to be
+ * able to tell a perfect measurement from an empty one.
+ */
+export interface Criterion extends ScoreCriterion {
+  note?: string;
+}
 
 /** The colour a tone is drawn in. */
 const TONE_CLASS: Record<ScoreTone, string> = {
@@ -46,6 +64,48 @@ const TONE_BAR: Record<ScoreTone, string> = {
   fair: "bg-amber",
   poor: "bg-danger",
 };
+
+/**
+ * The criteria, one bar each, with the note under the criterion it
+ * belongs to.
+ *
+ * A criterion with no note looks exactly as it always did: the note is
+ * only drawn when there is one, so a brief that said everything reads
+ * the way it read before.
+ */
+export function ScoreCriteria({ criteria }: { criteria: Criterion[] }) {
+  if (!criteria || criteria.length === 0) return null;
+  return (
+    <div className="mt-2.5 space-y-1.5">
+      {criteria.map((c) => {
+        const cMax = Number.isFinite(c.max) && c.max > 0 ? c.max : 1;
+        const cRatio = scoreRatio(c.score, cMax);
+        const cTone = scoreTone(cRatio);
+        return (
+          <div key={c.name}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-text-muted truncate">{c.name}</span>
+              <span className="text-[11px] font-mono text-text-dim shrink-0">
+                {formatScore(c.score, cMax)}
+              </span>
+            </div>
+            <div className="h-1 rounded-full bg-card mt-0.5 overflow-hidden">
+              <div
+                className={`h-full ${TONE_BAR[cTone]}`}
+                style={{ width: `${Math.round(cRatio * 100)}%` }}
+              />
+            </div>
+            {c.note && (
+              <div className="text-[11px] text-text-dim mt-0.5 break-words">
+                {c.note}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 export function ScorePanel({ threadId }: { threadId: string }) {
   const [score, setScore] = useState<ThreadScore | null>(null);
@@ -89,7 +149,7 @@ export function ScorePanel({ threadId }: { threadId: string }) {
   const max = score && Number.isFinite(score.max_score) ? score.max_score : 1;
   const ratio = value == null ? 0 : scoreRatio(value, max);
   const tone = scoreTone(ratio);
-  const criteria = criteriaOf(score);
+  const criteria: Criterion[] = criteriaOf(score);
 
   return (
     <div className="mt-5">
@@ -128,31 +188,7 @@ export function ScorePanel({ threadId }: { threadId: string }) {
             <span className="font-mono text-sm text-text">{formatScore(value, max)}</span>
           </div>
 
-          {criteria.length > 0 && (
-            <div className="mt-2.5 space-y-1.5">
-              {criteria.map((c) => {
-                const cMax = Number.isFinite(c.max) && c.max > 0 ? c.max : 1;
-                const cRatio = scoreRatio(c.score, cMax);
-                const cTone = scoreTone(cRatio);
-                return (
-                  <div key={c.name}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-text-muted truncate">{c.name}</span>
-                      <span className="text-[11px] font-mono text-text-dim shrink-0">
-                        {formatScore(c.score, cMax)}
-                      </span>
-                    </div>
-                    <div className="h-1 rounded-full bg-card mt-0.5 overflow-hidden">
-                      <div
-                        className={`h-full ${TONE_BAR[cTone]}`}
-                        style={{ width: `${Math.round(cRatio * 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          {criteria.length > 0 && <ScoreCriteria criteria={criteria} />}
         </div>
       )}
     </div>

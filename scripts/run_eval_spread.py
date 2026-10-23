@@ -350,13 +350,19 @@ async def run_live_model(briefs: list[dict[str, Any]], model: str,
 
 def run_live_company(briefs: list[dict[str, Any]], base_url: str,
                       timeout_s: float,
-                      on_progress: Any = None) -> list[dict[str, Any]]:
+                      on_progress: Any = None,
+                      on_result: Any = None) -> list[dict[str, Any]]:
     """Run every brief through the REAL product path.
 
     A thread, a dispatch, the company, the deliverable -- the path
     ``evals/run_eval.py --mode live`` drives. It needs a running control
     plane and a running company; this is the engine that measures the
     company, not one model call.
+
+    ``on_result`` is called with the results so far after EVERY brief.
+    A live run takes tens of minutes per brief, so a report that only
+    appears at the end is a report that is lost when the run is cut
+    short -- and a measurement that is lost measures nothing.
     """
     results: list[dict[str, Any]] = []
     for brief in briefs:
@@ -371,6 +377,11 @@ def run_live_company(briefs: list[dict[str, Any]], base_url: str,
                 brief, f"the job failed: {type(exc).__name__}: {exc}")
         result.setdefault("meta", {})
         results.append(result)
+        if on_result:
+            try:
+                on_result(results)
+            except Exception:  # noqa: BLE001
+                pass
     return results
 
 
@@ -710,6 +721,32 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write_report_file(path: str, results: list[dict[str, Any]],
+                       mode: str, engine: str, provider: str, model: str,
+                       tokens: dict[str, int] | None) -> None:
+    """Write the JSON report, if a path was asked for.
+
+    Called after every brief, not only at the end. A live run takes tens
+    of minutes per brief, and a report that appears only when the last
+    brief is done is a report that is LOST when the run is cut short --
+    and a measurement that is lost measures nothing. The report is
+    written atomically enough for that purpose: the reader either sees
+    the previous report or the new one, never half of one.
+    """
+    if not path:
+        return
+    payload = {"mode": mode, "engine": engine,
+               "provider": provider, "model": model,
+               "briefs_run": len(results), "tokens": tokens,
+               "summary": summarize(results), "results": results}
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False),
+                   encoding="utf-8")
+    tmp.replace(target)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     briefs = rubric.load_briefs()
@@ -740,8 +777,18 @@ def main(argv: list[str] | None = None) -> int:
         if engine == "company":
             # The company picks its own model; this engine cannot report
             # which one it used, and it says so rather than guessing.
+            #
+            # The report is written after EVERY brief, not at the end: a
+            # live brief takes tens of minutes, and a report that only
+            # exists once the last brief is done is a report that is
+            # lost when the run is cut short.
+            def _write_partial(done: list[dict[str, Any]]) -> None:
+                _write_report_file(args.report, done, mode, engine,
+                                   provider, model, None)
+
             results = run_live_company(selected, args.base_url, args.timeout,
-                                       on_progress=print)
+                                       on_progress=print,
+                                       on_result=_write_partial)
             tokens = None
         else:
             if not model:
@@ -790,14 +837,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(report)
 
+    _write_report_file(args.report, results, mode, engine, provider, model,
+                       tokens)
     if args.report:
-        Path(args.report).write_text(
-            json.dumps({"mode": mode, "engine": engine,
-                        "provider": provider, "model": model,
-                        "briefs_run": len(results), "tokens": tokens,
-                        "summary": summary, "results": results},
-                       indent=2, ensure_ascii=False),
-            encoding="utf-8")
         print(f"\nreport written to {args.report}")
 
     failed = [str(r.get("id")) for r in results if not r.get("passed")]
