@@ -443,6 +443,11 @@ def _revision_brief(change: str, out_path: str, files: list[str],
                "workspace: there is nothing to find, and the time spent "
                "looking is time the change does not get written.")
     out.append("")
+    out.append("   There is ONE job folder -- the one the path above names. "
+               "If you find another copy of these files somewhere else, "
+               "ignore it: it is not what the kernel reads, and comparing "
+               "the two is time the change does not get written.")
+    out.append("")
     out.append("3. THE KERNEL BUILDS THE PACKAGE:")
     out.append("")
     out.append("   The kernel builds deliverable.zip and "
@@ -510,6 +515,52 @@ def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
         value = spec.get(key)
         if isinstance(value, str) and value:
             spec[key] = _strip_kernel_owned(value)
+
+    # v2.2.89: the inherited requirements are the PREVIOUS change's WORK
+    # LIST, and the worker read them as a work list.
+    #
+    # Live proof: the Tico Coffee job (fd52ea79). The customer's change
+    # was "the hero image is not centred". The inherited requirements
+    # said "apply .container in BOTH index.html and styles.css, rename
+    # .primary-nav, ensure .farm-card matches..." -- the class-name
+    # fixes the PREVIOUS revision had already made. The worker went
+    # looking for mismatches that no longer existed, read the same
+    # stylesheet four times, and ran out of budget without writing.
+    #
+    # The information is worth keeping -- the QC needs to know what the
+    # delivered version already satisfies, so a change cannot quietly
+    # break it. But it has to be LABELED, because a list of things to
+    # preserve and a list of things to do look identical until you are
+    # told which one you are reading.
+    req = spec.get("requirements")
+    if isinstance(req, str) and req.strip():
+        spec["requirements"] = (
+            "WHAT THE DELIVERED VERSION ALREADY SATISFIES -- PRESERVE IT, "
+            "DO NOT RE-DO IT.\n"
+            "(These were the previous revision's work; they are DONE. The "
+            "work now is ONLY the customer's change, above. The lines "
+            "below are what you must NOT break.)\n\n"
+            + req.strip())
+
+    # The inherited risks describe the previous revision's failure
+    # ("QC failed ONLY on class/selector mismatches", "the two job
+    # directories"). Both send the worker looking for something that is
+    # not there. So the revision gets risks that are TRUE of it, and the
+    # old ones stay available under a labelled key for the QC.
+    old_risks = spec.get("risks")
+    if isinstance(old_risks, str) and old_risks.strip():
+        spec["previous_risks"] = old_risks.strip()
+    spec["risks"] = (
+        "RISKS FOR THIS REVISION:\n"
+        "- The delivered version ALREADY satisfies the previous "
+        "requirements. The risk now is BREAKING something while making "
+        "the change -- not failing to meet them.\n"
+        "- The previous worker on this job ran out of model budget "
+        "investigating. Keep the work surgical: edit the files that are "
+        "already there, in place, and write them.\n"
+        "- There is ONE job folder. Write the files where they already "
+        "are. If you find another copy of them somewhere else, ignore it: "
+        "it is not what the kernel reads.")
     return spec
 
 
