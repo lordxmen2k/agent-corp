@@ -42,6 +42,9 @@ class TestCrutchCounters(unittest.TestCase):
             "duplicate_fanout_blocked",
             "ceo_fanout_turn_end",
             "role_turn_end_on_send",
+            # v2.2.125: the kernel watched the declared deliverable and
+            # counted the times the worker replaced it.
+            "deliverable_replaced",
             "ceo_task_id_corrected",
             "duplicate_write_blocked",
             # v2.2.103: the kernel refused a re-draft of a file that was

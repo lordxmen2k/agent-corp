@@ -26,7 +26,8 @@ from .state import StateStore
 from .task_store import TaskStore
 from .task import TaskState
 from .tools import (
-    BUILTIN_TOOLS, Tool, ToolContext, capability_tools_for, to_openai_tool_schema,
+    BUILTIN_TOOLS, Tool, ToolContext, capability_tools_for,
+    declared_output_path, to_openai_tool_schema,
 )
 from . import task_flow
 
@@ -985,6 +986,14 @@ class Agent:
             pass
         # v3.6: per-turn tool call counter (for the hard cap)
         self._tool_calls_this_turn = 0
+        # v2.2.126: the per-turn watch on the DECLARED deliverable.
+        # "Stopped changing" is measured against the file's own bytes, so
+        # it starts empty for every turn.
+        self._deliverable_settled: tuple[int, int] | None = None
+        self._deliverable_replacements = 0
+        # v2.2.126: the hand-over may happen MID-turn, as soon as the
+        # deliverable stops changing. This flag remembers that it did.
+        self._handed_mid_turn = False
         # v2.2.2 per-run budgets. These are MODULE-LEVEL helpers from
         # .budgets, not Agent methods — calling them as self._role_budget(...)
         # raised AttributeError on every think_and_act() call, which silently
@@ -1581,6 +1590,35 @@ class Agent:
                     # (submit_plan ends the turn without new messages).
                     if not (isinstance(out, dict) and out.get("error")):
                         made_progress = True
+                    # v2.2.126: A DELIVERABLE IS WRITTEN, THEN DELIVERED.
+                    #
+                    # The hand-over waited for the END of the turn, so a
+                    # worker that had already produced its artifact kept
+                    # producing: the Marigold Press cover job generated
+                    # TWENTY-EIGHT renders for one cover -- twenty-eight
+                    # paid-for images, one of them delivered -- and only
+                    # the tool cap ended the turn.
+                    #
+                    # So the kernel watches the DECLARED deliverable
+                    # between tool calls. When the file has STOPPED
+                    # CHANGING, the worker has finished with it and the
+                    # reviewer is asked to look NOW. And the number of
+                    # times the worker may REPLACE it is capped, because
+                    # every replacement is another artifact the customer
+                    # is paying for.
+                    if (self.config.role in self._DELIVERABLE_ROLES
+                            and self.current_task_id
+                            and not self._handed_mid_turn
+                            and not (isinstance(out, dict) and out.get("error"))):
+                        settled, replaced = await self._watch_deliverable()
+                        if settled or replaced > self._MAX_DELIVERABLE_REPLACEMENTS:
+                            if await self._hand_off_deliverable_on_disk(event):
+                                self._handed_mid_turn = True
+                                self._turn_stopped = True
+                                self._turn_stop_reason = (
+                                    "the deliverable is on disk and no longer "
+                                    "changing; handing it to the reviewer")
+                                break
                     # v3.6: increment per-turn tool call counter
                     tool_calls_this_turn += 1
                     self._tool_calls_this_turn = tool_calls_this_turn
@@ -1611,12 +1649,22 @@ class Agent:
                         target = str(tc.arguments.get("to", "")).title()
                         if target in ("Sales", "CFO"):
                             self._turn_fanout_targets.add(target)
-                            if {"Sales", "CFO"} <= self._turn_fanout_targets:
+                            # v2.2.125: the fan-out is complete when the CEO
+                            # has asked EVERY advisor this company STAFFS --
+                            # not a hardcoded Sales+CFO. A company that staffs
+                            # no Sales agent used to wait for a ghost: the
+                            # turn burned its iteration cap and the job
+                            # stalled in "quoting" with the customer's money
+                            # already spent on a quote that arrived late.
+                            wanted = set(self.bus.advisor_roles())
+                            if wanted and wanted <= self._turn_fanout_targets:
+                                asked = ", ".join(sorted(wanted))
                                 log.warning(
                                     "CEO fan-out complete for task %s "
-                                    "(Sales+CFO asked); ending the turn so the "
+                                    "(asked %s); ending the turn so the "
                                     "barrier can collect the replies.",
                                     (self.current_task_id or "")[:8],
+                                    asked,
                                 )
                                 self.bus.crutch_counters["ceo_fanout_turn_end"] = (
                                     self.bus.crutch_counters.get(
@@ -1624,7 +1672,7 @@ class Agent:
                                 )
                                 self._turn_stopped = True
                                 self._turn_stop_reason = (
-                                    "CEO fan-out complete (Sales+CFO asked)"
+                                    f"CEO fan-out complete (asked {asked})"
                                 )
                     # v2.2.5: a turn ends when the agent sends the message
                     # that completes its role's contribution.
@@ -1980,7 +2028,7 @@ class Agent:
         # COMPLETE -- otherwise the worker is told which files are
         # missing, by path -- and the files must hang together. When
         # it is not hand-over, this is a no-op.
-        handed_on_disk = await self._hand_off_deliverable_on_disk(event)
+        handed_on_disk = self._handed_mid_turn or await self._hand_off_deliverable_on_disk(event)
         if handed_on_disk:
             task_complete = True
 
@@ -2143,7 +2191,27 @@ class Agent:
                 # a "Deliverable written by force-progress takeover"
                 # stub. If the file is already there, the work IS done
                 # -- so hand it to the reviewer instead of replacing it.
-                fallback_path = output_path or f"jobs/{self.current_task_id}/deliverable.md"
+                # v2.2.125: the fallback writes the file the PIECE was
+                # given -- which, for the piece that delivers the job, is
+                # the file the job DECLARED.
+                #
+                # It used to write "deliverable.md" for every job that
+                # did not name a file in its spec. A job that asked for
+                # "kestrel-scope-proposal.md" got a file nobody asked
+                # for, the reviewer refused the path, and the job looped.
+                piece_path = ""
+                if self.current_subtask_id:
+                    try:
+                        piece = self.tasks.get_subtask(self.current_subtask_id)
+                    except Exception:  # noqa: BLE001
+                        piece = None
+                    if piece is not None:
+                        piece_spec = getattr(piece, "spec", None)
+                        if isinstance(piece_spec, dict):
+                            piece_path = str(piece_spec.get("output_path") or "")
+                declared = declared_output_path(spec_dict, self.current_task_id)
+                fallback_path = (output_path or piece_path or declared
+                                 or f"jobs/{self.current_task_id}/deliverable.md")
                 if await self._deliverable_already_on_disk(fallback_path):
                     log.warning(
                         "force-progress: %s on task %s has not written this "
@@ -2231,11 +2299,18 @@ class Agent:
                 # COO should plan. Submit a single-subtask plan to the
                 # assigned_to role (or default to Copywriter).
                 assigned_role = assigned if assigned in {"Copywriter", "Designer", "Engineer", "Marketer", "Writer", "Researcher"} else "Copywriter"
+                # v2.2.125: the default plan names the file the job
+                # DECLARED, not "deliverable.md". The plan is what the
+                # worker is told to write; a plan that names a file
+                # nobody asked for produces a file nobody asked for.
+                declared_path = declared_output_path(spec_dict, self.current_task_id)
+                declared_name = (declared_path.rsplit("/", 1)[-1]
+                                 if declared_path else "deliverable.md")
                 plan = [{"title": (t.title if t else "Execute task")[:120],
                          "assigned_to": assigned_role,
                          "spec": {"brief": brief,
-                                  "output_path": f"jobs/{self.current_task_id}/deliverable.md",
-                                  "requirements": ["deliverable.md produced"]}}]
+                                  "output_path": declared_path or f"jobs/{self.current_task_id}/deliverable.md",
+                                  "requirements": [f"{declared_name} produced"]}}]
                 out = await self._execute_tool(
                     ToolCall(name="submit_plan",
                              arguments={"task_id": self.current_task_id, "subtasks": plan}),
@@ -2296,6 +2371,85 @@ class Agent:
         "Copywriter", "Designer", "Engineer", "Marketer", "Writer",
         "Researcher", "Integrator", "Programmer",
     })
+
+    # v2.2.126: how many times a worker may REPLACE its declared
+    # deliverable in one turn before the kernel stops it and hands over
+    # what is on disk.
+    #
+    # Every replacement is a fresh artifact the customer pays for. The
+    # Marigold Press cover job generated TWENTY-EIGHT renders for one
+    # cover -- twenty-eight paid-for images, one of them delivered --
+    # because nothing told the model that the file was already there.
+    # Three replacements is enough to refine a picture; a fourth means
+    # the model is spinning, and the reviewer is better placed to say
+    # what is wrong than a model that keeps drawing.
+    _MAX_DELIVERABLE_REPLACEMENTS = 3
+
+    async def _watch_deliverable(self) -> tuple[bool, int]:
+        """Watch the DECLARED deliverable between tool calls.
+
+        v2.2.126. Returns ``(stopped_changing, replacements)``.
+
+        * ``stopped_changing`` is True when the file is on disk and its
+          bytes are the same as they were at the previous look: the
+          worker has finished with it.
+        * ``replacements`` counts how many times the file's contents
+          changed under the worker in this turn.
+
+        The file is resolved the way every other consumer resolves it
+        (``_resolve_workspace_file``), so the kernel watches the file
+        the customer will be given -- not a path that only exists in
+        the plan.
+        """
+        try:
+            from .tools import _resolve_workspace_file
+            rel = ""
+            sub = None
+            if self.current_subtask_id:
+                try:
+                    sub = self.tasks.get_subtask(self.current_subtask_id)
+                except Exception:  # noqa: BLE001
+                    sub = None
+            if sub is not None:
+                spec = getattr(sub, "spec", None)
+                if isinstance(spec, dict):
+                    rel = str(spec.get("output_path") or "")
+            if not rel and self.current_task_id:
+                task = self.tasks.get(self.current_task_id)
+                tspec = getattr(task, "spec", None)
+                if isinstance(tspec, dict):
+                    rel = declared_output_path(tspec, self.current_task_id)
+            if not rel:
+                return False, self._deliverable_replacements
+            path = _resolve_workspace_file(
+                self.config.company_id or "", rel, self.current_task_id)
+            if path is None or not path.exists() or not path.is_file():
+                # The deliverable is not there (yet). Nothing to watch.
+                self._deliverable_settled = None
+                return False, self._deliverable_replacements
+            stat = path.stat()
+            if stat.st_size <= 0:
+                self._deliverable_settled = None
+                return False, self._deliverable_replacements
+            fingerprint = (int(stat.st_size), int(stat.st_mtime_ns))
+            previous = self._deliverable_settled
+            self._deliverable_settled = fingerprint
+            if previous is None:
+                # The first look only records the file; a file that has
+                # just been written is new, not finished.
+                return False, self._deliverable_replacements
+            if previous == fingerprint:
+                return True, self._deliverable_replacements
+            # The worker replaced the file. That is another artifact.
+            self._deliverable_replacements += 1
+            try:
+                self.bus.crutch_counters["deliverable_replaced"] = (
+                    self.bus.crutch_counters.get("deliverable_replaced", 0) + 1)
+            except Exception:  # noqa: BLE001
+                pass
+            return False, self._deliverable_replacements
+        except Exception:  # noqa: BLE001
+            return False, self._deliverable_replacements
 
     async def _hand_off_deliverable_on_disk(self, event: Message | None) -> bool:
         """Hand the deliverable to the reviewer because it IS on disk.

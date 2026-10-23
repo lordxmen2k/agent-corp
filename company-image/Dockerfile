@@ -8,6 +8,19 @@ COPY company-image /app
 RUN pip install --no-cache-dir /app/agentkernel && \
     pip install --no-cache-dir -e /app
 
+# v2.2.125: Pillow, so a render can be re-encoded to the format the job
+# DECLARED. The image provider returns JPEG -- measured live: 92 KB of
+# JFIF bytes -- and a job that asked for "marigold-hero.png" was served
+# a JPEG wearing a PNG's name, which the kernel's own reviewer refused
+# ("the extension and the content disagree"). The kernel re-encodes the
+# bytes when it can and names the file after the truth when it cannot;
+# Pillow is what lets the first branch work.
+#
+# The CHECK side stays standard library only (agentkernel.imagecheck):
+# reading a PNG's IHDR or a JPEG's SOF header needs no dependency, and
+# the check must run anywhere.
+RUN pip install --no-cache-dir "pillow>=10,<13"
+
 # v0.8.19: explicitly copy the role_cards YAMLs into the installed
 # package dir AFTER pip install. Setuptools' `packages.find` only
 # includes `*.py` by default, so pip installed the package without

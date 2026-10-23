@@ -148,17 +148,30 @@ def on_advisory_request(tasks: Any, task_id: str | None, by: str = "CEO") -> str
 
 
 def on_advisors_replied(tasks: Any, task_id: str | None, by: str = "kernel",
-                         both_replied: bool = False,
-                         has_verdict: bool = False) -> str | None:
+                         quote_complete: bool = False,
+                         has_verdict: bool = False,
+                         advisors: str = "") -> str | None:
     """The advisors answered.
 
     ``quoted`` means the quote is in; ``sales_review`` means Sales has
     ruled and the CEO is weighing the verdict.
+
+    v2.2.125: the flag used to be ``both_replied``, which meant
+    "Sales AND CFO both replied". That is a promise the kernel cannot
+    keep for a company that staffs no Sales agent -- and the live
+    Marigold Press cover job sat in ``quoting`` for ever because of
+    it: the CFO quoted, the barrier waited for a Sales that did not
+    exist, and the job never left the quoting phase.
+
+    It is ``quote_complete`` now: every advisor THIS company staffs
+    has replied. ``advisors`` names them, so the job's history says
+    who actually answered.
     """
-    if not both_replied:
+    if not quote_complete:
         return None
+    who = advisors or "the advisors"
     out = advance(tasks, task_id, TaskState.QUOTED, by=by,
-                  note="Sales and CFO replied")
+                  note=f"{who} replied")
     if has_verdict:
         out = advance(tasks, task_id, TaskState.SALES_REVIEW, by=by,
                       note="Sales verdict received; CEO is reviewing it") or out

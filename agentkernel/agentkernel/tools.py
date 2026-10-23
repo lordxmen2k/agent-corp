@@ -235,6 +235,61 @@ def _dependency_names(candidates: list[tuple[str, str, str]]) -> str:
     return ", ".join(names) if names else "(none)"
 
 
+def declared_deliverable_name(spec: Any) -> str:
+    """The FILE NAME the job declared, or "" when it declared none.
+
+    v2.2.125. ONE reader of the contract: ``brief.contract_for``. The
+    kernel used to invent ``deliverable.md`` in three places -- the
+    force-progress fallback, the COO's default plan, and the
+    write_file rewrite -- so a job that asked for
+    ``kestrel-scope-proposal.md`` produced a file nobody asked for, the
+    reviewer refused the wrong path, and the job looped.
+
+    The declared name is, in order:
+      * the contract's ENTRY file (a set's entry point);
+      * the single file of a one-file contract;
+      * ``deliverable_filename`` -- the structured field the customer
+        filled in, which is not a contract parse.
+
+    "" means the job declared no file, and the caller keeps its own
+    default.
+    """
+    if not isinstance(spec, dict):
+        return ""
+    contract = brief_contract.contract_for(spec) or {}
+    name = str(contract.get("entry") or "").strip()
+    if not name:
+        required = contract.get("required_files") or []
+        if isinstance(required, (list, tuple)) and len(required) == 1:
+            name = str(required[0] or "").strip()
+    if not name:
+        name = str(spec.get("deliverable_filename") or "").strip()
+    if not name:
+        return ""
+    # Only the file name: a declared name may not walk out of the job
+    # folder, and the path is built from the task id below.
+    base = name.replace("\\", "/").strip().split("/")[-1].strip()
+    if not base or base in (".", ".."):
+        return ""
+    return base
+
+
+def declared_output_path(spec: Any, task_id: str) -> str:
+    """The PATH of the deliverable the job declared, under the job folder.
+
+    v2.2.125. The plan, the force-progress fallback and the write_file
+    rewrite must all name the SAME file, or the reviewer refuses a file
+    the job never asked for. This is that one place.
+    """
+    base = declared_deliverable_name(spec)
+    if not base:
+        return ""
+    task = str(task_id or "").strip()
+    if not task:
+        return base
+    return f"jobs/{task}/{base}"
+
+
 def _pin_deliverable_filename(spec: dict[str, Any], parent_task: Any,
                               parent_id: str, final: bool) -> dict[str, Any]:
     """Pin the task's declared deliverable file name onto a final subtask.
@@ -264,7 +319,7 @@ def _pin_deliverable_filename(spec: dict[str, Any], parent_task: Any,
         spec["deliverable_spec"] = contract
         if contract.get("package_format"):
             spec["package_format"] = str(contract["package_format"])
-    want = str(tspec.get("deliverable_filename") or "").strip()
+    want = declared_deliverable_name(tspec)
     if not want:
         return spec
     wanted_path = f"jobs/{parent_id}/{want}"
@@ -5555,6 +5610,16 @@ def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], l
     try:
         from . import brief as brief_contract
         contract = brief_contract.contract_for(getattr(sub, "spec", None))
+        if not contract:
+            # v2.2.125: the contract lives on the JOB; a piece carries the
+            # files, not the contract. The manifest recorded an empty
+            # contract for every job whose piece did not repeat it, so
+            # the product could not measure the delivered work against
+            # what was DECLARED -- which is the whole point of recording
+            # it. Same fallback the reviewer uses, so the manifest and
+            # the review cannot disagree.
+            parent_spec = getattr(ctx.tasks.get(task_id), "spec", None)
+            contract = brief_contract.contract_for(parent_spec)
     except Exception:  # noqa: BLE001
         # A contract that cannot be read is not a reason not to ship.
         contract = {}
@@ -6746,6 +6811,112 @@ def _render_dest(folder: Path, name: str) -> Path | None:
     return folder / rel
 
 
+def _conform_render(dest: Path) -> tuple[str, str]:
+    """Make a saved render agree with the name it was saved under.
+
+    v2.2.125. The extension is a CLAIM about the contents and the bytes
+    are the truth. The image provider returns JPEG -- measured on the
+    live deployment: 92,202 bytes of ``\\xff\\xd8\\xff\\xe0 ... JFIF`` --
+    and the kernel saved those bytes under the name the job DECLARED,
+    so a job that asked for ``marigold-hero.png`` got a JPEG wearing a
+    PNG's name. The kernel's own reviewer caught it:
+
+        marigold-hero.png -- the file is named .png but its bytes are a
+        JPEG image: the extension and the content disagree
+
+    A product that ships a file its own reviewer refuses is not
+    finished. So the render is made to agree with its name:
+
+      * when the bytes can be re-encoded, they are -- a JPEG becomes a
+        real PNG, which is what the customer asked for;
+      * when they cannot (no image library on this runtime), the file
+        is renamed after the format it really is, so it never lies.
+
+    Returns ``(path, note)``. The note is empty when the file already
+    agreed with its name.
+    """
+    from . import imagecheck
+    try:
+        info = imagecheck.read_image(dest)
+    except Exception:  # noqa: BLE001
+        info = None
+    if info is None or not info.fmt:
+        return str(dest), ""
+    expected = imagecheck.EXTENSION_FORMATS.get(dest.suffix.lower(), "")
+    if not expected or info.fmt == expected:
+        return str(dest), ""
+
+    # The file lies. Try to make it true first.
+    try:
+        from PIL import Image  # type: ignore
+    except Exception:  # noqa: BLE001
+        Image = None  # type: ignore
+    if Image is not None:
+        tmp = None
+        try:
+            import tempfile
+            mode = "RGB"
+            with Image.open(dest) as im:
+                if "A" in im.mode or im.mode == "P":
+                    mode = "RGBA"
+                fmt = {"png": "PNG", "jpeg": "JPEG", "gif": "GIF",
+                       "webp": "WEBP"}.get(expected, "PNG")
+                handle = tempfile.NamedTemporaryFile(
+                    dir=str(dest.parent), prefix=".", suffix=dest.suffix,
+                    delete=False)
+                tmp = Path(handle.name)
+                handle.close()
+                im.convert(mode).save(tmp, fmt)
+            tmp.replace(dest)
+            return str(dest), (
+                f"the provider returned {info.fmt.upper()} and the job declared "
+                f"{dest.suffix.lstrip('.').upper()}; the render was re-encoded as "
+                f"{expected.upper()} so the file matches its name")
+        except Exception as exc:  # noqa: BLE001
+            if tmp is not None:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            log.warning("could not re-encode %s as %s: %s",
+                        dest, expected, exc)
+
+    # No image library here: the file is renamed after the truth, so it
+    # never lies. The contract check will then say the declared file is
+    # missing -- which is the truth, and the customer is told.
+    truth = {"png": ".png", "jpeg": ".jpg", "gif": ".gif", "webp": ".webp"}
+    suffix = truth.get(info.fmt)
+    if suffix:
+        renamed = dest.with_name(dest.stem + suffix)
+        try:
+            dest.replace(renamed)
+            return str(renamed), (
+                f"the provider returned {info.fmt.upper()} and this runtime cannot "
+                f"re-encode it; the render was saved as {renamed.name} so the file "
+                f"matches its contents")
+        except OSError:
+            pass
+    return str(dest), ""
+
+
+def _render_formats(paths: list[str]) -> dict[str, str]:
+    """What each saved render actually IS, read from its bytes.
+
+    v2.2.125. The model is told the format of the file it just wrote,
+    so it can hand over a real PNG instead of guessing from the name.
+    """
+    from . import imagecheck
+    out: dict[str, str] = {}
+    for p in paths:
+        name = Path(p).name
+        try:
+            info = imagecheck.read_image(p)
+        except Exception:  # noqa: BLE001
+            info = None
+        out[name] = (info.fmt if info else "") or ""
+    return out
+
+
 def _image_tools(models: list[str]) -> list[Tool]:
     @tool(
         name="image_generate",
@@ -6843,13 +7014,30 @@ def _image_tools(models: list[str]) -> list[Tool]:
         if not saved_paths:
             return {"error": "no image bytes returned", "url": result.get("url"),
                     "b64_json": result.get("b64_json"), "model": model}
+        # v2.2.125: the render must AGREE with the name it was saved
+        # under. The provider returns JPEG; the job declared a PNG; the
+        # kernel saved one under the other's name and its own reviewer
+        # refused the file. The bytes are made to match the name, and
+        # the model is told what happened so it can stop guessing.
+        notes: list[str] = []
+        conformed: list[str] = []
+        for raw_path in saved_paths:
+            try:
+                fixed, note = _conform_render(Path(raw_path))
+            except Exception:  # noqa: BLE001
+                fixed, note = raw_path, ""
+            conformed.append(fixed)
+            if note:
+                notes.append(note)
+        saved_paths = conformed
         # Meter the call: image_generate uses model_call pricing; we
         # approximate via 1 image = 1 model call for accounting purposes.
         from .meter import Usage
         ctx.meter.record(ctx.role, model,
                          Usage(input_tokens=len(prompt), output_tokens=0),
                          cost_credits=_media_credits(MEDIA_CREDITS_PER_IMAGE))
-        return {"paths": saved_paths, "model": model, "prompt": prompt[:200]}
+        return {"paths": saved_paths, "model": model, "prompt": prompt[:200],
+                "notes": notes, "formats": _render_formats(saved_paths)}
 
     return [_image_gen]
 

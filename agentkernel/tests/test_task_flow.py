@@ -132,18 +132,18 @@ class TestEventMapping(unittest.TestCase):
         self.assertEqual(self.task.state, TaskState.QUOTING)
 
     def test_one_advisor_is_not_quoted_yet(self) -> None:
-        task_flow.on_advisors_replied(self.store, self.task.id, both_replied=False)
+        task_flow.on_advisors_replied(self.store, self.task.id, quote_complete=False)
         self.assertEqual(self.task.state, TaskState.SUBMITTED)
 
     def test_both_advisors_is_quoted(self) -> None:
         task_flow.on_advisory_request(self.store, self.task.id)
-        task_flow.on_advisors_replied(self.store, self.task.id, both_replied=True)
+        task_flow.on_advisors_replied(self.store, self.task.id, quote_complete=True)
         self.assertEqual(self.task.state, TaskState.QUOTED)
 
     def test_sales_verdict_is_sales_review(self) -> None:
         task_flow.on_advisory_request(self.store, self.task.id)
         task_flow.on_advisors_replied(self.store, self.task.id,
-                                      both_replied=True, has_verdict=True)
+                                      quote_complete=True, has_verdict=True)
         self.assertEqual(self.task.state, TaskState.SALES_REVIEW)
 
     def test_coo_delegation(self) -> None:

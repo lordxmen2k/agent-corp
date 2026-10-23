@@ -186,6 +186,45 @@ def stall_margin() -> float:
         return _DEFAULT_STALL_MARGIN
 
 
+def model_call_timeout() -> float:
+    """The wall-clock seconds ONE model call may take.
+
+    v2.2.125. This is the budget fact that the fan-out barrier has to
+    respect, so it lives here next to the other time budgets instead of
+    being read from the environment in two places.
+    """
+    try:
+        return float(os.environ.get("AGENT_CALL_TIMEOUT", "420"))
+    except (TypeError, ValueError):
+        return 420.0
+
+
+def barrier_timeout_floor() -> float:
+    """The shortest a fan-out barrier may live.
+
+    v2.2.125. A barrier collects the replies of the agents it fans out
+    to. An agent's reply comes out of a model call, and one model call
+    may take ``AGENT_CALL_TIMEOUT`` seconds -- 420 by default. A
+    barrier that expires BEFORE that cannot ever collect a slow but
+    perfectly healthy advisor, so it is not a timeout, it is a
+    schedule that was wrong.
+
+    Measured on the live deployment: the CEO asked Sales and CFO for a
+    quote at 1792773352; the CFO answered at 1792773406; Sales
+    answered at 1792773645 -- 293 seconds later. The barrier expired
+    at 180 seconds, so the kernel auto-delegated the plan on a TIMEOUT
+    barrier and the Designer was briefed with "there is no Sales
+    verdict". The verdict then arrived, 113 seconds too late to be
+    used, and Sales was asked a second time -- which is how one brief
+    drew three verdicts.
+
+    So the floor is one model call plus a margin for the reply to be
+    written and published. It is a floor, not a new timeout: a caller
+    that asks for longer still gets longer.
+    """
+    return model_call_timeout() + 60.0
+
+
 def default_stall_seconds() -> float:
     """The stall watchdog's threshold.
 

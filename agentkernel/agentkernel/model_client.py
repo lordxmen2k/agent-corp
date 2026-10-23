@@ -782,17 +782,51 @@ class RealModelClient:
                 "response_format": "url"}
         # Direct urllib path — minimax's image API uses its own response
         # shape (data.image_urls) which the OpenAI SDK doesn't know about.
+        #
+        # v2.2.125: the call is RETRIED. Measured on the live deployment:
+        # four calls to the image API from inside the container, two of
+        # them died on "No address associated with hostname" -- the
+        # container's resolver is flaky. A call that dies on the network
+        # has not failed: the provider was never reached, so nothing was
+        # generated and the customer paid for nothing. Asking again is
+        # free; giving up loses the render.
+        #
+        # Only a NETWORK-level failure is retried. An HTTP error is the
+        # provider's own answer (a bad prompt, a bad model) and asking
+        # again will not change it.
+        def _post() -> dict[str, Any]:
+            import urllib.request
+            import urllib.error
+            last = ""
+            for attempt in range(3):
+                try:
+                    req = urllib.request.Request(
+                        url,
+                        data=json.dumps(body).encode("utf-8"),
+                        headers={"Content-Type": "application/json",
+                                 "Authorization": f"Bearer {key}"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=120) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as e:
+                    return {"_http_error": (
+                        f"HTTP {e.code}: "
+                        f"{e.read().decode('utf-8', errors='replace')[:200]}")}
+                except Exception as e:  # noqa: BLE001
+                    last = f"{type(e).__name__}: {e}"
+                    if attempt < 2:
+                        import time as _time
+                        _time.sleep(2.0 * (attempt + 1))
+            raise RuntimeError(last or "the image API could not be reached")
+
         try:
             import urllib.request
             import urllib.error
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
+            payload = _post()
+            if isinstance(payload, dict) and payload.get("_http_error"):
+                return {"error": payload["_http_error"],
+                        "url": None, "b64_json": None, "model": model}
             # base_resp.status_code 0 == success
             base_resp = payload.get("base_resp") or {}
             if base_resp.get("status_code", 0) != 0:

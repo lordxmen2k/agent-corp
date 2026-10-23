@@ -5412,3 +5412,103 @@ target, so a reader sees the old report or the new one and never half
 of one.
 
 **Measured.** 3 tests, all fail on the old code.
+
+### 10.125 A render must not lie about its format (v2.2.125)
+
+**The symptom.** The Marigold Press spring cover asked for a PNG. The
+image provider answered -- a real 1024x1024 render, 92,202 bytes -- and
+the kernel saved it under the name the job declared. The reviewer then
+refused the file:
+
+    marigold-hero.png -- the file is named .png but its bytes are a
+    JPEG image: the extension and the content disagree
+
+The bytes are a JPEG. Measured on the live deployment: they start
+`ff d8 ff e0 00 10 4a 46 49 46` -- a JFIF header. The provider returns
+JPEG and always did; the kernel's comment claimed "minimax image-01
+returns PNGs", and nobody checked the bytes, because the code took the
+format from the URL's file name and the URL was a signed object-store
+link with no useful extension.
+
+So the extension was a CLAIM about the contents, and the contents said
+something else. A product that ships a file its own reviewer refuses is
+not finished.
+
+**The fix.** The bytes decide. The kernel sniffs what it saved
+(`agentkernel.imagecheck` -- the one reader of an image's real format)
+and makes the file agree with its name:
+
+* when the bytes can be re-encoded, they are. Pillow is in the company
+  image, so a JPEG becomes a real PNG -- which is what the customer
+  asked for, under the name they asked for it;
+* when they cannot be re-encoded (no image library on that runtime),
+  the file is RENAMED after the format it really is, so it never lies.
+  The contract check then says the declared file is missing, which is
+  the truth, and the customer is told.
+
+The check side stays standard library only: reading a PNG's IHDR or a
+JPEG's SOF header needs no dependency, and the check must run anywhere.
+
+**The same job, the same day, three more defects.**
+
+*The plan named a file nobody asked for.* The default plan and the
+force-progress fallback both wrote `deliverable.md`, so a job that asked
+for `kestrel-scope-proposal.md` produced the wrong file, the reviewer
+refused the path, and the job looped. There is now ONE reader of the
+declared name (`tools.declared_deliverable_name`, over
+`brief.contract_for`), and the plan, the fallback and the pin all use
+it.
+
+*The barrier expired before the advisor could answer.* The CEO asked
+Sales and CFO for a quote at 1792773352. The CFO answered at +54
+seconds. Sales answered at +293. The barrier expired at +180 -- so the
+kernel auto-delegated the plan on a TIMEOUT barrier, and the Designer
+was briefed with "there is no Sales verdict". The verdict then arrived
+113 seconds too late to be used, which is how one brief drew three
+verdicts. A barrier that expires before the model call it is waiting
+for can finish is not a timeout, it is a schedule that was wrong: the
+floor is now derived from `AGENT_CALL_TIMEOUT`, the same budget the
+agent uses for one call.
+
+*A barrier that waits for a role that does not exist never completes.*
+A message published to a role with no subscriber is written to the log
+and dropped -- it is not an error, it is silence. So the barrier's
+expected set is filtered to the roles that have an agent, the quote
+completes when every advisor THIS COMPANY STAFFS has answered, and the
+CEO's fan-out turn ends when it has asked the advisors that exist. The
+runtime is the truth about who can answer.
+
+*The manifest recorded an empty contract.* The contract lives on the
+JOB; a piece carries the files, not the contract. The manifest
+therefore claimed no contract for every job whose piece did not repeat
+it, and the product could not measure the delivered work against what
+was DECLARED -- which is the whole point of recording it. It now uses
+the same fallback the reviewer uses, so the manifest and the review
+cannot disagree.
+
+**Measured.** 17 tests, 16 fail on the old code. The one that passes is
+the case that did not change: a real PNG under its own name is left
+alone.
+
+---
+
+### 10.126 The deliverable is written, then delivered (v2.2.126)
+
+**The symptom.** The same cover job generated TWENTY-EIGHT renders for
+one cover. Twenty-eight paid-for images, one of them delivered. The
+hand-over waited for the END of the turn, so nothing told the model
+that the file was already there: it kept drawing until the tool cap
+stopped it, and only then did the reviewer get to look.
+
+**The fix.** The kernel watches the DECLARED deliverable between tool
+calls. When the file has stopped changing, the worker has finished with
+it and the reviewer is asked to look NOW -- the hand-over no longer
+waits for the turn to end.
+
+And the number of times a worker may REPLACE its deliverable in one
+turn is capped. Every replacement is another artifact the customer pays
+for; three is enough to refine a picture, and a fourth means the model
+is spinning. The reviewer is better placed to say what is wrong than a
+model that keeps drawing.
+
+**Measured.** The same 17 tests, 16 of them failing on the old code.

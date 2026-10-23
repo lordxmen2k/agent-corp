@@ -36,6 +36,32 @@ from __future__ import annotations
 #: get work handed to them.
 ORCHESTRATOR_ROLES = ("CEO", "CFO", "Sales", "COO", "QC")
 
+#: The roles that PRICE a job: the CFO quotes it, Sales vets it.
+#:
+#: v2.2.125. This is a subset of :data:`ORCHESTRATOR_ROLES`, not a
+#: second list of roles: it says WHICH orchestrators are advisors.
+#: The CEO's fan-out used to be hardcoded to "Sales and CFO" in six
+#: places, and a company that staffs no Sales agent -- the Tico
+#: company staffs CEO, CFO, COO, Copywriter, Designer, Engineer,
+#: Integrator, Marketer, Programmer, QC, Report Writer, Researcher and
+#: Writer -- waited for a Sales reply that could never come. The live
+#: Marigold Press cover job sat in ``quoting`` for ever: the kernel
+#: opened a barrier expecting ``{"Sales", "CFO"}``, the CFO replied,
+#: and the barrier never completed because the ghost never did.
+#:
+#: So the advisors are resolved against the RUNTIME, not against this
+#: tuple: :func:`advisor_roles` returns the ones this company
+#: actually staffs. The tuple is the canonical list, the runtime is
+#: the truth.
+ADVISOR_ROLES = ("CFO", "Sales")
+
+#: The advisors must be orchestrators. If a name is added to one
+#: tuple and not the other, the two lists have drifted -- and drift is
+#: what this module exists to prevent.
+assert set(ADVISOR_ROLES) <= set(ORCHESTRATOR_ROLES), (
+    "the advisors must be a subset of the orchestrator roles"
+)
+
 #: The roles a company staffs and a subtask may be assigned to.
 #:
 #: "Report Writer" is here because the role card exists, the tool
@@ -133,3 +159,34 @@ def role_exists(role: str, live_roles: list[str] | tuple[str, ...] | None) -> bo
     if not want:
         return False
     return any(str(r or "").strip().lower() == want for r in live_roles)
+
+
+def advisor_roles(live_roles: list[str] | tuple[str, ...] | None) -> list[str]:
+    """The advisors THIS company can actually ask for a quote.
+
+    v2.2.125. The canonical advisors are :data:`ADVISOR_ROLES`; the
+    ones that exist are the intersection with the runtime roster.
+
+    The kernel used to wait for Sales and CFO no matter who the
+    company staffed. A message published to a role with no subscriber
+    is written to the log and dropped -- it is not an error, it is
+    silence -- so the barrier the CEO was waiting on never completed
+    and the job sat in ``quoting`` until the turn hit its cap. The
+    runtime is the truth about who can answer.
+
+    An empty ``live_roles`` means "unknown" and returns the canonical
+    list: the kernel must not wait for nobody because it could not
+    look. Same rule as :func:`role_exists`.
+    """
+    if not live_roles:
+        return list(ADVISOR_ROLES)
+    live = {str(r or "").strip().lower() for r in live_roles}
+    found = [role for role in ADVISOR_ROLES if role.lower() in live]
+    if found:
+        return found
+    # The roster names no advisor at all. That is not evidence that the
+    # company has none -- it is evidence that THIS roster does not say.
+    # (Every company staffs the CFO and the Sales: the orchestrators are
+    # unconditional in the company image.) So the canonical list stands,
+    # and the kernel behaves exactly as it did before.
+    return list(ADVISOR_ROLES)

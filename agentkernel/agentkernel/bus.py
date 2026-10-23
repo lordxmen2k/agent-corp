@@ -242,6 +242,11 @@ STATISTIC_COUNTERS = frozenset({
     # clearer, not that the deliverable is at risk.
     "role_turn_end_on_send",
     "ceo_fanout_turn_end",      # the CEO's fan-out completed normally
+    # v2.2.125: the worker replaced its deliverable. The kernel watched
+    # the file, noticed it was changing, and counted it -- the same
+    # shape as "draft_replaced": the model wrote again and the kernel
+    # handled it. It is a measure of the work, not a rescue.
+    "deliverable_replaced",
     # v2.2.45: the deliverable contract noticing something, rather than
     # the model needing a rescue.
     #
@@ -2916,6 +2921,9 @@ class MessageBus:
             "repeat_prone_guard": 0,         # same read tool called 3x in a row; turn stopped
             "duplicate_fanout_blocked": 0,    # CEO re-asked an advisor that already replied
             "ceo_fanout_turn_end": 0,        # CEO turn ended after asking Sales+CFO
+            # v2.2.125: the kernel watched the declared deliverable and
+            # counted the times the worker replaced it.
+            "deliverable_replaced": 0,
             "role_turn_end_on_send": 0,      # turn ended after the role sent its contribution
             # v2.2.76: ONE counter for the ONE behaviour "the kernel said
             # stop and wait". It covers the open BARRIER and the
@@ -3141,6 +3149,30 @@ class MessageBus:
             if queues and role not in NON_ASSIGNABLE_ROLES
         )
 
+    def advisor_roles(self) -> list[str]:
+        """The advisors this company can actually ask for a quote.
+
+        v2.2.125. The canonical list is
+        ``agentkernel.roster.ADVISOR_ROLES``; the truth is the bus's
+        subscribers, because a message published to a role with no
+        subscriber is written to the log and dropped -- it is not an
+        error, it is silence.
+
+        The live Marigold Press cover job died of that silence. The
+        kernel opened a barrier expecting ``{"Sales", "CFO"}`` for a
+        company that staffs no Sales agent; the CFO replied; the
+        barrier never completed because the ghost never did, and the
+        job sat in ``quoting`` until the CEO's turn hit its cap.
+
+        So every place that waited for "Sales and CFO" asks this
+        method instead. One method, one truth.
+        """
+        from . import roster as role_roster
+        try:
+            live = self.live_roles()
+        except Exception:  # noqa: BLE001
+            live = []
+        return role_roster.advisor_roles(live)
     # ---- publish ----
 
     def _maybe_rotate_log(self) -> None:
@@ -3322,8 +3354,47 @@ class MessageBus:
         with N parallel requests. When all N replies land (or the
         timeout fires), the bus pushes a wake-up event onto the CEO's
         wake-up queue.
+
+        v2.2.125: a barrier NEVER waits for a role that does not
+        exist. The expected set is filtered down to the roles that
+        actually have an agent, because a barrier that waits for a
+        ghost is a barrier that never completes -- and the live
+        Marigold Press cover job sat in "quoting" for exactly that
+        reason: the kernel expected Sales and CFO, the company staffs
+        no Sales agent, and the CFO's reply could not complete a
+        barrier that was also waiting on nobody.
+
+        When NOTHING is left to wait for (the company staffs neither
+        advisor) the barrier completes at once, so the CEO is woken and
+        told, instead of hanging until the timeout.
         """
         bid = str(uuid.uuid4())
+        expected = set(expected)
+        # v2.2.125: a barrier must outlive the model call it is waiting
+        # for. The floor comes from the same budget the agent uses for
+        # one call, so the two can never disagree again.
+        from .budgets import barrier_timeout_floor
+        timeout_s = max(float(timeout_s), barrier_timeout_floor())
+        try:
+            live = self.live_roles()
+        except Exception:  # noqa: BLE001
+            live = []
+        if live:
+            # A barrier must never wait for an advisor that does not
+            # exist. The roster is only trusted when it NAMES an
+            # advisor: a roster that names none (a company booting, a
+            # partial view) is not evidence, and the expected set is
+            # left alone -- exactly as it was before.
+            from . import roster as role_roster
+            advisors = role_roster.advisor_roles(live)
+            if advisors and advisors != list(role_roster.ADVISOR_ROLES):
+                present = {a.lower() for a in advisors}
+                expected = {
+                    r for r in expected
+                    if (str(r).strip().lower() not in
+                        {a.lower() for a in role_roster.ADVISOR_ROLES}
+                        or str(r).strip().lower() in present)
+                }
         self._barriers[bid] = Barrier(
             barrier_id=bid,
             task_id=task_id,
@@ -3335,6 +3406,11 @@ class MessageBus:
         # 'delegated' when the barrier completes, and to 'free' when
         # the CEO sends to COO (or any non-watchdog role).
         self._task_ceo_phase[task_id] = "fanning_out"
+        if not expected:
+            # Nobody to wait for. Complete it now with an empty
+            # reply set so the CEO wakes and can decide what to do.
+            self._force_complete_barrier(bid, reason="no advisor is available")
+            return bid
         # v3: schedule a watchdog timer. If the barrier doesn't
         # complete by timeout, fire barrier_complete anyway with
         # the replies we have. This is critical when the model
@@ -3842,12 +3918,19 @@ class MessageBus:
         return False
 
     def _advance_phase_on_reply(self, msg: Message) -> None:
-        """v2.2.11: an advisor reply moves the task along its lifecycle.
+        """An advisor reply moves the task along its lifecycle.
 
-        One advisor answering means the quoting phase started. Both
-        advisors answering means the quote is in (``quoted``). Once
-        Sales has ruled, the CEO is weighing the verdict
-        (``sales_review``).
+        One advisor answering means the quoting phase started. Every
+        advisor THIS COMPANY STAFFS answering means the quote is in
+        (``quoted``). Once Sales has ruled, the CEO is weighing the
+        verdict (``sales_review``).
+
+        v2.2.125: this used to require Sales AND CFO, no matter who
+        the company staffed. The live Marigold Press cover job proved
+        what that costs: the CFO quoted, the barrier kept waiting for
+        a Sales agent the company does not have, and the job sat in
+        ``quoting`` until the CEO's turn hit its cap and the customer
+        got nothing.
         """
         store = self._task_store
         if store is None or not msg.task_id:
@@ -3856,15 +3939,22 @@ class MessageBus:
             responders = self.get_task_responders(msg.task_id)
         except Exception:  # noqa: BLE001
             return
-        if "Sales" in responders or "CFO" in responders:
+        expected = {r.lower(): r for r in self.advisor_roles()}
+        if not expected:
+            # The roster could not be read. Fall back to the canonical
+            # advisors so the phase still moves.
+            from . import roster as role_roster
+            expected = {r.lower(): r for r in role_roster.ADVISOR_ROLES}
+        replied = {str(k or "").strip().lower() for k in responders}
+        if replied & set(expected):
             task_flow.on_advisory_request(store, msg.task_id, by=msg.from_role)
-        both = "Sales" in responders and "CFO" in responders
-        if not both:
+        if not (set(expected) and set(expected) <= replied):
             return
         has_verdict = bool(self._task_verdicts.get(msg.task_id))
         task_flow.on_advisors_replied(
             store, msg.task_id, by=msg.from_role,
-            both_replied=True, has_verdict=has_verdict,
+            quote_complete=True, has_verdict=has_verdict,
+            advisors=", ".join(sorted(expected.values())),
         )
 
     def _extract_brief(self, task: Any) -> tuple[str, dict]:
