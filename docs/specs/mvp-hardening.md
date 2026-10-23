@@ -2800,6 +2800,71 @@ requires authentication by default rather than by configuration, a
 reviewer that can SEE a rendered image, and a quality score in the
 product's own UI rather than only in CI.
 
+### 11.4 The gap list, re-measured (v2.2.90-v2.2.93)
+
+The score above is the INSTRUMENT (the eight operational properties).
+It is unchanged: `python scripts/score_mvp_properties.py` still returns
+MET for all eight, and the live company directory is 91.2 MB for 76
+jobs on disk.
+
+What moved is the NAMED GAP LIST -- the six things that stood between
+9.5 and 10.0. Four of the six are now closed, and the measurement is
+the evidence, not the claim:
+
+| Gap | Status | Evidence |
+|-----|--------|----------|
+| The API requires authentication by default, not by configuration | **CLOSED** | The control plane refuses an unkeyed request: `/api/v2/threads`, `/api/v2/bots` and `/api/v2/auth/key` answer 401 without the key and 200 with it, on the live deployment. |
+| A reviewer that can SEE a rendered image | **CLOSED** | v2.2.92: the deliverable's bytes travel to the reviewing model as image parts. Verified against the live MiniMax API with a solid red PNG, which the model named correctly ("Red"). The kernel also checks the file's real bytes: a `.png` whose bytes are not a PNG now fails before the reviewer is asked to look at it. |
+| A quality score in the product's own UI, not only in CI | **CLOSED** | `GET /api/v2/threads/{id}/score` returns the rubric's score, band and per-criterion marks, and the dashboard's ScorePanel shows it inside the job. |
+| Provider fault injection at the transport | **CLOSED** | `agentkernel/tests/test_provider_faults.py` (12 tests) injects 429/5xx, a timeout, a truncated response and a non-answer AT THE HTTP TRANSPORT, so the real SDK, the real model client and the real agent loop run -- nothing above the socket is faked. |
+
+Two remain, and they are the two that are genuinely hard rather than
+merely undone:
+
+1. **A second provider, proven live.** The model client has adapters
+   for OpenAI, Anthropic and Google, and the fault-injection suite
+   exercises the OpenAI-shaped path; but only MiniMax has ever run a
+   real job, and no second provider has a key in `config/secrets.env`.
+   An adapter that has never carried a job is an assumption, not a
+   capability.
+2. **A second company running live against the same control plane.**
+   The proof today is in-process and mocked: `test_e2e_10_company.py`
+   exercises the isolation, but nothing has run two real companies
+   against one control plane at the same time.
+
+And one item is IN FLIGHT rather than closed: **the Changes area's
+end-to-end ship.** The area exists, a change request creates a versioned
+revision, and the delivered version stays downloadable -- but the
+customer-facing loop is only proved when a request actually SHIPS a new
+version that the reviewer passes and the customer can download. That is
+running against the live deployment now.
+
+#### 11.4.1 A note on how the deployment used to be verified
+
+While measuring the above, the dashboard was found **down**: the nginx
+container was crash-looping with ``host not found in upstream
+"control-plane"``, because nginx resolves a static upstream at STARTUP
+and the control plane is recreated on every deploy without that network
+alias.
+
+The previous session had verified the deployment by calling the API
+*from inside the control plane container*. That check passed. The
+product the customer opens -- the dashboard -- was broken the entire
+time.
+
+This is the same class of mistake as the path defect of v2.2.90
+(verifying the API rather than the artifact): **a verification that
+runs where the failure cannot happen is not a verification.** The
+deployment check now goes through the product: the dashboard is reached
+over its published port, and the API is called through it.
+
+The fix has two parts: nginx resolves the upstream per request (a
+variable in `proxy_pass` plus Docker's embedded resolver), so the
+dashboard starts whether or not the control plane is up and recovers by
+itself; and the control plane is deployed with the network alias
+`control-plane`.
+
+
 ---
 
 ### 10.78 A shipped job can be CHANGED (v2.2.78)
