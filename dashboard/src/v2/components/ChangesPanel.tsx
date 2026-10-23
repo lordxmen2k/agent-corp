@@ -32,6 +32,18 @@ const STATUS: Record<string, { label: string; cls: string }> = {
   declined: { label: "declined", cls: "pill pill-danger" },
 };
 
+/**
+ * What a failed download or preview says.
+ *
+ * The status travels with the message: a 404 means the file is not
+ * there any more, a 401 means the key is missing. "Something went
+ * wrong" is not an answer an operator can act on.
+ */
+function fileProblem(e: unknown): string {
+  if (e instanceof ApiError) return e.message; // "404 Not Found: the file is gone"
+  return e instanceof Error ? e.message : String(e);
+}
+
 export function ChangesPanel({
   threadId,
   taskId,
@@ -51,6 +63,7 @@ export function ChangesPanel({
   const [text, setText] = useState("");
   const [sending, setSending] = useState<"change" | "question" | null>(null);
   const [problem, setProblem] = useState<{ status: number | null; message: string } | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [sent, setSent] = useState<string | null>(null);
   const alive = useRef(true);
 
@@ -134,6 +147,19 @@ export function ChangesPanel({
     }
   };
 
+  /**
+   * Open or download a file of a version.
+   *
+   * The bytes are fetched WITH the API key (the helpers do that), so
+   * a protected API still gives the customer their file. A failure is
+   * shown with the server's own words -- an error the operator cannot
+   * see is worse than a crash.
+   */
+  const openFile = (run: () => Promise<void>) => {
+    setFileError(null);
+    void run().catch((e: unknown) => setFileError(fileProblem(e)));
+  };
+
   const ordered = versions.slice().reverse();
   const noJob = !!note;
 
@@ -192,7 +218,8 @@ export function ChangesPanel({
                       // is not a contract, and it changes.
                       const served =
                         f.workspace_path ||
-                        (job ? versionFilePath(job, v, f.path) : null);                      if (!served || !companyId) {
+                        (job ? versionFilePath(job, v, f.path) : null);
+                      if (!served || !companyId) {
                         return (
                           <span
                             key={f.path}
@@ -204,21 +231,30 @@ export function ChangesPanel({
                         );
                       }
                       return (
-                        <button
-                          type="button"
-                          key={f.path}
-                          onClick={() => {
-                            void api
-                              .downloadDeliverable(companyId, served, name)
-                              .catch((e: any) =>
-                              setProblem({ status: null, message: String(e) }),
-                            );
-                          }}
-                          className="px-2 py-1 rounded text-[10px] font-mono bg-accent/20 text-accent hover:bg-accent/30 border border-accent/40"
-                          title={`Download ${f.path} (${f.bytes} bytes)`}
-                        >
-                          {name}
-                        </button>
+                        <span key={f.path} className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openFile(() => api.previewDeliverable(companyId, served))
+                            }
+                            className="px-2 py-1 rounded text-[10px] font-mono bg-card text-text-muted hover:text-text border border-[var(--border)]"
+                            title={`Preview ${f.path} in a new tab`}
+                          >
+                            preview
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openFile(() =>
+                                api.downloadDeliverable(companyId, served, name),
+                              )
+                            }
+                            className="px-2 py-1 rounded text-[10px] font-mono bg-accent/20 text-accent hover:bg-accent/30 border border-accent/40"
+                            title={`Download ${f.path} (${f.bytes} bytes)`}
+                          >
+                            {name}
+                          </button>
+                        </span>
                       );
                     })}
                   </div>
@@ -230,6 +266,20 @@ export function ChangesPanel({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* A file that would not open or download. Shown with the
+          server's own words -- the operator has to know whether the
+          file is gone or the key is missing. */}
+      {fileError && (
+        <div className="mb-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2">
+          <div className="text-[10px] uppercase tracking-widest text-danger">
+            The file would not open
+          </div>
+          <div className="text-[12px] text-danger mt-0.5 whitespace-pre-wrap break-words">
+            {fileError}
+          </div>
         </div>
       )}
 

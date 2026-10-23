@@ -84,6 +84,10 @@ STATUS_OPEN = "open"          # recorded, not started
 STATUS_WORKING = "working"    # the company is on it
 STATUS_DONE = "done"          # answered, or the new version shipped
 STATUS_DECLINED = "declined"  # the company will not do it
+#: v2.2.94. The work was attempted and it FAILED. The customer's
+#: delivery still stands; the attempt is recorded so the customer can
+#: see what happened and ask again.
+STATUS_FAILED = "failed"
 
 
 def _data_root() -> Path:
@@ -266,7 +270,7 @@ def list_versions(company_id: str, task_id: str) -> list[dict[str, Any]]:
         try:
             for f in sorted(p.rglob("*")):
                 if f.is_file():
-                    rel = str(f.relative_to(p))
+                    rel = _rel_posix(f, p)
                     files.append({"path": rel,
                                   "bytes": f.stat().st_size,
                                   # v2.2.88: the path the DELIVERABLE
@@ -287,7 +291,7 @@ def list_versions(company_id: str, task_id: str) -> list[dict[str, Any]]:
         for f in sorted(folder.rglob("*")):
             if not f.is_file():
                 continue
-            rel = str(f.relative_to(folder))
+            rel = _rel_posix(f, folder)
             if rel.startswith(VERSIONS_DIR + "/") or rel.startswith(".revisions/"):
                 continue
             files.append({"path": rel,
@@ -321,7 +325,7 @@ def snapshot_version(company_id: str, task_id: str,
         for f in sorted(folder.rglob("*")):
             if not f.is_file():
                 continue
-            rel = str(f.relative_to(folder))
+            rel = _rel_posix(f, folder)
             if rel.startswith(VERSIONS_DIR + "/"):
                 continue
             if rel.startswith(".revisions/"):
@@ -338,8 +342,175 @@ def snapshot_version(company_id: str, task_id: str,
     return copied
 
 
-# ---- the assignment a revision gets ---------------------------------------
-#
+def _rel_posix(path: Path, base: Path) -> str:
+    """The path of ``path`` relative to ``base``, with FORWARD slashes.
+
+    v2.2.94. ``str(Path.relative_to())`` uses the OS separator, so on
+    Windows the relative path of ``.versions/v1/index.html`` comes out
+    as ``".versions\\v1\\index.html"`` -- and a check for
+    ``".versions/"`` does not match it.
+
+    Live cost: the rollback that restores a delivered version treated
+    the version snapshots as ordinary files and DELETED the customer's
+    history. The kernel runs in a Linux container in production, so
+    this never bit there; it bit every Windows run, and it is exactly
+    the kind of bug that hides until the one platform nobody tests.
+    """
+    try:
+        return str(path.relative_to(base)).replace("\\", "/")
+    except ValueError:
+        return str(path).replace("\\", "/")
+
+
+def restore_version(company_id: str, task_id: str, version: int) -> list[str]:
+    """Put a SNAPSHOT back as the live deliverable.
+
+    v2.2.94. A revision that failed wrote files that were never
+    approved. Leaving them in the job folder would mean the customer
+    downloads the failed attempt -- so the last approved version is
+    restored over the top of them, and the files the failed attempt
+    added (a stray archive, a half-written page) are removed.
+
+    The snapshots themselves are never touched: every version the
+    customer has ever received stays downloadable, which is the whole
+    promise of the area.
+
+    Returns the relative paths that were restored.
+    """
+    folder = job_folder(company_id, task_id)
+    snap = version_dir(company_id, task_id, version)
+    if not folder.is_dir() or not snap.is_dir():
+        return []
+    restored: list[str] = []
+    try:
+        for f in sorted(snap.rglob("*")):
+            if not f.is_file():
+                continue
+            rel = _rel_posix(f, snap)
+            target = folder / rel
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, target)
+                restored.append(rel)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    # The failed attempt's own files are removed: they were never
+    # approved and they are not part of what the customer received.
+    keep = set(restored)
+    try:
+        for f in sorted(folder.rglob("*")):
+            if not f.is_file():
+                continue
+            rel = _rel_posix(f, folder)
+            if rel.startswith(VERSIONS_DIR + "/") or rel.startswith(".revisions/"):
+                continue
+            if rel in keep:
+                continue
+            try:
+                f.unlink()
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return restored
+
+
+def fail_change_request(company_id: str, task_id: str, subtask_id: str,
+                        reason: str) -> ChangeRequest | None:
+    """Record the request whose work FAILED.
+
+    v2.2.94. Called from the ONE place that records a reviewer's
+    verdict. A request left in "working" for ever is a request the
+    customer believes is being worked on and is not -- the same defect
+    ``close_shipped_version`` was written to fix, on the other side of
+    the loop.
+
+    Returns the request, or None when this subtask was not a
+    change-request revision (an ordinary failed piece is not a failed
+    CHANGE REQUEST).
+    """
+    st = store_for(company_id)
+    for cr in st.all(task_id):
+        if (cr.subtask_id and cr.subtask_id == subtask_id
+                and cr.status in (STATUS_OPEN, STATUS_WORKING)):
+            cr.status = STATUS_FAILED
+            cr.notes = str(reason or "")[:800]
+            st.save(cr)
+            return cr
+    return None
+
+
+def recover_stranded_jobs(company_id: str, tasks: Any) -> list[dict[str, Any]]:
+    """Roll back the jobs that a failed revision left stranded.
+
+    v2.2.94. A job whose revision FAILED used to hang for ever: the
+    customer could not ask for another change (the API refuses while a
+    job is running) and the job was not delivered either, while the
+    files the customer had received sat overwritten by the failed
+    attempt.
+
+    The rollback now happens where the verdict is recorded. This is the
+    SAFETY NET for the jobs that were stranded before that rule
+    existed -- and for any path that fails a revision without going
+    through the verdict.
+
+    Called at boot, it repairs the live Tico Coffee job
+    (``fd52ea79``): two revisions failed, the reviewer was right both
+    times, and the job was left in ``qc_review`` with the customer's
+    delivery overwritten.
+
+    Returns one record per job that was rolled back.
+    """
+    from .task import SubtaskState, TaskState
+    out: list[dict[str, Any]] = []
+    try:
+        st = store_for(company_id)
+        requests = st.all()
+    except Exception:  # noqa: BLE001
+        return out
+    for cr in requests:
+        if cr.status not in (STATUS_OPEN, STATUS_WORKING) or not cr.subtask_id:
+            continue
+        try:
+            sub = tasks.get_subtask(cr.subtask_id)
+        except Exception:  # noqa: BLE001
+            sub = None
+        if sub is None:
+            continue
+        # The state is an enum, and it must be compared as one: a
+        # ``str(SubtaskState.FAILED)`` is "SubtaskState.FAILED", not
+        # "failed", so a string comparison never matched and the
+        # recovery silently did nothing.
+        if getattr(sub, "state", None) != SubtaskState.FAILED:
+            continue
+        version = max(1, int(cr.version or 1) - 1)
+        restored = restore_version(company_id, cr.task_id, version)
+        cr.status = STATUS_FAILED
+        cr.notes = (str(getattr(sub, "last_notes", "") or "")
+                    or "the revision failed")[:800]
+        try:
+            st.save(cr)
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            task = tasks.get(cr.task_id)
+            if task is not None:
+                task.transition(
+                    TaskState.DELIVERED, by="kernel", force=True,
+                    note=("rolled back: the change request %s did not go "
+                          "through; the delivered version %d stands"
+                          % (cr.id[:8], version)))
+                tasks.save(task)
+        except Exception:  # noqa: BLE001
+            pass
+        out.append({"task_id": cr.task_id, "change_request_id": cr.id,
+                    "version": version, "restored": restored})
+    return out
+
+
+# ---- the assignment a revision gets ---------------------------------------#
 # A change request is a SMALL job: change THIS, in THIS file, leave
 # everything else alone. The worker already has the delivered version --
 # the kernel puts it in the assignment (``previous_draft``) -- so

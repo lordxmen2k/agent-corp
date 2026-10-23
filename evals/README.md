@@ -1,6 +1,6 @@
 # The eval set
 
-20 briefs, a deterministic rubric, a runner, and CI.
+28 briefs, a deterministic rubric, a runner, and CI.
 
 ## Why
 
@@ -13,10 +13,11 @@ number, and does not survive a rewrite of the kernel. The eval set makes
 
 | Path | What it is |
 | --- | --- |
-| `evals/briefs.json` | The 20 briefs. Each carries the brief text, the requirements, and the rubric its deliverable is judged against. |
-| `evals/expected/` | The reference deliverable for each brief. Six of them are the **real, QC-passed** deliverables from the end-to-end verification run; the other fourteen are reference outputs written to the same standard. |
-| `evals/rubric.py` | The scorer. Five dimensions, every one objectively checkable. |
+| `evals/briefs.json` | The 28 briefs. Each carries the brief text, the requirements, and the rubric its deliverable is judged against. |
+| `evals/expected/` | The reference deliverable for each brief. Six of them are the **real, QC-passed** deliverables from the end-to-end verification run; the other twenty-two are reference outputs written to the same standard. |
+| `evals/rubric.py` | The scorer. Six dimensions, every one objectively checkable. |
 | `evals/run_eval.py` | The runner. Two modes: `fixture` and `live`. |
+| `scripts/run_eval_spread.py` | The **spread** tool: runs briefs live and reports the distribution of the scores — the mean, the minimum, the maximum, the spread and the standard deviation. A set where everything scores 1.000 is a floor check, not a benchmark; this is how you find out which one you have. |
 | `scripts/ci_run.py` | The CI. It runs the kernel suite, the fixture eval and the deploy-manifest check. A green run means the tree is green. |
 
 > **CI is a command, not a service.** `python scripts/ci_run.py` is the
@@ -33,6 +34,7 @@ number, and does not survive a rewrite of the kernel. The eval set makes
 | `substance` | it clears the minimum word count | yes |
 | `fidelity` | no placeholder or banned filler | yes |
 | `completeness` | every required field is there | no (weighted) |
+| `constraints` | the brief's own hard constraints hold (no trailing whitespace, every link described, every section in order) | yes |
 
 The first four are the kernel's own deterministic checks — the pinned
 file, the role card's `required_sections`, `min_words` and
@@ -42,6 +44,18 @@ A file the kernel would reject cannot pass here.
 
 `completeness` is the rubric's own dimension and stays weighted: it says
 how much of what was asked for is actually there.
+
+`constraints` is a GATE, and it is what makes the set able to rank. The
+twenty-three older briefs were all satisfied by a competent answer, so
+they measured nothing: nineteen of twenty live runs scored exactly
+1.000. Five briefs were added (`kestrel-scope-proposal`,
+`northgate-migration-pack`, `lantern-offline-poster`, `cobalt-launch-plan`,
+`bar-sol-menu-pack`) whose constraints a merely competent answer
+MISSES. Measured live against `gpt-4o`, those five spread **0.25-0.37**
+(min 0.634, max 1.000, std dev 0.144) where the older five went
+1.000 / 0.920 / 1.000 / 1.000 / 0.000. A spread is what a benchmark
+needs; without one, a mean of 0.99 says "nothing is broken" and nothing
+more.
 
 The content rules come from `agentkernel.drafts.check_text` — the same
 function the QC path uses. The rubric and the kernel cannot disagree

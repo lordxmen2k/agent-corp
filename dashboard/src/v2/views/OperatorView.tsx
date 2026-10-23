@@ -17,6 +17,7 @@
  */
 import React, { useEffect, useState } from "react";
 import { api, AuthKeyStatus, getApiKey, setApiKey } from "../lib/api";
+import { ProvidersPanel } from "../components/ProvidersPanel";
 
 /** Show the tail of a key so the operator can tell it apart. */
 function maskKey(key: string): string {
@@ -231,6 +232,13 @@ export function OperatorView() {
         >
           {loading ? "Checking…" : "Check again"}
         </button>
+
+        {/* The provider surface. It lives here because it is the same
+            question the key above answers: can this deployment run a
+            job at all? A provider with no key produces a job that
+            fails like a broken agent, so the operator has to see it
+            before they dispatch one. */}
+        <ProvidersPanel />
       </div>
     </div>
   );

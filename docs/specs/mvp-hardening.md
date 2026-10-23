@@ -3663,3 +3663,135 @@ PRODUCT leaves the product broken. The auth endpoints were verified
 through the control plane directly, and the dashboard -- the thing the
 user actually opens -- was down the whole time. The verification has to
 be the one the user performs: open the page, use the product.
+
+### 10.94 A failed revision must not strand the job (v2.2.94)
+
+**Live symptom.** The Tico Coffee job (`fd52ea79`) had two change
+requests in flight. Both revisions failed -- and the reviewer was RIGHT
+both times: the page had been rewritten instead of edited, which is not
+the change the customer asked for.
+
+The job was then left in `qc_review` for ever:
+
+* the customer could not ask for another change -- the API refuses while
+  a job is running;
+* the job was not delivered either, so nothing shipped;
+* and the one thing the customer still owned, the version they had
+  received, was sitting in the job folder OVERWRITTEN by the failed
+  attempt.
+
+There was no way out. The area's whole promise -- "change the work after
+it is finished" -- ended in a job nobody could finish and nothing they
+could download.
+
+**The rule.** The customer's DELIVERY stands.
+
+* A failed revision is rolled back where the verdict is recorded: the
+  last approved version is restored over the job folder, the files the
+  failed attempt added are removed, the request is recorded as FAILED
+  with the reviewer's reason, and the job goes back to delivered so the
+  customer can ask again.
+* `changes.recover_stranded_jobs` is the safety net, run at boot: it
+  rolls back the jobs that were stranded before the rule existed, and
+  any path that fails a revision without going through the verdict. It
+  is what repairs the live Tico job on the next boot.
+* An ordinary failed piece is NOT rolled back. The rollback belongs to
+  change requests; a failed piece in a running job is the job's own
+  business.
+
+**And a platform bug found on the way.** The rollback DELETED the
+customer's version history -- because `str(Path.relative_to())` uses
+the OS separator, so on Windows the relative path of
+`.versions/v1/index.html` is `.versions\\v1\\index.html` and the
+check for `.versions/` does not match it. The kernel runs in a Linux
+container in production, so this never bit there; it bit every Windows
+run. All three places in `changes.py` now use one helper
+(`_rel_posix`) that returns a forward-slash path.
+
+#### Test
+
+`agentkernel/tests/test_failed_revision_does_not_strand.py` (13 tests):
+the delivered files are live again, the failed attempt's own files are
+removed, the snapshot is never touched, the request is recorded as
+failed with the reason, the job goes back to delivered, the verdict is
+still recorded, an ordinary failure is NOT rolled back, and the boot
+recovery repairs a stranded job while leaving a live revision alone.
+
+---
+
+### 10.95 The provider surface is VISIBLE (v2.2.95)
+
+A provider with no key produces a job that fails in a way that looks
+like a broken agent. There was no way for an operator to see the
+provider surface before a job ran.
+
+`GET /api/v2/providers` now answers it: one entry per provider IN THE
+CATALOG (not a hard-coded list of four -- the catalog is the source of
+truth), whether the platform key is present (presence only, never the
+key, its prefix or its length), how many companies use it, which
+models are in use, and which companies hold a key for it. It never
+raises: a database that cannot be read is a provider with no companies,
+and a catalog that cannot be read is an empty provider list. An
+operator asking "is anything live here?" gets an ANSWER, not a 500.
+
+The dashboard's Operators panel shows it, with the dangerous state made
+loud: a provider with no key anywhere, and `any_provider_ready:
+false`, are both called out plainly. A 404 (the endpoint is not
+deployed), a 401 (no key in this tab) and a network failure each render
+their own readable message -- never fake data, never a blank panel.
+
+The same pass found and fixed a bug in the control plane: `v2_api.py`
+had no logger, and `release_thread` used one on the path where the
+thread's mirror update fails. That was a NameError, not a warning: the
+release had already SUCCEEDED against the company runtime, and then the
+bookkeeping failure turned the endpoint into a 500 -- telling the
+operator that the release failed when it did not.
+
+#### Test
+
+`control-plane/tests/test_provider_readiness.py` (16 tests, all 16 fail
+on the old code) and `dashboard/tests/v2-providers.test.ts`.
+
+---
+
+### 10.96 The CI runs the dashboard (v2.2.96)
+
+The dashboard is half the product and it has 41 tests, and the CI did
+not run them. The CI is a command, not a service -- and a command that
+leaves half the product untested is not a definition of green.
+
+`scripts/ci_run.py` now runs the dashboard's suite (Node's built-in
+runner: no new dependency, no network, no container).
+
+---
+
+### 10.97 The eval set can RANK (v2.2.97)
+
+The eval set was a floor check: nineteen of twenty live briefs scored
+exactly 1.000, so the mean of 0.99 said "nothing is broken" and nothing
+more. A set where everything scores the same cannot rank good against
+great, and therefore cannot validate any quality predictor.
+
+`scripts/run_eval_spread.py` runs briefs live and reports the
+DISTRIBUTION -- the count, the mean, the minimum, the maximum, the
+spread and the standard deviation, plus a histogram. Its `--dry-run`
+mode scores the reference deliverables with no tokens spent, so the
+measurement itself can be tested.
+
+Measured against `gpt-4o`:
+
+| Set | Spread | What it says |
+| --- | --- | --- |
+| The 23 older briefs (dry run, against the references) | **0.000** | The references are the rubric's own answer key, so a flat result proves the measurement works and says nothing about ranking. |
+| The 5 discriminating briefs, LIVE | **0.25 - 0.37** (min 0.634, max 1.000, std dev 0.144) | The set CAN rank. A broken answer scores below a good one because the brief's own constraints are a GATE. |
+
+The five discriminating briefs (`kestrel-scope-proposal`,
+`northgate-migration-pack`, `lantern-offline-poster`,
+`cobalt-launch-plan`, `bar-sol-menu-pack`) were built for exactly
+this: each carries constraints a merely competent answer MISSES.
+
+The tool also learned a measurement lesson: a transient
+`APIConnectionError` was scored 0.000 and inflated the spread. An
+infrastructure failure is not a quality signal, so the tool retries
+once and EXCLUDES briefs with no deliverable from the spread, listing
+them as run errors.

@@ -93,6 +93,82 @@ test("an empty request is a 400, and it says so", async () => {
 
 // ---- the endpoints --------------------------------------------------------
 
+/**
+ * The API key lives in sessionStorage, which Node does not have -- so a
+ * minimal window is stubbed for the duration of the test.
+ */
+function withKey(key: string): void {
+  const store = new Map<string, string>();
+  if (key) store.set("agent-corp.api-key", key);
+  (globalThis as unknown as { window: unknown }).window = {
+    sessionStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    },
+  };
+}
+
+function withoutWindow(): void {
+  delete (globalThis as unknown as { window?: unknown }).window;
+}
+
+test("the provider surface is the control plane's, and it carries the API key", async () => {
+  withKey("secret-key");
+  try {
+    await withFetch(
+      (url, init) => {
+        assert.equal(url, "/api/v2/providers");
+        const headers = (init?.headers || {}) as Record<string, string>;
+        assert.equal(headers["X-API-Key"], "secret-key");
+        return {
+          status: 200,
+          body: JSON.stringify({
+            providers: [
+              {
+                provider: "minimax",
+                platform_key: true,
+                companies: 1,
+                models: [{ model_id: "MiniMax-M3", capability: "reasoning", enabled: true }],
+                companies_with_key: ["cd08aa95e7e7"],
+              },
+            ],
+            any_provider_ready: true,
+          }),
+        };
+      },
+      async () => {
+        const r = await api.providers();
+        assert.equal(r.providers.length, 1);
+        assert.equal(r.providers[0].provider, "minimax");
+        assert.equal(r.providers[0].platform_key, true);
+        assert.equal(r.providers[0].companies, 1);
+        assert.equal(r.providers[0].models[0].model_id, "MiniMax-M3");
+        assert.equal(r.providers[0].companies_with_key[0], "cd08aa95e7e7");
+        assert.equal(r.any_provider_ready, true);
+      },
+    );
+  } finally {
+    withoutWindow();
+  }
+});
+
+test("a provider surface that is not deployed yet answers 404, and says so", async () => {
+  await withFetch(
+    () => ({ status: 404, statusText: "Not Found", body: JSON.stringify({ detail: "not found" }) }),
+    async () => {
+      await assert.rejects(
+        () => api.providers(),
+        (e: unknown) => {
+          assert.ok(e instanceof ApiError);
+          assert.equal((e as ApiError).status, 404);
+          return true;
+        },
+      );
+    },
+  );
+});
+
 test("the score endpoint is the thread's", async () => {
   await withFetch(
     (url) => {

@@ -2,12 +2,25 @@
  * The quality score of a job.
  *
  * The score is the product's own measure of the work, so it is shown
- * as it is. A low score is a low score -- it is never rounded up, never
- * hidden, and never replaced by a cheerful label. And a job nobody has
- * scored yet says so, because "not scored" and "scored zero" are
- * different facts and a zero would be a lie.
+ * as it is. A low score is a low score -- it is never rounded up,
+ * never hidden, and never replaced by a cheerful label. And a job
+ * nobody has scored yet says so, because "not scored" and "scored
+ * zero" are different facts and a zero would be a lie.
+ *
+ * Three states, and they are kept apart on purpose:
+ *
+ *  * a score -- the number, the band, and the criteria it was judged
+ *    on;
+ *  * not scored yet -- nobody has looked at this job;
+ *  * could not be read -- the answer never arrived, and the reason
+ *    is shown. A panel that cannot say what went wrong is a panel
+ *    that looks like the product has no score at all.
+ *
+ * The panel keeps reading the score while it is open: a job is scored
+ * after it ships, so a single read on mount would say "not scored
+ * yet" for most of the life of a job.
  */
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, ThreadScore } from "../lib/api";
 import {
   criteriaOf,
@@ -17,6 +30,9 @@ import {
   scoredValue,
   ScoreTone,
 } from "../lib/score";
+
+/** How often the panel re-reads the score. */
+const POLL_MS = 5000;
 
 /** The colour a tone is drawn in. */
 const TONE_CLASS: Record<ScoreTone, string> = {
@@ -35,29 +51,39 @@ export function ScorePanel({ threadId }: { threadId: string }) {
   const [score, setScore] = useState<ThreadScore | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const alive = useRef(true);
+
+  const load = useCallback(async () => {
+    try {
+      const s = await api.threadScore(threadId);
+      if (!alive.current) return;
+      setScore(s);
+      setError(null);
+    } catch (e: unknown) {
+      if (!alive.current) return;
+      // The score is gone, but the REASON is not: it is shown, so a
+      // missing key never looks like a missing score.
+      setScore(null);
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  }, [threadId]);
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    api
-      .threadScore(threadId)
-      .then((s) => {
-        if (cancelled) return;
-        setScore(s);
-        setError(null);
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return;
-        setScore(null);
-        setError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
+    alive.current = true;
+    let timer: number | undefined;
+    const tick = async () => {
+      await load();
+      if (!alive.current) return;
+      timer = window.setTimeout(tick, POLL_MS);
     };
-  }, [threadId]);
+    tick();
+    return () => {
+      alive.current = false;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [load]);
 
   const value = scoredValue(score);
   const max = score && Number.isFinite(score.max_score) ? score.max_score : 1;
@@ -80,7 +106,7 @@ export function ScorePanel({ threadId }: { threadId: string }) {
       {!loading && error && (
         <div className="rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2">
           <div className="text-sm text-text-muted">
-            The quality score is not available for this job.
+            The quality score could not be read.
           </div>
           <div className="text-[11px] text-text-dim mt-1 break-words">{error}</div>
         </div>

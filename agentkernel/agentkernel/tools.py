@@ -718,12 +718,93 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
         # request in front of the COO as well, so the job cannot sit in
         # qc_review forever with a failed subtask.
         await _emit_qc_failed(sub.parent_id, ctx)
+        # v2.2.94: a FAILED REVISION must not strand the job.
+        rolled = await _roll_back_failed_revision(sub, ctx, notes)
+        if rolled:
+            return {
+                "recorded": True,
+                "already_ruled": False,
+                "verdict": verdict,
+                "notes": notes,
+                "rolled_back": True,
+                "rolled_back_detail": rolled,
+            }
     return {
         "recorded": True,
         "already_ruled": False,
         "verdict": verdict,
         "notes": notes,
     }
+
+
+async def _roll_back_failed_revision(sub: Any, ctx: Any,
+                                      notes: str) -> dict[str, Any] | None:
+    """A revision that failed must not strand the job.
+
+    v2.2.94. THE LIVE DEFECT: the Tico Coffee job (``fd52ea79``) had
+    two change requests in flight. Both revisions failed -- and the
+    reviewer was RIGHT: the page had been rewritten instead of edited,
+    which is not the change the customer asked for. The job was then
+    left in ``qc_review`` for ever: the customer could not ask for
+    another change (the API refuses while a job is running) and the job
+    was not delivered either. There was no way out, and the one thing
+    the customer still had -- the version they received -- was sitting
+    in the job folder overwritten by the failed attempt.
+
+    The customer's DELIVERY stands. So the failed attempt is rolled
+    back: the last approved version is restored over the job folder,
+    the request is recorded as failed (so the customer can see what
+    happened and ask again), and the job goes back to delivered.
+
+    Returns the rollback detail, or None when this was an ordinary
+    failed piece rather than a change-request revision.
+    """
+    from .task import TaskState
+    company_id = str(getattr(ctx, "company_id", "") or "")
+    task_id = str(getattr(sub, "parent_id", "") or "")
+    if not company_id or not task_id:
+        return None
+    try:
+        from . import changes as change_contract
+        cr = change_contract.fail_change_request(
+            company_id, task_id, str(getattr(sub, "id", "") or ""), notes)
+    except Exception:  # noqa: BLE001
+        log.exception("could not record the failed change request")
+        return None
+    if cr is None:
+        return None
+    # The customer's delivery is the snapshot taken when the request
+    # opened: version N-1 for a request that was going to produce N.
+    version = max(1, int(cr.version or 1) - 1)
+    try:
+        restored = change_contract.restore_version(company_id, task_id, version)
+    except Exception:  # noqa: BLE001
+        log.exception("could not restore version %d of %s",
+                      version, task_id[:8])
+        restored = []
+    detail = (f"the change did not go through: {str(notes or '').strip()}"
+              f" -- the delivered version {version} is still yours and "
+              f"still downloadable")
+    try:
+        task = ctx.tasks.get(task_id)
+        if task is not None:
+            task.transition(TaskState.DELIVERED, by="kernel", force=True,
+                            note=("rolled back: %s" % detail[:160]))
+            ctx.tasks.save(task)
+    except Exception:  # noqa: BLE001
+        log.exception("could not return %s to delivered", task_id[:8])
+    try:
+        await _ping_owner(ctx, task_id, "the change did not go through",
+                           detail,
+                           "Open the job's Changes area to see what happened, "
+                           "and ask again when you are ready.")
+    except Exception:  # noqa: BLE001
+        pass
+    log.info("a failed revision was rolled back on %s: the delivered "
+             "version %d is live again (%d files restored)",
+             task_id[:8], version, len(restored))
+    return {"change_request_id": cr.id, "version": version,
+            "restored": restored, "detail": detail}
 
 
 @tool(

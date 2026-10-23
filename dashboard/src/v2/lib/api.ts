@@ -172,6 +172,41 @@ export interface AuthKeyStatus {
   auth_required: boolean;
 }
 
+// The PROVIDER SURFACE of a control plane.
+//
+// agent-corp routes a job to a provider by model id, and every
+// provider needs its own key. A provider with no key produces a job
+// that fails in a way that looks like a broken agent, so the operator
+// has to be able to see which providers are live, which models are in
+// use, and which companies hold a key for what.
+export interface ProviderModel {
+  model_id: string;
+  capability?: string;
+  enabled?: boolean;
+}
+
+export interface ProviderSurface {
+  /** The provider's name: minimax, openai, anthropic, google, … */
+  provider: string;
+  /** The platform-level key for this provider is present. */
+  platform_key: boolean;
+  /** How many companies route to this provider. */
+  companies: number;
+  /** The models that route to this provider. */
+  models: ProviderModel[];
+  /** The companies that hold a key for this provider. */
+  companies_with_key: string[];
+}
+
+export interface ProvidersPayload {
+  providers: ProviderSurface[];
+  /**
+   * False when NO provider can run a job. That is the state the
+   * operator has to see loudly: a job dispatched now cannot start.
+   */
+  any_provider_ready: boolean;
+}
+
 export interface Routine {
   id: string;
   owner_user_id: string;
@@ -610,6 +645,11 @@ export const api = {
   // Operator only: whether this control plane's API is behind a key,
   // and the key itself so the operator can copy it.
   authKey: () => http<AuthKeyStatus>("/api/v2/auth/key"),
+
+  // Operator only: the provider surface. Which providers this
+  // deployment can route to, whether a key is present for each, and
+  // which companies hold a key for what.
+  providers: () => http<ProvidersPayload>("/api/v2/providers"),
 
   // routines
   listRoutines: () => http<{ routines: Routine[] }>("/api/v2/routines"),

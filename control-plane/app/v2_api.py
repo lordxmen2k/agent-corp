@@ -30,16 +30,27 @@ Routes:
 - GET  /api/v2/users/me              fetch the (singleton) user prefs
 - PATCH /api/v2/users/me              update prefs
 
+- GET  /api/v2/providers             which providers are LIVE here (keys present)
+
 - POST /api/v2/events                record a Bot action tick (for active indicator)
 """
 from __future__ import annotations
 
+import logging
 import os
 import time
 import uuid
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote as _url_quote
+
+# v2.2.94: this module had NO logger, and ``release_thread`` used one
+# (``log.warning(...)``) on the path where the thread's mirror update
+# fails. That was a NameError, not a warning: the release had already
+# SUCCEEDED against the company runtime, and then the bookkeeping
+# failure turned the whole endpoint into a 500 -- telling the operator
+# that the release failed when it did not.
+log = logging.getLogger("agent-corp.v2")
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -93,6 +104,159 @@ def auth_key(request: Request):
             "X-API-Key, or as Authorization: Bearer <key>.")
     key = api_auth.configured_key()
     return {"key": key, "auth_required": bool(key)}
+
+
+# ============================================================
+# Providers -- which providers are LIVE in this deployment
+# ============================================================
+#
+# WHY this exists
+#
+# A silent provider outage looks exactly like a broken agent. The
+# operator submits a job, the job never answers, and nothing on screen
+# says "MiniMax has no key here" -- because nothing ever showed it.
+#
+# The control plane ALREADY knows the whole provider surface: the
+# catalog knows every model and its provider, and every company stores
+# its own provider key (encrypted at rest). So this endpoint says it
+# out loud, per provider:
+#
+#   * platform_key       -- the platform-level key, from the environment
+#   * companies          -- how many companies are configured for it
+#   * companies_with_key -- which of those companies have a key
+#   * models             -- the catalog models they run
+#
+# What it does NOT say: any key, any prefix of a key, any length of a
+# key. Presence is not a secret; a secret is a secret. So the route is
+# NOT owner-only -- it reveals presence, which is what every /api route
+# already reveals about the deployment -- but it sits behind the global
+# API key like every other /api route.
+
+# The env var the RUNTIME reads for each provider's platform key.
+#
+# This is the runtime's own map (``RealModelClient._key`` in
+# ``agentkernel/agentkernel/model_client.py``) spelled out here, so the
+# control plane can answer "is this provider live?" without importing
+# the kernel. A provider that is not in this map has no platform key:
+# it can only be used with a company-level key.
+_PROVIDER_KEY_ENV = {
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "google": "GOOGLE_API_KEY",
+    "minimax": "MINIMAX_API_KEY",
+    "custom": "CUSTOM_API_KEY",
+}
+
+
+def _catalog_providers() -> dict[str, dict[str, str]]:
+    """The catalog as provider -> {model_id: capability}.
+
+    The CATALOG is the source of truth for which providers exist and
+    what their models are called -- not a hard-coded list of four,
+    because the product can run more than four providers and the list
+    will keep growing.
+
+    A catalog that cannot be read is NOT a 500: it means "we cannot
+    enumerate the providers", not "this deployment has no providers",
+    so the endpoint answers with an empty provider list.
+    """
+    try:
+        from app import catalog as catalog_mod
+
+        index: dict[str, dict[str, str]] = {}
+        for entry in catalog_mod.CATALOG:
+            provider = str(entry.get("provider") or "").strip()
+            model_id = str(entry.get("model_id") or "").strip()
+            if not provider or not model_id:
+                continue
+            index.setdefault(provider, {})[model_id] = str(
+                entry.get("capability") or "")
+        return index
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+@router.get("/providers")
+def list_providers():
+    """The provider surface of THIS deployment.
+
+    One entry per provider in the CATALOG, sorted by provider name.
+    Each entry says whether the platform key for that provider is set
+    in this process, how many companies are configured for it, which
+    of those companies have a key, and which catalog models they run.
+
+    The models listed are the ones the deployment actually RUNS: a
+    catalog model that at least one company has ENABLED. A company
+    counts towards ``companies`` as soon as it has a row for the
+    provider -- configured is configured, whatever the model rows say.
+
+    It NEVER raises. A database that cannot be read is a provider with
+    no companies; a catalog that cannot be read is an empty provider
+    list. An operator asking "is anything live here?" must get an
+    ANSWER, not a 500.
+    """
+    catalog_index = _catalog_providers()
+    # The companies' own rows, per provider. Read into plain values
+    # inside the session: the rows are detached afterwards, and a
+    # detached row asked for an expired attribute raises.
+    rows_by_provider: dict[str, list[dict[str, Any]]] = {}
+    try:
+        from app.db import CompanyModel, make_session
+
+        with make_session() as s:
+            for row in s.query(CompanyModel).all():
+                rows_by_provider.setdefault(
+                    str(row.provider or ""), []).append({
+                        "company_id": str(row.company_id or ""),
+                        "model_id": str(row.model_id or ""),
+                        "capability": str(row.capability or ""),
+                        "enabled": bool(row.enabled),
+                        "has_key": row.api_key_enc is not None,
+                    })
+    except Exception as e:  # noqa: BLE001
+        log.warning("providers: could not read the company models: %s", e)
+
+    providers: list[dict[str, Any]] = []
+    for provider in sorted(catalog_index):
+        env_var = _PROVIDER_KEY_ENV.get(provider)
+        platform_key = (
+            bool((os.environ.get(env_var) or "").strip()) if env_var else False)
+        rows = rows_by_provider.get(provider, [])
+        catalog_models = catalog_index[provider]
+
+        company_ids = {r["company_id"] for r in rows if r["company_id"]}
+        companies_with_key = sorted(
+            {r["company_id"] for r in rows
+             if r["company_id"] and r["has_key"]})
+
+        models: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for r in sorted(rows, key=lambda x: x["model_id"]):
+            model_id = r["model_id"]
+            if not r["enabled"] or model_id in seen:
+                continue
+            if model_id not in catalog_models:
+                # Not in the catalog: not a model this product offers.
+                continue
+            seen.add(model_id)
+            models.append({
+                "model_id": model_id,
+                "capability": catalog_models[model_id] or r["capability"],
+                # Listed means enabled by at least one company.
+                "enabled": True,
+            })
+
+        providers.append({
+            "provider": provider,
+            "platform_key": platform_key,
+            "companies": len(company_ids),
+            "models": models,
+            "companies_with_key": companies_with_key,
+        })
+
+    any_ready = any(p["platform_key"] or p["companies_with_key"]
+                    for p in providers)
+    return {"providers": providers, "any_provider_ready": any_ready}
 
 
 def _content_type_for(path: Any) -> str:

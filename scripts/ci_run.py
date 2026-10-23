@@ -24,6 +24,8 @@ is what you are changing::
 """
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -38,28 +40,38 @@ CONTROL_PLANE_IGNORES = [
     "--ignore=control-plane/tests/test_control_plane_boot.py",
 ]
 
-STEPS: list[tuple[str, list[str]]] = [
+# v2.2.94: the dashboard is half the product and it has tests, so the CI
+# runs them. The dashboard's tests use Node's built-in runner -- no new
+# dependency, no network, no container.
+#
+# ``npm`` is a ``.cmd`` shim on Windows, and CreateProcess does not search
+# PATHEXT, so the resolved path is used instead of the bare name.
+NPM = shutil.which("npm") or ("npm.cmd" if os.name == "nt" else "npm")
+
+#: (title, command, working directory relative to the repo root)
+STEPS: list[tuple[str, list[str], str]] = [
     ("Kernel test suite", [sys.executable, "-m", "pytest",
-                           "agentkernel/tests", "-q"]),
+                           "agentkernel/tests", "-q"], "."),
     ("Control-plane test suite", [sys.executable, "-m", "pytest",
                                   "control-plane/tests", "-q",
-                                  *CONTROL_PLANE_IGNORES]),
+                                  *CONTROL_PLANE_IGNORES], "."),
     ("Eval set (fixture mode)", [sys.executable, "evals/run_eval.py",
-                                 "--mode", "fixture"]),
+                                 "--mode", "fixture"], "."),
     ("Eval scorer tests", [sys.executable, "-m", "pytest",
-                           "evals/tests", "-q"]),
+                           "evals/tests", "-q"], "."),
+    ("Dashboard test suite", [NPM, "test", "--silent"], "dashboard"),
     ("Deploy manifest", [sys.executable, "scripts/check_drift.py",
-                         "--source-only"]),
+                         "--source-only"], "."),
 ]
 
 
 def main() -> int:
     failures = []
-    for title, cmd in STEPS:
+    for title, cmd, where in STEPS:
         print(f"\n=== {title} ===", flush=True)
         print(f"$ {' '.join(cmd)}", flush=True)
         started = time.monotonic()
-        result = subprocess.run(cmd, cwd=str(ROOT))
+        result = subprocess.run(cmd, cwd=str(ROOT / where))
         elapsed = time.monotonic() - started
         print(f"--- {title}: exit {result.returncode} "
               f"({elapsed:.1f}s)", flush=True)

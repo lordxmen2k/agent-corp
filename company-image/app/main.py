@@ -612,6 +612,29 @@ async def _replay_pending_wakeups() -> None:
     except Exception as _e:  # noqa: BLE001
         log.warning("could not re-delegate unplanned tasks to the COO: %s", _e)
 
+    # v2.2.94: roll back the jobs a FAILED revision left stranded.
+    #
+    # A job whose revision failed used to hang for ever: the customer
+    # could not ask for another change (the API refuses while a job is
+    # running), the job was not delivered, and the files the customer
+    # had received sat overwritten by the failed attempt.
+    #
+    # The rollback now happens where the verdict is recorded. This is
+    # the safety net for the jobs that were stranded before that rule
+    # existed -- and it is what repairs the live Tico Coffee job
+    # (fd52ea79) on the next boot.
+    try:
+        from agentkernel.changes import recover_stranded_jobs
+        rolled = recover_stranded_jobs(COMPANY_ID or "", s.tasks)
+        for rec in rolled:
+            log.info("rolled back the stranded job %s: the change request "
+                     "%s did not go through, so the delivered version %d "
+                     "stands again (%d files restored)",
+                     rec["task_id"][:8], rec["change_request_id"][:8],
+                     rec["version"], len(rec.get("restored") or []))
+    except Exception as _e:  # noqa: BLE001
+        log.warning("could not roll back stranded jobs: %s", _e)
+
 
 async def _stop_agents() -> None:
     s = _state()
