@@ -959,8 +959,16 @@ async def open_change_request(
         "The customer asked for a change to the delivered work:\n\n"
         f"{body}\n\n"
         "Make the change and keep everything else that was approved. "
-        "This is version %d of the deliverable; version %d stays "
-        "downloadable." % (live + 1, live))
+        # v2.2.99: f-strings, NOT %-formatting.
+        #
+        # The %-formatting was applied to the WHOLE concatenated string --
+        # which includes the CUSTOMER'S TEXT. So a customer who asked
+        # for "add width: 100%" crashed the request with
+        # "ValueError: unsupported format character '''" and the whole
+        # Changes area answered 500. The customer's words are data, not
+        # a format string.
+        f"This is version {live + 1} of the deliverable; version {live} "
+        "stays downloadable.")
     if out_path:
         old_spec["output_path"] = out_path
 

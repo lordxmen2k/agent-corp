@@ -3824,3 +3824,68 @@ attached: a first delivery is judged as a first delivery.
 `agentkernel/tests/test_v2_2_90_one_path_and_qc_gate.py`: the QC
 request for a revision carries the previous version's content, and a
 first delivery carries none.
+
+### 10.99 The customer's words are DATA (v2.2.99)
+
+**Live symptom.** The customer opened the Changes area on the Tico Coffee
+job and asked for something entirely ordinary:
+
+> make the hero banner full width: set width: 100% on .hero
+
+and the whole Changes area answered **500**. The job could not be
+changed at all, because their sentence happened to contain a percent
+sign.
+
+**The cause.** One line in `agentkernel/changes.py`:
+
+```python
+old_spec["change_note"] = (
+    "The customer asked for a change to the delivered work:\n\n"
+    f"{body}\n\n"
+    "Make the change and keep everything else that was approved. "
+    "This is version %d of the deliverable; version %d stays "
+    "downloadable." % (live + 1, live))
+```
+
+Python concatenates adjacent literals -- **including an f-string** -- at
+COMPILE time. So the `%` did not apply to the last literal; it applied
+to the WHOLE assembled string, which contains the CUSTOMER'S TEXT. A `%`
+in customer text is then read as a format specifier:
+
+```
+ValueError: unsupported format character ''' (0x27) at index 188
+```
+
+The request never reached the worker, the revision was never created,
+and the customer's job was frozen. The same sentence in a different
+shape fails differently -- `100% wider` raises `ValueError`, while
+`%(name)s` raises `TypeError: format requires a mapping` -- so this was
+not one bad payload but a whole class of them.
+
+**The rule.**
+
+> The customer's text is DATA. It is never a format string, and it is
+> never concatenated into one.
+
+**The fix.** f-strings, not `%`-formatting. The customer's sentence now
+reaches the worker exactly as it was typed.
+
+**The guard.** A test that parses every module the product SHIPS -- the
+kernel, the control plane and the company image -- and fails if any of
+them applies `%` to a format string that is not a compile-time constant.
+A dynamic format string is a crash waiting for a percent sign, and
+customer text, model text and file names all contain percent signs.
+
+The one legitimate dynamic `%` is ARITHMETIC modulo
+(`salt[i % len(salt)]`), and the guard distinguishes it structurally:
+the modulo result is used as a SUBSCRIPT INDEX. The rule was checked
+against every shipped module before it was adopted, and it reports zero
+sites.
+
+#### Test
+
+`agentkernel/tests/test_customer_text_is_data.py` (10 tests, 4
+subtests): a change request whose text contains `%`, `%s`, `%(name)s` or
+`%'` works and carries the text verbatim; the version numbering is
+unaffected; the old shape is shown to crash for real; and no shipped
+module formats a runtime string.
