@@ -4690,3 +4690,48 @@ rather than for a rewrite of the entry file.
 
 CI green: 1127 kernel, 172 control-plane, 45 eval, 41 dashboard,
 manifest 46.
+
+---
+
+### 10.109 The base version comes from the CHANGE REQUEST when the piece
+does not carry it (v2.2.109)
+
+**Live symptom.** The Tico Coffee revision (`0c62cfaa`) was created
+before v2.2.101, so its spec carries **no `base_version`**. That base
+version is what "the change was not made" is measured against, and
+what the delivered files are restored from -- so without it the
+revision could neither be judged nor revived, and the job sat in
+`in_progress` for hours with the customer unable to ask for anything
+else.
+
+The kernel could not even see the stall: the watchdog asks "has the
+file the customer asked about changed since the base version?", and
+there was no base version to compare against.
+
+**The rule.** The CHANGE REQUEST still knows. It is the version the
+customer asked to change, and the request's own version is the one it
+would produce -- so the base is the request's version minus one.
+
+**The fix.** `changes.py::base_version_of(company_id, task_id, spec)`
+is the ONE reader: the piece's own record when it has one, and the
+change request when it does not. The stall watchdog
+(`bus.py::_revision_target_unchanged`), the baseline restore
+(`changes.py::restore_revision_baseline`) and the re-render
+(`changes.py::refresh_revision_spec`) all read it from there, so they
+cannot disagree about which version the customer had.
+
+Verified against the live job before the deploy: the new kernel reads
+`base_version_of` = 1, the target = `styles.css`, and reports
+**UNCHANGED** -- so the watchdog sees the stall.
+
+#### Test
+
+`agentkernel/tests/test_revision_base_version.py` (6 tests, **5 fail on
+the old code**): the piece's own record wins (the OLD case); the
+request answers when the piece does not; a piece with no request and a
+piece with an unknown request have no base version; the baseline is
+restored from the request; and the file the change is about is not
+restored.
+
+CI green: 1124 kernel, 172 control-plane, 45 eval, 41 dashboard,
+manifest 46.

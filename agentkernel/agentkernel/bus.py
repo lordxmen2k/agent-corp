@@ -2075,14 +2075,18 @@ class MessageBus:
                 name = ""
         if not name:
             return False
-        try:
-            base = int(spec.get("base_version") or 0)
-        except (TypeError, ValueError):
-            base = 0
-        if base <= 0:
-            return False
         company_id = (self._company_id_for(task_id)
                       or getattr(self, "_company_id", "") or "")
+        try:
+            from .changes import base_version_of
+            base = base_version_of(company_id, task_id, spec)
+        except Exception:  # noqa: BLE001
+            try:
+                base = int(spec.get("base_version") or 0)
+            except (TypeError, ValueError):
+                base = 0
+        if base <= 0:
+            return False
         try:
             from .changes import version_files
             before = version_files(company_id, task_id, base)

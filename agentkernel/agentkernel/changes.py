@@ -655,6 +655,51 @@ def restore_version(company_id: str, task_id: str, version: int) -> list[str]:
     return restored
 
 
+def base_version_of(company_id: str, task_id: str,
+                    spec: dict[str, Any]) -> int:
+    """The DELIVERED version a revision was asked to change.
+
+    v2.2.109. The piece records it (``base_version``, v2.2.101). But a
+    revision created BEFORE that rule existed does not, and then the
+    kernel cannot tell what the customer had: the base version is what
+    "the change was not made" is measured against, and what the
+    delivered files are restored from.
+
+    Live proof: the Tico Coffee job (``fd52ea79``). The revision piece
+    ``0c62cfaa`` was created before v2.2.101, so its spec carries no
+    ``base_version`` -- and the change request behind it DOES know: it
+    is the version the customer asked to change, and the request's own
+    version is the one it would produce. So the base is the request's
+    version minus one.
+
+    One reader, one answer: the piece's own record when it has one, and
+    the change request when it does not.
+    """
+    spec = spec if isinstance(spec, dict) else {}
+    try:
+        base = int(spec.get("base_version") or 0)
+    except (TypeError, ValueError):
+        base = 0
+    if base > 0:
+        return base
+    cr_id = str(spec.get("change_request") or "")
+    if not cr_id:
+        return 0
+    try:
+        requests = store_for(company_id).all(task_id)
+    except Exception:  # noqa: BLE001
+        return 0
+    for cr in requests or []:
+        if str(getattr(cr, "id", "") or "") != cr_id:
+            continue
+        try:
+            version = int(getattr(cr, "version", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+        return max(0, version - 1)
+    return 0
+
+
 def restore_revision_baseline(company_id: str, task_id: str,
                                spec: dict[str, Any]) -> list[str]:
     """Put the DELIVERED version's files back, except the file the change
@@ -684,10 +729,7 @@ def restore_revision_baseline(company_id: str, task_id: str,
     Returns the relative paths that were restored.
     """
     spec = spec if isinstance(spec, dict) else {}
-    try:
-        version = int(spec.get("base_version") or 0)
-    except (TypeError, ValueError):
-        version = 0
+    version = base_version_of(company_id, task_id, spec)
     if version <= 0:
         # Without the base version there is nothing to restore from.
         return []
@@ -1532,10 +1574,12 @@ def refresh_revision_spec(spec: dict[str, Any], company_id: str = "",
     if not change:
         return spec
     out_path = str(spec.get("output_path") or "")
-    try:
-        live = int(spec.get("base_version") or 0)
-    except (TypeError, ValueError):
-        live = 0
+    live = base_version_of(company_id, task_id, spec)
+    if live <= 0:
+        try:
+            live = int(spec.get("base_version") or 0)
+        except (TypeError, ValueError):
+            live = 0
 
     # The ORIGINAL spec -- the one the revision was made from. It holds
     # the brief the customer delivered against, which is what the
