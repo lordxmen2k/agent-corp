@@ -399,12 +399,92 @@ def _delivery_is_allowed(tasks: Any, task_id: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _revision_baseline_files(ctx: Any, parent_id: str,
+                             spec: dict[str, Any]) -> dict[str, str]:
+    """The DELIVERED version a revision was asked to change.
+
+    v2.2.101. The kernel snapshots the customer's version the moment a
+    change request opens, so the baseline is READ, not remembered.
+
+    Returns ``{}`` when this is not a revision, when the spec carries no
+    ``base_version``, or when the snapshot cannot be read -- and a
+    missing baseline simply means "judge the whole set", which is the
+    behaviour of a first delivery.
+    """
+    if not isinstance(spec, dict):
+        return {}
+    base_version = spec.get("base_version")
+    if not base_version:
+        return {}
+    try:
+        version = int(base_version)
+    except (TypeError, ValueError):
+        return {}
+    if version < 1:
+        return {}
+    company_id = str(getattr(ctx, "company_id", "") or "")
+    if not company_id or not parent_id:
+        return {}
+    try:
+        from . import changes as change_contract
+        return change_contract.version_files(company_id, parent_id, version)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the base version of %s",
+                      str(parent_id)[:8])
+        return {}
+
+
+def _deliverable_consistency(ctx: Any, parent_id: str,
+                             spec: dict[str, Any]) -> tuple[list[Any],
+                                                            list[str], bool]:
+    """The consistency findings, and the problems that block a hand-off.
+
+    v2.2.101. ONE deciding place.
+
+    A REVISION is judged against the version it was asked to change. A
+    problem that was ALREADY in that version belongs to the DELIVERED
+    version, not to the revision -- and a revision's scope is the
+    customer's change and nothing else.
+
+    Live proof: the Tico Coffee job's delivered landing page styles
+    eight classes the page never uses (``.btn``, ``.wordmark-name``,
+    ``.hero-cta``, ...) and leaves twenty-nine of the page's own
+    classes unstyled. The customer asked for one small edit. The gate
+    refused the revision's hand-off over those PRE-EXISTING problems
+    and told the worker to fix every one of them; the worker then spent
+    thirty tool calls rewriting the stylesheet, hit the tool cap, and
+    the revision could not ship. The customer could not change their
+    own job at all.
+
+    The third value says whether a baseline was applied, so the caller
+    can tell the worker whether the problems it is shown are the ones
+    THIS change introduced.
+    """
+    from . import static_check
+    try:
+        files = _declared_set_files(ctx, parent_id, spec)
+        if not files:
+            return [], [], False
+        baseline = _revision_baseline_files(ctx, parent_id, spec)
+        findings = static_check.new_findings(files, baseline or None)
+        problems = [f.detail for f in findings if f.severity == "error"]
+        return findings, problems, bool(baseline)
+    except Exception:  # noqa: BLE001
+        log.exception("could not check the deliverable of %s",
+                      str(parent_id)[:8])
+        return [], [], False
+
+
 def _qc_handoff_problems(ctx: Any, body: dict[str, Any]) -> list[str]:
     """The problems that make a hand-off to the reviewer premature.
 
     v2.2.91. One implementation, one deciding place: the same check the
     kernel's auto hand-off runs, asked here so that the worker's own
     ``send_message(to="QC")`` cannot bypass it.
+
+    v2.2.101. On a REVISION the check is made against the version the
+    change was asked to change, so a problem that was already there
+    cannot refuse the hand-off for ever.
 
     It answers with the problems and nothing else. An empty list means
     the set may be handed over -- and a set that is not a web set, or a
@@ -426,18 +506,9 @@ def _qc_handoff_problems(ctx: Any, body: dict[str, Any]) -> list[str]:
         return []
     parent_id = str(getattr(sub, "parent_id", "")
                     or getattr(ctx, "current_task_id", "") or "")
-    try:
-        files = _declared_set_files(ctx, parent_id, spec)
-    except Exception:  # noqa: BLE001
-        log.exception("could not read the declared set of %s", str(sub_id)[:8])
-        return []
-    if not files:
-        return []
-    try:
-        return [str(p) for p in static_check.handoff_problems(files)]
-    except Exception:  # noqa: BLE001
-        log.exception("could not check the deliverable of %s", str(sub_id)[:8])
-        return []
+    _findings, problems, _judged = _deliverable_consistency(
+        ctx, parent_id, spec)
+    return [str(p) for p in problems]
 
 
 def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any]:
@@ -4026,17 +4097,14 @@ def _web_consistency_findings(ctx: Any, parent_id: str,
 
     A set that is not a web set produces no findings -- the check never
     invents a contract the brief did not ask for.
+
+    v2.2.101. On a REVISION the findings are judged against the version
+    the change was asked to change, so the problems that were already
+    there do not come back as work orders.
     """
-    from . import static_check
-    try:
-        files = _declared_set_files(ctx, parent_id, spec)
-        if not files:
-            return []
-        return static_check.check_web_set(files)
-    except Exception:  # noqa: BLE001
-        log.exception("could not check the deliverable of %s",
-                      str(parent_id)[:8])
-        return []
+    findings, _problems, _judged = _deliverable_consistency(
+        ctx, parent_id, spec)
+    return findings
 
 
 async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, Any]:
@@ -5011,7 +5079,8 @@ async def _check_deliverable(args: dict[str, Any],
     parent_id = str(getattr(sub, "parent_id", "")
                     or getattr(ctx, "current_task_id", "") or "")
     spec = getattr(sub, "spec", None) or {}
-    findings = _web_consistency_findings(ctx, parent_id, spec)
+    findings, _problems, judged_against_base = _deliverable_consistency(
+        ctx, parent_id, spec)
     checked = sorted(_declared_set_files(ctx, parent_id, spec))
     if not findings:
         return {
@@ -5026,16 +5095,31 @@ async def _check_deliverable(args: dict[str, Any],
         }
     errors = static_check.errors_of(findings)
     warns = [f for f in findings if f.severity != "error"]
+    if judged_against_base and not errors:
+        note = (
+            "the deliverable hangs together as far as THIS CHANGE is "
+            "concerned: the problems it already had are not yours to fix, "
+            "and this change did not add any."
+        )
+    elif judged_against_base:
+        note = (
+            "the problems below are the ones THIS CHANGE introduced. Fix "
+            "them, write the file again, and only then hand it over. The "
+            "problems the delivered version already had are not yours to "
+            "fix -- this change is judged on what it changed."
+        )
+    else:
+        note = (
+            "the deliverable hangs together" if not errors else
+            "the deliverable does NOT hang together. Fix every problem "
+            "above, write the file again, and only then hand it over."
+        )
     return {
         "checked": checked,
         "ok": not errors,
         "problems": [f.detail for f in errors],
         "warnings": [f.detail for f in warns],
-        "note": (
-            "the deliverable hangs together" if not errors else
-            "the deliverable does NOT hang together. Fix every problem "
-            "above, write the file again, and only then hand it over."
-        ),
+        "note": note,
     }
 
 

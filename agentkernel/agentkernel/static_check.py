@@ -58,6 +58,35 @@ rule; a class some rule matches is not an unstyled class; and the
 rename hint never proposes a rename for a class that is styled through
 its parent.
 
+v2.2.101: a revision is judged against the version it changes
+-----------------------------------------------------------
+The gate this module implements is right for a FIRST delivery and wrong
+for a REVISION, and the live defect is a job that could not ship.
+
+The customer delivered version of a landing page already had 8 CSS
+rules for classes the page never used (``.btn``, ``.wordmark-name``,
+``.hero-cta``, ...) and 29 page classes with no rule at all. The
+customer then opened the "Changes" area and asked for ONE small edit.
+The gate refused the revision's hand-off over those PRE-EXISTING
+problems and told the worker "the deliverable does NOT hang together
+yet ... Fix every problem below". The worker then spent 30 tool calls
+trying to rewrite the whole stylesheet, hit the tool cap, and the
+revision could never ship.
+
+A revision can never ship when the delivered version it is based on
+already has a problem. So the rule is: a revision is judged against
+the version it was asked to change. A problem ALREADY in that version
+is the delivered version's problem, not the revision's -- the
+revision's scope is the customer's change and nothing else. A problem
+the revision INTRODUCES is the revision's problem, and is still
+reported.
+
+So ``handoff_problems`` and ``new_findings`` take an optional
+``baseline``: the delivered version the revision starts from. The
+revision's problems are the problems it has that the baseline does
+not already have. A revision that FIXES a baseline problem is not
+punished for it.
+
 Why this is a kernel check and not a prompt
 --------------------------------------------
 Because the prompt already said it ("a page that references a
@@ -76,6 +105,7 @@ __all__ = [
     "format_findings",
     "errors_of",
     "handoff_problems",
+    "new_findings",
 ]
 
 
@@ -1134,7 +1164,106 @@ def format_findings(findings: list[Finding], limit: int = 20) -> str:
     return "\n".join(lines)
 
 
-def handoff_problems(files: dict[str, str]) -> list[str]:
+# --------------------------------------------------------------------------
+# the revision gate
+# --------------------------------------------------------------------------
+#
+# v2.2.101 -- a revision is judged against the version it changes
+#
+# THE LIVE SYMPTOM
+# ----------------
+# A customer delivered version of a landing page already had 8 CSS rules
+# for classes the page never used (``.btn``, ``.wordmark-name``,
+# ``.hero-cta``, ...) and 29 page classes with no rule at all. The
+# customer then opened the "Changes" area and asked for ONE small edit.
+#
+# The gate refused the revision's hand-off -- over those PRE-EXISTING
+# problems, not over anything the revision did -- and told the worker
+# "the deliverable does NOT hang together yet ... Fix every problem
+# below". The worker then spent 30 tool calls trying to rewrite the
+# whole stylesheet, hit the tool cap, and the revision could never
+# ship.
+#
+# A revision can never ship when the delivered version it is based on
+# already has a problem. The gate was judging a revision by a standard
+# it could never meet, because the standard belonged to somebody else.
+#
+# THE RULE
+# --------
+# A revision is judged against the version it was asked to change.
+#
+# * A problem ALREADY in that version is the DELIVERED version's
+#   problem, not the revision's. The revision's scope is the
+#   customer's change and nothing else.
+# * A problem the revision INTRODUCES is the revision's problem, and
+#   is still reported -- loudly, in the same words as before.
+# * A revision that FIXES a baseline problem is not punished for it.
+#   The problem is gone; a gone problem is not reported.
+#
+# So both entry points take an optional ``baseline``: the delivered
+# version the revision starts from. The revision's problems are the
+# problems it has that the baseline does not already have.
+#
+# The difference is taken on the ``detail`` string, so BOTH sides must
+# come from this same checker -- the detail is the sentence the worker
+# reads, and it is what makes "the same problem" recognisable.
+#
+# ONE deciding place. ``new_findings`` is where the rule lives, and
+# ``handoff_problems`` is defined in terms of it. The kernel has two
+# call sites -- the automatic hand-off, which wants every finding, and
+# the worker's own hand-off, which wants the blocking problems only --
+# and both apply the SAME baseline rule, so neither of them filters on
+# its own.
+#
+# ONLY AN ERROR IS SUBTRACTED. A warning is ADVICE: it never blocked a
+# hand-off before this rule existed, and it must not start blocking one
+# now. So a warning is always reported, even when the baseline has the
+# same warning.
+#
+# Two shapes of baseline the gate must survive, because the callers
+# hand it both:
+#
+# * a baseline that is NOT a web set (only ``index.html``) yields no
+#   error findings of its own, so nothing is subtracted;
+# * an EMPTY baseline yields no error findings either, so the revision
+#   is judged exactly as it was before the baseline existed.
+#
+# A baseline that is not a web set may still carry a finding of its
+# own -- a page that loads a stylesheet the baseline does not hold is
+# a missing asset -- but that detail belongs to the baseline, and only
+# a detail present on BOTH sides is subtracted.
+
+
+def new_findings(files: dict[str, str],
+                 baseline: dict[str, str] | None = None) -> list[Finding]:
+    """The findings of ``files``, minus the ones the baseline already had.
+
+    With no ``baseline``, this is EVERY finding of ``check_web_set(files)``
+    -- errors and warnings, in the order the checker returns them.
+
+    With a ``baseline`` -- the delivered version the revision was asked
+    to change -- a finding is dropped ONLY when it is an ERROR whose
+    ``detail`` the baseline already has among its own error findings. A
+    problem the baseline already had belongs to the baseline; a problem
+    the revision introduced belongs to the revision.
+
+    A WARNING is never dropped. It is advice, it never blocked a
+    hand-off before the baseline existed, and it must not start
+    blocking one now.
+
+    The order is the order of ``files``' own findings, so the revision
+    still reads its problems in the order they should be fixed.
+    """
+    findings = check_web_set(files)
+    if baseline is None:
+        return list(findings)
+    known = {f.detail for f in errors_of(check_web_set(baseline))}
+    return [f for f in findings
+            if not (f.severity == "error" and f.detail in known)]
+
+
+def handoff_problems(files: dict[str, str],
+                     baseline: dict[str, str] | None = None) -> list[str]:
     """The problems that must be fixed before this set is handed to the QC.
 
     Plain sentences, one per problem, in the order they should be
@@ -1149,10 +1278,25 @@ def handoff_problems(files: dict[str, str]) -> list[str]:
     deliverable. The kernel's automatic hand-off already refuses to
     pass a broken set on; a worker that hands its set over ITSELF must
     be held to the same rule, or the rule has a door in it.
+
+    v2.2.101 -- the BASELINE. The optional ``baseline`` is the
+    delivered version this set is a revision of. When it is given, a
+    problem the baseline already had is NOT reported: it is the
+    delivered version's problem, and the revision's scope is the
+    customer's change and nothing else. A problem the revision
+    introduced IS reported.
+
+    The rule itself lives in ``new_findings`` -- the one deciding
+    place -- so the automatic hand-off and this one cannot drift apart.
+    This function only picks the blocking half out of it.
+
+    Without a baseline the behaviour is exactly what it always was:
+    every error detail, in the same order.
     """
     if not files:
         return []
     kinds = {_split_kind(name) for name in files}
     if "html" not in kinds or "css" not in kinds:
         return []
-    return [f.detail for f in check_web_set(files) if f.severity == "error"]
+    return [f.detail for f in new_findings(files, baseline)
+            if f.severity == "error"]

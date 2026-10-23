@@ -55,6 +55,33 @@ requested change). The kernel states them instead of inheriting a brief
 that contradicts them, and it keeps the brief's CONTENT -- what the
 deliverable is and is measured against -- as clearly-labelled context
 for the QC.
+
+v2.2.101.
+
+The live symptom: a customer asked for one surgical change to a
+delivered landing page -- "add ``width: 100%`` to the ``.hero-media``
+rule in styles.css and change nothing else" -- and the delivered page
+has NO ``.hero-media`` rule and no image at all. The customer's
+premise was wrong. The revision worker was never told what to do when
+the thing the customer names is not in the file it was given, so it
+spent 30 tool calls hunting through the files and running python to
+find a rule that was not there, hit the tool cap, and the change could
+not ship.
+
+Two rules come out of that, and both are the KERNEL's:
+
+  1. the ASSIGNMENT says what to do when the customer's premise is
+     wrong: do NOT go looking for it, say so in one line, change
+     nothing. The kernel states the rule; the worker does not guess
+     it;
+  2. the revision SPEC records WHICH delivered version the change was
+     asked against -- ``base_version`` -- so a later consistency check
+     judges the revision against that version instead of against
+     nothing.
+
+``version_files`` is the reader for that: the files of one version's
+snapshot, keyed by file name, so a check can hold the BEFORE and the
+AFTER side by side.
 """
 from __future__ import annotations
 
@@ -531,6 +558,48 @@ def _rel_posix(path: Path, base: Path) -> str:
         return str(path).replace("\\", "/")
 
 
+def version_files(company_id: str, task_id: str,
+                  version: int) -> dict[str, str]:
+    """The files of one version's snapshot, as text.
+
+    ``{"index.html": "<html>...", "styles.css": "..."}`` -- the SAME
+    shape ``tools._declared_set_files`` produces, so a check that holds
+    the BEFORE and the AFTER can compare them file by file.
+
+    v2.2.101. A revision is judged against the version it was asked to
+    change -- the ONE the customer had when they asked. Without that
+    version's files there is nothing to compare against, and a check
+    that finds "the file does not say what the customer asked for" has
+    no way to tell a revision that broke the delivered version from a
+    revision of a version that was never there.
+
+    The key is the file's path relative to the snapshot folder, with
+    FORWARD slashes: ``"index.html"`` for a flat set, ``"css/site.css"``
+    for a nested one.
+
+    It never raises. A version that was never snapshotted has no files,
+    and a folder that cannot be read has no files either -- the caller
+    gets ``{}`` and decides what that means.
+    """
+    snap = version_dir(company_id, task_id, version)
+    out: dict[str, str] = {}
+    try:
+        if not snap.is_dir():
+            return {}
+        found = sorted(snap.rglob("*"))
+    except OSError:
+        return {}
+    for f in found:
+        try:
+            if not f.is_file():
+                continue
+            out[_rel_posix(f, snap)] = f.read_text(encoding="utf-8",
+                                                   errors="replace")
+        except OSError:
+            continue
+    return out
+
+
 def restore_version(company_id: str, task_id: str, version: int) -> list[str]:
     """Put a SNAPSHOT back as the live deliverable.
 
@@ -816,7 +885,8 @@ def _revision_brief(change: str, out_path: str, files: list[str],
        so the worker does not go looking for it;
     4. that the KERNEL builds the archive and the manifest, so the
        worker writes the deliverable files and nothing else;
-    5. that only the requested change is to be made.
+    5. that only the requested change is to be made;
+    6. what to do when the thing the customer names is NOT there.
 
     The original brief follows, labelled as context: it is what the
     deliverable is measured against, and the QC reads it too.
@@ -903,6 +973,15 @@ def _revision_brief(change: str, out_path: str, files: list[str],
     if live:
         out.append("   This is version %d of the deliverable; version %d "
                    "stays downloadable for the customer." % (live + 1, live))
+    out.append("")
+    out.append("5. IF WHAT THEY NAMED IS NOT THERE:")
+    out.append("")
+    out.append("   If the thing the customer named is NOT in the file you "
+               "are given, it is not there. Do NOT go looking for it: do "
+               "not re-read the file, do not read the other files of the "
+               "set, and do not run python to search the workspace for "
+               "it. Say so in ONE line -- that it is not there -- and "
+               "change nothing. Everything else stays exactly as it is.")
     if context:
         out.append("")
         out.append(CONTEXT_HEADING)
@@ -920,6 +999,9 @@ def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
     ``change_request``, ``qc_feedback``, ``output_path``,
     ``deliverable_spec``, ``requirements``, ``shared_brief`` -- and the
     BRIEF is replaced by the focused assignment.
+
+    v2.2.101 adds ONE key: ``base_version``, the delivered version this
+    revision was asked against. Nothing else is changed.
 
     The contract is preserved STRUCTURALLY (the file set, the entry
     point, the required sections), so the QC can still check the
@@ -944,6 +1026,24 @@ def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
 
     spec["brief"] = _revision_brief(change, out_path, files, context, live,
                                     company_id=company_id, task_id=task_id)
+
+    # v2.2.101: WHICH delivered version this revision was asked against.
+    #
+    # The spec said what to change, but not what it was changing FROM --
+    # so a later consistency check had nothing to compare the result
+    # with. The base version is the version the customer had when they
+    # asked: ``version_files(company_id, task_id, base_version)`` is the
+    # BEFORE, and the job folder is the AFTER.
+    #
+    # Live symptom: a customer asked to add ``width: 100%`` to a
+    # ``.hero-media`` rule that the delivered page does not have. A check
+    # that does not know which version was being changed cannot tell that
+    # from a revision that broke a rule the delivered version had.
+    try:
+        spec["base_version"] = int(live)
+    except (TypeError, ValueError):
+        spec["base_version"] = 0
+
     # The inherited brief keys are gone: the new brief replaces them,
     # and a second copy of the old wording is the trap this fixes.
     for key in ("text", "assignment", "prompt"):

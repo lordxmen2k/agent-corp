@@ -3971,3 +3971,91 @@ behind; a SHIPPED change does produce the next version (the old case
 still works); a zombie request is closed and does not consume a version;
 the reconcile repairs the bookkeeping and not the customer's files; and
 the old counting rule is shown to be wrong.
+
+### 10.101 A revision is judged against the version it changes (v2.2.101)
+
+**Live symptom.** The customer opened the Changes area on the Tico
+Coffee job and asked for one small edit. The revision could not ship,
+and the reason was the state of the job they had ALREADY RECEIVED.
+
+The delivered landing page does not hang together. Its stylesheet styles
+eight classes the page never uses (`.btn`, `.wordmark-name`,
+`.hero-cta`, `.section-pricing`, `.table-scroll`, `.contact-wrap`,
+`.field`, `.btn-primary`) and twenty-nine of the page's own classes have
+no rule at all. The kernel's consistency gate knows this -- it is
+exactly what the gate is for.
+
+So the gate refused the revision's hand-off over those PRE-EXISTING
+problems and told the worker:
+
+> the deliverable does NOT hang together yet, so it was NOT handed to
+> the reviewer. Fix every problem below, write the file again, and then
+> hand it over
+
+The worker spent **thirty tool calls** rewriting the stylesheet to "fix"
+the delivered version, hit the tool cap, and the revision could not
+ship. **The customer could not change their own job** -- because the job
+they already had was broken in a way the gate had already reported and
+nobody had fixed. Every future change request on that job would fail
+the same way, for ever.
+
+**The rule.**
+
+> A revision's scope is the customer's change and nothing else. A problem
+> that was ALREADY in the delivered version belongs to the delivered
+> version. A problem the revision INTRODUCES is the revision's, and is
+> still refused.
+
+A FIRST delivery has no base version, so it is judged as a whole -- the
+rule that catches a broken deliverable before the customer ever sees it
+is untouched.
+
+**The fix.** Three parts.
+
+1. **The revision records the version it was asked to change**
+   (`base_version` in the revision's spec). The kernel snapshots the
+   customer's version the moment a change request opens, so the baseline
+   is READ, not remembered: `changes.version_files()` reads that
+   snapshot.
+2. **The consistency check takes a baseline**
+   (`static_check.new_findings(files, baseline)`). A finding is dropped
+   when it is an ERROR whose detail is also an error in the baseline.
+   Warnings are never dropped: a warning never blocked a hand-off
+   before, so it must not start blocking one now. The baseline is
+   applied in ONE deciding place (`tools._deliverable_consistency`), and
+   BOTH call sites -- the worker's own `send_message(to="QC")` and the
+   kernel's auto hand-off -- go through it, so neither can bypass it.
+3. **The assignment says what to do when the customer's premise is
+   wrong.** The live request named a `.hero-media` rule that does not
+   exist in the delivered page (the page has no image at all). The
+   worker hunted for it: twenty-nine reads of the same three files,
+   eleven `run_python` calls dumping the files in chunks, then the tool
+   cap. The assignment now carries a fifth item:
+
+   > **IF WHAT THEY NAMED IS NOT THERE:** If the thing the customer named
+   > is NOT in the file you are given, it is not there. Do NOT go looking
+   > for it: do not re-read the file, do not read the other files of the
+   > set, and do not run python to search the workspace for it. Say so
+   > in ONE line -- that it is not there -- and change nothing.
+   > Everything else stays exactly as it is.
+
+**What the worker is told, now.** When a revision is judged against its
+base version, the note says so plainly:
+
+> the problems below are the ones THIS CHANGE introduced. Fix them,
+> write the file again, and only then hand it over. The problems the
+> delivered version already had are not yours to fix -- this change is
+> judged on what it changed.
+
+#### Test
+
+`agentkernel/tests/test_revision_handoff_baseline.py` (5 tests, kernel
+level): the delivered version is still refused on a FIRST delivery; a
+pre-existing problem does NOT refuse a revision; a problem the revision
+introduces still refuses it; a revision that FIXES the base problem is
+not refused; and the revision records the version it was asked to
+change.
+
+`agentkernel/tests/test_revision_gate_baseline.py` (16 tests) and
+`agentkernel/tests/test_revision_base_version.py` (13 tests) cover the
+two halves underneath it. All three fail on the old code.
