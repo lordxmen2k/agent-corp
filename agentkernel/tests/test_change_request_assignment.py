@@ -205,7 +205,19 @@ class TestTheRevisionAssignment(unittest.TestCase):
         self.assertEqual(path, self.spec.get("output_path"))
         self.assertEqual(path, self.page.deliverable_path)
         # And there is no SECOND location to go looking for.
-        self.assertNotIn("workspace/jobs", self.brief)
+        #
+        # v2.2.90: the assignment may name the job folder IN FULL -- once --
+        # so that a worker which resolves the path absolutely still lands
+        # in the right place. What it must not do is ask for a SECOND
+        # copy, a mirror, or a rebuild: those are the instructions that
+        # sent the worker looking for a job that does not exist.
+        for trap in ("Mirror the same", "byte-identical", "SOURCE OF TRUTH",
+                     "REQUIRED FINAL LOCATION", "regenerated deliverable.zip",
+                     "the same folder, in full: jobs/"):
+            self.assertNotIn(trap, self.brief,
+                             "the assignment still asks for the trap: %r"
+                             % trap)
+        self.assertIn("There is NO other copy of these files", self.brief)
 
     def test_the_assignment_forbids_writing_the_archive_or_the_manifest(self):
         """The kernel builds the package. The worker must not."""
@@ -233,7 +245,12 @@ class TestTheRevisionAssignment(unittest.TestCase):
         """
         self._open()
         whole = " ".join(str(v) for v in self.spec.values())
-        for trap in ("Mirror the same", "byte-identical", "workspace/jobs",
+        # v2.2.90: the bare NAME of the job folder is not the trap -- the
+        # assignment may name the folder in full, once, so that a worker
+        # which resolves it absolutely lands in the right place. The trap
+        # is the INSTRUCTION to keep a second copy, or to rebuild the
+        # package.
+        for trap in ("Mirror the same", "byte-identical",
                      "SOURCE OF TRUTH", "REQUIRED FINAL LOCATION",
                      "regenerated deliverable.zip"):
             self.assertNotIn(trap, whole,

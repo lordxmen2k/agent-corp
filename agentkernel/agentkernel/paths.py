@@ -1,0 +1,398 @@
+"""ONE place that knows where a job's files live.
+
+The kernel used to have TWO answers to "where does this file live", and
+they disagreed:
+
+  * the kernel resolved a deliverable under
+    ``<AGENT_CORP_DATA>/companies/<company_id>/workspace/jobs/<task_id>/``;
+  * the worker's working directory was the company root, so a relative
+    path ``jobs/<task_id>/index.html`` meant
+    ``<company_id>/jobs/<task_id>/index.html`` to the worker.
+
+Worse, ``tools._write_file`` did ``base = <workspace>`` and then
+``p = base / path``. With an ABSOLUTE path, pathlib discards ``base``
+entirely (``base / "/abs"`` is ``"/abs"``), so an absolute path wrote
+OUTSIDE the workspace and the kernel never saw the file.
+
+Live proof: job ``fd52ea79``, the Tico Coffee landing page. The revision
+worker was handed an assignment that still carried the absolute job path
+``/data/companies/companies/cd08aa95e7e7/jobs/<task_id>/index.html``
+from the inherited brief. It wrote there three times -- and the kernel
+was reading ``<company>/workspace/jobs/<task_id>/index.html``. The job
+could not ship.
+
+So this module exists to make the answer ONE answer:
+
+  * ``data_root``/``company_root``/``workspace_root``/``job_dir`` say
+    where the files are, and they read the environment AT CALL TIME so
+    a test can point them at a temporary directory;
+  * ``normalize_write_path`` turns anything a worker might say into the
+    ONE workspace-relative path ``jobs/<task_id>/<file>`` -- or refuses,
+    by name, with the correct path in the message;
+  * ``strip_job_paths`` removes the SECOND path from inherited text, so
+    a stale absolute path cannot survive into an assignment.
+
+Nothing here writes, reads or creates anything. It is arithmetic about
+paths, so that the kernel and the worker cannot disagree about them.
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+#: Where the data lives when the environment says nothing.
+DEFAULT_DATA_ROOT = "/tmp/agent-corp-data/control-plane"
+
+#: The folder a job's deliverable lives in, relative to the workspace.
+JOBS_DIR = "jobs"
+
+
+# ---- where things live -----------------------------------------------------
+
+def data_root() -> Path:
+    """The root of the data area: ``AGENT_CORP_DATA``.
+
+    Read from the environment AT CALL TIME, never at import time: a
+    test points ``AGENT_CORP_DATA`` at a temporary directory after the
+    module is imported, and a value frozen at import time would send
+    every path to the default instead.
+    """
+    return Path(os.environ.get("AGENT_CORP_DATA", DEFAULT_DATA_ROOT))
+
+
+def company_root(company_id: str) -> Path:
+    """The company's own folder: ``<data_root>/companies/<company_id>``."""
+    return data_root() / "companies" / str(company_id)
+
+
+def workspace_root(company_id: str) -> Path:
+    """The company's working area: ``<company_root>/workspace``.
+
+    This is the base every workspace-relative path is resolved against,
+    and it is the directory a worker's working directory points into.
+    """
+    return company_root(company_id) / "workspace"
+
+
+def job_rel_dir(task_id: str) -> str:
+    """The job folder, relative to the workspace: ``jobs/<task_id>``."""
+    tid = str(task_id or "").strip()
+    return "%s/%s" % (JOBS_DIR, tid) if tid else JOBS_DIR
+
+
+def job_dir(company_id: str, task_id: str) -> Path:
+    """The ONE folder a job's deliverable lives in.
+
+    ``<data_root>/companies/<company_id>/workspace/jobs/<task_id>``.
+    Every read and every write of a deliverable resolves to this
+    folder, and nothing else is a deliverable.
+    """
+    return workspace_root(company_id) / JOBS_DIR / str(task_id)
+
+
+def job_rel_path(task_id: str, rel: str) -> str:
+    """The workspace-relative path of a file in the job folder.
+
+    ``jobs/<task_id>/<rel>`` -- the form the ``write_file`` tool
+    expects and the form the kernel reads back.
+    """
+    name = _norm(rel)
+    if not name:
+        return job_rel_dir(task_id)
+    return "%s/%s" % (job_rel_dir(task_id), name)
+
+
+def job_abs_path(company_id: str, task_id: str, rel: str) -> Path:
+    """The absolute path of a file in the job folder."""
+    return job_dir(company_id, task_id) / _norm(rel)
+
+
+# ---- one path, or a refusal ------------------------------------------------
+
+def normalize_write_path(company_id: str, task_id: str,
+                         path: str) -> tuple[str, str]:
+    """Turn what a worker asked for into the ONE path to write.
+
+    Returns ``(rel_path, error)``. Exactly one of the two is empty:
+    a non-empty ``rel_path`` is a workspace-relative path the kernel
+    will read (``jobs/<task_id>/<file>``), and a non-empty ``error``
+    explains, in the message, the correct path -- and says the file was
+    NOT written.
+
+    The rules, in order:
+
+    * an empty path is an error;
+    * a RELATIVE path that starts with ``jobs/`` is kept as it is (the
+      worker may name its own job folder);
+    * a RELATIVE path that starts with ``workspace/`` loses that
+      prefix, because the workspace root is implicit;
+    * a RELATIVE bare file name (``index.html``) becomes
+      ``jobs/<task_id>/index.html``; with no task id it stays bare;
+    * an ABSOLUTE path inside this job's folder becomes the relative
+      form of the same file -- so a worker that resolves the job folder
+      absolutely still lands in the right place;
+    * any OTHER absolute path is REFUSED: it is outside the job folder,
+      the kernel would never read it, and the message names the correct
+      path. The old ``<company>/jobs/<task_id>/`` layout is refused
+      here too -- it is a second answer to "where does this file live",
+      and it is the one that broke the live job.
+
+    Windows paths (``C:\\...``, ``C:/...``) count as absolute. This
+    function never raises: a bad path is an error string.
+    """
+    raw = str(path or "").strip()
+    if not raw:
+        return ("", "write_file needs a path -- the deliverable path is "
+                      "jobs/%s/<file>." % (str(task_id or "") or "<task_id>"))
+    rel = _norm(raw)
+    if not rel:
+        return ("", "write_file needs a path -- the deliverable path is "
+                      "jobs/%s/<file>." % (str(task_id or "") or "<task_id>"))
+    if _is_absolute(rel):
+        return _absolute_to_rel(company_id, task_id, raw)
+    if "/" not in rel:
+        # A bare file name: the job folder is where it belongs.
+        if task_id:
+            return ("%s/%s" % (job_rel_dir(task_id), rel), "")
+        return (rel, "")
+    if rel.startswith("jobs/"):
+        return (rel, "")
+    if rel.startswith("workspace/"):
+        stripped = rel[len("workspace/"):]
+        if not stripped:
+            return ("", "write_file needs a file name -- the deliverable "
+                          "path is jobs/%s/<file>."
+                          % (str(task_id or "") or "<task_id>"))
+        return (stripped, "")
+    # A relative path with folders that is not under ``jobs/``: it stays
+    # where it is, inside the company's workspace.
+    return (rel, "")
+
+
+def _absolute_to_rel(company_id: str, task_id: str,
+                     raw: str) -> tuple[str, str]:
+    """An absolute path: the job folder's own file, or a refusal."""
+    resolved = _resolve_dots(_norm(raw))
+    folder = _resolve_dots(_norm(str(job_dir(company_id, task_id))))
+    if _same_path(resolved, folder):
+        return (job_rel_dir(task_id), "")
+    prefix = folder + "/"
+    if _same_path(resolved[:len(prefix)], prefix):
+        rest = resolved[len(prefix):]
+        if rest:
+            return ("%s/%s" % (job_rel_dir(task_id), rest), "")
+    return ("", _refusal(task_id, raw))
+
+
+def _refusal(task_id: str, raw: str) -> str:
+    """The message a refused path gets.
+
+    It names the EXACT path to write and says the file was NOT
+    written, because a refusal nobody can act on is just a dead end.
+    """
+    name = _norm(raw).rstrip("/").split("/")[-1]
+    correct = ("%s/%s" % (job_rel_dir(task_id), name) if name
+               else job_rel_dir(task_id))
+    return ("Refused: %s is not inside this job's folder, so the kernel "
+            "would never read a file written there. Write it to %s "
+            "instead -- that is the only path the kernel reads for this "
+            "job. The file was NOT written." % (raw, correct))
+
+
+def normalize_read_path(company_id: str, task_id: str,
+                        path: str) -> tuple[str, str]:
+    """Turn what a worker asked to READ into a path inside its company.
+
+    v2.2.90. Reads are contained by the COMPANY, not by the job: a
+    worker may read anything in its own company folder -- the
+    workspace, the job folders, its own notes -- and nothing outside
+    it.
+
+    * a RELATIVE path is unchanged: the reader resolves it against the
+      workspace, exactly as before;
+    * an ABSOLUTE path inside the company folder becomes the relative
+      form of the same file, so a worker that resolved the job folder
+      absolutely still reads the right file;
+    * an ABSOLUTE path anywhere else is REFUSED. ``read_file`` did
+      ``base / path``, and pathlib discards ``base`` for an absolute
+      path -- so a worker could name any file on the machine.
+
+    Returns ``(rel_path, error)``; exactly one of the two is empty.
+    """
+    raw = str(path or "").strip()
+    if not raw:
+        return ("", "read_file needs a path.")
+    rel = _norm(raw)
+    if not rel:
+        return ("", "read_file needs a path.")
+    if not _is_absolute(rel):
+        return (rel, "")
+    resolved = _resolve_dots(rel)
+    workspace = _resolve_dots(_norm(str(workspace_root(company_id))))
+    prefix = workspace + "/"
+    if _same_path(resolved[:len(prefix)], prefix):
+        return (resolved[len(prefix):], "")
+    company = _resolve_dots(_norm(str(company_root(company_id))))
+    prefix = company + "/"
+    if _same_path(resolved[:len(prefix)], prefix):
+        return (resolved[len(prefix):], "")
+    return ("", (
+        "Refused: %s is outside this company's folder, so it is not a "
+        "file this job may read. Read the file with a path inside the "
+        "company workspace (for example jobs/%s/<file>). Nothing was "
+        "read." % (raw, str(task_id or "") or "<task_id>")))
+
+
+# ---- the second path, removed from inherited text --------------------------
+#: An absolute path in running text.
+#:
+#: The look-behind keeps a path inside a URL (``https://host/companies/...``)
+#: from being read as a path of ours, and keeps a path from being matched
+#: twice: the character before a path is never a separator.
+_ABS_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_.:/\\-])"
+    r"(?:[A-Za-z]:[\\/]|[\\/]{1,2})"
+    r"[^\s\"'<>,;|()\[\]{}]*")
+
+#: The trailing punctuation of a sentence, not part of the path.
+_TRAILING = ".,;:!?"
+
+
+def strip_job_paths(text: str) -> str:
+    """Remove the SECOND path from inherited text.
+
+    An inherited brief can carry an absolute job path -- the live job
+    carried ``/data/companies/companies/<cid>/jobs/<task>/index.html``
+    -- and a worker that follows it writes where the kernel does not
+    look. So every absolute path that lies under a company data root
+    is replaced:
+
+    * under a ``jobs/<task_id>/`` folder -> the workspace-relative
+      form ``jobs/<task_id>/<rest>``, which is the path the kernel
+      reads;
+    * anywhere else under the company -> ``(the job folder)``, so the
+      worker is not sent looking for a second location.
+
+    Ordinary prose, relative paths and text that is not a path pass
+    through UNCHANGED. This never raises: inherited text is not worth
+    losing a change request over.
+    """
+    if not text:
+        return ""
+    try:
+        return _ABS_TOKEN.sub(_replace_path, str(text))
+    except Exception:  # noqa: BLE001
+        return str(text)
+
+
+def _replace_path(match: "re.Match[str]") -> str:
+    """One absolute path in inherited text, replaced."""
+    token = match.group(0)
+    core = token.rstrip(_TRAILING)
+    tail = token[len(core):]
+    relative = _company_relative(core)
+    if relative is None:
+        return token
+    return relative + tail
+
+
+def _company_relative(token: str) -> str | None:
+    """The workspace-relative form of a company path, or ``None``.
+
+    ``None`` means "this is not a path of ours" and the text is left
+    alone. A path of ours is ``.../companies/<company_id>/...`` -- the
+    company's folder holds the workspace, and the workspace holds the
+    job folders.
+    """
+    parts = _norm(token).split("/")
+    for i, segment in enumerate(parts):
+        if segment != "companies":
+            continue
+        if i + 2 >= len(parts):
+            continue
+        rest = parts[i + 3:]
+        # ``<company_id>/workspace/jobs/<task_id>/...``
+        if parts[i + 2] == "workspace":
+            if rest and rest[0] == "jobs":
+                return _job_form(rest[1:])
+            return "(the job folder)"
+        # ``<company_id>/jobs/<task_id>/...`` -- the OLD layout. It is
+        # still a job folder, so it gets the same relative form.
+        if parts[i + 2] == "jobs":
+            return _job_form(rest)
+    return None
+
+
+def _job_form(rest: list[str]) -> str:
+    """``jobs/<task_id>/<rest>`` -- or ``(the job folder)``."""
+    if not rest or not rest[0]:
+        return "(the job folder)"
+    tail = "/".join(rest[1:])
+    return "jobs/%s%s" % (rest[0], ("/" + tail) if tail else "")
+
+
+# ---- small helpers ---------------------------------------------------------
+
+def _norm(path: str) -> str:
+    """A path as text, with forward slashes and no leading noise."""
+    text = str(path or "").strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def _is_absolute(path: str) -> bool:
+    """Is this path absolute -- POSIX, Windows or UNC?
+
+    Checked as TEXT, not with ``Path.is_absolute``: on Windows
+    ``Path("/data/companies/x").is_absolute()`` is False, and the
+    kernel runs on Linux, where it is True. The answer must not depend
+    on the machine the test happens to run on.
+    """
+    text = _norm(path)
+    if not text:
+        return False
+    if text.startswith("/"):
+        return True
+    return bool(re.match(r"^[A-Za-z]:/", text))
+
+
+def _resolve_dots(path: str) -> str:
+    """Resolve ``.`` and ``..`` in a path, as text.
+
+    Textual on purpose: ``Path.resolve()`` touches the filesystem and
+    follows symlinks, and this has to work for a path that does not
+    exist yet -- and for a POSIX path read on a Windows machine.
+    """
+    drive = ""
+    rest = path
+    match = re.match(r"^([A-Za-z]:)(/.*)?$", path)
+    if match:
+        drive = match.group(1)
+        rest = match.group(2) or "/"
+    out: list[str] = []
+    for segment in rest.split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if out:
+                out.pop()
+            continue
+        out.append(segment)
+    joined = "/".join(out)
+    if drive:
+        return "%s/%s" % (drive, joined)
+    return "/%s" % joined
+
+
+def _same_path(left: str, right: str) -> bool:
+    """Are these the same path?
+
+    Case-insensitively on Windows, where the filesystem is; exactly
+    everywhere else, because a Linux path is case-sensitive and
+    ``/data/Companies`` is NOT ``/data/companies``.
+    """
+    if os.name == "nt":
+        return str(left).lower() == str(right).lower()
+    return str(left) == str(right)

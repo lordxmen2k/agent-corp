@@ -3417,3 +3417,184 @@ computes.
   must be recognised.
 
 ---
+
+### 10.90 One path: the kernel and the worker mean the same folder (v2.2.90)
+
+**Live symptom.** The Tico Coffee revision (`fd52ea79`) could not ship.
+The Programmer was dispatched with a focused assignment (v2.2.85-89),
+it read the three files and it wrote `index.html` -- and the kernel did
+not see it. Then it wrote it again, and again, and every attempt ended in
+`FileNotFoundError`.
+
+**The defect.** There were TWO answers to "where does this file live",
+and they disagreed:
+
+* the kernel resolves a deliverable under
+  `<AGENT_CORP_DATA>/companies/<company_id>/workspace/jobs/<task_id>/`;
+* the worker's working directory is the COMPANY ROOT, so the relative
+  path `jobs/<task_id>/index.html` meant
+  `<company_id>/jobs/<task_id>/index.html` **to the worker**.
+
+And an ABSOLUTE path was worse than a relative one. `write_file` did::
+
+    base = <workspace>
+    p = base / path
+
+`pathlib` **discards** `base` when the right-hand side is absolute
+(`base / "/abs"` is `"/abs"`), so an absolute path wrote outside the
+workspace entirely, where the kernel never looks.
+
+Where did the absolute path come from? From the INHERITED BRIEF. The
+filter that removes the kernel's own instructions from an inherited brief
+matched `workspace/jobs`, `deliverable.zip`, `manifest` and
+`required final location` -- and a line carrying
+`/data/companies/companies/<cid>/jobs/<task>/index.html` matched NONE
+of them. The second path SURVIVED into the revision assignment, and the
+worker followed it faithfully, three times.
+
+**The fix.** One module, `agentkernel/agentkernel/paths.py`, is the only
+place that knows the layout:
+
+* `normalize_write_path(company_id, task_id, path)` folds every spelling
+  a worker might use into the ONE workspace-relative path
+  `jobs/<task_id>/<file>` -- and REFUSES an absolute path that is not
+  inside the job's own folder, naming the correct path in the refusal;
+* `strip_job_paths(text)` replaces every absolute company path in
+  inherited text with the one relative path, so a second path cannot
+  survive into an assignment;
+* `write_file` asks it, instead of deciding for itself.
+
+The revision assignment now states the path ONE way -- the relative path
+the tool expects -- and then, once, the same folder in full. A worker
+that resolves it absolutely lands in the right place; a worker that
+resolves it relatively lands in the right place. There is no third
+answer.
+
+#### Test
+
+gentkernel/tests/test_one_path.py (new module) and
+gentkernel/tests/test_v2_2_90_one_path_and_qc_gate.py:
+
+* an absolute path outside the job folder is REFUSED, and the refusal
+  names the one path that works;
+* an absolute path inside the job folder is accepted and lands where the
+  kernel reads;
+* a bare file name still lands in the job folder (the old case keeps
+  working);
+* the inherited brief's absolute job path does not survive into the
+  revision assignment.
+
+---
+
+### 10.91 The hand-off gate lives where the hand-off happens (v2.2.91)
+
+**Live symptom.** The consistency checker (v2.2.68) flagged a page the
+QC had PASSED, and a worker that handed its file over by itself was
+never checked at all.
+
+**The defect.** There were two hand-off paths and two answers to the same
+question:
+
+* the kernel's AUTO hand-off ran the check and refused to hand a broken
+  set to the reviewer;
+* the worker's OWN `send_message(to="QC")` did not run it.
+
+So the rule was only half a rule -- and the half that was missing is the
+one a worker actually uses when it believes the work is done. The checker
+was also mis-calibrated: a class styled only by an ANCESTOR rule
+(`.field input` styling `<input class="field-input">`) or by an
+ELEMENT-TYPE rule was reported as unstyled, because the check compared
+NAMES instead of asking whether a rule MATCHES the element.
+
+**The fix.**
+
+* The check runs in `tools._send_message` -- the one place that decides
+  what the reviewer is told -- and nowhere else.
+* The check now uses a real SELECTOR MATCHER: a rule list is parsed and
+  matched against each element (type, class, id, attribute, descendant,
+  child, sibling, grouped selectors, pseudo-classes ignored, media
+  queries counted). A class is "unstyled" only when NO rule matches the
+  element that carries it -- and it stays a WARNING, never an error. A
+  DEAD rule (a class the stylesheet styles and nothing uses) is still an
+  ERROR, because it applies to nothing.
+
+A refusal that says "not yet" is a CORRECTION, not a failure: the worker
+is told what is wrong, fixes it and hands it over again. The job does not
+fail because of it.
+
+#### Test
+
+gentkernel/tests/test_consistency_rule.py (new) and
+gentkernel/tests/test_v2_2_90_one_path_and_qc_gate.py: the
+ancestor-styled, attribute-styled and type-styled classes produce NO
+finding; the dead rule produces an ERROR; and an inconsistent deliverable
+is NOT handed to the reviewer while a consistent one still is.
+
+---
+
+### 10.92 An image is a deliverable the reviewer can SEE (v2.2.92)
+
+**The gap.** `agent-corp` is meant to do real freelance work -- images,
+pages, apps, games -- and the kernel had no concept of an image
+deliverable. The text rules cannot see a picture: a PNG read as text is
+mojibake, and a ZERO-BYTE `.png` passes every text rule. The reviewer
+was handed the PATH of a poster and asked to judge it.
+
+**The fix, in three parts.**
+
+1. `agentkernel/agentkernel/imagecheck.py` reads the file's REAL bytes
+   -- PNG (IHDR), JPEG (the SOF frame), GIF (the screen descriptor),
+   WEBP (VP8/VP8L/VP8X) and SVG (width/height or viewBox) -- with no
+   third-party dependency, and says what the picture IS. A file whose
+   bytes disagree with its name is a failure, not a poster.
+2. The deterministic deliverable check checks an IMAGE as an image: a
+   missing, empty, truncated or mislabelled file fails before the
+   reviewer is asked to look at it.
+3. The reviewer is SHOWN the picture. The bytes travel to the model as
+   the image parts the API accepts, so the reviewing model looks at the
+   deliverable the way the customer will. Verified against the live
+   MiniMax API with a solid red PNG, which the model named correctly
+   ("Red").
+
+The path travels in the message, never the bytes: the message body is
+written to the company's message log, and a base64 picture in every
+message would make that log enormous.
+
+#### Test
+
+gentkernel/tests/test_image_deliverable.py (new, 24 tests): real byte
+fixtures for PNG, GIF, JPEG and SVG, plus a truncated PNG, a text file
+named `.png` and an empty file. And
+gentkernel/tests/test_v2_2_90_one_path_and_qc_gate.py: a text file
+named `poster.png` fails the deterministic check.
+
+---
+
+### 10.93 The dashboard was down and nobody noticed (v2.2.93)
+
+**Live symptom.** The dashboard container was crash-looping::
+
+    nginx: [emerg] host not found in upstream "control-plane" in
+    /etc/nginx/conf.d/default.conf:19
+
+**The defect.** `nginx` resolves a STATIC upstream at STARTUP. The
+control plane is RECREATED on every deploy, and the deployment gave it
+no `control-plane` network alias -- so the name did not resolve, nginx
+refused to start at all, and the dashboard stayed down until somebody
+restarted it by hand. A dashboard that cannot start is worse than one
+that returns 502: nothing says "the control plane is away".
+
+**The fix.**
+
+* `dashboard/nginx.conf` resolves the upstream PER REQUEST (a variable in
+  `proxy_pass` plus Docker's embedded resolver). The dashboard now
+  starts whether or not the control plane is up, serves the UI, and
+  recovers by itself when the control plane comes back.
+* The control plane is deployed with the network alias `control-plane`,
+  so the name it is reached by is the name the dashboard expects.
+
+**The lesson.** A deployment that is verified by the API and not by the
+PRODUCT leaves the product broken. The auth endpoints were verified
+through the control plane directly, and the dashboard -- the thing the
+user actually opens -- was down the whole time. The verification has to
+be the one the user performs: open the page, use the product.

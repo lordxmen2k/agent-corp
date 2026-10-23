@@ -399,12 +399,59 @@ def _delivery_is_allowed(tasks: Any, task_id: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _qc_handoff_problems(ctx: Any, body: dict[str, Any]) -> list[str]:
+    """The problems that make a hand-off to the reviewer premature.
+
+    v2.2.91. One implementation, one deciding place: the same check the
+    kernel's auto hand-off runs, asked here so that the worker's own
+    ``send_message(to="QC")`` cannot bypass it.
+
+    It answers with the problems and nothing else. An empty list means
+    the set may be handed over -- and a set that is not a web set, or a
+    subtask that is not in scope, produces an empty list, because the
+    check never invents a contract the brief did not ask for.
+    """
+    from . import static_check
+    sub_id = getattr(ctx, "current_subtask_id", None)
+    if not sub_id:
+        return []
+    try:
+        sub = ctx.tasks.get_subtask(sub_id)
+    except Exception:  # noqa: BLE001
+        return []
+    if sub is None:
+        return []
+    spec = getattr(sub, "spec", None) or {}
+    if not isinstance(spec, dict):
+        return []
+    parent_id = str(getattr(sub, "parent_id", "")
+                    or getattr(ctx, "current_task_id", "") or "")
+    try:
+        files = _declared_set_files(ctx, parent_id, spec)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the declared set of %s", str(sub_id)[:8])
+        return []
+    if not files:
+        return []
+    try:
+        return [str(p) for p in static_check.handoff_problems(files)]
+    except Exception:  # noqa: BLE001
+        log.exception("could not check the deliverable of %s", str(sub_id)[:8])
+        return []
+
+
 def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any]:
     """Put the deliverable's text into a QC request.
 
     v2.2.15: the QC has no read_file any more (it looped on it), so
     the kernel hands it the content it has to judge. The file is read
     once, here, by code that cannot loop.
+
+    v2.2.92: and an IMAGE deliverable is handed over as an IMAGE.
+    The reviewer could not see a poster before -- the kernel put the
+    path in the request and the reviewer had to imagine the picture.
+    The bytes are now attached as an image part, so the reviewing
+    model looks at the deliverable the way the customer will.
     """
     path = body.get("deliverable_path")
     if not path or body.get("deliverable_content"):
@@ -453,6 +500,101 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
             budget -= 8000
         if extra:
             out["deliverable_files_content"] = extra
+    # v2.2.92: the reviewer SEES an image deliverable.
+    #
+    # An image is not text. The kernel used to put the PATH in the
+    # request, so the reviewer judged a poster it had never looked at --
+    # it could check that the file existed and nothing else.
+    #
+    # The bytes go in as an image part now (the same shape the model
+    # APIs accept for a picture), so the reviewing model looks at the
+    # deliverable the way the customer will. The MiniMax M3 model reads
+    # these parts: verified against the live API with a solid red PNG,
+    # which it named correctly.
+    images = _attach_deliverable_images(body, ctx)
+    if images:
+        out["deliverable_images"] = images
+    return out
+
+
+#: The raster formats a vision model can actually look at. SVG is text,
+#: so it travels as text, not as a picture.
+_VISION_SUFFIXES = {".png": "image/png", ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg", ".gif": "image/gif",
+                    ".webp": "image/webp"}
+
+#: An inline image is base64 in the request. Five megabytes of pixels is
+#: plenty for a poster and small enough not to blow the request up.
+_MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+#: Three pictures is enough to review a deliverable set.
+_MAX_IMAGES = 3
+
+
+def _attach_deliverable_images(body: dict[str, Any],
+                               ctx: Any) -> list[dict[str, str]]:
+    """The image files of the deliverable, so the reviewer can SEE them.
+
+    Returns a list of ``{"name", "abs_path", "mime", "description"}``. It
+    never raises: a missing file, an unreadable file or a file that is
+    not an image is simply not in the list.
+
+    The list carries the PATH, never the bytes. The message body is
+    written to the company's message log, and a base64 picture in every
+    message would make that log enormous -- the QC would be storing
+    megabytes of picture into a text journal. The bytes are read at
+    prompt time, where they belong.
+    """
+    from pathlib import Path
+    out: list[dict[str, str]] = []
+    try:
+        from . import imagecheck
+    except Exception:  # noqa: BLE001
+        return out
+    candidates: list[str] = []
+    primary = str(body.get("deliverable_path") or "")
+    if primary:
+        candidates.append(primary)
+    manifest = body.get("deliverable_manifest") or {}
+    for entry in manifest.get("files") or []:
+        rel = str(entry.get("path") or "")
+        if rel:
+            candidates.append(rel)
+    parent_id = str(getattr(ctx, "current_task_id", "") or "")
+    for rel in candidates:
+        if len(out) >= _MAX_IMAGES:
+            break
+        suffix = ("." + rel.rsplit(".", 1)[-1].lower()) if "." in rel else ""
+        mime = _VISION_SUFFIXES.get(suffix)
+        if not mime:
+            continue
+        try:
+            p = _job_folder(ctx, parent_id) / rel.split("/")[-1]
+            if not p.is_file():
+                p = _resolve_workspace_file(ctx.company_id, rel,
+                                            ctx.current_task_id, bus=ctx.bus)
+            if p is None or not Path(p).is_file():
+                continue
+            if p.stat().st_size > _MAX_IMAGE_BYTES:
+                continue
+            info = imagecheck.read_image(p)
+            if info is None:
+                continue
+            # The MIME type comes from the BYTES, not from the extension:
+            # a file named .png whose bytes are a JPEG is a JPEG, and the
+            # reviewer has to be shown the truth.
+            mime = {"png": "image/png", "jpeg": "image/jpeg",
+                    "gif": "image/gif", "webp": "image/webp"}.get(info.fmt)
+            if not mime:
+                continue
+            out.append({
+                "name": rel.split("/")[-1],
+                "abs_path": str(Path(p).resolve()),
+                "mime": mime,
+                "description": imagecheck.describe_image(p),
+            })
+        except Exception:  # noqa: BLE001
+            continue
     return out
 
 
@@ -925,6 +1067,44 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     # the QC has to judge straight into the request.
     if (to_norm == "QC" and kind_enum == MessageKind.REQUEST
             and isinstance(body, dict)):
+        # v2.2.91: the consistency check runs where the HAND-OFF happens.
+        #
+        # The kernel's auto hand-off has always checked that a web
+        # deliverable hangs together before the reviewer sees it (the
+        # Tico Coffee page shipped three files with three different class
+        # vocabularies, and the reviewer had to spend a whole cycle
+        # finding out). But the worker's OWN ``send_message(to="QC")``
+        # did NOT check -- so a worker that handed the file over itself
+        # bypassed the rule entirely.
+        #
+        # Two hand-off paths, two answers to the same question, and the
+        # wrong one won. The check now lives in ONE place: the place
+        # that decides what the reviewer is told.
+        #
+        # It is a "not ready" condition, not a failure: the worker is
+        # told what is wrong, fixes it, and hands it over again.
+        problems = _qc_handoff_problems(ctx, body)
+        if problems:
+            try:
+                ctx.bus.crutch_counters["deliverable_inconsistent"] = (
+                    ctx.bus.crutch_counters.get("deliverable_inconsistent", 0) + 1)
+            except Exception:  # noqa: BLE001
+                pass
+            log.info("qc hand-off refused: the deliverable is not "
+                     "consistent yet -- %s", "; ".join(problems[:4]))
+            note = (
+                "the deliverable does NOT hang together yet, so it was NOT "
+                "handed to the reviewer. Fix every problem below, write the "
+                "file again, and then hand it over:\n"
+                + "\n".join("- " + p for p in problems)
+            )
+            return {
+                "error": note,
+                "refused": "inconsistent_deliverable",
+                "problems": problems,
+                "note": note,
+                "message": note,
+            }
         body = _attach_deliverable_content(body, ctx)
     # v2.2.63: a guidance channel with a BOUND.
     #
@@ -2731,8 +2911,46 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     # rewrite the bot writes to workspace/landing-page.md and the watchdog
     # never finds it. If the path already starts with "jobs/" we leave it
     # alone (the agent is following the spec's output_path exactly).
-    if ctx.current_task_id and "/" not in path and not path.startswith("jobs/"):
-        path = f"jobs/{ctx.current_task_id}/{path}"
+    # v2.2.90: ONE place decides where a file goes.
+    #
+    # Until now this function had its own idea of the layout, and the
+    # worker had another: the worker's CWD is the COMPANY ROOT, so a
+    # relative "jobs/<task>/index.html" means "<company>/jobs/<task>/"
+    # to the worker and "<company>/workspace/jobs/<task>/" to the kernel.
+    # And an ABSOLUTE path was worse: ``base / path`` with an absolute
+    # path DISCARDS ``base`` (pathlib), so the file landed outside the
+    # workspace and the kernel never saw it.
+    #
+    # Live proof: the Tico Coffee revision (fd52ea79) -- the assignment
+    # still carried an absolute job path from the inherited brief, and
+    # the worker wrote to it three times while the kernel was reading a
+    # different folder entirely.
+    #
+    # So the layout is decided in ONE module (``agentkernel.paths``) and
+    # this function asks it. An absolute path inside the job's own
+    # folder is accepted and rewritten to the relative form; an
+    # absolute path anywhere else is REFUSED, with the one path that
+    # would have worked named in the refusal.
+    from . import paths as job_paths
+    rel_path, path_error = job_paths.normalize_write_path(
+        ctx.company_id, str(getattr(ctx, "current_task_id", "") or ""), path)
+    if path_error:
+        try:
+            ctx.bus.crutch_counters["absolute_path_refused"] = (
+                ctx.bus.crutch_counters.get("absolute_path_refused", 0) + 1)
+        except Exception:  # noqa: BLE001
+            pass
+        note = (
+            f"{path} is not a path this job may write to. {path_error}"
+        )
+        return {
+            "error": note,
+            "path": path,
+            "refused": "path_outside_job",
+            "note": note,
+            "message": note,
+        }
+    path = rel_path
     # v2.2.13: write to the PINNED output path.
     #
     # The subtask spec names the exact file the deliverable must land
@@ -4467,11 +4685,28 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
     base = Path(agc) / "companies" / ctx.company_id / "workspace"
     vol_root = Path(agc) / "companies" / ctx.company_id
-    p = base / path
+    # v2.2.90: a READ is contained by the COMPANY.
+    #
+    # ``base / path`` DISCARDS ``base`` when the path is absolute, so a
+    # worker could name any file on the machine. An absolute path inside
+    # the company is fine -- it becomes the relative form of the same
+    # file -- and an absolute path outside it is refused.
+    from . import paths as job_paths
+    rel, path_error = job_paths.normalize_read_path(
+        ctx.company_id, str(getattr(ctx, "current_task_id", "") or ""), path)
+    if path_error:
+        try:
+            ctx.bus.crutch_counters["absolute_read_refused"] = (
+                ctx.bus.crutch_counters.get("absolute_read_refused", 0) + 1)
+        except Exception:  # noqa: BLE001
+            pass
+        return {"error": path_error, "refused": "path_outside_company",
+                "path": str(path), "note": path_error}
+    p = base / rel
     if not p.exists():
-        p = vol_root / path
+        p = vol_root / rel
     if not p.exists():
-        p = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace") / path
+        p = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace") / rel
     if not p.exists():
         return {"error": f"file not found: {p}"}
     content = p.read_text(encoding="utf-8")
@@ -4729,6 +4964,20 @@ def _run_deterministic_checks(
         failures.append(f"file not found: {deliverable_path}")
         return failures
     if file_found is None:
+        return failures
+    # v2.2.92: an IMAGE deliverable is checked as an image.
+    #
+    # The text rules cannot see a picture: a PNG read as text is mojibake,
+    # and a zero-byte PNG passes every text rule. A poster that is not a
+    # poster has to fail HERE, before the reviewer is asked to look at it.
+    suffix = ("." + str(deliverable_path).rsplit(".", 1)[-1].lower()) \
+        if "." in str(deliverable_path) else ""
+    if suffix in _VISION_SUFFIXES or suffix == ".svg":
+        try:
+            from . import imagecheck
+            failures.extend(imagecheck.check_image(file_found))
+        except Exception as e:  # noqa: BLE001
+            failures.append(f"check error: {e}")
         return failures
     try:
         content = file_found.read_text(encoding="utf-8", errors="ignore")

@@ -59,6 +59,28 @@ class ModelClient(Protocol):
 
 # ---------- Mock ----------
 
+def _content_text(content: Any) -> str:
+    """The TEXT of a message's content.
+
+    v2.2.92. A message content is normally a string, but a message that
+    carries an IMAGE has a list of parts (the shape the model APIs
+    accept for a picture). The text of such a message is the text
+    parts joined -- the image part has no text to read.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        out: list[str] = []
+        for part in content:
+            if isinstance(part, dict):
+                if str(part.get("type") or "") == "text":
+                    out.append(str(part.get("text") or ""))
+            elif isinstance(part, str):
+                out.append(part)
+        return "\n".join(out)
+    return ""
+
+
 class MockModelClient:
     """Deterministic mock for offline tests.
 
@@ -100,7 +122,8 @@ class MockModelClient:
         # prompt. Detect which role this is by matching the role-specific
         # opener phrases in ROLE_PROMPTS.
         system_msg = next(
-            (m["content"] for m in messages if m.get("role") == "system"),
+            (_content_text(m.get("content")) for m in messages
+             if m.get("role") == "system"),
             "",
         )
         role = "unknown"
@@ -129,14 +152,16 @@ class MockModelClient:
         # Combine ALL user messages + system so scenario matches can fire
         # on any context content (history is included in the prompt).
         all_user = "\n".join(
-            m.get("content", "") for m in messages if m.get("role") == "user"
+            _content_text(m.get("content")) for m in messages
+            if m.get("role") == "user"
         )
         # The most recent user message is the one the agent is reacting to.
         # We match scenarios in REVERSE registration order (most recent first)
         # so the scenario that explicitly handles the newest inbound message
         # wins, instead of FIFO matching the wrong inbound.
         last_user = next(
-            (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"),
+            (_content_text(m.get("content")) for m in reversed(messages)
+             if m.get("role") == "user"),
             "",
         )
         # Candidates: scenarios for this role whose match appears in the

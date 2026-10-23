@@ -2303,6 +2303,11 @@ class Agent:
             msgs.append({"role": role, "content": content})
         # 3) the new event as the latest user message
         msgs.append({"role": "user", "content": _format_event(event)})
+        # v2.2.92: and if the deliverable carries IMAGES, the reviewer is
+        # SHOWN them -- see ``_vision_message``.
+        vision = _vision_message(event)
+        if vision:
+            msgs.append(vision)
         return msgs
 
     def _available_tools(self) -> list[Tool]:
@@ -2499,6 +2504,61 @@ def _parse_action(text: str) -> dict[str, Any]:
             except Exception:
                 pass
     return {"action": "respond", "message": s}
+
+
+def _vision_message(event: Message) -> dict[str, Any] | None:
+    """A message that SHOWS the reviewer the deliverable's images.
+
+    v2.2.92. An image is not text. The reviewer used to be handed the
+    PATH of a poster and asked to judge it -- it could check that the
+    file existed, and nothing more. The bytes are read here, at prompt
+    time, and sent as the image parts the model API accepts, so the
+    reviewing model looks at the deliverable the way the customer will.
+
+    The MiniMax M3 model reads these parts: verified against the live
+    API with a solid red PNG, which it named correctly.
+
+    Returns None when there is nothing to show -- the message text stays
+    a string then, exactly as before.
+    """
+    import base64
+    body = getattr(event, "body", None)
+    if not isinstance(body, dict):
+        return None
+    images = body.get("deliverable_images")
+    if not isinstance(images, list) or not images:
+        return None
+    parts: list[dict[str, Any]] = [{
+        "type": "text",
+        "text": ("The deliverable includes the image file(s) attached "
+                 "below. LOOK at them: judge what you can SEE, not what "
+                 "the file name suggests."),
+    }]
+    shown = 0
+    for img in images:
+        if shown >= 3:
+            break
+        if not isinstance(img, dict):
+            continue
+        path = str(img.get("abs_path") or "")
+        mime = str(img.get("mime") or "image/png")
+        if not path:
+            continue
+        try:
+            data = Path(path).read_bytes()
+        except Exception:  # noqa: BLE001
+            continue
+        if not data or len(data) > 5 * 1024 * 1024:
+            continue
+        parts.append({
+            "type": "image_url",
+            "image_url": {"url": "data:%s;base64,%s" % (
+                mime, base64.b64encode(data).decode("ascii"))},
+        })
+        shown += 1
+    if shown == 0:
+        return None
+    return {"role": "user", "content": parts}
 
 
 def _format_event(event: Message) -> str:

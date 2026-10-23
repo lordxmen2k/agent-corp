@@ -1,4 +1,5 @@
-"""v2.2.68 -- a deliverable must be INTERNALLY CONSISTENT.
+"""v2.2.90 -- a deliverable must be INTERNALLY CONSISTENT, and the check
+must not cry wolf.
 
 The live failure this fixes
 ---------------------------
@@ -34,6 +35,29 @@ So the kernel checks it, before the reviewer ever sees it:
 The three checks are deliberately narrow. A false positive costs the
 worker one edit; a false negative ships a broken page to the customer.
 
+v2.2.90: the checker learned to MATCH, not to look up
+-----------------------------------------------------
+The first version of this check asked the wrong question. It asked
+"is there a rule whose selector mentions this class NAME?", and the
+live Tico Coffee page (job ``fd52ea79``) answered NO for twelve
+classes -- ten of which were styled anyway, through their parent
+(``.field input``) or through their tag (``input[type=email]``).
+
+Ten false positives are worse than no check. A checker that says "you
+have no rule for ``field-input``" sends the worker off writing a rule
+it does not need, and that is exactly what burned the revision turn
+on that job.
+
+So the question is now the one a browser asks: DOES THIS ELEMENT
+MATCH THIS SELECTOR? The matcher in this module answers it for the
+selector forms a landing page actually uses -- type, class, id,
+attribute, descendant, child, adjacent sibling, groups -- and IGNORES
+the forms it does not understand (pseudo-classes and pseudo-elements)
+rather than guessing. A rule that matches nothing is still a dead
+rule; a class some rule matches is not an unstyled class; and the
+rename hint never proposes a rename for a class that is styled through
+its parent.
+
 Why this is a kernel check and not a prompt
 --------------------------------------------
 Because the prompt already said it ("a page that references a
@@ -51,6 +75,7 @@ __all__ = [
     "check_web_set",
     "format_findings",
     "errors_of",
+    "handoff_problems",
 ]
 
 
@@ -95,10 +120,6 @@ _TAG_RE = re.compile(r"<([a-zA-Z][\w-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>")
 _ATTR_RE = re.compile(
     r"""([a-zA-Z_:][-\w:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"""
 )
-# A class selector in CSS. The name may contain "-", so ".farm-card" is
-# ONE class and not the class "farm" -- which is exactly the confusion
-# the live page had.
-_CSS_CLASS_RE = re.compile(r"\.(-?[_a-zA-Z][\w-]*)")
 # A local asset the page pulls in.
 _LINK_RE = re.compile(
     r"""<link\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
@@ -131,17 +152,21 @@ def _first(*groups: str) -> str:
     return ""
 
 
+def _parse_attrs(text: str) -> dict[str, str]:
+    """The attributes of one tag, lowercased."""
+    out: dict[str, str] = {}
+    for am in _ATTR_RE.finditer(text or ""):
+        name = (am.group(1) or "").lower()
+        out[name] = _first(am.group(2) or "", am.group(3) or "",
+                           am.group(4) or "")
+    return out
+
+
 def _parse_tags(html: str) -> list[tuple[str, dict[str, str]]]:
     """Every tag in the page, with its attributes."""
     out: list[tuple[str, dict[str, str]]] = []
     for m in _TAG_RE.finditer(html or ""):
-        tag = (m.group(1) or "").lower()
-        attrs: dict[str, str] = {}
-        for am in _ATTR_RE.finditer(m.group(2) or ""):
-            name = (am.group(1) or "").lower()
-            attrs[name] = _first(am.group(2) or "", am.group(3) or "",
-                                 am.group(4) or "")
-        out.append((tag, attrs))
+        out.append(((m.group(1) or "").lower(), _parse_attrs(m.group(2) or "")))
     return out
 
 
@@ -186,24 +211,549 @@ def _inline_styled(html: str) -> set[str]:
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
 _CSS_URL_RE = re.compile(r"url\(\s*(?:\"|')?[^)]*?\)?\s*\)", re.I)
+# An at-rule with no block of its own -- ``@charset``, ``@import``,
+# ``@namespace`` -- is a STATEMENT. Left in, it would swallow the first
+# real rule of the sheet, because its ``;`` comes before the rule's
+# ``{``.
+_CSS_STATEMENT_RE = re.compile(r"@[-\w]+[^;{]*;")
 
 
-def _css_classes(css_text: str) -> set[str]:
-    """Every class the stylesheet has a rule for.
+# --------------------------------------------------------------------------
+# the matcher
+# --------------------------------------------------------------------------
+#
+# WHY A MATCHER AND NOT A NAME LOOKUP
+# -----------------------------------
+# The live Tico Coffee page (job ``fd52ea79``) taught this the hard way.
+# The check asked "is there a rule whose selector mentions the class
+# NAME 'field-input'?" and the answer was no -- so the check listed
+# twelve classes as unstyled, and ten of them were styled anyway,
+# through their parent (``.field input``) or through their tag
+# (``input[type=email]``).
+#
+# Ten false positives are worse than no check at all. A checker that
+# says "you have no rule for field-input" sends the worker off writing
+# a rule it does not need -- which is exactly what burned the revision
+# turn on that job.
+#
+# So the check now asks the question a browser asks: DOES THIS ELEMENT
+# MATCH THIS SELECTOR? The matcher below answers it for the selector
+# forms a landing page actually uses, and IGNORES the forms it does not
+# understand rather than guessing.
+
+# The page as a TREE. The matcher needs to know an element's ancestors
+# and its siblings, not just its own attributes: ``.field input`` is
+# decided by the input's parent, and ``h2 + p`` by the paragraph's
+# preceding sibling.
+_HTML_SCAN_RE = re.compile(
+    r"<!--.*?-->"
+    r"|</\s*([a-zA-Z][\w-]*)\s*>"
+    r"|<([a-zA-Z][\w-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*?)(/?)>",
+    re.S,
+)
+
+# Tags that never have children.
+_VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+    "meta", "param", "source", "track", "wbr",
+})
+
+# A tag that closes an open tag of its own kind when the author forgot
+# the closing tag. Real HTML is written that way all the time.
+_AUTO_CLOSE = {
+    "li": ("li",),
+    "dt": ("dt", "dd"),
+    "dd": ("dt", "dd"),
+    "p": ("p",),
+    "option": ("option",),
+    "optgroup": ("option", "optgroup"),
+    "tr": ("tr", "td", "th"),
+    "td": ("td", "th"),
+    "th": ("td", "th"),
+    "thead": ("tbody", "thead", "tfoot", "tr", "td", "th"),
+    "tbody": ("tbody", "thead", "tfoot", "tr", "td", "th"),
+    "tfoot": ("tbody", "thead", "tfoot", "tr", "td", "th"),
+}
+
+# A block-level tag closes an open ``<p>``.
+_CLOSES_P = frozenset({
+    "address", "article", "aside", "blockquote", "details", "div", "dl",
+    "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3",
+    "h4", "h5", "h6", "header", "hgroup", "hr", "main", "menu", "nav", "ol",
+    "p", "pre", "section", "table", "ul",
+})
+
+
+class _Node:
+    """One element of the page, as the matcher sees it."""
+
+    __slots__ = ("tag", "attrs", "classes", "ident", "parent", "previous",
+                 "last_child")
+
+    def __init__(self, tag: str, attrs: dict[str, str] | None = None,
+                 classes: tuple[str, ...] = (), ident: str = "",
+                 parent: "_Node | None" = None) -> None:
+        self.tag = tag
+        self.attrs = attrs if attrs is not None else {}
+        self.classes = frozenset(classes)
+        self.ident = ident
+        self.parent = parent
+        self.previous: "_Node | None" = None
+        self.last_child: "_Node | None" = None
+
+
+def _html_nodes(html: str) -> list[_Node]:
+    """Every element of the page, with its parent and its siblings.
+
+    The flat tag list the rest of this module uses cannot answer "who
+    is this element's parent?". This one can.
+    """
+    root = _Node("#document")
+    stack = [root]
+    out: list[_Node] = []
+    for m in _HTML_SCAN_RE.finditer(html or ""):
+        if m.group(0).startswith("<!--"):
+            continue
+        closing = m.group(1)
+        if closing:
+            tag = closing.lower()
+            for i in range(len(stack) - 1, 0, -1):
+                if stack[i].tag == tag:
+                    del stack[i:]
+                    break
+            continue
+        tag = (m.group(2) or "").lower()
+        attrs = _parse_attrs(m.group(3) or "")
+        self_closing = bool(m.group(4))
+        closes = _AUTO_CLOSE.get(tag)
+        if closes:
+            for i in range(len(stack) - 1, 0, -1):
+                if stack[i].tag in closes:
+                    del stack[i:]
+                    break
+        if tag in _CLOSES_P and len(stack) > 1 and stack[-1].tag == "p":
+            stack.pop()
+        parent = stack[-1]
+        node = _Node(tag, attrs, _class_tokens(attrs.get("class", "")),
+                     attrs.get("id", "").strip(), parent)
+        node.previous = parent.last_child
+        parent.last_child = node
+        out.append(node)
+        if tag not in _VOID_TAGS and not self_closing:
+            stack.append(node)
+    return out
+
+
+# An at-rule whose body holds real rules. A rule inside ``@media`` is a
+# rule: the media query decides WHEN the rule applies, and the selector
+# decides WHAT it applies to.
+_DESCEND_AT_RULES = frozenset({
+    "media", "supports", "container", "layer", "scope", "document",
+})
+
+_AT_NAME_RE = re.compile(r"@([-\w]+)")
+
+
+def _skip_block(text: str, brace: int) -> int:
+    """The index just past the ``}`` that closes the ``{`` at ``brace``."""
+    depth = 1
+    j = brace + 1
+    n = len(text)
+    while j < n and depth:
+        if text[j] == "{":
+            depth += 1
+        elif text[j] == "}":
+            depth -= 1
+        j += 1
+    return j
+
+
+def _inline_style_blocks(html: str) -> str:
+    """The CSS a page carries in its own ``<style>`` blocks.
+
+    v2.2.90. A page may style itself: ``<style>`` inside the HTML is a
+    real stylesheet, and the browser applies it exactly like an external
+    one. A checker that only reads ``styles.css`` reports a class styled
+    by an inline rule as unstyled -- the same false positive the
+    matcher exists to kill, just one level deeper.
+    """
+    out: list[str] = []
+    for m in re.finditer(r"<style[^>]*>(.*?)</style>", html or "",
+                         re.IGNORECASE | re.DOTALL):
+        block = m.group(1)
+        if block and block.strip():
+            out.append(block)
+    return "\n".join(out)
+
+
+def _css_rules(css_text: str) -> list[tuple[str, str]]:
+    """The stylesheet as ``(selector list, declaration block)`` pairs.
 
     Comments and ``url(...)`` are stripped first: a comment that says
-    "see index.html" is not a class selector, and neither is the
-    ``.html`` inside ``url("index.html")``. Both would otherwise show
-    up as a class the page has to use.
+    "see index.html" is not a selector, and neither is the ``.html``
+    inside ``url("index.html")``.
+
+    A block that holds no selectors at all -- ``@font-face``,
+    ``@keyframes``, ``@page`` -- is skipped: ``0%`` and ``from`` are not
+    class names, and reporting them would be the same false positive
+    the matcher exists to kill.
     """
     text = _CSS_COMMENT_RE.sub(" ", css_text or "")
     text = _CSS_URL_RE.sub(" ", text)
-    out: set[str] = set()
-    for m in _CSS_CLASS_RE.finditer(text):
-        name = m.group(1)
-        if name:
-            out.add(name)
+    text = _CSS_STATEMENT_RE.sub(" ", text)
+    rules: list[tuple[str, str]] = []
+    inside: list[bool] = []      # True = a block whose rules count
+    prelude_start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "{":
+            prelude = text[prelude_start:i].strip()
+            if prelude.startswith("@"):
+                at = _AT_NAME_RE.match(prelude)
+                key = at.group(1).lower() if at else ""
+                if key in _DESCEND_AT_RULES:
+                    inside.append(True)
+                    prelude_start = i + 1
+                    i += 1
+                    continue
+                i = _skip_block(text, i)
+                prelude_start = i
+                continue
+            end = _skip_block(text, i)
+            if prelude and (not inside or inside[-1]):
+                rules.append((prelude, text[i + 1:end - 1]))
+            prelude_start = end
+            i = end
+            continue
+        if ch == "}":
+            if inside:
+                inside.pop()
+            prelude_start = i + 1
+            i += 1
+            continue
+        i += 1
+    return rules
+
+
+# The pieces of ONE compound selector: ``.farm-card``, ``#hero``,
+# ``input``, ``[data-open]``, ``[type="email"]``.
+_CLASS_TOKEN_RE = re.compile(r"\.(-?[_a-zA-Z][\w-]*)")
+_ID_TOKEN_RE = re.compile(r"#([_a-zA-Z][\w-]*)")
+_TYPE_TOKEN_RE = re.compile(r"([a-zA-Z][\w-]*)")
+_NAME_RE = re.compile(r"[-\w]+")
+_ATTR_COND_RE = re.compile(
+    r"""\s*([a-zA-Z_:][-\w:.]*)\s*(?:([~^$*|]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]*)))?\s*"""
+)
+
+
+class _Compound:
+    """The conditions ONE element must meet to match a compound selector.
+
+    ``input.field-input[data-x]`` is one compound: an element matches
+    it only when it is an ``input`` AND carries ``field-input`` AND
+    has ``data-x``.
+
+    Pseudo-classes are NOT conditions. ``:hover`` and ``::before`` say
+    something about WHEN or WHAT, not about WHICH element, and the
+    element is styled either way.
+    """
+
+    __slots__ = ("tag", "classes", "ids", "attrs", "universal")
+
+    def __init__(self, tag: str = "", classes=(), ids=(), attrs=(),
+                 universal: bool = False) -> None:
+        self.tag = tag
+        self.classes = tuple(classes)
+        self.ids = tuple(ids)
+        self.attrs = tuple(attrs)
+        self.universal = universal
+
+    def matches(self, node: _Node) -> bool:
+        if self.tag and node.tag != self.tag:
+            return False
+        for name in self.classes:
+            if name not in node.classes:
+                return False
+        for name in self.ids:
+            if node.ident != name:
+                return False
+        for name, op, value in self.attrs:
+            if name not in node.attrs:
+                return False
+            if op is None:
+                continue
+            actual = node.attrs[name]
+            if op == "=":
+                if actual != value:
+                    return False
+            elif op == "~=":
+                if value not in actual.split():
+                    return False
+            elif op == "|=":
+                if actual != value and not actual.startswith(value + "-"):
+                    return False
+            elif op == "^=":
+                if not actual.startswith(value):
+                    return False
+            elif op == "$=":
+                if not actual.endswith(value):
+                    return False
+            elif op == "*=":
+                if value not in actual:
+                    return False
+        if (not self.tag and not self.universal and not self.classes
+                and not self.ids and not self.attrs):
+            # A compound that is nothing but a pseudo (``:root``,
+            # ``::placeholder``) describes no ordinary element. The
+            # root element is the one thing it can match.
+            return node.tag == "html"
+        return True
+
+
+def _parse_attr_condition(text: str) -> tuple[str, str | None, str | None]:
+    """``[data-open]`` -> ``("data-open", None, None)``;
+    ``[type="email"]`` -> ``("type", "=", "email")``."""
+    m = _ATTR_COND_RE.match(text or "")
+    if not m:
+        return ("", None, None)
+    name = (m.group(1) or "").lower()
+    op = m.group(2)
+    if op is None:
+        return (name, None, None)
+    value = _first(m.group(3) or "", m.group(4) or "", m.group(5) or "")
+    return (name, op, value)
+
+
+def _skip_parens(text: str, start: int) -> int:
+    """The index just past the ``)`` that closes the ``(`` at ``start``."""
+    depth = 0
+    j = start
+    n = len(text)
+    while j < n:
+        if text[j] == "(":
+            depth += 1
+        elif text[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return n
+
+
+def _parse_compound(text: str) -> _Compound:
+    """One compound selector: the conditions a single element must meet."""
+    tag = ""
+    universal = False
+    classes: list[str] = []
+    ids: list[str] = []
+    attrs: list[tuple[str, str | None, str | None]] = []
+    i = 0
+    n = len(text or "")
+    while i < n:
+        ch = text[i]
+        if ch == "*":
+            universal = True
+            i += 1
+            continue
+        if ch == ".":
+            m = _CLASS_TOKEN_RE.match(text, i)
+            if not m:
+                break
+            classes.append(m.group(1))
+            i = m.end()
+            continue
+        if ch == "#":
+            m = _ID_TOKEN_RE.match(text, i)
+            if not m:
+                break
+            ids.append(m.group(1))
+            i = m.end()
+            continue
+        if ch == "[":
+            j = text.find("]", i)
+            if j < 0:
+                break
+            attrs.append(_parse_attr_condition(text[i + 1:j]))
+            i = j + 1
+            continue
+        if ch == ":":
+            # A pseudo-class or a pseudo-element. It says something
+            # about WHEN or WHAT, not about WHICH element, so it is
+            # skipped -- but it must not break the parse.
+            j = i + 1
+            if j < n and text[j] == ":":
+                j += 1
+            m = _NAME_RE.match(text, j)
+            if not m:
+                break
+            i = m.end()
+            if i < n and text[i] == "(":
+                i = _skip_parens(text, i)
+            continue
+        m = _TYPE_TOKEN_RE.match(text, i)
+        if m:
+            tag = m.group(1).lower()
+            i = m.end()
+            continue
+        i += 1
+    return _Compound(tag, classes, ids, attrs, universal)
+
+
+def _split_group(text: str) -> list[str]:
+    """``".a, .b"`` -> ``[".a", ".b"]``. A comma inside brackets or
+    parentheses is not a separator."""
+    out: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in text or "":
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            out.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    out.append("".join(buf))
+    return [part.strip() for part in out if part.strip()]
+
+
+def _split_compounds(selector: str) -> list[tuple[str, str]]:
+    """One selector -> its compounds and the combinators between them.
+
+    The combinator is stored with the compound it PRECEDES: ``""`` for
+    the first, ``" "`` for a descendant, ``">"`` for a child, ``"+"``
+    for an adjacent sibling, ``"~"`` for a general sibling.
+    """
+    parts: list[tuple[str, str]] = []
+    buf: list[str] = []
+    depth = 0
+    combinator = ""
+    i = 0
+    n = len(selector or "")
+
+    def flush() -> None:
+        nonlocal buf, combinator
+        text = "".join(buf).strip()
+        buf = []
+        if text:
+            parts.append((combinator, text))
+            combinator = " "
+
+    while i < n:
+        ch = selector[i]
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        if depth == 0 and ch in ">+~":
+            flush()
+            combinator = ch
+            i += 1
+            continue
+        if depth == 0 and ch.isspace():
+            j = i
+            while j < n and selector[j].isspace():
+                j += 1
+            if j < n and selector[j] in ">+~":
+                # The whitespace belongs to the combinator, not to a
+                # descendant relation.
+                i = j
+                continue
+            flush()
+            i = j
+            continue
+        buf.append(ch)
+        i += 1
+    flush()
+    return parts
+
+
+def _compile_selectors(rules) -> list[list[tuple[str, _Compound]]]:
+    """The stylesheet as a list of selectors, ready to be matched."""
+    out: list[list[tuple[str, _Compound]]] = []
+    for selector_list, _decls in rules:
+        for selector in _split_group(selector_list):
+            parts = [(combinator, _parse_compound(text))
+                     for combinator, text in _split_compounds(selector)]
+            if parts:
+                out.append(parts)
     return out
+
+
+def _matches(parts: list[tuple[str, _Compound]], node: _Node) -> bool:
+    """Does this element match this selector?"""
+    if not parts:
+        return False
+    combinator, compound = parts[-1]
+    if not compound.matches(node):
+        return False
+    rest = parts[:-1]
+    if not rest:
+        return True
+    if combinator == " ":
+        parent = node.parent
+        while parent is not None:
+            if _matches(rest, parent):
+                return True
+            parent = parent.parent
+        return False
+    if combinator == ">":
+        parent = node.parent
+        return parent is not None and _matches(rest, parent)
+    if combinator == "+":
+        sibling = node.previous
+        return sibling is not None and _matches(rest, sibling)
+    if combinator == "~":
+        sibling = node.previous
+        while sibling is not None:
+            if _matches(rest, sibling):
+                return True
+            sibling = sibling.previous
+        return False
+    return False
+
+
+def _styled_classes(nodes: list[_Node],
+                    selectors: list[list[tuple[str, _Compound]]]) -> set[str]:
+    """Every class carried by an element that some rule really matches.
+
+    This is the question the page actually asks. ``.field input``
+    styles the ``<input class="field-input">`` inside ``.field``, even
+    though no rule names ``field-input``.
+    """
+    out: set[str] = set()
+    for node in nodes:
+        for parts in selectors:
+            if _matches(parts, node):
+                out |= node.classes
+                break
+    return out
+
+
+def _classes_of_rules(rules) -> set[str]:
+    """The class names the SELECTORS of these rules name."""
+    out: set[str] = set()
+    for selector_list, _decls in rules:
+        for selector in _split_group(selector_list):
+            for _combinator, text in _split_compounds(selector):
+                out |= set(_parse_compound(text).classes)
+    return out
+
+
+def _css_classes(css_text: str) -> set[str]:
+    """Every class the stylesheet has a RULE for.
+
+    Only the SELECTORS are read. A class name inside a declaration
+    (``content: ".x"``) or inside an attribute selector
+    (``[class~="x"]``) is not a class the page has to use, and
+    reporting it would be the same false positive the matcher exists
+    to kill.
+    """
+    return _classes_of_rules(_css_rules(css_text))
 
 
 def _js_class_mentions(js_text: str) -> set[str]:
@@ -343,6 +893,15 @@ def check_web_set(files: dict[str, str]) -> list[Finding]:
     entirely when the class name is related to a class the stylesheet
     does style, which is the usual explanation.
 
+    v2.2.90: "has no rule of its own" is decided by MATCHING, not by
+    looking the name up. A class is styled when some rule matches an
+    element that carries it -- through an ancestor (``.field input``),
+    through the element's type (``h2``) or through one of its
+    attributes (``input[type=email]``). The live page had ten classes
+    that were styled that way and the check called them unstyled; the
+    ten were false positives, and a worker that believes them goes and
+    writes rules the page does not need.
+
     The other two errors are unambiguous too: a selector that finds
     nothing, and a file the page loads that is not in the deliverable.
 
@@ -367,6 +926,15 @@ def check_web_set(files: dict[str, str]) -> list[Finding]:
     findings: list[Finding] = []
     names = set(files)
 
+    # The stylesheet, read once: the rules, the selectors they compile
+    # to, and the class names those selectors name.
+    rules_by_file = {n: _css_rules(files.get(n) or "") for n in css_files}
+    all_rules = [rule for rules in rules_by_file.values() for rule in rules]
+    selectors = _compile_selectors(all_rules)
+    css_classes = _classes_of_rules(all_rules)
+    js_text = "\n".join(files.get(n) or "" for n in js_files)
+    js_mentions = _js_class_mentions(js_text)
+
     used_classes: set[str] = set()
     dead_classes: set[str] = set()
     unstyled_classes: set[str] = set()
@@ -377,25 +945,42 @@ def check_web_set(files: dict[str, str]) -> list[Finding]:
         inline = _inline_styled(html)
         page_ids = _html_ids(html)
         used_classes |= set(html_classes)
-
-        css_text = "\n".join(files.get(n) or "" for n in css_files)
-        css_classes = _css_classes(css_text)
-        js_text = "\n".join(files.get(n) or "" for n in js_files)
-        js_mentions = _js_class_mentions(js_text)
         used_classes |= js_mentions
 
-        # 1. A class the page uses with no rule of its own. A WARNING on
-        #    its own -- the element may be styled by a rule for its
-        #    parent or for its tag. It is suppressed when the name is
-        #    related to a class the stylesheet DOES style, because that
-        #    is the usual explanation and the worker would otherwise go
-        #    and add a rule it does not need.
+        # 1. A class the page uses with no rule that reaches it. A
+        #    WARNING on its own -- the element may be styled by a rule
+        #    for its parent, for its tag or for one of its attributes.
+        #
+        #    v2.2.90: the rule is no longer "is the class NAME in the
+        #    stylesheet?". It is "does some rule MATCH an element that
+        #    carries the class?" -- the question a browser asks. The
+        #    live page had ten classes that were styled through their
+        #    parent or their tag and the old check called them
+        #    unstyled; a worker that believes it goes and writes rules
+        #    the page does not need.
+        #
+        #    It is still only a WARNING, and it is still suppressed
+        #    when the name is related to a class the stylesheet DOES
+        #    style, because that is the usual explanation.
         if css_files:
+            # v2.2.90: a page may carry its styles IN the page, in a
+            # ``<style>`` block. Those rules style the page just as
+            # well, so the matcher has to see them -- otherwise a class
+            # styled by an inline rule is reported as unstyled, which is
+            # the same false positive the matcher exists to kill.
+            page_selectors = selectors
+            page_css_classes = css_classes
+            inline_css = _inline_style_blocks(html)
+            if inline_css:
+                inline_rules = _css_rules(inline_css)
+                page_selectors = selectors + _compile_selectors(inline_rules)
+                page_css_classes = css_classes | _classes_of_rules(inline_rules)
+            styled = _styled_classes(_html_nodes(html), page_selectors)
             for name in sorted(html_classes):
-                if name in css_classes or name in inline:
+                if name in inline or name in styled:
                     continue
                 unstyled_classes.add(name)
-                if any(_related(name, c) for c in css_classes):
+                if any(_related(name, c) for c in page_css_classes):
                     continue
                 findings.append(Finding(
                     kind="unstyled_class",
@@ -468,9 +1053,13 @@ def check_web_set(files: dict[str, str]) -> list[Finding]:
 
     # 5. The stylesheet rules nothing uses. That is the ERROR: an inert
     #    rule means the styling never reaches the page.
+    #
+    #    v2.2.90: the class names are read from the RULES, not from the
+    #    raw text, so a class inside a declaration or inside an
+    #    attribute selector is not mistaken for a rule.
     if css_files and html_files:
         for css_name in css_files:
-            for name in sorted(_css_classes(files.get(css_name) or "")):
+            for name in sorted(_classes_of_rules(rules_by_file.get(css_name) or [])):
                 if name in used_classes:
                     continue
                 dead_classes.add(name)
@@ -488,6 +1077,10 @@ def check_web_set(files: dict[str, str]) -> list[Finding]:
     # 6. The rename candidates: the page uses a class with no rule, and
     #    the stylesheet has a dead rule with a related name. Naming the
     #    pair turns "these two files disagree" into an edit.
+    #
+    #    v2.2.90: the unstyled classes come from the MATCHER, so the
+    #    hint never proposes a rename for a class that is styled
+    #    through its parent or its tag.
     if dead_classes and unstyled_classes:
         pairs: list[str] = []
         for dead in sorted(dead_classes):
@@ -539,3 +1132,27 @@ def format_findings(findings: list[Finding], limit: int = 20) -> str:
     if not lines:
         lines.append("the deliverable is internally consistent")
     return "\n".join(lines)
+
+
+def handoff_problems(files: dict[str, str]) -> list[str]:
+    """The problems that must be fixed before this set is handed to the QC.
+
+    Plain sentences, one per problem, in the order they should be
+    fixed. An empty list means the set may be handed over. A warning
+    is never in the list: only a defect is.
+
+    Never invents a contract for a set that is not a web set. A set
+    with no page, or with a page and no stylesheet, has nothing this
+    check knows how to judge -- so it says nothing.
+
+    This is the ONE place a worker is told what is wrong with its own
+    deliverable. The kernel's automatic hand-off already refuses to
+    pass a broken set on; a worker that hands its set over ITSELF must
+    be held to the same rule, or the rule has a door in it.
+    """
+    if not files:
+        return []
+    kinds = {_split_kind(name) for name in files}
+    if "html" not in kinds or "css" not in kinds:
+        return []
+    return [f.detail for f in check_web_set(files) if f.severity == "error"]

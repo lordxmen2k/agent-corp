@@ -60,7 +60,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import shutil
 import time
@@ -70,6 +69,7 @@ from pathlib import Path
 from typing import Any
 
 from . import brief as brief_contract
+from . import paths
 
 log = logging.getLogger("agentkernel")
 
@@ -87,16 +87,23 @@ STATUS_DECLINED = "declined"  # the company will not do it
 
 
 def _data_root() -> Path:
-    return Path(os.environ.get("AGENT_CORP_DATA",
-                                "/tmp/agent-corp-data/control-plane"))
+    """The data root. The ONE place that knows it: ``paths.data_root``."""
+    return paths.data_root()
 
 
 def company_dir(company_id: str) -> Path:
-    return _data_root() / "companies" / str(company_id)
+    """The company's folder. The ONE place that knows it."""
+    return paths.company_root(company_id)
 
 
 def job_folder(company_id: str, task_id: str) -> Path:
-    return company_dir(company_id) / "workspace" / "jobs" / str(task_id)
+    """The ONE folder a job's deliverable lives in.
+
+    ``<company>/workspace/jobs/<task_id>``. The kernel reads the
+    deliverable from here and nowhere else, so a file written anywhere
+    else does not exist as far as the kernel is concerned.
+    """
+    return paths.job_dir(company_id, task_id)
 
 
 def store_path(company_id: str) -> Path:
@@ -381,6 +388,17 @@ def _strip_kernel_owned(text: str) -> str:
 
     A bullet goes WHOLE -- the instruction and the lines that continue
     it -- so that no half sentence is left behind to puzzle a reader.
+
+    And then the SECOND path goes: every absolute job path that
+    survived the filter is replaced by the one workspace-relative path
+    the kernel reads (see ``paths.strip_job_paths``). Live proof: the
+    Tico Coffee job ``fd52ea79``. The inherited brief carried the
+    ABSOLUTE job path ``/data/companies/companies/<cid>/jobs/<task>/
+    index.html``. It matched none of the kernel-owned words above, so
+    it SURVIVED into the revision assignment -- and the revision
+    worker wrote there three times while the kernel was reading
+    ``<company>/workspace/jobs/<task>/index.html``. The job could not
+    ship.
     """
     if not text:
         return ""
@@ -397,11 +415,48 @@ def _strip_kernel_owned(text: str) -> str:
             continue
         kept.append(line)
         i += 1
-    return "\n".join(kept).strip()
+    return paths.strip_job_paths("\n".join(kept).strip())
+
+
+def _job_relative(company_id: str, task_id: str, raw: str) -> str:
+    """The ONE path of a declared file: ``jobs/<task_id>/<file>``.
+
+    A declared file can be spelled in several ways -- ``index.html``,
+    ``jobs/<task_id>/index.html``, ``workspace/jobs/<task_id>/
+    index.html``, or an absolute path -- and the assignment must name
+    it ONE way. So every spelling is folded into the workspace-relative
+    path the kernel reads.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    norm, error = paths.normalize_write_path(company_id, task_id, text)
+    if error:
+        # An absolute path outside the job folder: the kernel knows
+        # where the file belongs, so use its NAME in the job folder.
+        norm = _norm(text).rstrip("/").split("/")[-1]
+    rest = norm
+    if rest.startswith("jobs/"):
+        parts = rest.split("/")
+        rest = "/".join(parts[2:]) if len(parts) > 2 else ""
+    elif rest.startswith("workspace/"):
+        rest = rest[len("workspace/"):]
+        if rest.startswith("jobs/"):
+            parts = rest.split("/")
+            rest = "/".join(parts[2:]) if len(parts) > 2 else ""
+    if not rest:
+        return ""
+    return paths.job_rel_path(task_id, rest)
+
+
+def _norm(path: str) -> str:
+    """A path as text, with forward slashes."""
+    return str(path or "").strip().replace("\\", "/")
 
 
 def _revision_brief(change: str, out_path: str, files: list[str],
-                    context: str, live: int) -> str:
+                    context: str, live: int, company_id: str = "",
+                    task_id: str = "") -> str:
     """The assignment a revision worker reads, in the order it reads it.
 
     1. the customer's change, in their words -- FIRST;
@@ -415,6 +470,17 @@ def _revision_brief(change: str, out_path: str, files: list[str],
 
     The original brief follows, labelled as context: it is what the
     deliverable is measured against, and the QC reads it too.
+
+    The path is stated ONE way and then, once, in full. Live proof: the
+    Tico Coffee job ``fd52ea79``. The revision worker was handed an
+    assignment that still carried the absolute job path from the
+    inherited brief, wrote there three times, and the job could not
+    ship -- the kernel was reading a different folder. So the
+    assignment now says, in order: the RELATIVE path the ``write_file``
+    tool expects (``jobs/<task_id>/<file>``), the same folder spelled
+    out in full (so a worker that resolves it absolutely lands in the
+    right place), and that there is no other copy of the files and no
+    other path to write to.
     """
     out: list[str] = []
     out.append("THE CUSTOMER'S CHANGE (in their words -- this is the job):")
@@ -423,15 +489,38 @@ def _revision_brief(change: str, out_path: str, files: list[str],
     out.append("")
     out.append("--- REVISION OF THE DELIVERED VERSION ---")
     out.append("")
-    out.append("1. WRITE TO THIS PATH -- the SAME path the current version "
-               "is on:")
+    out.append("1. WRITE TO THIS ONE PATH -- the SAME path the current "
+               "version is on:")
     out.append("")
-    out.append("   " + (out_path or "spec.output_path -- the same path the "
-                                  "current version is on"))
+    entry = _job_relative(company_id, task_id, out_path)
+    if not entry and files:
+        entry = _job_relative(company_id, task_id, files[0])
+    if entry:
+        out.append("   " + entry)
+    else:
+        out.append("   jobs/%s/<file> -- the same path the current version "
+                   "is on" % (task_id or "<task_id>"))
+    out.append("")
+    out.append("   That is the path the write_file tool expects: it is "
+               "relative to the company's workspace folder, and the "
+               "workspace folder is where the files already are.")
+    if company_id and task_id:
+        out.append("")
+        out.append("   The same folder, in full: "
+                   + str(paths.job_dir(company_id, task_id)))
+    out.append("")
+    out.append("   There is NO other copy of these files and NO other path "
+               "to write to. The kernel reads exactly this folder and "
+               "nothing else, so a file written anywhere else does not "
+               "exist as far as the kernel is concerned.")
     if files:
         out.append("")
-        out.append("   The deliverable is a SET of files. Write every one of "
-                   "them into that same folder: " + ", ".join(files) + ".")
+        out.append("   The deliverable is a SET of files. Write EVERY one "
+                   "of them, each at its own path, into that same folder:")
+        for declared in files:
+            relative = _job_relative(company_id, task_id, declared)
+            if relative:
+                out.append("     - " + relative)
     out.append("")
     out.append("2. THE CURRENT CONTENT IS ALREADY IN THIS MESSAGE:")
     out.append("")
@@ -473,7 +562,8 @@ def _revision_brief(change: str, out_path: str, files: list[str],
 
 
 def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
-                   live: int) -> dict[str, Any]:
+                   live: int, company_id: str = "",
+                   task_id: str = "") -> dict[str, Any]:
     """The spec a revision piece is dispatched with.
 
     The KEYS other code reads are all still there -- ``revision_of``,
@@ -491,7 +581,7 @@ def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
     sections = brief_contract.spec_required_sections(spec)
 
     # What the deliverable IS: context for the QC, with the lines about
-    # the kernel's own work removed.
+    # the kernel's own work -- and every absolute job path -- removed.
     context = _strip_kernel_owned(original_brief)
     assignment = _strip_kernel_owned(str(spec.get("assignment") or ""))
     if assignment:
@@ -502,7 +592,8 @@ def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
     if contract:
         files = [str(f) for f in (contract.get("required_files") or [])]
 
-    spec["brief"] = _revision_brief(change, out_path, files, context, live)
+    spec["brief"] = _revision_brief(change, out_path, files, context, live,
+                                    company_id=company_id, task_id=task_id)
     # The inherited brief keys are gone: the new brief replaces them,
     # and a second copy of the old wording is the trap this fixes.
     for key in ("text", "assignment", "prompt"):
@@ -677,11 +768,19 @@ async def open_change_request(
     old_spec = dict(getattr(sub, "spec", None) or {})
     out_path = (str(old_spec.get("output_path") or "")
                 or str(getattr(sub, "deliverable_path", "") or ""))
+    # The ONE path. An inherited spec that named an ABSOLUTE path is a
+    # second answer to "where does this file live" -- and the pin the
+    # kernel writes with would then point outside the folder the kernel
+    # reads. So an absolute path is folded into the workspace-relative
+    # one; a relative path is left exactly as it was.
+    if out_path and paths._is_absolute(out_path):
+        out_path = _job_relative(company_id, task_id, out_path) or out_path
     # The spec the worker is dispatched with is FOCUSED: the change
     # first, the one path to write, and nothing that could be mistaken
     # for a job to investigate. The brief's content survives as
     # labelled context (see ``_revision_spec``).
-    old_spec = _revision_spec(old_spec, body, out_path, live)
+    old_spec = _revision_spec(old_spec, body, out_path, live,
+                              company_id=company_id, task_id=task_id)
     old_spec["revision_of"] = sub.id
     old_spec["change_request"] = cr.id
     old_spec["qc_feedback"] = body

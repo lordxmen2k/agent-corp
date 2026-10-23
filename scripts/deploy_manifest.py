@@ -45,6 +45,19 @@ PAIRS: list[tuple[str, str]] = [
     # container, and the live runtime would keep refusing to change a
     # shipped job.
     ("agentkernel/agentkernel/changes.py", f"{KERNEL}/changes.py"),
+    # v2.2.90: the ONE place that knows where a job's files live. The
+    # kernel and the worker used to disagree about the folder -- the
+    # worker's CWD is the company root, so a relative "jobs/<task>/x"
+    # meant a different folder to the worker than to the kernel, and an
+    # absolute path escaped the workspace entirely. A module that is not
+    # in this list does not reach the container, and the live runtime
+    # would keep writing files the kernel never reads.
+    ("agentkernel/agentkernel/paths.py", f"{KERNEL}/paths.py"),
+    # v2.2.92: IMAGE deliverables. A poster is not text, and the text
+    # checks cannot see it -- a zero-byte .png passes every text rule.
+    # This module reads the real bytes and says what the picture is, so
+    # the kernel can check an image and SHOW it to the reviewer.
+    ("agentkernel/agentkernel/imagecheck.py", f"{KERNEL}/imagecheck.py"),
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),

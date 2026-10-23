@@ -2387,6 +2387,14 @@ class MessageBus:
             # statistic, like the incomplete-set refusal above: the
             # kernel named the mismatches and the worker fixed them.
             "deliverable_inconsistent": 0,
+            # v2.2.90: the worker aimed a file at a path the kernel does
+            # not read -- an ABSOLUTE path outside the job folder, or
+            # (for a read) outside the company. Both are statistics, not
+            # rescues: the kernel refused and named the one path that
+            # works, and the worker wrote there instead. The refusal IS
+            # the fix, so this is NOT a deliverable-risk counter.
+            "absolute_path_refused": 0,
+            "absolute_read_refused": 0,
         })
         # v2.2.34: the tasks whose ``all_final_passed`` event has already
         # been emitted, mapped to the final-subtask ids that were passed
