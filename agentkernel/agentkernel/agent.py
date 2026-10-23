@@ -39,6 +39,20 @@ log = logging.getLogger("agentkernel")
 # worker needs to update its own subtask instead of the parent task.
 _MAX_EVENT_CHARS = 24000
 
+# v3.9: how many times ONE turn may tell the model to stop re-reading
+# a file whose content is already in its assignment.
+#
+# The guidance is a CORRECTION. A correction the model ignores twice
+# is not information any more -- it is a loop, and the kernel has
+# better things to do with the turn than repeat itself.
+#
+# Live proof: the Tico Coffee landing-page revision (task fd52ea79,
+# piece bb885f64). The worker re-read ``styles.css`` 15 times in 18
+# model iterations; the repeat guard fired SIX times and each time
+# only said "do NOT call read_file again", so the turn ran on to the
+# tool cap (30) with the change made on disk and never handed over.
+_INLINE_READ_GUIDANCE_MAX = 2
+
 
 def _same_call(a, b) -> bool:
     """Do two tool-call entries describe the same call?"""
@@ -956,6 +970,11 @@ class Agent:
         # inline, so a pointless re-read of it is guided rather than
         # fatal.
         self._inline_draft_paths = set()
+        # v3.9: how many times THIS TURN has already told the model to
+        # stop re-reading that inline file. The guidance is capped (see
+        # ``_INLINE_READ_GUIDANCE_MAX``): the third time the guard
+        # fires on the inline path, the turn ENDS.
+        self._inline_read_guidance = 0
         try:
             _body = getattr(event, "body", None)
             if isinstance(_body, dict):
@@ -1407,6 +1426,48 @@ class Agent:
                     # inline.
                     if _read_is_inline_draft(self._recent_tool_calls,
                                              self._inline_draft_paths):
+                        # v3.9: THE GUIDANCE IS CAPPED.
+                        #
+                        # The guidance below is a correction, and the
+                        # model may need one. But a correction the
+                        # model IGNORES is not information: the guard
+                        # used to fire as often as the model repeated
+                        # itself, and each firing only repeated the
+                        # same sentence.
+                        #
+                        # Live proof: the Tico Coffee revision (task
+                        # fd52ea79, piece bb885f64). The worker read
+                        # styles.css 15 times in 18 model iterations,
+                        # the guard fired SIX times, and the turn ran
+                        # to the tool cap (30) with the change made on
+                        # disk and never handed over.
+                        #
+                        # So the guidance is given AT MOST TWICE in one
+                        # turn. The THIRD time the guard fires on the
+                        # inline path, the turn ENDS -- with a reason,
+                        # so the log says WHY it ended.
+                        #
+                        # The turn that ends this way is NOT a model
+                        # failure: it adds nothing to the error counter
+                        # and it does not trip the consecutive-error
+                        # wire -- the same rule the other turn-stop
+                        # reasons follow.
+                        if self._inline_read_guidance >= _INLINE_READ_GUIDANCE_MAX:
+                            log.warning(
+                                "turn ended after stop reason: %s (%s)",
+                                "repeat guard: the model kept re-reading a "
+                                "file whose content is already in its "
+                                "assignment", self.config.role,
+                            )
+                            self._turn_stopped = True
+                            self._turn_stop_reason = (
+                                "repeat guard: the model kept re-reading a "
+                                "file whose content is already in its "
+                                "assignment"
+                            )
+                            self._set_state("waiting", self._turn_stop_reason)
+                            break
+                        self._inline_read_guidance += 1
                         try:
                             self.history.append({
                                 "role": "user",
@@ -1897,6 +1958,32 @@ class Agent:
             # deliverable). v0.4.1 content audit catches the real case.
             pass
 
+        # v3.9: THE HAND-OFF IS ABOUT THE FILES ON DISK.
+        #
+        # The turn is over. The deliverable is (maybe) on disk, and the
+        # reviewer is the role that decides whether the work is good.
+        #
+        # The hand-over used to hang on the MODEL: the kernel only
+        # handed a deliverable over from the ``write_file`` handler or
+        # from the force-progress takeover, which runs AFTER this
+        # point. A worker that made the change with ``run_python`` (or
+        # a shell edit) and never called ``send_message(to="QC")`` left
+        # the piece running and the customer with nothing.
+        #
+        # Live proof: the Tico Coffee landing page (task fd52ea79,
+        # piece bb885f64). The change WAS on disk; the piece stayed
+        # running for ever.
+        #
+        # So the kernel asks the reviewer to look at it. The decision
+        # is still the one the kernel already makes (see
+        # ``_hand_off_code_deliverable``): the declared set must be
+        # COMPLETE -- otherwise the worker is told which files are
+        # missing, by path -- and the files must hang together. When
+        # it is not hand-over, this is a no-op.
+        handed_on_disk = await self._hand_off_deliverable_on_disk(event)
+        if handed_on_disk:
+            task_complete = True
+
         # v3: lazy-model guard. If the CEO responded to an OWNER
         # request with a pure "respond" action and no real work, the
         # model is being lazy. The kernel itself opens a barrier and
@@ -2007,9 +2094,14 @@ class Agent:
         # alongside read_messages tool calls, which set task_complete=True
         # at line 734 and short-circuited the gate. The gate must be
         # able to override a "done" answer if no real work was produced.
+        #
+        # v3.9: ...but NOT when the deliverable was already handed over
+        # from disk. The normal path wins: once the reviewer has the
+        # files, the takeover would only duplicate the hand-off.
         if (self.current_task_id is not None
                 and self._model_iters_on_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
-                and not progress_made):
+                and not progress_made
+                and not handed_on_disk):
             t = self.tasks.get(self.current_task_id)
             spec_dict = (t.spec if t and isinstance(t.spec, dict) else {"brief": str(t.spec or "")})
             brief = spec_dict.get("brief", t.title if t else "")
@@ -2196,6 +2288,84 @@ class Agent:
                         and p.stat().st_size > 0)
         except Exception:  # noqa: BLE001
             return False
+
+    # v3.9: the roles that OWN a deliverable. A role that owns none has
+    # nothing to hand over -- the reviewer judges FILES, and these roles
+    # do not produce files.
+    _DELIVERABLE_ROLES = frozenset({
+        "Copywriter", "Designer", "Engineer", "Marketer", "Writer",
+        "Researcher", "Integrator", "Programmer",
+    })
+
+    async def _hand_off_deliverable_on_disk(self, event: Message | None) -> bool:
+        """Hand the deliverable to the reviewer because it IS on disk.
+
+        v3.9. THE DELIVERABLE CONTRACT IS ABOUT THE FILES ON DISK.
+
+        Live symptom: the Tico Coffee landing page (task
+        ``fd52ea79``), the revision piece ``bb885f64``. The customer
+        asked for ONE declaration (``width: 100%`` on the ``.hero-cta``
+        rule in ``styles.css``). The worker made exactly that change on
+        disk -- with ``run_python``, a legitimate surgical edit -- and
+        then never handed it to the QC. The turn ended at the tool cap,
+        the piece stayed ``running`` and the change request stayed
+        ``working`` for ever. The change was correct and complete on
+        disk the whole time.
+
+        The hand-over used to depend on the MODEL: the kernel handed a
+        deliverable over from the ``write_file`` handler (``tools.py``)
+        or from the force-progress takeover, which runs AFTER the
+        turn's loop has ended. A worker that produced the deliverable
+        with any other tool, and did not itself call
+        ``send_message(to="QC")``, left the piece running and the
+        customer with nothing.
+
+        So the kernel asks the reviewer to look at what is on disk, at
+        the END of the turn. The DECISION is still the one the kernel
+        already makes -- ``_hand_off_code_deliverable`` checks that the
+        declared set is COMPLETE (and asks for the missing files by
+        path when it is not), checks that the files hang together, and
+        then sends the hand-over. Nothing here changes WHAT the
+        hand-over says or WHERE it points: the path stays the pinned
+        output path.
+
+        It does NOT fire for a role that owns no deliverable, and not
+        for a piece that is already with the QC (IN_QC) or settled
+        (PASSED / FAILED / SUPERSEDED).
+
+        Returns True when the hand-over was made.
+        """
+        if self.config.role not in self._DELIVERABLE_ROLES:
+            return False
+        if not self.current_subtask_id or not self.current_task_id:
+            return False
+        try:
+            sub = self.tasks.get_subtask(self.current_subtask_id)
+        except Exception:  # noqa: BLE001
+            sub = None
+        if sub is None:
+            return False
+        try:
+            from .task import SubtaskState
+            state = getattr(sub, "state", None)
+            if state not in (SubtaskState.RUNNING, SubtaskState.READY):
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        try:
+            handed = await self._hand_off_code_deliverable(event)
+        except Exception:  # noqa: BLE001
+            log.exception("could not hand the deliverable of %s to the QC",
+                          self.current_task_id[:8])
+            return False
+        if handed:
+            log.warning(
+                "hand-off on disk: %s's piece %s is on disk and the model "
+                "never handed it over -- handing it to the QC",
+                self.config.role, self.current_subtask_id[:8],
+            )
+            self._set_state("waiting", "deliverable on disk: handed to QC")
+        return bool(handed)
 
     async def _hand_off_code_deliverable(self, event: Message) -> bool:
         """Hand a code deliverable that IS on disk to the QC.

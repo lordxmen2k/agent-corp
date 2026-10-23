@@ -118,15 +118,34 @@ class TestEventIsNotTruncated(unittest.TestCase):
 
     def test_the_dispatch_body_puts_the_ids_first(self) -> None:
         """Even a truncated render must carry the ids."""
+        import ast
         import inspect
 
         from agentkernel import tools
         for fn in (tools._submit_plan.fn, tools._dispatch):
             src = inspect.getsource(fn)
             self.assertIn('"subtask_id": sub.id', src)
-            # the ids must come before the bulky spec in the body dict
-            self.assertLess(src.index('"subtask_id": sub.id'),
-                            src.index('"spec": sub.spec'))
+            # the ids must come before the bulky spec in the body dict.
+            #
+            # v2.2.118: the rule is the ORDER OF THE KEYS in the body
+            # dict, so it is read off the parsed source and not off a
+            # substring: the spec is no longer the raw ``sub.spec``
+            # (the dispatch drops the kernel's own capture of the
+            # original brief), and a source that mentions "spec" in a
+            # comment must not be mistaken for the body.
+            keys = None
+            for node in ast.walk(ast.parse(src)):
+                if not isinstance(node, ast.Dict):
+                    continue
+                names = [k.value for k in node.keys
+                         if isinstance(k, ast.Constant)]
+                if "subtask_id" in names and "spec" in names:
+                    keys = names
+                    break
+            self.assertIsNotNone(
+                keys, "the dispatch body must carry the ids and the spec")
+            self.assertLess(keys.index("subtask_id"), keys.index("spec"),
+                            "the ids must come before the bulky spec")
 
 
 class TestPinnedOutputPath(unittest.TestCase):

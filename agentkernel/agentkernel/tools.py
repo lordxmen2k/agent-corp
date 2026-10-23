@@ -6038,6 +6038,36 @@ async def _release_dependents(passed_subtask, ctx) -> None:
             await _dispatch(s, ctx)
 
 
+def _dispatched_spec(spec: Any) -> Any:
+    """The spec as the WORKER sees it.
+
+    v2.2.118. A revision's spec carries the ORIGINAL brief of the job
+    under ``original_brief``: the kernel's own capture, so the second
+    change request on a job reads the job's brief and not the first
+    revision's assignment.
+
+    The worker does not need that capture. The assignment's CONTEXT
+    block already carries the original brief, labelled as context. So
+    dispatching the capture as well would put the job's brief in front
+    of the worker TWICE -- the very duplication this version removes.
+    The capture stays in the STATE (the piece's spec), where the next
+    change request reads it from; it does not travel with the work
+    order.
+    """
+    if not isinstance(spec, dict):
+        return spec
+    try:
+        from . import changes as change_contract
+        key = change_contract.ORIGINAL_BRIEF_KEY
+    except Exception:  # noqa: BLE001
+        key = "original_brief"
+    if key not in spec:
+        return spec
+    out = dict(spec)
+    out.pop(key, None)
+    return out
+
+
 async def _dispatch(sub, ctx) -> None:
     """Send the worker a REQUEST to start its READY subtask."""
     from .task import SubtaskState
@@ -6047,7 +6077,7 @@ async def _dispatch(sub, ctx) -> None:
         "subtask_id": sub.id,
         "task_id": sub.parent_id,
         "title": sub.title,
-        "spec": sub.spec,
+        "spec": _dispatched_spec(sub.spec),
     }
 
     # v2.2.29: hand the worker the DRAFT IT IS REVISING.

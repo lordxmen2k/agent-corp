@@ -1193,6 +1193,29 @@ def recover_stranded_jobs(company_id: str, tasks: Any) -> list[dict[str, Any]]:
 CONTEXT_HEADING = ("ORIGINAL JOB BRIEF -- CONTEXT ONLY (the delivered "
                    "version already satisfies it; it is not a work order)")
 
+#: The key the ORIGINAL brief of a job is kept under, on the spec of
+#: a revision.
+#:
+#: The brief of a job is REPLACED by the assignment of a revision --
+#: that is the work order the worker reads. But the brief of the JOB
+#: is what the deliverable IS, and the QC measures against it, so it
+#: has to survive the replacement. It is captured ONCE, under this
+#: key, and read from here afterwards.
+ORIGINAL_BRIEF_KEY = "original_brief"
+
+#: The lines that introduce a WORK ORDER: the customer's change and
+#: the revision instructions. A text that carries one of them is a
+#: revision assignment -- and a revision assignment inside another one
+#: is a second work order, which is what the live Tico Coffee job
+#: (``fd52ea79``) handed the Programmer: the assignment was 11,030
+#: characters long and said the same thing twice, so the worker read
+#: files for eighteen model iterations instead of making the one edit
+#: it had been asked for.
+_REVISION_ANCHORS = (
+    "THE CUSTOMER'S CHANGE (in their words",
+    "--- REVISION OF THE DELIVERED VERSION ---",
+)
+
 #: The lines the KERNEL owns: the paths, the copies and the packaging.
 #:
 #: A brief that tells a worker to mirror the deliverable into a second
@@ -1248,6 +1271,93 @@ def _strip_kernel_owned(text: str) -> str:
         kept.append(line)
         i += 1
     return paths.strip_job_paths("\n".join(kept).strip())
+
+
+def _is_revision_anchor(line: str) -> bool:
+    """Is this line one of the markers that introduce a work order?"""
+    text = str(line or "").strip()
+    if CONTEXT_HEADING and CONTEXT_HEADING in text:
+        return True
+    for anchor in _REVISION_ANCHORS:
+        if anchor in text:
+            return True
+    return False
+
+
+def _first_content_line(lines: list[str]) -> int:
+    """The index of the first line with something on it, or -1."""
+    for i, line in enumerate(lines):
+        if line.strip():
+            return i
+    return -1
+
+
+def _recover_original_brief(text: str) -> str:
+    """The ORIGINAL brief inside a text that may be a revision assignment.
+
+    A revision assignment is a WORK ORDER: the customer's change first,
+    then the instructions, and the original brief UNDER the context
+    heading, labelled as context. So:
+
+    * a text that carries the context heading is a revision assignment,
+      and the original brief is what is under that heading -- the LAST
+      one, because a nested assignment carries the heading again;
+    * a text with no context heading is already an original brief --
+      unless it OPENS with a work order, which is what a revision
+      assignment looks like when its context block is missing.
+
+    And the defence in depth: what comes out must not itself be a work
+    order. If it still carries the revision markers, the block they
+    introduce is cut out, so a second work order can never reach the
+    worker.
+    """
+    raw = str(text or "")
+    if not raw.strip():
+        return ""
+    lines = raw.splitlines()
+
+    cut = -1
+    for i, line in enumerate(lines):
+        if CONTEXT_HEADING in line:
+            cut = i
+    if cut >= 0:
+        lines = lines[cut + 1:]
+    else:
+        head = _first_content_line(lines)
+        if head < 0 or not _is_revision_anchor(lines[head]):
+            return raw.strip()
+        lines = lines[head:]
+
+    for i, line in enumerate(lines):
+        if _is_revision_anchor(line):
+            lines = lines[:i]
+            break
+    return "\n".join(lines).strip()
+
+
+def _original_brief_of(spec: dict[str, Any]) -> str:
+    """The ORIGINAL brief of a job -- never a revision assignment.
+
+    Read in this order:
+
+    1. the CAPTURED original (``original_brief``), when the spec has
+       one -- the brief of the job, captured when the first revision
+       replaced it;
+    2. otherwise the current brief, RECOVERED: a brief that carries
+       the context heading is a revision assignment, and the original
+       brief is what is under that heading;
+    3. otherwise the current brief, which is already an original brief.
+
+    Live proof that this matters: the Tico Coffee job (``fd52ea79``).
+    The first change request replaced the job's brief with the
+    revision assignment, so the SECOND change request read that
+    assignment as the job's brief and nested it -- the worker was
+    handed two work orders and a brief inside the second one.
+    """
+    captured = spec.get(ORIGINAL_BRIEF_KEY)
+    if isinstance(captured, str) and captured.strip():
+        return captured.strip()
+    return _recover_original_brief(brief_contract.brief_text(spec))
 
 
 def _job_relative(company_id: str, task_id: str, raw: str) -> str:
@@ -1531,18 +1641,42 @@ def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
     the customer's change is about. It is what the assignment points the
     worker at, and it is what the QC judges the change against.
 
+    And ONE more still: ``original_brief``, the brief of the JOB,
+    captured here before the brief is replaced by the assignment. The
+    context of a revision is read from it, so the second change request
+    on a job shows the original brief and not the first revision's
+    assignment.
+
     The contract is preserved STRUCTURALLY (the file set, the entry
     point, the required sections), so the QC can still check the
     deliverable against it without the original wording.
     """
     spec = dict(old_spec or {})
-    original_brief = brief_contract.brief_text(spec)
+    # The ORIGINAL brief -- the job's own brief, never a revision
+    # assignment.
+    #
+    # The brief of a job is REPLACED by the assignment of a revision
+    # (that is the work order), so reading the current brief as "the
+    # original" reads the LAST revision's assignment once there has
+    # been one -- and the assignment is nested inside the assignment.
+    # Live proof: the Tico Coffee job (``fd52ea79``). The second
+    # change request produced an assignment of 11,030 characters with
+    # the customer's change in it TWICE, and the worker spent eighteen
+    # model iterations reading files instead of making the one edit.
+    original_brief = _original_brief_of(spec)
     contract = brief_contract.contract_for(spec)
     sections = brief_contract.spec_required_sections(spec)
 
     # What the deliverable IS: context for the QC, with the lines about
     # the kernel's own work -- and every absolute job path -- removed.
-    context = _strip_kernel_owned(original_brief)
+    #
+    # The CAPTURED original is the stripped brief: the whole spec is
+    # dispatched to the worker, so a key that kept the kernel's own
+    # instructions ("Mirror the same ...", "workspace/jobs/...") would
+    # put them back in front of the worker -- the exact trap
+    # ``_strip_kernel_owned`` exists to remove.
+    original_brief = _strip_kernel_owned(original_brief)
+    context = original_brief
     assignment = _strip_kernel_owned(str(spec.get("assignment") or ""))
     if assignment:
         context = (context + "\n\n" + assignment).strip() if context \
@@ -1565,6 +1699,15 @@ def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
     spec["brief"] = _revision_brief(change, out_path, files, context, live,
                                     company_id=company_id, task_id=task_id,
                                     target=target_name)
+    # The ORIGINAL brief is captured ONCE, here, under its own key --
+    # the moment the brief of the job is replaced by the work order.
+    #
+    # It is what the deliverable IS, and what the QC measures against,
+    # so it has to survive the replacement. And the NEXT change
+    # request reads it from here: the context of a revision is always
+    # the brief of the JOB, never an earlier revision's assignment.
+    if original_brief:
+        spec[ORIGINAL_BRIEF_KEY] = original_brief
     if target_name:
         spec["target_file"] = target_name
 

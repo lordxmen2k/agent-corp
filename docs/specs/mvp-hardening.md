@@ -4952,3 +4952,182 @@ the release closes the change request.
 
 CI green: 1140 kernel, 172 control-plane, 45 eval, 41 dashboard,
 manifest 46.
+
+### 10.115 ONE deciding place: does the deliverable hang together?
+
+**Live symptom.** The customer asked for ONE declaration -- `width:
+100%` on the `.hero-cta` rule of `styles.css` -- on the Tico Coffee
+landing page (`fd52ea79`, revision piece `bb885f64`). The worker made
+exactly that change. Then the force-progress takeover logged:
+
+    force-progress: the code deliverable for fd52ea79 does not hang
+    together -- telling the worker instead of handing it over
+
+and the worker did what it was told: it REWROTE the delivered
+stylesheet and DELETED two rules the customer had already approved
+(`.wordmark-name` and `.contact-wrap`). Work nobody asked for, on a
+job the customer had already paid for.
+
+**The rule.** A REVISION is judged against the delivered version it
+was asked to change. A problem the delivered version already had is
+not the revision's problem -- the customer must be able to change
+their own job.
+
+**The defect.** The rule was implemented in ONE path and not the
+other, and the two answers drifted apart:
+
+- `tools.py::_deliverable_consistency` called
+  `static_check.new_findings(files, baseline or None)` -- WITH the
+  baseline, read from the delivered version through
+  `_revision_baseline_files`.
+- `bus.py::MessageBus.deliverable_problems` called
+  `static_check.check_web_set(files)` -- with NO baseline, so a
+  revision was judged against NOTHING and every problem the delivered
+  version already had came back as the revision's.
+
+The docstring of `_deliverable_consistency` already said the two
+"cannot drift apart". They could, and did: the hand-off gate asked
+the question with the baseline, and the takeover that fired when the
+hand-over did not happen asked it WITHOUT one.
+
+**The fix.** `bus.deliverable_problems` now asks the SAME question
+through the SAME place: it delegates to `tools._deliverable_consistency`
+(lazily imported, so there is no circular import) and keeps its public
+shape exactly -- `""` when the set is fine or is not a web set, else
+`"; ".join(...)` of at most four details.
+
+**Measured on the live files.** The delivered version 1 has exactly
+two findings; the revision's own files have none:
+
+| the set | `check_web_set` | `new_findings(., baseline)` |
+|---|---|---|
+| delivered v1 | 2 errors | -- |
+| the revision | 0 errors | 0 errors |
+
+Before the fix the bus reported the two delivered findings against
+the revision; after it, it reports neither.
+
+#### Test
+
+`agentkernel/tests/test_consistency_one_deciding_place.py` (7 tests):
+the delivered version's problem is not the revision's problem; a
+problem the revision introduces is still reported; the bus and the
+gate give the same answer; a first delivery with no baseline still
+reports everything (the old case).
+
+4 of the 7 fail on the old code.
+
+### 10.116 The hand-over is about the FILES ON DISK
+
+**Live symptom.** The same Tico revision. The change was correct and
+complete on disk the whole time -- and the piece stayed `running`
+and the change request stayed `working` for ever.
+
+**The rule.** The deliverable contract is about the FILES ON DISK, not
+about which tool produced them and not about whether the model
+remembered to report them.
+
+**The defect.** The kernel handed a deliverable to the reviewer from
+exactly two places: the `write_file` handler (`tools.py`, into
+`_auto_hand_off_to_qc`) and the force-progress takeover
+(`agent.py`), which runs AFTER the turn's loop has ended. This worker
+made the change with `run_python` -- a legitimate surgical edit, and
+the right tool for a one-declaration change to a 9 KB stylesheet --
+so neither path fired. The turn ran to the tool cap, and the change
+sat on disk, unreviewed, forever.
+
+**The fix.** `agent.py::_hand_off_deliverable_on_disk` runs where the
+turn's loop ends and asks the reviewer to look at what is on disk. It
+reuses `_hand_off_code_deliverable` unchanged, so the DECISION is
+still the kernel's existing one: the declared set must be COMPLETE
+(otherwise the worker is told which files are missing, by path), the
+files must hang together, and the path stays the pinned output path.
+It does not fire for a role that owns no deliverable, nor for a piece
+that is already with the QC or settled.
+
+The force-progress takeover now steps aside when the hand-over
+already happened, so the normal path wins.
+
+#### Test
+
+`agentkernel/tests/test_handoff_on_disk.py`: a deliverable that is on
+disk and was never reported is handed to the QC; a piece already with
+the QC is not handed over twice; an incomplete set is NOT handed over
+(the missing-files ask happens instead); a non-worker role does not
+hand over.
+
+### 10.117 A correction the model IGNORES is a loop, not information
+
+**Live symptom.** The same Tico revision, again: 18 model iterations,
+15 identical `read_file(styles.css)` calls, 6 `run_python` calls,
+about ten minutes, ending at "tool cap hit (30)". The repeat guard
+fired SIX times -- and each time it only appended "Do NOT call
+read_file again" to the history, reset its window and let the turn
+continue.
+
+**The rule.** Every retry, watchdog and guidance loop needs a cap.
+A correction the model has ignored twice is not information any more.
+
+**The fix.** `_INLINE_READ_GUIDANCE_MAX = 2`: the guidance is given at
+most twice in one turn. The third time the guard fires on the inline
+path, the turn ENDS, with a reason the log shows ("repeat guard: the
+model kept re-reading a file whose content is already in its
+assignment"). Ending the turn is safe because of v2.2.116: the
+hand-over now happens from what is on disk.
+
+A turn that ends this way is NOT a model failure: it adds nothing to
+the error counter and it does not trip the consecutive-error wire.
+
+#### Test
+
+`agentkernel/tests/test_read_loop_cap.py`: the guidance is given at
+most twice; the turn ends when the model keeps re-reading the inline
+draft; the end reason names the repeat guard.
+
+### 10.118 A revision assignment never nests a revision
+
+**Live symptom.** The same Tico revision, one layer up. The
+assignment the Programmer actually received was **11,030 characters**
+and stated the customer's change TWICE, the revision instructions
+TWICE, and the original brief once, buried inside the first copy.
+
+**The defect.** `_revision_spec` built the CONTEXT of a revision from
+the CURRENT brief of the piece it was revising. But the first change
+request REPLACES that brief with the revision's assignment -- so the
+second change request read the first assignment as the job's
+"original brief" and nested it. A work order inside a work order.
+
+**The fix.** The job's original brief is captured ONCE, under
+`original_brief` on the piece's spec, and read from there afterwards.
+Where the capture is not available (a job from before this change),
+the original is RECOVERED from the current brief: it is what is under
+the `CONTEXT_HEADING` marker -- the LAST one, because a nested
+assignment carries the marker again. As defence in depth, what comes
+out must not itself be a work order: if it still carries the revision
+markers, the block they introduce is cut out.
+
+**And the capture does not travel with the work order.** The whole
+spec is dispatched to the worker, so dispatching the capture as well
+would put the job's brief in front of the worker a second time, next
+to the CONTEXT block that already carries it -- the duplication coming
+back through the front door. `tools.py::_dispatched_spec` strips it:
+the capture stays in the STATE, where the next change request reads
+it from.
+
+**Measured.** The live assignment went from 9,916 characters to 6,801;
+the end-to-end path (two change requests through the real store) went
+from 6,276 characters with the headings twice to 3,413 with them once.
+
+#### Test
+
+`agentkernel/tests/test_revision_no_nesting.py` (13 tests): the
+customer's change is stated once; the revision instructions are stated
+once; the context is the original brief and not the earlier
+assignment; the first-revision case is byte-for-byte what it was; the
+re-render path (`refresh_revision_spec`) is covered too. 8 of the 13
+fail on the old code.
+
+`agentkernel/tests/test_dispatched_spec.py` (3 tests): the capture is
+not dispatched; the work order still is; a first delivery's spec is
+untouched. 1 of the 3 fails on the old code.
+

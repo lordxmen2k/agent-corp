@@ -476,6 +476,37 @@ class CrutchCounters(dict):
         return sorted(self.per_task.keys())
 
 
+class _NoTaskLookup:
+    """The task store that is not there.
+
+    v2.2.115. The bus can serve a company before its store is wired in,
+    and the deciding place reads the parent job's own brief through the
+    store. Without one there is nothing to read, and a missing store is
+    not a crash.
+    """
+
+    def get(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+
+class _DeliverableContext:
+    """The little context the ONE deciding place needs.
+
+    v2.2.115. ``tools._deliverable_consistency`` reads three things off
+    its context: the company the deliverable's files live in, the task
+    store (the parent job's own brief can carry the file contract) and
+    the job the deliverable belongs to. This is that context, and
+    nothing else -- so the bus asks the SAME question, through the SAME
+    place, as the hand-off gate.
+    """
+
+    def __init__(self, company_id: str, tasks: Any = None,
+                 task_id: str = "") -> None:
+        self.company_id = str(company_id or "")
+        self.tasks = tasks if tasks is not None else _NoTaskLookup()
+        self.current_task_id = str(task_id or "")
+
+
 class MessageBus:
     def _dead_branch_revisions(self, task_id: str, parent_subs: list[dict],
                                company_id: str = "") -> dict[str, str]:
@@ -1482,47 +1513,44 @@ class MessageBus:
         worker should never have to go looking for a defect the kernel
         already knows about.
 
+        v2.2.115. ONE DECIDING PLACE. The question is asked through
+        ``tools._deliverable_consistency`` -- the same function the
+        hand-off gate uses -- so this answer and the gate's answer
+        cannot drift apart.
+
+        Live proof: the Tico Coffee job (``fd52ea79``), revision piece
+        ``bb885f64``. This method asked ``static_check.check_web_set``
+        with NO baseline, so a REVISION was judged against NOTHING and
+        every problem the DELIVERED version already had came back as
+        the revision's. The delivered landing page had two dead rules
+        (``.wordmark-name``, ``.contact-wrap``); the customer asked for
+        ONE declaration (``width: 100%``) in ``.hero-cta``; the
+        force-progress takeover said the deliverable "does not hang
+        together", the worker rewrote the stylesheet and DELETED two
+        rules the customer had already approved, and the change request
+        never closed.
+
         Returns "" when the set is fine or when it is not a web set --
         the watchdog must not invent a problem.
         """
         try:
-            from . import static_check
-            from . import brief as brief_contract
+            from .tools import _deliverable_consistency
             spec = getattr(sub, "spec", None)
             spec = spec if isinstance(spec, dict) else {}
-            contract = brief_contract.contract_for(spec)
-            if not contract:
+            # The company is the one the bus itself was built with: that
+            # is the folder the deliverable was written to. The per-task
+            # resolver is the fallback for a bus that serves several
+            # companies.
+            company_id = (self._company_id_for(task_id)
+                          or getattr(self, "_company_id", "") or "")
+            ctx = _DeliverableContext(
+                company_id, getattr(self, "_task_store", None),
+                str(task_id or ""))
+            _findings, problems, _judged = _deliverable_consistency(
+                ctx, str(task_id or ""), spec)
+            if not problems:
                 return ""
-            names = contract.get("required_files") or []
-            if not names:
-                return ""
-            files: dict[str, str] = {}
-            for raw in names:
-                name = str(raw or "").strip()
-                if not name:
-                    continue
-                if name.startswith("jobs/"):
-                    parts = name.split("/", 2)
-                    if len(parts) != 3 or parts[1] != str(task_id):
-                        continue
-                    name = parts[2]
-                try:
-                    from .tools import _resolve_workspace_file
-                    p = _resolve_workspace_file(self._company_id or "", name,
-                                                task_id)
-                    if p is None or not Path(p).is_file():
-                        continue
-                    files[name] = Path(p).read_text(encoding="utf-8",
-                                                   errors="replace")
-                except Exception:  # noqa: BLE001
-                    continue
-            if not files:
-                return ""
-            findings = static_check.check_web_set(files)
-            errors = static_check.errors_of(findings)
-            if not errors:
-                return ""
-            return "; ".join(f.detail for f in errors[:4])
+            return "; ".join(str(p) for p in problems[:4])
         except Exception:  # noqa: BLE001
             log.exception("could not check the deliverable of %s",
                           str(task_id)[:8])
