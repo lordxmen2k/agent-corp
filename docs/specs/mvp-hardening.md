@@ -4735,3 +4735,59 @@ restored.
 
 CI green: 1124 kernel, 172 control-plane, 45 eval, 41 dashboard,
 manifest 46.
+
+---
+
+### 10.110 The draft is the file the change is ABOUT (v2.2.110)
+
+**Live symptom.** The Tico Coffee revision for the grounded change
+(`ec53093c`) was dispatched correctly -- the brief said "WRITE TO THIS
+ONE PATH -- the file the customer's change is about" and named
+`styles.css` -- and the worker did nothing but look. The log:
+
+```
+run_python  ... reading styles.css ...
+run_python  ... reading styles.css ...
+run_python  ... reading styles.css ...      (thirty times)
+```
+
+and no `write_file` at all.
+
+**Root cause.** The assignment says:
+
+> 2. THE CURRENT CONTENT IS ALREADY IN THIS MESSAGE:
+> - the delivered text is in this message as `previous_draft`;
+> - it is already on disk at the path above.
+> Do NOT go looking for it. ... do not run python to inspect the
+> workspace: there is nothing to find ...
+
+and `previous_draft` held the content of **index.html** -- the revised
+piece's `deliverable_path`, which is the ENTRY file. The stylesheet the
+worker had to change was NOT in the message, and the brief told the
+worker not to go looking for it. So it went looking, thirty times.
+
+The worker was not misbehaving. The kernel promised content in the
+message and sent the content of a different file.
+
+**The rule.** The kernel promises content in the message, so it has to
+be the content of the file the message NAMES. For a customer change
+that is the target file; for a QC revision it is still the file the QC
+rejected.
+
+**The fix.** `tools.py::_dispatch` resolves the draft path the same way
+it resolves the assignment's one path: the target file for a customer
+change, the revised piece's `deliverable_path` for a QC revision. The
+target comes from `spec["target_file"]`, and falls back to the
+customer's own words (`changes.py::_named_target_file`) when the piece
+does not carry it.
+
+#### Test
+
+`agentkernel/tests/test_revision_draft_target.py` (3 tests, **2 fail on
+the old code**): the draft is the file the customer named; the draft
+path is the target; and a QC revision keeps the entry file as its
+draft (the OLD case, proved to still work on both the old and the new
+code).
+
+CI green: 1127 kernel, 172 control-plane, 45 eval, 41 dashboard,
+manifest 46.

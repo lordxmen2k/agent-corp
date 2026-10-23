@@ -5960,9 +5960,43 @@ async def _dispatch(sub, ctx) -> None:
             old = None
         if old is not None:
             old_path = str(getattr(old, "deliverable_path", "") or "")
-            if old_path:
+            # v2.2.110. For a CUSTOMER CHANGE the draft is the file the
+            # change is ABOUT.
+            #
+            # The draft was the revised piece's ``deliverable_path`` --
+            # the ENTRY file. But the assignment for a customer change
+            # points at the file the customer NAMED, and says: "the
+            # delivered text is in this message as ``previous_draft`` ...
+            # Do NOT go looking for it ... do not run python to inspect
+            # the workspace".
+            #
+            # Live proof: the Tico Coffee job (``fd52ea79``). The
+            # customer asked for a change in ``styles.css``. The
+            # assignment carried the content of ``index.html`` as the
+            # draft -- so the stylesheet the worker had to change was
+            # NOT in the message, and the worker went to the workspace
+            # for it: thirty ``run_python`` calls, reading the same
+            # stylesheet, and nothing written.
+            #
+            # So for a customer change the draft is the TARGET file. The
+            # kernel promises content in the message, so it has to be
+            # the content of the file the message names.
+            _draft_path = old_path
+            _target = str(spec.get("target_file") or "").split("/")[-1]
+            if not _target:
                 try:
-                    p = _resolve_workspace_file(ctx.company_id, old_path,
+                    from .changes import _named_target_file
+                    _declared = ((spec.get("deliverable_spec") or {})
+                                 .get("required_files") or [])
+                    _target = _named_target_file(
+                        str(spec.get("qc_feedback") or ""), _declared)
+                except Exception:  # noqa: BLE001
+                    _target = ""
+            if _target and sub.parent_id:
+                _draft_path = "jobs/%s/%s" % (sub.parent_id, _target)
+            if _draft_path:
+                try:
+                    p = _resolve_workspace_file(ctx.company_id, _draft_path,
                                                 sub.parent_id,
                                                 extra_job_ids=_scope_job_ids(ctx),
                                                 bus=ctx.bus)
@@ -5972,7 +6006,7 @@ async def _dispatch(sub, ctx) -> None:
                     try:
                         body["previous_draft"] = p.read_text(
                             encoding="utf-8", errors="replace")[:24000]
-                        body["previous_draft_path"] = old_path
+                        body["previous_draft_path"] = _draft_path
                         body["qc_feedback"] = str(
                             getattr(old, "last_notes", "") or "")[:4000]
                     except Exception:  # noqa: BLE001
