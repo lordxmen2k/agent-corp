@@ -316,7 +316,15 @@ def run_live(brief: dict[str, Any], base_url: str = DEFAULT_BASE_URL,
             "thread_id": thread_id, "task_id": task_id,
             "timed_out": timed_out, "attached": attached,
         }
-    result = rubric.score(brief, content or "", path=path_used or filename,
+    # The path handed to the rubric is the path of the file that WAS
+    # delivered -- or nothing, when nothing was delivered. Handing it
+    # the EXPECTED name when the file is missing would make the
+    # contract gate pass on a job that shipped no file at all, which
+    # is the one thing the gate exists to catch. The baseline harness
+    # (evals/baseline.py) and the product's own score endpoint
+    # (control-plane/app/v2_api.py) use this same rule: one rule, one
+    # number, wherever the work was judged.
+    result = rubric.score(brief, content or "", path=path_used or None,
                            files=files or None)
     result["state"] = state
     result["thread_id"] = thread_id

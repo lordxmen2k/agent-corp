@@ -5131,3 +5131,139 @@ fail on the old code.
 not dispatched; the work order still is; a first delivery's spec is
 untouched. 1 of the 3 fails on the old code.
 
+
+---
+
+### 10.119 The dashboard's key is the file's key (v2.2.119)
+
+**What the customer asked for.**
+
+> *"The key does not disappear all the time otherwise it can be inconvenient,
+> it is saved in the env file right"*
+>
+> *"make it a permanent fixture as long as it exists in that file, this will
+> avoid any headaches"*
+
+**What it was.** The dashboard is a browser app that calls an API which
+requires `X-API-Key`. The key lived in the BROWSER: the operator pasted it
+into the Operator panel and it was kept in local storage. A cleared browser, a
+new machine or an expired paste meant asking for it again -- and the thing
+the customer was describing is not the paste, it is the DISAPPEARING. The key
+already had exactly one home: `config/secrets.env`, the file the control
+plane reads on boot. The dashboard could not see it, so it asked for a second
+copy.
+
+**The fix: the dashboard's own SERVER sends the key.**
+
+* `dashboard/nginx.conf` is a TEMPLATE with exactly ONE placeholder --
+  `proxy_set_header X-API-Key "@@AGENT_CORP_API_KEY@@";`. The key is SET on
+  the request, never passed through from the browser.
+* `dashboard/entrypoint.sh` (new) reads the key out of the mounted
+  `config/secrets.env` using the control plane's OWN rules -- exact name,
+  comments ignored, quoted values, CRLF, BOM, first non-empty wins -- escapes
+  it for sed, REFUSES a key containing a quote or a control character, never
+  logs it, and substitutes ONLY that one placeholder. A blanket `envsubst`
+  would rewrite every `$VAR` in the nginx config; this does not.
+* `dashboard/Dockerfile` installs the entry point CR-stripped;
+  `docker-compose.yml` mounts `./config/secrets.env:/etc/agent-corp/secrets.env:ro`
+  and binds the published port to `127.0.0.1:8080:80`. The dashboard now
+  fronts an authenticated API, so it is bound to the loopback instead of
+  being published.
+* The browser keeps nothing: `api.ts` treats the key as SERVER-SUPPLIED and
+  the browser key is only an override for a remote control plane;
+  `OperatorView.tsx` shows the fetched key masked with Show and Copy and no
+  longer asks for a paste.
+
+**Measured.** 20 new dashboard tests, 61 dashboard tests pass, `nginx -t`
+validated inside a real `nginx:1.27-alpine`. Proven live: a stale browser key
+is REPLACED by the file's key, and `GET /api/v2/threads` with no key at all
+now answers 200 through the dashboard. The dashboard's entry point logged
+*"dashboard: the control plane's API key came from
+/etc/agent-corp/secrets.env"*.
+
+**Collateral, fixed in the same change.** Two messages in the front end still
+said the wrong thing about a 401 (`providers.ts`, `AuthenticatedImage.tsx`):
+they spoke as if the browser's key were the thing that was missing. It is now
+the server's job, and the copy says so.
+
+---
+
+### 10.120 The quality score reaches the customer (v2.2.120)
+
+**The symptom.** The job page's **Quality score** panel -- the product's own
+measure of the work -- read, on a DELIVERED job:
+
+> *Not scored yet*
+> *Nobody has scored this job yet, so there is no score to show.*
+
+On every job. A delivered landing page, a delivered price page, everything.
+
+**Three defects, all in the path between a shipped job and its number.**
+
+**1. The deployed product could not measure anything.** The score is computed
+by `evals/rubric.py` -- the ONE rubric, the same one CI and the eval harness
+use. The control plane loads it with `_rubric()`, which looks for the rubric
+in `<repo>/evals` and then `/app/evals`. `control-plane/Dockerfile` copied
+`agentkernel`, `control-plane` and `company-image` into the image and never
+the `evals` directory. Probed inside the running container:
+`evals_dir: None`, `rubric module: None` -- so `_score_thread` returned
+`_unscored()` for every job it was ever asked about. The panel was
+decorative.
+
+**2. The scorer judged an arbitrary file of a set.** A landing page is a SET
+(index.html + styles.css + app.js). `_score_thread` took the brief's entry
+when the entry was among the delivered files, but when it was NOT, it fell
+back to `files[0]` -- the newest file by mtime -- and handed THAT to the
+rubric, so the contract gate reported *"the file is named app.js, the brief
+asked for index.html"*: a job that shipped the wrong file was judged on a
+file it did deliver, and a job that delivered the right files under the
+wrong name was reported as a success for the wrong artifact.
+
+**3. The declared contract was invisible to the product.** The contract the
+kernel ENFORCED -- which files must exist, which one is the entry point,
+which strings the deliverable must carry -- lived in the company's
+`subtasks.json` and nowhere else. The thread row's `deliverable_spec` is
+empty for a job dispatched through the kernel, so the rubric brief had no
+declared set: a three-file page was judged one file at a time.
+
+**The fix.**
+
+* **The kernel records the contract it enforced.** The manifest the kernel
+  already writes at ship time (`deliverable.zip.manifest.json`, the one
+  kernel-written document the product already reads) now carries it:
+  `manifest["contract"] = {required_files, entry, contains, package_format}`.
+  The manifest is read with `brief.contract_for(spec)` -- the kernel's ONE
+  reader of a contract, the same one the QC checks the deliverable with --
+  so a second parser cannot drift from the one that enforces. A job that
+  declared no contract gets an EMPTY one: nothing is invented, because a
+  manifest that claims a contract nobody declared is worse than one that
+  claims none. A contract that cannot be written as JSON is dropped rather
+  than fatal: the archive and the file list ARE the deliverable.
+* **The image ships the rubric.** `COPY evals /app/evals`, with the reason
+  in a comment.
+* **The scorer judges the entry against the declared set.** The scored path
+  is the file that WAS delivered -- or nothing, when nothing was delivered.
+  The `files` map is the declared set. The content is the entry's content.
+  The kernel's contract wins over the thread's declared spec, because it is
+  what the kernel enforced.
+* **One rule everywhere.** The live harness (`evals/run_eval.py`) used to
+  hand the rubric the EXPECTED file name when no file was delivered, which
+  made the contract gate PASS on a job that shipped nothing -- a document
+  brief with a word count scored 0.85 and PASSED, because the contract
+  dimension is only worth 0.1. The baseline harness and the product
+  already used the honest rule; the live harness was the outlier. It now
+  matches, so the number on the dashboard is the number the eval reports.
+
+**Measured.** 8 kernel tests (7 fail on the old code), 18 control-plane
+tests (10 fail on the old code), 2 eval tests (1 fails on the old code).
+CI green: **1184 kernel**, **207 control-plane**, **47 eval**, **61
+dashboard**, 46 manifest files.
+
+**Collateral, fixed in the same change.** The control-plane boot tests
+booted the control plane with the DEVELOPER'S REAL API KEY: the app's
+import-time secrets loader reads the repo's `config/secrets.env`, so on any
+machine that has one -- a laptop, a deployed box -- the child came up
+authenticated and 9 of the tests answered 401. The suite was failing
+because of the developer's environment, not because of the code. The child
+now boots an explicitly UNCONFIGURED control plane (an empty secrets
+file), so the tests measure the code and nothing else.

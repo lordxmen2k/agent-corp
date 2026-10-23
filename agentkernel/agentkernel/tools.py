@@ -5365,6 +5365,12 @@ def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], l
 
     One rule, one name, and the folder holds ONE package: the rule
     names it, and any other package the kernel built is removed.
+
+    The manifest also records the CONTRACT the kernel enforced -- the
+    files the deliverable must have, its entry point, the strings it
+    must carry. The manifest is the one kernel-written document the
+    product already reads, and the contract is what the product needs
+    to measure the delivered work against what was asked for.
     """
     from pathlib import Path as _P
     from . import package as _pkg
@@ -5381,6 +5387,19 @@ def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], l
     sub = next((s for s in subs if getattr(s, "deliverable_path", "")), None)
     spec = dict(getattr(sub, "spec", None) or {}) if sub is not None else {}
     primary = str(getattr(sub, "deliverable_path", "") or "") if sub is not None else ""
+    # The contract the kernel ENFORCED, recorded in the manifest so the
+    # product can measure the delivered work against what was DECLARED.
+    # ``brief`` is the ONE reader of a contract -- a second parser here
+    # would drift from the one the QC checks the deliverable with. A
+    # job that declared no contract gets an EMPTY one: nothing is
+    # invented, because a manifest that claims a contract nobody
+    # declared is worse than one that claims none.
+    try:
+        from . import brief as brief_contract
+        contract = brief_contract.contract_for(getattr(sub, "spec", None))
+    except Exception:  # noqa: BLE001
+        # A contract that cannot be read is not a reason not to ship.
+        contract = {}
     try:
         fmt = _pkg.normalise_format(spec.get("package_format"))
     except Exception:  # noqa: BLE001
@@ -5417,7 +5436,7 @@ def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], l
         manifest = _pkg.package_directory(
             folder, archive, fmt,
             exclude=[archive.name, archive.name + ".manifest.json"],
-            version=version)
+            version=version, contract=contract)
     except Exception as e:  # noqa: BLE001
         log.warning("could not refresh the package for %s: %s",
                     task_id[:8], e)

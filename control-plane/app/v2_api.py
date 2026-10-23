@@ -961,35 +961,101 @@ def _eval_brief_for(title: str):
     return loose
 
 
-def _thread_brief(facts: dict[str, Any]):
+def _contract_list(value: Any) -> list[str]:
+    """A contract's list of names, as a list.
+
+    The kernel's own reader accepts a single string where a list is
+    expected (``contains: "Shop the Roast"``), so this one does too.
+    A string that was read as a list of characters would name every
+    letter of the deliverable, and the rubric would ask for each of
+    them.
+    """
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        return [str(v).strip() for v in value if str(v).strip()]
+    return []
+
+
+def _job_contract(facts: dict[str, Any],
+                  deliverable: dict[str, Any]) -> dict[str, Any]:
+    """The contract a product job is judged against.
+
+    The kernel's own record wins: ``deliverable["manifest"]["contract"]``
+    is what the kernel ENFORCED at ship time -- the files it required,
+    the entry point it checked, the strings it looked for. A contract
+    the customer declared when the thread was created (the thread
+    row's ``deliverable_spec``) fills in whatever the manifest does
+    not state, so a job shipped before the kernel recorded the
+    contract is still judged against what it declared.
+
+    A manifest written before that field existed simply has no
+    ``contract`` key, and a manifest that is not a dict at all must not
+    take the panel down: it is read as ``.get("contract") or {}`` and
+    every value is checked before it is used.
+    """
+    contract: dict[str, Any] = {}
+    spec = facts.get("deliverable_spec") or {}
+    if isinstance(spec, str):
+        # The kernel's own reader accepts a contract that was carried
+        # as JSON text, so this one does too.
+        import json
+
+        try:
+            spec = json.loads(spec)
+        except Exception:  # noqa: BLE001
+            spec = {}
+    if isinstance(spec, dict):
+        contract.update({k: v for k, v in spec.items()
+                         if v not in (None, "", [], {})})
+    manifest = deliverable.get("manifest") or {}
+    if not isinstance(manifest, dict):
+        manifest = {}
+    from_kernel = manifest.get("contract") or {}
+    if isinstance(from_kernel, dict):
+        contract.update({k: v for k, v in from_kernel.items()
+                         if v not in (None, "", [], {})})
+    return contract
+
+
+def _thread_brief(facts: dict[str, Any], contract: dict[str, Any]):
     """The rubric brief for a job that is not an eval brief.
 
-    A product job carries its own contract: the file it was told to
-    write (``deliverable_filename``) and the set of files it was told
-    to ship (``deliverable_spec``). That contract is what the rubric's
-    contract gate checks, so it is the brief the rubric gets. The
-    criteria the job does not state are not invented here: the rubric
-    scores them as "the brief asked for nothing", which is what the
-    rubric says when a brief says nothing.
+    A product job carries its own contract: the set of files it was
+    told to ship, the entry point among them, and the strings the
+    deliverable has to contain. That contract is what the rubric's
+    contract gate and its structure gate check, so it is the brief the
+    rubric gets.
+
+    ``output_path`` is the ENTRY -- the file the job was told to write
+    -- because a landing page is a SET (index.html + styles.css +
+    app.js): a scorer that judges the first file of a set judges the
+    wrong file, and a deliverable that is right is reported as broken.
+
+    The criteria the job does not state are not invented here: the
+    rubric scores them as "the brief asked for nothing", which is what
+    the rubric says when a brief says nothing.
 
     ``None`` when the job carries no contract at all: there is
     nothing to judge, and a score with no criteria behind it is a
     made-up number rather than a measurement.
     """
-    spec = facts.get("deliverable_spec") or {}
-    if not isinstance(spec, dict):
-        spec = {}
-    filename = str(facts.get("deliverable_filename") or "").strip()
-    required = [str(f) for f in (spec.get("required_files") or [])]
-    if not filename and not required:
+    entry = str(contract.get("entry") or "").strip()
+    if not entry:
+        entry = str(facts.get("deliverable_filename") or "").strip()
+    required = _contract_list(contract.get("required_files"))
+    contains = _contract_list(contract.get("contains"))
+    if not entry and not required:
         return None
     rubric: dict[str, Any] = {}
     if required:
         rubric["required_files"] = required
+    if contains:
+        rubric["required_elements"] = contains
     return {
         "id": f"thread:{facts.get('id')}",
         "title": facts.get("title") or "",
-        "output_path": filename or required[0],
+        "output_path": entry or required[0],
         "rubric": rubric,
     }
 
@@ -1085,7 +1151,12 @@ def _unscored() -> dict[str, Any]:
 
 def _score_thread(facts: dict[str, Any],
                   deliverable: dict[str, Any]) -> dict[str, Any]:
-    """Score a thread's deliverable with the eval rubric."""
+    """Score a thread's deliverable with the eval rubric.
+
+    The SAME instrument the eval harness uses (``evals/run_eval.py``)
+    on the SAME input: the entry file of the deliverable, judged
+    against the contract the kernel enforced.
+    """
     mod = _rubric()
     if mod is None:
         return _unscored()
@@ -1096,7 +1167,8 @@ def _score_thread(facts: dict[str, Any],
         # Nothing shipped: there is no deliverable to judge.
         return _unscored()
 
-    brief = _eval_brief_for(facts.get("title") or "") or _thread_brief(facts)
+    brief = (_eval_brief_for(facts.get("title") or "")
+             or _thread_brief(facts, _job_contract(facts, deliverable)))
     if brief is None:
         # No brief the rubric can use: no criteria, so no measurement.
         return _unscored()
@@ -1109,42 +1181,39 @@ def _score_thread(facts: dict[str, Any],
         if name and name not in contents:
             contents[name] = str(entry.get("content") or "")
 
+    # The ENTRY is the file the brief named, and it is the only file
+    # that is scored on its own: a landing page is a SET, and scoring
+    # some other file of the set is scoring the wrong file.
+    #
+    # When the entry is NOT there, the path handed to the rubric is
+    # EMPTY, not the name of a file that was shipped instead. The
+    # rubric's contract gate compares the path it is given with the
+    # brief's output_path, so handing it the EXPECTED name would make
+    # the gate pass on a job that shipped the wrong file; handing it
+    # nothing is what makes it say "no deliverable file (expected
+    # ...)", which is the truth about the job.
     fname = Path(str(brief.get("output_path") or "")).name
-    if not fname:
-        fname = str(files[0].get("name") or "")
     content = ""
-    path_used = fname
-    files_arg = None
-
-    if fname in contents:
+    path_used = ""
+    if fname and fname in contents:
         content = contents[fname]
         path_used = fname
-    else:
-        # The job shipped something else. The contract gate has to say
-        # so, so the path handed to the rubric is the file that WAS
-        # shipped -- a job that answered with the wrong file is a bad
-        # job, not an unjudged one.
-        actual = str(files[0].get("name") or "")
-        path_used = actual
-        content = contents.get(actual, "")
 
+    # A SET deliverable is scored as a set: the contract gate asks
+    # whether every declared file is there, so the scorer has to hold
+    # them all. This is the live scorer's rule, and the map is keyed by
+    # the DECLARED name -- the rubric asks "is the file the contract
+    # named there?", not "is a file with that name somewhere?".
     required = (brief.get("rubric") or {}).get("required_files") or []
+    files_arg = None
     if required:
-        # A SET deliverable is scored as a set: the contract gate asks
-        # whether every declared file is there, so the scorer has to
-        # hold them all. This is the live scorer's rule.
-        declared = {str(n).lstrip("./") for n in required}
-        subset = {n: c for n, c in contents.items() if n.lstrip("./") in declared}
-        if subset:
-            files_arg = subset
-            if fname in subset:
-                content = subset[fname]
-                path_used = fname
-            else:
-                # The entry the brief named is missing, but the rest of
-                # the set is here -- the contract gate must say so.
-                content = "\n".join(subset.values())
-                path_used = fname
+        subset: dict[str, str] = {}
+        for want in required:
+            name = str(want).lstrip("./")
+            bare = Path(name).name
+            if bare and bare in contents:
+                subset[name] = contents[bare]
+        files_arg = subset or None
 
     try:
         result = mod.score(brief, content, path=path_used, files=files_arg)

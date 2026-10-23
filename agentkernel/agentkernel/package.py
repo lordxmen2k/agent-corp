@@ -106,6 +106,17 @@ class Manifest:
     # one, and the earlier version stays downloadable. The manifest is
     # the document the customer reads, so the version belongs on it.
     version: int = 1
+    # The contract the KERNEL ENFORCED for this deliverable: which
+    # files it must have, which one is the entry point, which strings
+    # it must carry. The kernel is the only component that knows it --
+    # it is declared in the subtask's spec and checked at hand-off --
+    # and the manifest is the one kernel-written document the product
+    # already reads. So the contract is recorded HERE, at ship time.
+    #
+    # A job that declared no contract has an EMPTY one. Nothing is
+    # invented: a manifest that claims a contract nobody declared is
+    # worse than a manifest that claims none.
+    contract: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -114,11 +125,57 @@ class Manifest:
             "file_count": self.file_count,
             "total_bytes": self.total_bytes,
             "version": self.version,
+            "contract": dict(self.contract or {}),
             "files": [f.as_dict() for f in self.files],
         }
 
     def paths(self) -> list[str]:
         return [f.path for f in self.files]
+
+
+def _json_safe(value: Any) -> Any:
+    """The value as plain JSON data, or ``None`` when it cannot be one.
+
+    The manifest is written with ``json.dumps``, so everything in it has
+    to be a plain type. A contract is read out of a spec -- data the
+    kernel does not own -- so one odd value in it must not be allowed
+    to stop a job from shipping: the archive and the file list ARE the
+    deliverable, and the contract is extra information about it.
+
+    A tuple becomes a list (it is the same thing to JSON) and anything
+    else that is not plain data is DROPPED rather than guessed at. A
+    bool survives as true/false: it is an int to Python and JSON keeps
+    it apart from the number 1.
+    """
+    if isinstance(value, (str, int, float)):
+        return value
+    if isinstance(value, (list, tuple)):
+        out: list[Any] = []
+        for item in value:
+            safe = _json_safe(item)
+            if safe is not None:
+                out.append(safe)
+        return out
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            safe = _json_safe(item)
+            if safe is not None:
+                out[str(key)] = safe
+        return out
+    return None
+
+
+def _contract_json(contract: Any) -> dict[str, Any]:
+    """A contract as the plain dict the manifest carries.
+
+    An empty contract means the job declared none. That is a fact, not
+    a failure, so it is never filled in with something plausible.
+    """
+    if not isinstance(contract, dict):
+        return {}
+    safe = _json_safe(contract)
+    return safe if isinstance(safe, dict) else {}
 
 
 def normalise_format(fmt: str | None) -> str:
@@ -326,7 +383,8 @@ def _safe_members(root: Path, exclude: Iterable[str] = ()) -> list[tuple[Path, s
 def package_directory(root: Path, out_path: Path,
                       fmt: str = DEFAULT_PACKAGE_FORMAT,
                       exclude: Iterable[str] = (),
-                      version: int = 1) -> Manifest:
+                      version: int = 1,
+                      contract: dict[str, Any] | None = None) -> Manifest:
     """Pack a job folder into one archive and write its manifest.
 
     Writes ``out_path`` (the archive), ``<out_path>.manifest.json``
@@ -337,6 +395,15 @@ def package_directory(root: Path, out_path: Path,
     contents: a package that contains itself is a corrupt package.
 
     ``version`` is which version of the deliverable this is (v2.2.78).
+
+    ``contract`` is the deliverable contract the kernel enforced: the
+    files the deliverable must have, its entry point, the strings it
+    must carry. It is recorded on the manifest so the product can
+    measure the delivered work against what was DECLARED, and it is
+    recorded HERE because the kernel is the only component that knows
+    the contract. A contract that cannot be written as JSON is dropped
+    rather than fatal -- the archive and the file list are the
+    deliverable, and the contract is extra information about it.
     """
     root = Path(root)
     out_path = Path(out_path)
@@ -374,6 +441,7 @@ def package_directory(root: Path, out_path: Path,
         total_bytes=sum(f.size for f in files),
         files=files,
         version=int(version),
+        contract=_contract_json(contract),
     )
     # The manifest is written BEFORE the archive so the text inside the
     # archive is the listing of exactly what is in it.

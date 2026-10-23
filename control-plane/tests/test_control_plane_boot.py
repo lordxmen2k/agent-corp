@@ -113,6 +113,26 @@ class TestControlPlaneBoot(unittest.TestCase):
             # and verifies HTTP plumbing. The model client never gets
             # called because we never submit a job here.
         }
+        # The child must boot an UNCONFIGURED control plane.
+        #
+        # The comment above is a wish, not a fact: the child inherits
+        # this machine's environment, and the control plane's own
+        # secrets loader reads the repo's config/secrets.env at import
+        # time. On a machine that has one -- a developer laptop, or a
+        # deployed box -- the child came up with a REAL API key, the
+        # middleware demanded it, and every call in this test answered
+        # 401. The suite then failed because of the developer's
+        # environment rather than because of the code, which is the
+        # worst way for a test to fail.
+        #
+        # So the key is removed from the environment AND the child is
+        # pointed at an empty secrets file: the loader takes the first
+        # file that exists, reads nothing from it, and stops.
+        cls.env.pop("AGENT_CORP_API_KEY", None)
+        cls.env.pop("AGENT_CORP_API_KEY_FILE", None)
+        empty_secrets = cls.data_dir / "secrets.env"
+        empty_secrets.write_text("", encoding="utf-8")
+        cls.env["AGENT_CORP_SECRETS_FILE"] = str(empty_secrets)
         # Start control plane.
         #
         # v2.2.44: the child's output goes to a FILE, not a pipe. Nothing

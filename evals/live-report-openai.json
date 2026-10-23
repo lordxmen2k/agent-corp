@@ -1,0 +1,30 @@
+{
+ "id": "acme-pricing-page",
+ "title": "Write the pricing page copy for Acme Analytics",
+ "role": "Copywriter",
+ "scores": {
+  "contract": 1.0,
+  "structure": 1.0,
+  "substance": 1.0,
+  "fidelity": 1.0,
+  "completeness": 1.0,
+  "constraints": 1.0
+ },
+ "gates": {
+  "contract": true,
+  "structure": true,
+  "substance": true,
+  "fidelity": true
+ },
+ "failed_gates": [],
+ "total": 1.0,
+ "threshold": 0.8,
+ "passed": true,
+ "issues": [],
+ "words": 532,
+ "state": "done",
+ "thread_id": "621f4807a720",
+ "task_id": "6c4497b3-f743-4b5c-a8c5-6a50ab623b18",
+ "timed_out": false,
+ "attached": false
+}

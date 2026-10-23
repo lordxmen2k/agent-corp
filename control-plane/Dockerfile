@@ -11,6 +11,12 @@ COPY agentkernel /app/agentkernel
 COPY control-plane /app
 COPY company-image /app-company-image
 
+# The eval rubric has to be in the image. The score endpoint loads it
+# from /app/evals/rubric.py (the control plane is at /app/app), and
+# without this copy the rubric is not there: every live job answers
+# "unscored" and the quality panel can never measure anything.
+COPY evals /app/evals
+
 # Symlink so docker_ops.py's path resolution works.
 # It looks for parents[2]/company-image/app/main.py. With this
 # Dockerfile, parents[2] of /app/app/docker_ops.py is /, so the
