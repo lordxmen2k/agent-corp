@@ -404,6 +404,17 @@ class Agent:
     # ---- public ----
 
     async def run(self) -> None:
+        # v2.2.102: the inbox is released when the LOOP ends -- not after
+        # every turn. The cleanup belongs to the loop, not to the try
+        # inside it: a `finally` on the inner try would run after every
+        # single turn and unsubscribe the agent from the bus while it
+        # was still working.
+        try:
+            await self._run_forever()
+        finally:
+            await self._release_inbox()
+
+    async def _run_forever(self) -> None:
         log.info("agent %s started", self.config.role)
         while not self._stopped:
             try:
@@ -495,8 +506,45 @@ class Agent:
                     self.current_task_id = None
                 self.checkpoint()
             except asyncio.CancelledError:
-                self._stopped = True
-                break
+                # v2.2.102: a cancelled TURN is not a dead agent.
+                #
+                # The old code treated every CancelledError as "the agent
+                # is done" and BROKE out of the loop. But a
+                # CancelledError raised INSIDE the turn -- by an inner
+                # wait, by a model client that gave up, by a child task
+                # that was cancelled -- means this turn ended and
+                # nothing more. The agent loop was ending anyway.
+                #
+                # And that was fatal, because the agent's inbox stayed
+                # SUBSCRIBED with the bus. The bus's pool dispatch keeps
+                # one queue per agent instance and hands the next
+                # message to the first IDLE queue -- a dead agent's queue
+                # is idle, so it kept winning. The message was then
+                # swallowed by the orphaned pending get: never logged,
+                # never counted, never delivered.
+                #
+                # Live proof: the Verdem Coffee job (dc1c9104). The
+                # Programmer wrote index.html, its turn raised a
+                # CancelledError, and the agent died with its queue
+                # still subscribed. The kernel's message to write the
+                # remaining two files was put on that dead queue
+                # (qsize 0 -> 1) and 286 ms later the queue was empty
+                # again -- the message was GONE. The job sat with nobody
+                # working on it for ever, and so did the Tico Coffee
+                # revision.
+                #
+                # The distinction is exact: `Task.cancelling()` is > 0
+                # when the agent's OWN task is being cancelled (the
+                # company is shutting down), and 0 when a CancelledError
+                # merely travelled up from inside the turn.
+                current = asyncio.current_task()
+                if self._stopped or (current is not None
+                                     and current.cancelling()):
+                    self._stopped = True
+                    raise
+                log.info("agent %s: the turn was cancelled; going back to "
+                         "waiting", self.config.role)
+                continue
             except Exception as e:
                 log.exception("agent %s loop error", self.config.role)
                 self._set_state("waiting", f"error: {e}")
@@ -505,6 +553,37 @@ class Agent:
 
     def stop(self) -> None:
         self._stopped = True
+
+    async def _release_inbox(self) -> None:
+        """Give the inbox back to the bus, and let no message die here.
+
+        v2.2.102. Called when the agent's loop ends.
+        """
+        pending = self._pending_inbox_get
+        self._pending_inbox_get = None
+        held: Message | None = None
+        if pending is not None:
+            if pending.done() and not pending.cancelled():
+                try:
+                    got = pending.result()
+                except Exception:  # noqa: BLE001
+                    got = None
+                if isinstance(got, Message):
+                    held = got
+            else:
+                pending.cancel()
+        try:
+            self.bus.unsubscribe(self.config.role, self.config.inbox)
+        except Exception:  # noqa: BLE001
+            pass
+        if held is not None:
+            try:
+                await self.bus.publish(held)
+                log.info("agent %s: re-published the message it was holding",
+                         self.config.role)
+            except Exception:  # noqa: BLE001
+                log.exception("agent %s: could not re-publish the held "
+                              "message", self.config.role)
 
     def checkpoint(self) -> None:
         # callers can persist via the state store if they want;
@@ -606,14 +685,48 @@ class Agent:
                 self._pending_inbox_get = asyncio.ensure_future(
                     self.config.inbox.get())
             try:
-                msg = await asyncio.wait_for(
-                    asyncio.shield(self._pending_inbox_get),
-                    timeout=deadline)
+                # v2.2.102: asyncio.wait NEVER cancels what it waits for.
+                #
+                # `wait_for` cancels the future it is waiting on when the
+                # deadline passes, and `asyncio.Queue.get()` loses the
+                # item it had already taken off the queue when it is
+                # cancelled. The shield was meant to protect the pending
+                # get from that, and mostly did -- but a CancelledError
+                # that came from INSIDE the wait left the pending get
+                # alive with nobody left to read it, and it swallowed
+                # the next message for ever.
+                #
+                # `asyncio.wait` returns (done, pending) and leaves the
+                # pending future ALIVE. So the pending get is never
+                # cancelled, and a message that arrives during the
+                # window is still there when the agent looks again.
+                #
+                # The wait is done in SLICES, so a STOPPED agent notices
+                # promptly: the company shuts down by setting the flag,
+                # and an agent that only looks at the flag every five
+                # seconds is an agent that holds the shutdown up.
+                until = time.monotonic() + deadline
+                msg = None
+                while True:
+                    remaining = until - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    done, _still = await asyncio.wait(
+                        {self._pending_inbox_get},
+                        timeout=min(remaining, 0.5))
+                    if self._pending_inbox_get in done:
+                        try:
+                            msg = self._pending_inbox_get.result()
+                        except Exception:  # noqa: BLE001
+                            msg = None
+                        break
+                    if self._stopped:
+                        break
             except asyncio.TimeoutError:
                 msg = None
             except asyncio.CancelledError:
-                # The agent itself is being cancelled: leave the pending
-                # get alone and let it go.
+                # The agent itself is being cancelled. The pending get is
+                # released by `_release_inbox` when the loop ends.
                 raise
             if isinstance(msg, Message):
                 self._pending_inbox_get = None
@@ -629,9 +742,19 @@ class Agent:
                     self._pending_wakeup_get = asyncio.ensure_future(
                         wakeup_q.get())
                 try:
-                    evt = await asyncio.wait_for(
-                        asyncio.shield(self._pending_wakeup_get),
-                        timeout=0.1)
+                    # v2.2.102: the same rule as the inbox -- a wake-up
+                    # that is never cancelled is a wake-up that cannot be
+                    # lost. `asyncio.wait` never cancels what it waits
+                    # for.
+                    done, _still = await asyncio.wait(
+                        {self._pending_wakeup_get}, timeout=0.1)
+                    if self._pending_wakeup_get in done:
+                        try:
+                            evt = self._pending_wakeup_get.result()
+                        except Exception:  # noqa: BLE001
+                            evt = None
+                    else:
+                        evt = None
                 except asyncio.TimeoutError:
                     evt = None
                 if isinstance(evt, dict):

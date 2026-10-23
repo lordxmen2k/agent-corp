@@ -137,11 +137,17 @@ class TestMadeProgressSignal(unittest.TestCase):
         self.assertTrue(r2.made_progress)
 
     def test_run_loop_does_not_publish_stuck_after_progress(self) -> None:
-        """A turn that succeeded must not produce a 'stuck' response."""
+        """A turn that succeeded must not produce a 'stuck' response.
+
+        v2.2.102: the check reads the whole Agent class, not just
+        ``Agent.run``. The run loop now lives in ``Agent._run_forever``
+        (so the inbox can be released when the LOOP ends), and the guard
+        moved with it.
+        """
         import inspect
 
         from agentkernel.agent import Agent
-        src = inspect.getsource(Agent.run)
+        src = inspect.getsource(Agent)
         self.assertIn("not result.made_progress", src,
                       "the stuck-response guard must check made_progress")
 

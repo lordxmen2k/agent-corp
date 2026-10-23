@@ -4059,3 +4059,80 @@ change.
 `agentkernel/tests/test_revision_gate_baseline.py` (16 tests) and
 `agentkernel/tests/test_revision_base_version.py` (13 tests) cover the
 two halves underneath it. All three fail on the old code.
+
+### 10.102 A cancelled TURN is not a dead agent (v2.2.102)
+
+**Live symptom.** Two jobs sat with nobody working on them, for ever:
+the Verdem Coffee job (`dc1c9104`) and the Tico Coffee revision
+(`fd52ea79`). The log shows exactly what happened:
+
+```
+05:05:30,595 put: msg.id=e0db46dd to=Programmer q.id=... qsize_before=0
+05:05:30,595 put-ok: ... qsize_after=1
+05:05:30,881 _wait[Programmer]: inbox timeout (qsize=0)
+```
+
+A message was put on the Programmer's queue and 286 ms later the queue
+was empty again. The message was **GONE** -- not logged, not counted,
+never delivered. The Verdem job's Programmer had written `index.html`
+and stopped; the kernel's message to write the two remaining files of
+the set went into the void.
+
+**The cause.** Three things lined up.
+
+1. **A cancelled turn killed the agent.** The agent's run loop treated
+   every `CancelledError` as "the agent is done" and broke out of the
+   loop. But a `CancelledError` raised INSIDE a turn -- by an inner
+   wait, by a model client that gave up, by a child task that was
+   cancelled -- means *this turn* ended and nothing more. The agent
+   loop was ending anyway.
+2. **The dead agent stayed subscribed.** The bus keeps one queue per
+   agent instance and hands the next message to the first IDLE queue.
+   A dead agent's queue is idle, so it kept winning the pool dispatch.
+3. **The dead agent's orphaned pending get swallowed the message.** The
+   pending get was deliberately left alive on cancellation ("leave the
+   pending get alone and let it go"), so it took the next message off
+   the queue and held it for ever, with nobody left to read it.
+
+**The rule.**
+
+> A cancelled TURN is not a dead agent: the agent goes back to waiting.
+> An agent that stops RELEASES its inbox, so the bus stops delivering to
+> a queue nobody will read. A message the pending get is holding when
+> the agent stops is re-published, so the work is not lost with the
+> agent. And the pending get is never CANCELLED.
+
+**The fix.**
+
+- `agent.py`: the `CancelledError` branch distinguishes the two cases
+  exactly. `Task.cancelling()` is > 0 when the agent's OWN task is being
+  cancelled (the company is shutting down) and 0 when a
+  `CancelledError` merely travelled up from inside the turn. The first
+  ends the agent; the second sends it back to waiting.
+- `agent.py`: the run loop moved into `Agent._run_forever` so the
+  cleanup belongs to the LOOP and not to the try inside it -- a
+  `finally` on the inner try would run after every turn and
+  unsubscribe the agent from the bus while it was still working. (The
+  regression test caught exactly that mistake before it shipped.)
+- `agent.py`: `Agent._release_inbox` unsubscribes the inbox, cancels the
+  pending get, and re-publishes a message the pending get was holding.
+- `agent.py`: the wait uses `asyncio.wait`, which never cancels what it
+  waits for, and it is done in SLICES so a stopped agent notices
+  promptly -- the company shuts down by setting a flag, and an agent
+  that only looks at the flag every five seconds holds the shutdown up.
+
+**Why the pending get was never cancelled in the first place.** The
+v2.2.79 fix wrapped the pending get in `asyncio.shield` so that
+`wait_for`'s timeout could not cancel it -- and `asyncio.Queue.get()`
+loses the item it has already taken off the queue when it is
+cancelled. The shield protected the get from the timeout, but nothing
+protected it from an agent that stopped: the pending get outlived the
+agent, and an item taken by a get nobody awaits is gone.
+
+#### Test
+
+`agentkernel/tests/test_agent_dead_queue.py` (3 tests): the agent
+survives a cancelled turn and works on the next message; a stopped
+agent releases its inbox (the bus was delivering to a queue nobody
+reads); and a message that arrives during the timeout window is
+delivered, with the pending get never cancelled.
