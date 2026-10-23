@@ -2924,3 +2924,67 @@ FAILED test_message_loss.py::...::test_the_pending_get_is_never_cancelled
 ```
 
 ---
+
+### 10.80 A job must never hang because nobody was told (v2.2.80)
+
+The Verdem Coffee job (83f44f0f) hung in `in_progress` with a failed
+final subtask and nobody owing a revision. Two compounding defects.
+
+#### The escalation never fired
+
+The kernel dispatches with `from_role="harness"` (lower case) and the
+run loop compared the originator against
+`("CEO", "COO", "HARNESS", "OWNER")` (upper case). So when a worker's
+turn gave up -- no progress, no messages -- the "could not make
+progress" response was **suppressed**. Nobody was told.
+
+```
+23:28:17  Programmer  read_file index.html
+23:28:21  Programmer  read_file index.html
+23:28:23  Programmer  read_file index.html
+23:28:24  Programmer  read_file index.html
+23:28:28  Programmer  turn ends, no progress, nobody told
+```
+
+#### The backstop required a QC verdict
+
+The stall watchdog's rule -- "nothing is running and a subtask was
+rejected, so the COO owes a revision" -- required
+`last_verdict == "fail"`. Only the QC sets that field. A subtask failed
+by the deterministic check, by the model-time budget, or by the COO
+itself left the job with nobody owing a revision:
+
+```
+23:28:30  the COO fails the subtask
+          "Subtask failed as STUCK: Programmer exhausted its 900s model
+           budget over 4 attempts, rewriting index.html in a
+           probe/rewrite loop and never reported."
+          (no QC verdict anywhere in the subtask's history)
+...       the job stays in in_progress for ever
+```
+
+#### The fixes
+
+**A role is a role, whatever case it is written in.** The comparison is
+now case-insensitive.
+
+**A failed subtask owes a revision, WHATEVER failed it.** A failed
+subtask with nobody working on it means nobody is doing the job. The
+verdict filter was removed from both the `in_progress` branch and the
+reviewable branch of the watchdog.
+
+#### Test
+
+`agentkernel/tests/test_no_silent_stall.py` -- 5 tests (5 subtests), and
+they fail on the old code:
+
+```
+FAILED test_no_silent_stall.py::...::test_a_failed_subtask_without_a_verdict_still_owes_a_revision
+FAILED test_no_silent_stall.py::...::test_the_originator_case_does_not_suppress_the_escalation
+```
+
+The escalation test drives the REAL run loop: the agent gets a REQUEST,
+its turn makes no progress, and the loop must tell the originator --
+for every spelling of the originator's role.
+
+---

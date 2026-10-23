@@ -41,6 +41,7 @@ dashboard is a view of this, not a second implementation of it.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import time
@@ -48,6 +49,8 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger("agentkernel")
 
 VERSIONS_DIR = ".versions"
 
@@ -447,7 +450,8 @@ async def open_change_request(
     tasks.save(task)
 
     st.save(cr)
-    await _dispatch_revision(company_id, task_id, new_sub, sub, body, bus)
+    await _dispatch_revision(company_id, task_id, new_sub, sub, body, bus,
+                             tasks)
     return {
         "change_request": cr.to_dict(),
         "action": "revision dispatched",
@@ -459,46 +463,45 @@ async def open_change_request(
 
 
 async def _dispatch_revision(company_id: str, task_id: str, new_sub: Any,
-                              old_sub: Any, body: str, bus: Any) -> None:
+                              old_sub: Any, body: str, bus: Any,
+                              tasks: Any) -> None:
     """Wake the worker with the revision.
 
-    Same contract as the plan's dispatch: the agent reads the subtask
-    id from the event body, and the kernel hands it the previous draft
-    so it never has to read a file.
+    It uses the KERNEL'S OWN dispatch (``tools._dispatch``), not a
+    second copy of it. The first version of this function published a
+    message of its own, and the revision reached the worker with two
+    things missing: the subtask never moved to RUNNING (so the
+    auto-deliver watchdog saw a READY subtask and skipped the job), and
+    the role card's required sections were not in the assignment (so a
+    check the worker could not know about could not pass).
+
+    One dispatch, one place that decides what a worker is told.
     """
     if bus is None:
         return
-    from .message import Message, MessageKind
-
-    payload: dict[str, Any] = {
-        "subtask_id": new_sub.id,
-        "task_id": task_id,
-        "title": new_sub.title,
-        "spec": new_sub.spec,
-    }
-    old_path = str(getattr(old_sub, "deliverable_path", "") or "")
-    if old_path:
-        p = job_folder(company_id, task_id) / old_path.replace(
-            "jobs/%s/" % task_id, "", 1)
-        try:
-            if p.is_file():
-                payload["previous_draft"] = p.read_text(
-                    encoding="utf-8", errors="replace")[:24000]
-                payload["previous_draft_path"] = old_path
-        except OSError:
-            pass
-    msg = Message.new(
-        from_role="CEO",
-        to_role=str(new_sub.assigned_to),
-        kind=MessageKind.REQUEST,
-        body=payload,
-        task_id=task_id,
-        company_id=company_id,
-    )
     try:
-        await bus.publish(msg)
+        from .tools import _dispatch
     except Exception:  # noqa: BLE001
-        pass
+        log.exception("could not load the kernel's dispatch")
+        return
+
+    class _Ctx:
+        """The minimum a dispatch needs: the company, the store, the bus."""
+
+        def __init__(self) -> None:
+            self.company_id = company_id
+            self.tasks = tasks
+            self.bus = bus
+            self.state = None
+            self.meter = None
+            self.role = "HARNESS"
+            self.current_task_id = task_id
+            self.current_subtask_id = new_sub.id
+
+    try:
+        await _dispatch(new_sub, _Ctx())
+    except Exception:  # noqa: BLE001
+        log.exception("could not dispatch the revision of %s", task_id[:8])
 
 
 async def _ask_the_ceo(company_id: str, task: Any, cr: ChangeRequest,

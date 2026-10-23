@@ -451,7 +451,29 @@ class Agent:
                         and not result.new_messages
                         and not result.made_progress
                         and event.kind.value == "request"
-                        and event.from_role in ("CEO", "COO", "HARNESS", "OWNER")):
+                        and str(event.from_role or "").upper()
+                        in ("CEO", "COO", "HARNESS", "OWNER")):
+                    # v2.2.80: the comparison is CASE-INSENSITIVE.
+                    #
+                    # The kernel dispatches with ``from_role="harness"``
+                    # (lower case) and the run loop compared against
+                    # "HARNESS" (upper case). So the escalation below
+                    # NEVER fired for a dispatched worker: a worker whose
+                    # turn gave up told nobody, and the job sat with a
+                    # subtask that would never be finished and never
+                    # failed.
+                    #
+                    # Live proof: the Verdem Coffee job (83f44f0f). The
+                    # Programmer's turn burned its model budget in a
+                    # probe/rewrite loop and exited with no progress.
+                    # The "could not make progress" response was
+                    # suppressed by the case mismatch, so no one was
+                    # told. The subtask was failed later by the COO, with
+                    # no QC verdict, and the stall watchdog's
+                    # "the COO owes a revision" rule did not fire
+                    # either -- the job hung in in_progress for ever.
+                    #
+                    # A role is a role, whatever case it is written in.
                     stuck_resp = Message.new(
                         from_role=self.config.role,
                         to_role=event.from_role,

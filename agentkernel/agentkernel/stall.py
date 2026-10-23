@@ -155,9 +155,28 @@ def stalled_tasks(
                 #
                 # "Nothing is running" is the condition: if a subtask
                 # IS running, the COO already re-planned.
+                #
+                # v2.2.80: a failed subtask owes a revision, WHATEVER
+                # failed it.
+                #
+                # The rule used to require a QC verdict
+                # (``last_verdict == "fail"``). That is too narrow: a
+                # subtask can be failed by the deterministic check, by
+                # the model-time budget, or by the COO itself -- and
+                # only the QC's verdict set ``last_verdict``.
+                #
+                # Live proof: the Verdem Coffee job (83f44f0f). The
+                # Programmer's turn burned its model budget in a
+                # probe/rewrite loop. The COO failed the subtask (with
+                # no QC verdict anywhere in its history) and, with
+                # nothing running, no rule matched: the job sat in
+                # in_progress for ever, with a failed final subtask and
+                # nobody owing a revision.
+                #
+                # "A failed subtask with nobody working on it means
+                # nobody is doing the job" is the honest condition.
                 failed = [s for s in live
-                          if str(s.get("state")) == "failed"
-                          and str(s.get("last_verdict") or "") == "fail"]
+                          if str(s.get("state")) == "failed"]
                 if failed:
                     changed = phase_changed_at(t)
                     waited = now - changed if changed else 0.0
@@ -187,9 +206,14 @@ def stalled_tasks(
             # v2.2.20: a failed subtask owes a REVISION, and the COO is
             # the role that plans a revision. A subtask that is still
             # running means the worker has not handed the file over yet.
+            #
+            # v2.2.80: WHATEVER failed it. A subtask can be failed by
+            # the deterministic check, by the model-time budget, or by
+            # the COO -- and only the QC's verdict set
+            # ``last_verdict``. A failed subtask with nobody working on
+            # it means nobody is doing the job.
             failed = [s for s in parent_subs
-                      if str(s.get("state")) == "failed"
-                      and str(s.get("last_verdict") or "") == "fail"]
+                      if str(s.get("state")) == "failed"]
             reviewable = [
                 s for s in parent_subs
                 if str(s.get("state")) == "in_qc" and s.get("deliverable_path")

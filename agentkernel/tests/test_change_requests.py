@@ -198,6 +198,48 @@ class TestTheChangesArea(unittest.TestCase):
         self.assertEqual(2, versions[1]["version"])
         self.assertTrue(versions[1]["live"])
 
+    def test_the_revision_subtask_starts_running(self):
+        """The revision must be a RUNNING subtask, not a READY one.
+
+        The first version of the dispatch published a message of its
+        own and forgot the rest of the kernel's dispatch. The subtask
+        stayed READY, and the auto-deliver watchdog -- which skips a
+        job that has a READY or BLOCKED subtask -- skipped the job.
+        """
+        self._deliver()
+        result = self._open()
+        sub = self.store.get_subtask(result["subtask_id"])
+        self.assertIsNotNone(sub)
+        self.assertEqual(SubtaskState.RUNNING, sub.state,
+                         "the revision subtask is %s, not RUNNING -- the "
+                         "auto-deliver watchdog skips the job" % sub.state)
+
+    def test_the_assignment_carries_what_the_worker_needs(self):
+        """The kernel's own dispatch, not a copy of it.
+
+        The worker gets the previous draft and the sections its role
+        card requires. A check the worker cannot know about can never
+        pass.
+        """
+        self._deliver()
+        inbox = self.bus.subscribe("Programmer")
+        self._open()
+        msgs = []
+        while True:
+            try:
+                msgs.append(inbox.get_nowait())
+            except Exception:  # noqa: BLE001
+                break
+        self.assertTrue(msgs, "the worker was never dispatched")
+        body = msgs[-1].body or {}
+        self.assertIn("previous_draft", body)
+        self.assertIn("Fourteen farms", str(body.get("previous_draft")))
+        self.assertIn("subtask_id", body)
+        # The change request's text is in the assignment: the worker
+        # must know WHAT it is being asked to change.
+        spec = body.get("spec") or {}
+        self.assertIn("not centred", str(spec.get("qc_feedback") or ""))
+
     def test_the_requests_are_listed_in_the_area(self):
         self._deliver()
         self._open("centre the image")
