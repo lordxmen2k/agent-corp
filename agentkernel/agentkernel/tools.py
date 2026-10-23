@@ -514,6 +514,74 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
     images = _attach_deliverable_images(body, ctx)
     if images:
         out["deliverable_images"] = images
+    # v2.2.98: for a REVISION, the reviewer sees the version the change
+    # was asked against.
+    #
+    # A reviewer that only has the NEW file has to guess what changed.
+    # Live proof: the Tico Coffee revision rewrote the page instead of
+    # editing it, and the reviewer's verdict -- "the requested change is
+    # not implemented and the page was rewritten instead of edited" --
+    # was right, but it had to be inferred from the new file alone.
+    #
+    # The change request already snapshotted what the customer received,
+    # so the before-state is on disk. The reviewer now gets BOTH sides
+    # and can judge the CHANGE, which is what a revision is.
+    previous = _attach_previous_version(ctx)
+    if previous:
+        out["deliverable_previous_content"] = previous
+    return out
+
+
+def _attach_previous_version(ctx: Any) -> dict[str, str]:
+    """The version the change was asked against, file by file.
+
+    v2.2.98. Empty when this is not a revision -- there is no before-state
+    for work that was done once.
+    """
+    from . import changes as change_contract
+    sub_id = getattr(ctx, "current_subtask_id", None)
+    company_id = str(getattr(ctx, "company_id", "") or "")
+    task_id = str(getattr(ctx, "current_task_id", "") or "")
+    if not sub_id or not company_id or not task_id:
+        return {}
+    try:
+        sub = ctx.tasks.get_subtask(sub_id)
+    except Exception:  # noqa: BLE001
+        return {}
+    spec = getattr(sub, "spec", None) or {}
+    if not isinstance(spec, dict):
+        return {}
+    cr_id = str(spec.get("change_request") or "")
+    if not cr_id:
+        return {}
+    try:
+        cr = change_contract.store_for(company_id).get(cr_id)
+    except Exception:  # noqa: BLE001
+        return {}
+    if cr is None:
+        return {}
+    version = max(1, int(cr.version or 1) - 1)
+    try:
+        prev = change_contract.version_dir(company_id, task_id, version)
+    except Exception:  # noqa: BLE001
+        return {}
+    if not prev.is_dir():
+        return {}
+    out: dict[str, str] = {}
+    budget = 16000
+    try:
+        for f in sorted(prev.rglob("*")):
+            if not f.is_file() or budget <= 0:
+                continue
+            rel = f.relative_to(prev).as_posix()
+            try:
+                text = f.read_text(encoding="utf-8", errors="replace")
+            except Exception:  # noqa: BLE001
+                continue
+            out[rel] = text[:8000]
+            budget -= 8000
+    except OSError:
+        pass
     return out
 
 

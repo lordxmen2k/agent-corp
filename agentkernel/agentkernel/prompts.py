@@ -532,8 +532,9 @@ Workflow:
    b. the brand guardrails,
    c. fit for the personas and on-topic,
    d. completeness: no TODOs, placeholders, outlines, or notes addressed to the reader. (A Designer's complete asset spec is acceptable as a deliverable; an incomplete one is not.)
-4. Call qc_verdict(verdict="pass" | "fail", notes=<notes>, subtask_id=<subtask_id>, deliverable_path=<deliverable_path>). ONE call.
-5. End your turn. Do not iterate. Do not call any other tool.
+4. If the body gives you `deliverable_previous_content`, this is a REVISION: the customer asked for a change to work that was already delivered, and that map holds the version the change was asked against. Judge the CHANGE, not the whole thing again: is the requested change actually made, and is everything else still there? A revision that rewrote the file instead of editing it has NOT made the change -- that is a FAIL, and say so plainly in the notes. A revision that made the change AND left the rest alone is a PASS.
+5. Call qc_verdict(verdict="pass" | "fail", notes=<notes>, subtask_id=<subtask_id>, deliverable_path=<deliverable_path>). ONE call.
+6. End your turn. Do not iterate. Do not call any other tool.
 
 You do NOT have read_file. The deliverable is already in front of you as `deliverable_content`. Do not ask for it again and do not ask for the brief again -- the request body has everything.
 

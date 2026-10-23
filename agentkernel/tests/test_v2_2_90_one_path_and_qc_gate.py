@@ -287,5 +287,121 @@ class TestAnImageIsCheckedAsAnImage(unittest.TestCase):
                         "a .png whose bytes are not a PNG must fail the check")
 
 
+class TestTheReviewerSeesTheBeforeState(unittest.TestCase):
+    """v2.2.98: a reviewer judging a CHANGE needs both sides of it.
+
+    Live proof: the Tico Coffee revision rewrote the page instead of
+    editing it. The reviewer's verdict was right -- "the requested
+    change is not implemented and the page was rewritten instead of
+    edited" -- but it had to be inferred from the new file alone. The
+    change request had already snapshotted what the customer received,
+    so the before-state was on disk all along.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.h = _Harness(self._tmp.name)
+        # A change request that points at this piece.
+        from agentkernel.changes import (
+            STATUS_WORKING, ChangeRequest, ChangeRequestStore, store_path,
+            version_dir,
+        )
+        self.crs = ChangeRequestStore(store_path(self.h.cid))
+        self.cr = ChangeRequest(id="cr1", task_id=self.h.task.id,
+                                kind="change", text="centre the hero",
+                                requested_by="OWNER", created_at=1.0,
+                                status=STATUS_WORKING, version=2,
+                                subtask_id=self.h.sub.id)
+        self.crs.add(self.cr)
+        self.h.sub.spec["change_request"] = "cr1"
+        self.h.store.save_subtask(self.h.sub)
+        # The snapshot of what the customer received.
+        v1 = version_dir(self.h.cid, self.h.task.id, 1)
+        v1.mkdir(parents=True, exist_ok=True)
+        (v1 / "index.html").write_text(
+            "<html><body><div class=\"wrap\">APPROVED PAGE</div></body></html>",
+            encoding="utf-8")
+        (v1 / "styles.css").write_text(".wrap{color:#111}", encoding="utf-8")
+        (v1 / "app.js").write_text("console.log('page');", encoding="utf-8")
+        (self.h.folder / "index.html").write_text(
+            "<html><body><div class=\"wrap\">REWRITTEN PAGE</div></body></html>",
+            encoding="utf-8")
+        (self.h.folder / "styles.css").write_text(".wrap{color:#111}",
+                                                  encoding="utf-8")
+        (self.h.folder / "app.js").write_text("console.log('page');",
+                                              encoding="utf-8")
+
+    def tearDown(self):
+        self.h.close()
+        self._tmp.cleanup()
+
+    def _qc_request_body(self) -> dict:
+        """The body the kernel actually published to the QC."""
+        import json
+        log = self.h.root / "messages.jsonl"
+        bodies = []
+        for line in log.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+            if str(msg.get("to_role") or msg.get("to") or "") == "QC":
+                body = msg.get("body")
+                if isinstance(body, dict):
+                    bodies.append(body)
+        self.assertTrue(bodies, "no QC request was published")
+        return bodies[-1]
+
+    def _send_to_qc(self) -> dict:
+        from agentkernel.tools import _send_message
+        ctx = self.h.ctx()
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(_send_message.fn({
+                "to": "QC",
+                "kind": "request",
+                "body": {
+                    "text": "the page is ready",
+                    "deliverable_path": f"jobs/{self.h.task.id}/index.html",
+                },
+            }, ctx))
+        finally:
+            loop.close()
+
+    def test_the_reviewer_gets_the_previous_version(self):
+        out = self._send_to_qc()
+        self.assertTrue(out.get("sent"), out)
+        body = self._qc_request_body()
+        previous = body.get("deliverable_previous_content")
+        self.assertIsNotNone(previous,
+                             "the reviewer must get the before-state: %s" % body)
+        self.assertIn("APPROVED PAGE", str(previous))
+
+    def test_a_first_delivery_has_no_before_state(self):
+        """There is no before-state for work that was done once."""
+        from agentkernel.tools import _send_message
+        self.h.sub.spec.pop("change_request", None)
+        self.h.store.save_subtask(self.h.sub)
+        ctx = self.h.ctx()
+        loop = asyncio.new_event_loop()
+        try:
+            out = loop.run_until_complete(_send_message.fn({
+                "to": "QC",
+                "kind": "request",
+                "body": {
+                    "text": "the page is ready",
+                    "deliverable_path": f"jobs/{self.h.task.id}/index.html",
+                },
+            }, ctx))
+        finally:
+            loop.close()
+        self.assertTrue(out.get("sent"), out)
+        body = self._qc_request_body()
+        self.assertIsNone(body.get("deliverable_previous_content"))
+
+
 if __name__ == "__main__":
     unittest.main()

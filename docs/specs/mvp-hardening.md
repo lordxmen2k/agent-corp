@@ -3795,3 +3795,32 @@ The tool also learned a measurement lesson: a transient
 infrastructure failure is not a quality signal, so the tool retries
 once and EXCLUDES briefs with no deliverable from the spread, listing
 them as run errors.
+
+### 10.98 The reviewer sees the BEFORE (v2.2.98)
+
+**Live symptom.** The Tico Coffee revision rewrote the page instead of
+editing it. The reviewer's verdict was RIGHT -- "the requested change is
+not implemented and the page was rewritten instead of edited" -- but it
+had to be *inferred* from the new file alone. A reviewer that only has
+the new file has to guess what changed, and a rewrite looks like a
+change until you compare it with what came before.
+
+**The fix.** For a REVISION, the kernel attaches the version the change
+was asked against (`deliverable_previous_content`). The change
+request already snapshots what the customer received, so the
+before-state is on disk; the reviewer now gets BOTH sides and judges the
+CHANGE, which is what a revision is.
+
+The QC's instructions say so explicitly: judge the change, not the whole
+thing again -- is the requested change actually made, is everything else
+still there, and a revision that rewrote the file instead of editing it
+has NOT made the change.
+
+There is no before-state for work that was done once, and none is
+attached: a first delivery is judged as a first delivery.
+
+#### Test
+
+`agentkernel/tests/test_v2_2_90_one_path_and_qc_gate.py`: the QC
+request for a revision carries the previous version's content, and a
+first delivery carries none.
