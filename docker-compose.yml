@@ -37,8 +37,20 @@ services:
     # Only port 8080 is exposed to the host — the user goes to
     # http://localhost:8080 and the dashboard nginx proxies /api
     # to the control-plane.
+    #
+    # It is bound to the LOOPBACK on purpose. The dashboard's own nginx
+    # sends the control plane's API key with every /api call, so
+    # anything that can reach this port can use the API. The dashboard
+    # is a LOCAL operator tool, the control plane itself is not
+    # published at all, and this keeps the two of them that way.
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
+    volumes:
+      # The ONE secrets file, mounted read-only at the same path the
+      # control plane uses. The dashboard reads AGENT_CORP_API_KEY out
+      # of it when it starts and sends it with every /api call, so the
+      # browser never has to be given the key.
+      - ./config/secrets.env:/etc/agent-corp/secrets.env:ro
     depends_on:
       - control-plane
     networks:

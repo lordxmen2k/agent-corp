@@ -5,6 +5,16 @@
  * control plane's API behind a key, and what is that key. A customer
  * never needs it; an operator cannot work without it.
  *
+ * The key is a FIXTURE, not a chore.
+ *
+ * It lives in the ONE secrets file (config/secrets.env) and the
+ * dashboard's OWN SERVER sends it: its nginx reads the file when the
+ * container starts and sets the key in the X-API-Key header of every
+ * /api call. So this panel does not ASK for a key -- there is nothing
+ * to paste, nothing to re-paste, and no 401 banner because a tab lost
+ * it. The panel READS the key back from the control plane and shows it,
+ * so the operator can still copy it to call the API by hand.
+ *
  * The key is handled carefully on purpose:
  *
  *  * it is copied to the clipboard, never printed to the console;
@@ -26,10 +36,142 @@ function maskKey(key: string): string {
   return "•".repeat(8) + key.slice(-4);
 }
 
-export function OperatorView() {
-  const [status, setStatus] = useState<AuthKeyStatus | null>(null);
+/**
+ * The card that says whether the API is protected, and shows the key
+ * when it is.
+ *
+ * It is drawn from what the control plane said, and from nothing else.
+ * The key is MASKED until the operator asks to see it, and it can be
+ * copied to the clipboard without ever being printed.
+ */
+export interface ApiProtectionCardProps {
+  /** What the control plane published: the key, and the mode. */
+  status: AuthKeyStatus | null;
+  /** The read is still running. */
+  loading: boolean;
+  /** The read failed, and why. */
+  error: string | null;
+  /** The key is shown in full. */
+  revealed: boolean;
+  /** The key was just copied. */
+  copied: boolean;
+  /** The clipboard refused. */
+  copyError: string | null;
+  onToggleReveal: () => void;
+  onCopy: () => void;
+}
+
+export function ApiProtectionCard({
+  status,
+  loading,
+  error,
+  revealed,
+  copied,
+  copyError,
+  onToggleReveal,
+  onCopy,
+}: ApiProtectionCardProps) {
+  return (
+    <section className="rounded-2xl border border-[var(--border)] bg-card p-5">
+      <div className="flex items-center gap-2 mb-2">
+        <span className="text-base">🔐</span>
+        <div className="font-medium">API protection</div>
+        {loading ? (
+          <span className="text-[10px] uppercase tracking-widest text-text-dim ml-auto">
+            checking…
+          </span>
+        ) : status ? (
+          status.auth_required ? (
+            <span className="text-[10px] uppercase tracking-widest text-accent ml-auto">
+              ✓ protected
+            </span>
+          ) : (
+            <span className="text-[10px] uppercase tracking-widest text-amber ml-auto">
+              not protected
+            </span>
+          )
+        ) : null}
+      </div>
+
+      {!loading && status && !status.auth_required && (
+        <>
+          <p className="text-sm text-text mb-3">The API is not protected.</p>
+          <div className="rounded-lg border border-amber/30 bg-amber/10 p-3 text-xs text-amber">
+            Anyone who can reach this control plane can read every job, read
+            the deliverable files and spend credits. Set{" "}
+            <code className="font-mono">AGENT_CORP_API_KEY</code> in the
+            secrets file (or point{" "}
+            <code className="font-mono">AGENT_CORP_API_KEY_FILE</code> at a
+            mounted secret) to turn it on.
+          </div>
+        </>
+      )}
+
+      {!loading && status && status.auth_required && (
+        <>
+          <p className="text-sm text-text-muted mb-3">
+            The API is protected. Every request must carry this key as{" "}
+            <code className="font-mono">X-API-Key</code> (or as a bearer
+            token).
+          </p>
+          <p className="text-sm text-text-muted mb-3">
+            This dashboard&apos;s own server already sends it: nginx reads
+            the key out of the secrets file and sets the header for you, so
+            this page never asks you for a key. Copy it here when you want
+            to call the API yourself.
+          </p>
+          <div className="flex items-center gap-2">
+            <div className="flex-1 min-w-0 rounded-md border border-[var(--border)] bg-bg-elev px-3 py-2 font-mono text-xs text-text break-all">
+              {revealed ? status.key : maskKey(status.key)}
+            </div>
+            <button
+              onClick={onToggleReveal}
+              className="px-3 py-2 rounded-md border border-[var(--border)] text-text-muted text-xs hover:text-text shrink-0"
+              title={revealed ? "Hide the key" : "Show the key"}
+            >
+              {revealed ? "Hide" : "Show"}
+            </button>
+            <button
+              onClick={onCopy}
+              disabled={!status.key}
+              className="px-3 py-2 rounded-md bg-accent text-bg text-xs font-medium hover:bg-accent/90 disabled:opacity-50 shrink-0"
+              title="Copy the key to the clipboard"
+            >
+              {copied ? "✓ Copied" : "Copy key"}
+            </button>
+          </div>
+          {copyError && (
+            <div className="text-[11px] text-danger mt-2 break-words">{copyError}</div>
+          )}
+        </>
+      )}
+
+      {!loading && !status && error && (
+        <p className="text-sm text-text-muted">
+          The status of the API key could not be read. The dashboard&apos;s own
+          key comes from the secrets file on the server, so this usually
+          means the control plane did not answer -- check that it is running.
+        </p>
+      )}
+    </section>
+  );
+}
+
+export interface OperatorViewProps {
+  /**
+   * The status to draw before the first read.
+   *
+   * The panel reads it itself when it mounts; this only lets it be drawn
+   * with a status that is already known (the tests draw it without a
+   * browser).
+   */
+  initialStatus?: AuthKeyStatus | null;
+}
+
+export function OperatorView({ initialStatus = null }: OperatorViewProps = {}) {
+  const [status, setStatus] = useState<AuthKeyStatus | null>(initialStatus);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialStatus);
   const [revealed, setRevealed] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -106,88 +248,23 @@ export function OperatorView() {
           </div>
         )}
 
-        {/* Is the API protected? */}
-        <section className="rounded-2xl border border-[var(--border)] bg-card p-5">
-          <div className="flex items-center gap-2 mb-2">
-            <span className="text-base">🔐</span>
-            <div className="font-medium">API protection</div>
-            {loading ? (
-              <span className="text-[10px] uppercase tracking-widest text-text-dim ml-auto">
-                checking…
-              </span>
-            ) : status ? (
-              status.auth_required ? (
-                <span className="text-[10px] uppercase tracking-widest text-accent ml-auto">
-                  ✓ protected
-                </span>
-              ) : (
-                <span className="text-[10px] uppercase tracking-widest text-amber ml-auto">
-                  not protected
-                </span>
-              )
-            ) : null}
-          </div>
+        {/* Is the API protected, and what is the key? */}
+        <ApiProtectionCard
+          status={status}
+          loading={loading}
+          error={error}
+          revealed={revealed}
+          copied={copied}
+          copyError={copyError}
+          onToggleReveal={() => setRevealed((v) => !v)}
+          onCopy={copyKey}
+        />
 
-          {!loading && status && !status.auth_required && (
-            <>
-              <p className="text-sm text-text mb-3">The API is not protected.</p>
-              <div className="rounded-lg border border-amber/30 bg-amber/10 p-3 text-xs text-amber">
-                Anyone who can reach this control plane can read every job, read
-                the deliverable files and spend credits. Set{" "}
-                <code className="font-mono">AGENT_CORP_API_KEY</code> (or point{" "}
-                <code className="font-mono">AGENT_CORP_API_KEY_FILE</code> at a
-                mounted secret) to turn it on.
-              </div>
-            </>
-          )}
-
-          {!loading && status && status.auth_required && (
-            <>
-              <p className="text-sm text-text-muted mb-3">
-                The API is protected. Every request must carry this key as{" "}
-                <code className="font-mono">X-API-Key</code> (or as a bearer
-                token).
-              </p>
-              <div className="flex items-center gap-2">
-                <div className="flex-1 min-w-0 rounded-md border border-[var(--border)] bg-bg-elev px-3 py-2 font-mono text-xs text-text break-all">
-                  {revealed ? status.key : maskKey(status.key)}
-                </div>
-                <button
-                  onClick={() => setRevealed((v) => !v)}
-                  className="px-3 py-2 rounded-md border border-[var(--border)] text-text-muted text-xs hover:text-text shrink-0"
-                  title={revealed ? "Hide the key" : "Show the key"}
-                >
-                  {revealed ? "Hide" : "Show"}
-                </button>
-                <button
-                  onClick={copyKey}
-                  disabled={!status.key}
-                  className="px-3 py-2 rounded-md bg-accent text-bg text-xs font-medium hover:bg-accent/90 disabled:opacity-50 shrink-0"
-                  title="Copy the key to the clipboard"
-                >
-                  {copied ? "✓ Copied" : "Copy key"}
-                </button>
-              </div>
-              {copyError && (
-                <div className="text-[11px] text-danger mt-2 break-words">{copyError}</div>
-              )}
-            </>
-          )}
-
-          {!loading && !status && error && (
-            <p className="text-sm text-text-muted">
-              The status of the API key could not be read. If the API is
-              protected and this dashboard has no key yet, put the key in the
-              panel below and try again.
-            </p>
-          )}
-        </section>
-
-        {/* The key THIS dashboard sends. */}
+        {/* An OVERRIDE, for a control plane this dashboard is not proxying. */}
         <section className="mt-6 rounded-2xl border border-[var(--border)] bg-card p-5">
           <div className="flex items-center gap-2 mb-2">
             <span className="text-base">🗝️</span>
-            <div className="font-medium">This dashboard's key</div>
+            <div className="font-medium">A key for a remote control plane</div>
             {keySaved && (
               <span className="text-[10px] uppercase tracking-widest text-accent ml-auto">
                 ✓ saved
@@ -195,16 +272,24 @@ export function OperatorView() {
             )}
           </div>
           <p className="text-sm text-text-muted mb-3">
-            The key this tab sends as <code className="font-mono">X-API-Key</code>.
-            It is kept in this tab&apos;s session storage and is gone when the
-            tab closes.
+            This dashboard&apos;s own calls need nothing from you: its server
+            reads{" "}
+            <code className="font-mono">AGENT_CORP_API_KEY</code> out of the
+            secrets file and sends it with every request. The key from that
+            file wins over anything entered here.
+          </p>
+          <p className="text-sm text-text-muted mb-3">
+            Use this field only when the dashboard points at a control plane
+            somewhere else: then the browser has to carry that control
+            plane&apos;s key itself. It is kept in this tab&apos;s session
+            storage and is gone when the tab closes.
           </p>
           <div className="flex items-center gap-2">
             <input
               type="password"
               value={draftKey}
               onChange={(e) => setDraftKey(e.target.value)}
-              placeholder="the API key"
+              placeholder="the remote control plane's key"
               className="flex-1 min-w-0 rounded-md px-3 py-2 text-sm font-mono focus:outline-none"
               autoComplete="off"
             />

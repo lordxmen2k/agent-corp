@@ -39,7 +39,7 @@ export function AuthenticatedImage({
         if (!r.ok) {
           throw new Error(
             r.status === 401
-              ? "this API needs an API key. Set one and retry."
+              ? "this API needs an API key, and the dashboard's server did not send one -- the secrets file has no AGENT_CORP_API_KEY."
               : `could not load the image (${r.status})`,
           );
         }

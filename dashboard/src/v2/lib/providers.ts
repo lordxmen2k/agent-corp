@@ -277,7 +277,7 @@ export function providersFailure(
     return {
       title: "This API needs an API key",
       message:
-        "The provider surface is behind the API key. Put the key in the API-access panel above and the provider surface will be read.",
+        "The provider surface is behind the API key. The dashboard's own server sends the key from the secrets file, so a 401 here means that file has no AGENT_CORP_API_KEY, or the control plane is holding a different one.",
     };
   }
   if (status === null) {

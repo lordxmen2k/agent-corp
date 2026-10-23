@@ -370,10 +370,20 @@ function url(path: string): string {
 // ---- API key (v2.2.65) ----------------------------------------------------
 //
 // The control plane's API is behind a key when one is configured
-// (AGENT_CORP_API_KEY on the server). With nothing configured the API
-// is open and this sends nothing.
+// (AGENT_CORP_API_KEY in the ONE secrets file).
 //
-// The key is kept in sessionStorage, NOT localStorage: it lives as
+// The DASHBOARD'S OWN SERVER sends that key. Its nginx reads it out of
+// the secrets file when the container starts and SETS it in the
+// X-API-Key header of every /api call, so the browser never has to
+// carry the key: there is nothing to paste, nothing to re-paste, and
+// no 401 banner because a tab lost it.
+//
+// What is left in the browser is an OVERRIDE, and only for a dashboard
+// pointed at a REMOTE control plane -- one this nginx is not proxying.
+// The server's key always wins: nginx replaces the header rather than
+// adding to it, so a stale key in a tab cannot break the dashboard.
+//
+// The override is kept in sessionStorage, NOT localStorage: it lives as
 // long as the tab does, and it does not outlive the session on disk.
 const API_KEY_STORAGE = "agent-corp.api-key";
 
@@ -461,19 +471,22 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
     "Content-Type": "application/json",
     ...((init?.headers as Record<string, string>) || {}),
   };
+  // The key is optional HERE: the dashboard's own server sends the
+  // control plane's key with every call, so the browser sends nothing
+  // unless an override for a remote control plane was typed in.
   const key = getApiKey();
   if (key) headers["X-API-Key"] = key;
   const r = await fetch(url(path), { ...init, headers });
   if (!r.ok) {
     const text = await r.text();
     if (r.status === 401) {
-      // The key is missing or wrong. Drop it so the next attempt starts
-      // from a clean state, and say so plainly.
+      // The key is missing or wrong. Drop the browser's override so the
+      // next attempt starts from a clean state, and say so plainly.
       setApiKey("");
       throw new ApiError(
         401,
         r.statusText,
-        "this API needs an API key. Set one and retry."
+        "this API needs an API key. The dashboard's own key comes from the secrets file on the server -- if the control plane still refuses, that key is missing or wrong."
       );
     }
     throw new ApiError(r.status, r.statusText, errorDetail(text));
@@ -488,6 +501,10 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
  * is protected every plain download link 401s -- the customer sees a
  * broken download instead of their file. So the bytes are fetched with
  * the key and handed to the browser as a blob.
+ *
+ * The key here is the browser's OVERRIDE, if there is one. The
+ * dashboard's own server sends the control plane's key either way, so
+ * a download works with nothing stored in the browser.
  */
 export async function deliverableBytes(
   companyId: string,
