@@ -98,6 +98,27 @@ def _dependencies_met(sub: dict[str, Any],
     return True
 
 
+def _has_dead_dependency(sub: dict[str, Any],
+                         subs_by_id: dict[str, dict[str, Any]]) -> bool:
+    """Is this piece waiting on something that can never happen?
+
+    v2.2.83. A dependency that is FAILED or SUPERSEDED will never
+    PASS, and a dependency that is not in the table at all never
+    existed. A piece waiting on either waits for ever.
+
+    That is a job nobody is doing, and it has to be a stall: the
+    auto-deliver watchdog skips the job ("has READY/BLOCKED subtask"),
+    so without a rule here the job can neither finish nor fail.
+    """
+    for dep_id in (sub.get("depends_on") or []):
+        dep = subs_by_id.get(str(dep_id))
+        if dep is None:
+            return True
+        if str(dep.get("state") or "") in ("failed", "superseded"):
+            return True
+    return False
+
+
 def stalled_tasks(
     tasks: list[dict[str, Any]],
     subs: list[dict[str, Any]],
@@ -248,6 +269,35 @@ def stalled_tasks(
                             "phase": phase,
                             "role": "COO",
                             "reason": "revision needed",
+                            "waited": waited,
+                        })
+                    continue
+                # v2.2.83: a BLOCKED piece whose dependency can NEVER
+                # pass is a job nobody is doing.
+                #
+                # Live proof: the Verdem ghost job (da93c06c). Its
+                # Programmer piece was blocked on a Copywriter piece
+                # that the plan reconciler had SUPERSEDED. The
+                # dependency can never pass, so the piece waits for
+                # ever -- and the auto-deliver watchdog skips the job
+                # ("has READY/BLOCKED subtask"). Nothing was running,
+                # nothing was failed and nothing was READY, so the
+                # stall watchdog had no case at all.
+                #
+                # The job needs a NEW PLAN, not a revision: the piece
+                # is not broken, it is orphaned by a plan that is gone.
+                blocked = [s for s in live
+                           if str(s.get("state")) == "blocked"
+                           and _has_dead_dependency(s, subs_by_id)]
+                if blocked:
+                    changed = phase_changed_at(t)
+                    waited = now - changed if changed else 0.0
+                    if changed and waited >= stall_seconds:
+                        out.append({
+                            "task_id": str(t.get("id") or ""),
+                            "phase": phase,
+                            "role": "COO",
+                            "reason": "the plan is blocked",
                             "waited": waited,
                         })
             continue

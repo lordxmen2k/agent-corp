@@ -1639,6 +1639,18 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                         "refused": "deliverable_incomplete",
                     }
         sub.transition(new_state, by=ctx.role, note=note)
+        # v2.2.82: the reason a piece failed must live in ONE place.
+        #
+        # ``last_notes`` is where the QC's verdict and the deterministic
+        # check record WHY a piece failed. A failure by any other route
+        # -- the COO, the model-time budget -- left it empty, and the
+        # stall recovery could not find the piece to replace. The job
+        # hung with a failed piece and nobody owing a revision.
+        #
+        # The note the caller gave IS the reason. Record it.
+        if new_state == SubtaskState.FAILED and note:
+            if not str(getattr(sub, "last_notes", "") or "").strip():
+                sub.last_notes = str(note)[:4000]
         ctx.tasks.save_subtask(sub)
         # If a subtask just became PASSED, release dependents that were BLOCKED.
         if new_state == SubtaskState.PASSED:

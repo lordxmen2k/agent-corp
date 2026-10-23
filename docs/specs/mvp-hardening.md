@@ -3078,3 +3078,104 @@ keyword that does not exist yet. A test that fails for the wrong reason
 proves nothing.
 
 ---
+
+### 10.82 The watchdog said it was re-asking, and nobody was asked (v2.2.82)
+
+**Live symptom.** The Verdem Coffee job (`83f44f0f`) hung for an hour,
+and the log said the opposite:
+
+```
+00:02:40  stall watchdog: task 83f44f0f has been in in_progress for 2965s
+           with nobody acting -- re-asking COO
+00:17:40  stall watchdog: task 83f44f0f has been in in_progress for 3865s
+           with nobody acting -- re-asking COO
+```
+
+**Nobody was re-asked.** The watchdog DETECTED the stall and the
+recovery did nothing at all -- and the log said it had.
+
+Three compounding defects, all the same shape: a rule that fires and
+then finds nothing to act on, and says nothing about it.
+
+**1. The RECOVERY required a QC verdict.** `_failed_subtasks` only
+returned a piece whose `last_verdict == "fail"`. Only the QC writes
+that field, and only the QC's verdict is a *review*. The Verdem piece
+was failed by the COO ("Programmer auto-failed: model time budget
+exhausted"), so it had no verdict -- and the recovery returned
+silently.
+
+v2.2.80 had already removed this filter from the DETECTION path. The
+RECOVERY path kept it. One rule, one place: **a failed subtask owes a
+revision, whatever failed it.**
+
+**2. The reason was not recorded.** A piece failed by any route other
+than the QC or the deterministic check left `last_notes` empty -- so
+even when the recovery found the piece, it had nothing to tell the COO
+about WHY it failed. The note the caller gave IS the reason, so it is
+now recorded in `last_notes`: the one place the reason lives. The
+recovery reads `last_notes`, and falls back to the HISTORY of the
+transition into `failed` (which the kernel always writes).
+
+**3. The request misstated why.** The message said "QC rejected the
+deliverable" even when the QC had never seen it. The COO is the one
+reading it, and a request that misstates why sends it looking for a
+verdict that does not exist. It now says "A piece of this job failed --
+the notes for each failed subtask say why."
+
+And when the recovery finds no failed piece at all -- a contradiction,
+because the detection just found one -- it LOGS that instead of
+returning in silence. A refusal must never look like an action.
+
+#### Test
+
+`agentkernel/tests/test_nobody_owes_nothing.py` -- 7 tests, **4 fail on
+the old code**:
+
+```
+FAILED ...::test_the_recovery_finds_a_piece_with_no_qc_verdict
+FAILED ...::test_the_reason_is_read_from_the_history_when_there_are_no_notes
+FAILED ...::test_failing_a_piece_records_the_reason
+FAILED ...::test_a_blocked_piece_with_a_dead_dependency_is_a_stall
+```
+
+The other three are widening guards: a QC failure must still find the
+QC notes, and a piece waiting on live work (or on a dependency that
+passed) must not be called a dead plan.
+
+---
+
+### 10.83 A plan blocked on a dead dependency is a job nobody is doing (v2.2.83)
+
+**Live symptom.** The Verdem ghost job (`da93c06c`) had one piece left:
+
+```
+SUB f7beb50a blocked  Programmer  deps=[5e31d89d]
+     dep 5e31d89d: state=superseded  assigned=Copywriter
+```
+
+The Programmer piece waits on a Copywriter piece that the plan
+reconciler had **superseded**. A superseded piece can never PASS, so
+the Programmer piece waits for ever. And the auto-deliver watchdog
+*skips* the job ("has READY/BLOCKED subtask"), so the job could neither
+finish nor fail.
+
+Nothing was running, nothing was failed and nothing was READY -- so the
+stall watchdog had no case at all.
+
+**The rule.** A piece blocked on a dependency that can never pass is a
+job nobody is doing. The dependency is dead when it is FAILED, when it
+is SUPERSEDED, or when it is not in the table at all.
+
+The job needs a NEW PLAN, not a revision: the piece is not broken, it
+is orphaned by a plan that is gone. The COO is told which piece is
+stranded and which dependency killed it.
+
+#### Test
+
+The third failing test in
+`agentkernel/tests/test_nobody_owes_nothing.py` --
+`test_a_blocked_piece_with_a_dead_dependency_is_a_stall`, plus two
+guards: a piece waiting on live work, and a piece waiting on a
+dependency that passed, are NOT dead plans.
+
+---

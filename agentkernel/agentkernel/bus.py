@@ -32,6 +32,45 @@ from . import task_flow
 log = logging.getLogger("agentkernel.bus")
 
 
+def _failure_reason(sub: Any) -> str:
+    """Why this subtask failed, in the words of whoever failed it.
+
+    v2.2.82. The QC's verdict is ONE way a piece fails. The
+    deterministic check, the model-time budget and the COO are others
+    -- and only the QC writes ``last_verdict``.
+
+    So the reason is read from ``last_notes`` when there is one, and
+    from the HISTORY of the transition into "failed" when there is not.
+    The history is the kernel's own record of the failure, so it is
+    always there.
+
+    Works on a subtask object and on a subtask dict.
+    """
+    def _get(name: str, default: Any = "") -> Any:
+        if isinstance(sub, dict):
+            return sub.get(name, default)
+        return getattr(sub, name, default)
+
+    notes = str(_get("last_notes", "") or "").strip()
+    if notes:
+        return notes[:4000]
+    hist = _get("history", None) or []
+    try:
+        entries = list(hist)
+    except TypeError:
+        entries = []
+    for h in reversed(entries):
+        if not isinstance(h, dict):
+            continue
+        if str(h.get("to") or "") != "failed":
+            continue
+        note = str(h.get("note") or "").strip()
+        if note:
+            by = str(h.get("by") or "").strip()
+            return ("%s: %s" % (by, note) if by else note)[:4000]
+    return "the subtask was failed (no reason was recorded)"
+
+
 def _trim_log_file(path: os.PathLike[str] | str, keep_bytes: int) -> bool:
     """Trim a log file to its last ``keep_bytes``, in place.
 
@@ -1392,9 +1431,25 @@ class MessageBus:
                           "about %s", task_id[:8])
 
     def _failed_subtasks(self, task_id: str) -> tuple[list[str], dict[str, str]]:
-        """The failed subtasks of a task and the QC notes for each.
+        """The failed subtasks of a task and the reason each one failed.
 
         v2.2.20. Used by the stall watchdog when a revision is owed.
+
+        v2.2.82. THE DEFECT: this required ``last_verdict == "fail"``.
+        Only the QC writes that field, and only the QC's verdict is a
+        *review*. A piece can also fail by the deterministic check, by
+        the model-time budget, or by the COO itself -- and those
+        failures left ``last_verdict`` empty.
+
+        The live cost: the watchdog DETECTED the stalled Verdem job
+        (83f44f0f) and logged "re-asking COO" -- and then this method
+        returned nothing, so the recovery returned SILENTLY. The COO
+        was never asked. The job hung for ever with a failed piece and
+        nobody owing a revision.
+
+        The rule is the same one the watchdog uses to DETECT the stall
+        (v2.2.80): **a failed subtask owes a revision, whatever failed
+        it.**
         """
         ids: list[str] = []
         feedback: dict[str, str] = {}
@@ -1410,11 +1465,42 @@ class MessageBus:
             state = getattr(state, "value", state)
             if str(state) != "failed":
                 continue
-            if str(getattr(s, "last_verdict", "") or "") != "fail":
-                continue
             ids.append(s.id)
-            feedback[s.id] = str(getattr(s, "last_notes", "") or "")[:4000]
+            feedback[s.id] = _failure_reason(s)
         return ids, feedback
+
+    def _blocked_by_dead_dependency(self, task_id: str) -> list[tuple[str, str]]:
+        """The pieces that are blocked on a dependency that cannot pass.
+
+        v2.2.83. Returns ``[(subtask_id, dead_dependency_id), ...]``.
+        A dependency that is FAILED or SUPERSEDED will never PASS, and
+        a dependency that is not in the table never existed.
+        """
+        out: list[tuple[str, str]] = []
+        store = getattr(self, "_task_store", None)
+        if store is None:
+            return out
+        try:
+            subs = store.all_subtasks(parent_id=task_id)
+        except Exception:  # noqa: BLE001
+            return out
+        by_id = {str(getattr(s, "id", "")): s for s in subs}
+        for s in subs:
+            state = getattr(s, "state", None)
+            state = getattr(state, "value", state)
+            if str(state) != "blocked":
+                continue
+            for dep_id in (getattr(s, "depends_on", None) or []):
+                dep = by_id.get(str(dep_id))
+                if dep is None:
+                    out.append((s.id, str(dep_id)))
+                    break
+                dep_state = getattr(dep, "state", None)
+                dep_state = getattr(dep_state, "value", dep_state)
+                if str(dep_state) in ("failed", "superseded"):
+                    out.append((s.id, str(dep_id)))
+                    break
+        return out
 
     async def request_incomplete_set(self, task_id: str, subtask: Any,
                                      missing: list[str]) -> bool:
@@ -1847,17 +1933,36 @@ class MessageBus:
             if reason == "revision needed":
                 # v2.2.20: the failed subtask owes a revision. Give the
                 # COO exactly what its prompt asks for on a REVISION
-                # request: the failed subtask ids and the QC notes
+                # request: the failed subtask ids and the notes
                 # verbatim.
+                #
+                # v2.2.82: the text must not claim the QC rejected the
+                # deliverable when the QC did not. A piece can fail by
+                # the deterministic check, by the model-time budget or
+                # by the COO itself -- and the COO is the one reading
+                # this. A request that misstates why would have the COO
+                # look for a QC verdict that does not exist.
                 failed, feedback = self._failed_subtasks(task_id)
                 if not failed:
+                    # The watchdog DETECTED the stall and the recovery
+                    # found no failed piece to replace. That is a
+                    # contradiction, and it must be visible: the silent
+                    # return here is exactly what let the Verdem job
+                    # hang while the log said "re-asking COO".
+                    log.warning(
+                        "stall watchdog: task %s owes a revision but no "
+                        "failed subtask was found; nobody was re-asked",
+                        task_id[:8])
                     return
                 body = {
-                    "text": ("Revision needed. QC rejected the deliverable. "
-                             "Call submit_plan ONCE with a replacement "
-                             "subtask per failed subtask: same role, same "
-                             "output_path, spec.revision_of=<old subtask_id>, "
-                             "spec.qc_feedback=<QC notes verbatim>."),
+                    "text": ("Revision needed. A piece of this job failed "
+                             "-- the notes for each failed subtask say "
+                             "why. Call submit_plan ONCE with a "
+                             "replacement subtask per failed subtask: same "
+                             "role, same output_path, "
+                             "spec.revision_of=<old subtask_id>, "
+                             "spec.qc_feedback=<the failure notes "
+                             "verbatim>."),
                     "task_id": task_id,
                     "title": getattr(task, "title", ""),
                     "failed_subtask_ids": failed,
@@ -1881,6 +1986,22 @@ class MessageBus:
                 received=[],
                 reply_summary=[],
             )
+            if reason == "the plan is blocked":
+                # v2.2.83: the piece is not broken -- it is orphaned by
+                # a plan that is gone. So the COO needs a NEW PLAN, and
+                # it needs to know WHICH piece is stranded and WHY.
+                blocked = self._blocked_by_dead_dependency(task_id)
+                body["text"] = (
+                    "The plan for this job cannot run: a piece is blocked "
+                    "on a dependency that can never pass (it was failed or "
+                    "replaced). Call submit_plan ONCE with a new plan for "
+                    "the whole job. Keep every output_path that still "
+                    "exists; do not depend on the piece that is stranded."
+                )
+                body["blocked_subtask_ids"] = [b for b, _ in blocked]
+                body["dead_dependencies"] = {
+                    b: d for b, d in blocked}
+                body["is_replan"] = True
             body["stall_recovery"] = True
             await self.publish(Message.new(
                 from_role="HARNESS", to_role="COO", kind=MessageKind.REQUEST,
