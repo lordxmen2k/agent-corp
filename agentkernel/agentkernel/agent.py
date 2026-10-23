@@ -2115,6 +2115,41 @@ class Agent:
             return False
         if not await self._deliverable_already_on_disk(path):
             return False
+        # v2.2.104. THE SET IS ASKED FIRST.
+        #
+        # The live Verdem Coffee landing page (task dc1c9104) was a SET
+        # of three files. The worker wrote ``index.html`` and stopped.
+        # The kernel checked the HALF-WRITTEN set for consistency, and
+        # the check said: the page loads 'app.js' with <script> but that
+        # file is not part of the deliverable -- so the kernel told the
+        # worker "your deliverable does not hang together, fix this and
+        # write the file again". The worker rewrote ``index.html`` four
+        # times, never wrote ``app.js``, and the job shipped nothing.
+        #
+        # A set that is missing a file cannot be judged for
+        # consistency: the CSS and the JS are not there to agree with
+        # the HTML. So the ONE decision (``set_completion_action``) is
+        # asked first, and the incomplete case says ONE thing -- which
+        # files are missing, by path, and that they must be written.
+        try:
+            from .tools import set_completion_action
+            action, items = set_completion_action(
+                self.config.company_id or "", self.current_task_id or "",
+                spec, tasks=self.tasks)
+        except Exception:  # noqa: BLE001
+            action, items = ("ok", [])
+        if action == "missing":
+            log.warning(
+                "force-progress: the code deliverable for %s is not "
+                "finished -- telling the worker which files are missing",
+                self.current_task_id[:8],
+            )
+            await self._publish_to_self(
+                "Your deliverable is a SET of files and it is NOT "
+                f"finished. Still missing: {', '.join(items)}. Write these "
+                "files now (one write_file call per file), then hand the "
+                "set over to the QC.")
+            return False
         # v2.2.70: the kernel does not hand over a set that does not
         # hang together -- the same rule the automatic hand-off applies
         # (v2.2.68). If the files disagree, the worker is told exactly

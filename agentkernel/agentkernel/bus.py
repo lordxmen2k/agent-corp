@@ -477,6 +477,85 @@ class CrutchCounters(dict):
 
 
 class MessageBus:
+    def _dead_branch_revisions(self, task_id: str, parent_subs: list[dict],
+                               company_id: str = "") -> dict[str, str]:
+        """The failed revisions of this job that are DEAD BRANCHES.
+
+        v2.2.103. THE LIVE DEFECT: the Tico Coffee job (``fd52ea79``).
+
+        The auto-deliver watchdog skipped that job every 15 seconds,
+        for ever, with::
+
+            auto-deliver: task fd52ea79 has FAILED subtask; skipping
+
+        The FAILED subtask was ``e94f366c`` -- the revision the
+        customer asked for. It FAILED, it was rolled back, and it is a
+        DEAD BRANCH: the change did not go through, the delivered
+        version stands, and nobody is working on that piece any more.
+        It is exactly like a SUPERSEDED piece -- not work in flight,
+        and not work that has to be on disk -- so it must not block the
+        job for ever.
+
+        A failed piece is a dead branch when ALL THREE hold:
+
+          * its spec has a ``change_request`` -- it is a revision the
+            kernel created for the customer, not the job's own work;
+          * the change request behind it is CLOSED (not open, not
+            working): the customer was told the change did not go
+            through;
+          * it is not the piece a LIVE revision is writing RIGHT NOW.
+            A live revision (a running/in_qc change-request piece) is
+            judged by the gate's own rules -- the job waits for it.
+
+        And it is NOT a dead branch when:
+
+          * the failed piece has NO change request behind it. That is
+            the job's own work failing, and the job must not ship on
+            top of it;
+          * the request behind it is still open or working. The change
+            is still expected, and the job cannot ship without it.
+
+        Returns the dead branches as ``{subtask_id: change_request_id}``.
+        """
+        from . import changes as change_contract
+        from .task import SubtaskState
+
+        cid = str(company_id or getattr(self, "_company_id", "") or "")
+        if not cid:
+            return {}
+        # The cheap pass first: a job with no failed piece cannot have a
+        # dead branch, and the watchdog asks this for EVERY task it
+        # looks at.
+        candidates = [s for s in parent_subs
+                      if str(s.get("state") or "") == SubtaskState.FAILED.value
+                      and str((s.get("spec") or {}).get("change_request")
+                              or "")]
+        if not candidates:
+            return {}
+        try:
+            requests = change_contract.store_for(cid).all(task_id)
+        except Exception:  # noqa: BLE001
+            return {}
+        by_subtask = {cr.subtask_id: cr for cr in requests if cr.subtask_id}
+        try:
+            live = change_contract.live_revision_ids(
+                cid, task_id, getattr(self, "_task_store", None))
+        except Exception:  # noqa: BLE001
+            live = set()
+        dead: dict[str, str] = {}
+        for s in candidates:
+            sub_id = str(s.get("id") or "")
+            cr = by_subtask.get(sub_id)
+            if cr is None:
+                continue
+            if cr.status in (change_contract.STATUS_OPEN,
+                             change_contract.STATUS_WORKING):
+                continue
+            if sub_id in live:
+                continue
+            dead[sub_id] = cr.id
+        return dead
+
     async def _auto_deliver_watchdog(self) -> None:
         """Background watchdog: every 15s, check all tasks owned
         by this bus. For any task where:
@@ -665,6 +744,32 @@ class MessageBus:
                         s for s in parent_subs
                         if str(s.get("state") or "") != SubtaskState.SUPERSEDED.value
                     ]
+                    # v2.2.103: a DEAD BRANCH does not block the job.
+                    #
+                    # A failed revision whose change request is CLOSED is
+                    # not work in flight: the change did not go through,
+                    # the delivered version stands, and the piece is
+                    # finished with. It is excluded here exactly like a
+                    # SUPERSEDED piece above.
+                    #
+                    # The live Tico Coffee job (``fd52ea79``) is why
+                    # this matters: its failed revision ``e94f366c``
+                    # made the watchdog log "has FAILED subtask;
+                    # skipping" every 15 seconds, for ever, and the
+                    # customer could not ask for the change they wanted
+                    # because the job could neither ship nor fail.
+                    dead_branches = self._dead_branch_revisions(
+                        t["id"], parent_subs,
+                        company_id=getattr(self, "_company_id", "") or "")
+                    if dead_branches:
+                        for _sub_id, _cr_id in dead_branches.items():
+                            log.info("auto-deliver: task %s has a dead-branch "
+                                     "failed revision; ignoring it",
+                                     t["id"][:8])
+                        parent_subs = [
+                            s for s in parent_subs
+                            if str(s.get("id") or "") not in dead_branches
+                        ]
                     # v2.1.4: tolerate tasks that have NO subtasks
                     # yet (e.g. Sales Yellow verdict + COO produced a
                     # final output as the parent task itself, not as a
@@ -1327,6 +1432,48 @@ class MessageBus:
             "rejected."
         )
 
+    def deliverable_set_action(self, task_id: str, sub: Any) -> tuple[str, list[str]]:
+        """What the worker must do next about this deliverable SET.
+
+        v2.2.104. The bus side of the ONE decision
+        (``tools.set_completion_action``): ("missing", [<paths>]) when a
+        declared file is not on disk, ("inconsistent", [<problems>]) when
+        the set is complete and the files disagree, ("ok", []) when there
+        is nothing to say.
+
+        The bus asks the SAME question the hand-off gate asks, so the
+        watchdog and the gate cannot give the worker two different
+        instructions about the same set.
+
+        Live proof: the Verdem Coffee landing page (task ``dc1c9104``).
+        The worker wrote ``index.html`` and stopped. The set was
+        missing ``app.js`` -- and the consistency check, run on the
+        half-written set, called ``app.js`` "not part of the
+        deliverable" and told the worker to "write the file again". The
+        worker rewrote ``index.html`` four times, never wrote
+        ``app.js``, and the job shipped nothing. A set that is missing a
+        file cannot be judged for consistency, so it is not judged: it
+        is called incomplete, and the ONE action is to write the
+        missing files.
+        """
+        try:
+            from .tools import set_completion_action
+            spec = getattr(sub, "spec", None)
+            spec = spec if isinstance(spec, dict) else {}
+            # The company is the one the bus itself was built with: that
+            # is the folder the deliverable was written to. The per-task
+            # resolver is the fallback for a bus that serves several
+            # companies.
+            company_id = (self._company_id_for(task_id)
+                          or getattr(self, "_company_id", "") or "")
+            return set_completion_action(
+                company_id, str(task_id or ""),
+                spec, tasks=self._task_store)
+        except Exception:  # noqa: BLE001
+            log.exception("could not decide the deliverable set of %s",
+                          str(task_id)[:8])
+            return ("ok", [])
+
     def deliverable_problems(self, task_id: str, sub: Any) -> str:
         """What is wrong with this deliverable's set of files, in one line.
 
@@ -1422,6 +1569,27 @@ class MessageBus:
 
         The subtasks are closed FIRST, because a finished task has no
         open subtasks (v2.2.39) and the store enforces that on save.
+
+        v2.2.103. A failed CHANGE is not a failed JOB.
+
+        The live Tico Coffee job (``fd52ea79``) proved it. Its revision
+        piece died on the STALL path -- "no progress: Programmer never
+        produced the file after 3 re-asks" -- and this method failed the
+        JOB, which left the customer with a job that could not ship, a
+        change they could not ask again for (the API refuses a change
+        while a job is running), and the delivered version sitting
+        overwritten by the failed attempt.
+
+        So the rule now is: the piece that failed decides. If it is a
+        change-request revision -- its spec carries ``change_request``,
+        which is how ``changes.open_change_request`` marks one -- the
+        change is rolled back (the delivered version is restored, the
+        request is recorded as failed, the job goes back to delivered)
+        and the JOB is NOT failed. The customer's delivery stands.
+
+        Any other failed piece keeps today's behaviour exactly: the job
+        is failed, the reason is recorded, the counter is charged and
+        the owner is told.
         """
         from .task import SubtaskState, TaskState
 
@@ -1436,15 +1604,62 @@ class MessageBus:
             t = None
         if t is None or t.state in TaskState.terminal():
             return
+        # The pieces that were still in flight. They are the ones that
+        # get closed, and they are the ones that say whether this is a
+        # CHANGE that failed or the JOB's own work that failed.
+        closed: list[Any] = []
         try:
             for sub in store.all_subtasks(parent_id=task_id):
                 if sub.state in (SubtaskState.RUNNING, SubtaskState.IN_QC):
                     sub.transition(SubtaskState.FAILED, by="kernel",
                                    note=reason)
                     store.save_subtask(sub)
+                    closed.append(sub)
         except Exception:  # noqa: BLE001
             log.exception("stall watchdog: could not close the subtasks "
                           "of %s", task_id[:8])
+        # v2.2.103: the revision, if the piece that died was one. The
+        # LAST one wins: it is the newest attempt, and it is the one
+        # the customer is waiting for.
+        revision = None
+        for sub in reversed(closed):
+            spec = getattr(sub, "spec", None) or {}
+            if str(spec.get("change_request") or ""):
+                revision = sub
+                break
+        if revision is not None:
+            rolled = self._roll_back_failed_change(task_id, revision, reason,
+                                                    store)
+            if rolled:
+                # The counter is NOT charged: it counts the jobs the
+                # watchdog gave up on, and this job was rescued -- the
+                # delivered version is live again and the job stands.
+                log.warning("stall watchdog: the change on %s did not go "
+                            "through -- %s. The delivered version %d is "
+                            "live again and the job stands.",
+                            task_id[:8], reason,
+                            int(rolled.get("version") or 0))
+                try:
+                    await self.publish(Message.new(
+                        from_role="kernel",
+                        to_role=OWNER,
+                        kind=MessageKind.PING_USER,
+                        body={
+                            "reason": "the change did not go through",
+                            "task_id": task_id,
+                            "detail": str(rolled.get("detail") or reason),
+                            "suggested_action": (
+                                "Open the job's Changes area to see what "
+                                "happened, and ask again when you are ready."
+                            ),
+                        },
+                        task_id=task_id,
+                    ))
+                except Exception:  # noqa: BLE001
+                    log.exception("stall watchdog: could not notify the "
+                                  "owner about the failed change on %s",
+                                  task_id[:8])
+                return
         try:
             t.transition(TaskState.FAILED, by="kernel", note=reason)
             store.save(t)
@@ -1475,6 +1690,41 @@ class MessageBus:
         except Exception:  # noqa: BLE001
             log.exception("stall watchdog: could not notify the owner "
                           "about %s", task_id[:8])
+
+    def _roll_back_failed_change(self, task_id: str, sub: Any, reason: str,
+                                  store: Any) -> dict[str, Any] | None:
+        """Roll a failed CHANGE back, instead of failing the JOB.
+
+        v2.2.103. The stall path is the THIRD way a revision can fail
+        (the QC verdict and the boot recovery are the other two), and it
+        was the only one with no rollback: the job was failed and the
+        customer was left with a job that could not ship.
+
+        The rollback itself is NOT here: it is
+        ``changes.rollback_failed_change``, the ONE implementation, so
+        the QC verdict path, the boot recovery and this path cannot
+        drift apart. This method only finds the company and calls it.
+
+        Returns the rollback detail, or None when this piece was not a
+        change-request revision -- an ordinary failed piece is the
+        job's own business and the job really did fail.
+        """
+        from . import changes as change_contract
+
+        company_id = (self._company_id_for(task_id)
+                      or getattr(self, "_company_id", "") or "")
+        if not company_id:
+            log.warning("stall watchdog: no company for %s, so the failed "
+                        "change cannot be rolled back", task_id[:8])
+            return None
+        try:
+            return change_contract.rollback_failed_change(
+                company_id, task_id, str(getattr(sub, "id", "") or ""),
+                reason, tasks=store)
+        except Exception:  # noqa: BLE001
+            log.exception("stall watchdog: could not roll the failed change "
+                          "on %s back", task_id[:8])
+            return None
 
     def _failed_subtasks(self, task_id: str) -> tuple[list[str], dict[str, str]]:
         """The failed subtasks of a task and the reason each one failed.
@@ -1571,6 +1821,11 @@ class MessageBus:
 
         Bounded: at most ``MAX_SET_ASKS`` per subtask, so a worker that
         cannot write the missing files does not spin forever.
+
+        v2.2.104. The files are named BY PATH ("jobs/<id>/app.js"): a
+        bare name is not something a worker can write, and the path it
+        has to write is the path it must be told. The bare names stay
+        in ``missing_files`` -- the key other parts of the kernel read.
         """
         from .message import Message, MessageKind
 
@@ -1589,6 +1844,24 @@ class MessageBus:
         role = str(getattr(subtask, "assigned_to", "") or "")
         if not role:
             return False
+        names: list[str] = []
+        paths: list[str] = []
+        for raw in missing:
+            entry = str(raw or "").strip()
+            if not entry:
+                continue
+            if "/" in entry:
+                paths.append(entry)
+                names.append(entry.rsplit("/", 1)[-1])
+            else:
+                names.append(entry)
+                try:
+                    from .tools import _declared_file_path
+                    path = _declared_file_path(str(task_id or ""), entry)
+                except Exception:  # noqa: BLE001
+                    path = ""
+                if path:
+                    paths.append(path)
         body: dict[str, Any] = {
             "subtask_id": sub_id,
             "task_id": task_id,
@@ -1597,13 +1870,14 @@ class MessageBus:
             "redispatch": True,
             "text": (
                 "Your deliverable is a SET of files and it is not finished. "
-                f"Still missing: {', '.join(missing)}. Write EVERY missing "
+                f"Still missing: {', '.join(paths or names)}. Write EVERY missing "
                 "file (one write_file call per file, into the job folder), "
                 "then hand the set over to the QC. The set is the "
                 "deliverable: a page that references a stylesheet or script "
                 "you did not write is not finished."
             ),
-            "missing_files": list(missing),
+            "missing_files": list(names),
+            "missing_paths": list(paths),
         }
         try:
             await self.publish(Message.new(
@@ -1639,6 +1913,26 @@ class MessageBus:
         Bounded: at most ``MAX_SET_ASKS`` per subtask, the same bound as
         the incomplete-set asks -- every ask starts a turn, so this has to
         be finite.
+
+        v2.2.104. AN INCOMPLETE SET IS NEVER THIS MESSAGE.
+
+        "The files do not hang together" is a statement about files
+        that ARE there. A set that is missing a file has nothing to
+        disagree with, and the checker does not say "a file is
+        missing" -- it says the missing file "is not part of the
+        deliverable", which is a DEFECT statement about a set that is
+        merely UNFINISHED.
+
+        Live proof: the Verdem Coffee landing page (task ``dc1c9104``).
+        The worker wrote ``index.html``; the set was missing
+        ``app.js``; the checker called ``app.js`` "not part of the
+        deliverable" and told the worker to "write the file again". The
+        worker rewrote ``index.html`` four times, never wrote
+        ``app.js``, and the job shipped nothing.
+
+        So this method asks the ONE decision first, and an incomplete
+        set is answered by ``request_incomplete_set`` -- the ask that
+        says "write the missing files" -- and NEVER by this one.
         """
         from .message import Message, MessageKind
 
@@ -1647,6 +1941,12 @@ class MessageBus:
         sub_id = str(getattr(subtask, "id", "") or "")
         if not sub_id:
             return False
+        action, items = self.deliverable_set_action(task_id, subtask)
+        if action == "missing":
+            log.info("the deliverable set of %s is not finished -- asking "
+                     "for the missing files, not for a consistency fix",
+                     sub_id[:8])
+            return await self.request_incomplete_set(task_id, subtask, items)
         asks = getattr(self, "_consistency_asks", None)
         if asks is None:
             asks = {}
@@ -1995,47 +2295,79 @@ class MessageBus:
                         body["note"] = revision_note
                         body["needs_rewrite"] = True
                     else:
-                        problems = self.deliverable_problems(task_id, s)
-                        if problems:
-                            # v2.2.70: the deliverable is on disk but it
-                            # does not hang together. Tell the worker
-                            # WHAT is wrong, in the message it is already
-                            # reading.
-                            #
-                            # The live symptom: the Programmer was told
-                            # "your file is already written, send it to
-                            # the QC now" and then spent its whole turn
-                            # re-deriving the same facts with run_python
-                            # -- grepping class names out of both files
-                            # by hand, 25 iterations in, still not
-                            # writing. It had called check_deliverable
-                            # once and got the right answer, and then
-                            # ignored it because the message it was
-                            # holding said the work was done.
-                            #
-                            # So the message now says the work is NOT
-                            # done and names the defect. The worker
-                            # does not have to find it; it has to fix
-                            # it.
+                        # v2.2.104. THE SET IS ASKED FIRST.
+                        #
+                        # An INCOMPLETE set is not "a file that does not
+                        # hang together": it is a set that is not
+                        # finished. The checker does not say that -- it
+                        # says the missing file "is not part of the
+                        # deliverable", which is a DEFECT statement
+                        # about a set that is merely UNFINISHED.
+                        #
+                        # Live proof: the Verdem Coffee landing page
+                        # (task dc1c9104). The worker wrote index.html
+                        # and stopped; this path told it "your file is
+                        # written, but it does not hang together... fix
+                        # this and write the file again", and the worker
+                        # rewrote index.html four times, never wrote
+                        # app.js, and the job shipped nothing.
+                        #
+                        # So the missing files are named BY PATH and
+                        # there is ONE action: write those files.
+                        action, items = self.deliverable_set_action(
+                            task_id, s)
+                        if action == "missing":
                             body["note"] = (
-                                "Your file is written, but it does not "
-                                "hang together. Fix this and write the file "
-                                f"again: {problems}. Every class the page "
-                                "uses must have a rule in the stylesheet, "
-                                "every selector the script queries must "
-                                "exist in the page, and the page must load "
-                                "only files that are part of the "
-                                "deliverable."
+                                "Your deliverable is a SET of files and it "
+                                f"is NOT finished. Still missing: "
+                                f"{', '.join(items)}. Write these files now "
+                                "(one write_file call per file), then hand "
+                                "the set over to the QC."
                             )
                             body["needs_rewrite"] = True
-                            body["problems"] = [problems]
+                            body["missing_paths"] = list(items)
                         else:
-                            body["deliverable_path"] = path
-                            body["note"] = (
-                                "Your file is already written at that path. "
-                                "The QC was never told about it. Send it to "
-                                "the QC now."
-                            )
+                            problems = self.deliverable_problems(task_id, s)
+                            if problems:
+                                # v2.2.70: the deliverable is on disk but it
+                                # does not hang together. Tell the worker
+                                # WHAT is wrong, in the message it is already
+                                # reading.
+                                #
+                                # The live symptom: the Programmer was told
+                                # "your file is already written, send it to
+                                # the QC now" and then spent its whole turn
+                                # re-deriving the same facts with run_python
+                                # -- grepping class names out of both files
+                                # by hand, 25 iterations in, still not
+                                # writing. It had called check_deliverable
+                                # once and got the right answer, and then
+                                # ignored it because the message it was
+                                # holding said the work was done.
+                                #
+                                # So the message now says the work is NOT
+                                # done and names the defect. The worker
+                                # does not have to find it; it has to fix
+                                # it.
+                                body["note"] = (
+                                    "Your file is written, but it does not "
+                                    "hang together. Fix this and write the file "
+                                    f"again: {problems}. Every class the page "
+                                    "uses must have a rule in the stylesheet, "
+                                    "every selector the script queries must "
+                                    "exist in the page, and the page must load "
+                                    "only files that are part of the "
+                                    "deliverable."
+                                )
+                                body["needs_rewrite"] = True
+                                body["problems"] = [problems]
+                            else:
+                                body["deliverable_path"] = path
+                                body["note"] = (
+                                    "Your file is already written at that path. "
+                                    "The QC was never told about it. Send it to "
+                                    "the QC now."
+                                )
                 await self.publish(Message.new(
                     from_role="HARNESS", to_role=s.assigned_to,
                     kind=MessageKind.REQUEST,
@@ -2338,6 +2670,14 @@ class MessageBus:
             "subtask_settled_turn_end": 0,   # a worker's own subtask was ruled on; the turn ended
             "ceo_task_id_corrected": 0,      # CEO sent a stale task id; corrected to the current task
             "duplicate_write_blocked": 0,    # worker tried to re-draft a file it already wrote this turn
+            # v2.2.103: the worker tried to RE-DRAFT a file while the
+            # set it belongs to was still incomplete. It is an
+            # INTERVENTION (the kernel refused a write the model
+            # wanted) and NOT a deliverable-risk event: the refusal IS
+            # the rescue, so it is registered here rather than invented
+            # at the call site -- an unregistered counter is dropped by
+            # the loader and its count resets on every restart.
+            "redraft_while_set_incomplete": 0,
             "backward_phase_blocked": 0,     # model tried to drag a task back down the phase ladder
             "phase_write_refused": 0,        # a model tried to set a kernel-owned phase
             "stall_recovery_gave_up": 0,     # the watchdog gave up on a job with no progress

@@ -680,6 +680,173 @@ def fail_change_request(company_id: str, task_id: str, subtask_id: str,
     return None
 
 
+def live_revision_ids(company_id: str, task_id: str, tasks: Any) -> set[str]:
+    """The subtask ids of this job's change requests that are IN FLIGHT.
+
+    A live revision is a change-request piece that is ``running`` or
+    ``in_qc``: the customer asked for a change and the company is doing
+    it RIGHT NOW. Such a job is not stranded -- it is in progress -- and
+    it must not be rolled back under the customer's feet, because the
+    rollback puts the DELIVERED version back on disk and the in-flight
+    revision is writing over it.
+
+    The live Tico Coffee job (``fd52ea79``) is the proof: the request
+    ``2154ab31`` failed and was rolled back, and the request ``8fba91ed``
+    is being worked on RIGHT NOW. Rolling that job back would throw
+    away the work in flight.
+    """
+    from .task import SubtaskState
+
+    out: set[str] = set()
+    try:
+        requests = store_for(company_id).all(task_id)
+    except Exception:  # noqa: BLE001
+        return out
+    for cr in requests:
+        if not cr.subtask_id:
+            continue
+        try:
+            sub = tasks.get_subtask(cr.subtask_id)
+        except Exception:  # noqa: BLE001
+            sub = None
+        if sub is None:
+            continue
+        if getattr(sub, "state", None) in (SubtaskState.RUNNING,
+                                           SubtaskState.IN_QC):
+            out.add(str(sub.id))
+    return out
+
+
+def rollback_failed_change(company_id: str, task_id: str, subtask_id: str,
+                           notes: str, tasks: Any = None) -> dict[str, Any] | None:
+    """Roll ONE failed change-request revision back. The delivery stands.
+
+    v2.2.103. THE LIVE DEFECT: the Tico Coffee job (``fd52ea79``).
+
+    A revision can fail in THREE ways, and only ONE of them rolled the
+    job back:
+
+      * the QC ruled "fail" -- ``tools._roll_back_failed_revision``;
+      * the change request was still open, so the boot recovery
+        (``recover_stranded_jobs``) picked it up;
+      * the STALL watchdog gave up on it -- ``bus._fail_stalled_task``.
+
+    The third one had NO rollback at all. The watchdog failed the
+    subtasks, failed the JOB, and the customer was left with a job that
+    could not ship and a change they could not ask again for. And the
+    boot recovery could not pick it up either, because by then the
+    request was already marked failed -- and the recovery only looked
+    at the requests that were still open.
+
+    So the rollback lives HERE, once, and every path calls it:
+
+      * ``recover_stranded_jobs`` -- the boot safety net;
+      * ``bus._fail_stalled_task`` -- the stall path;
+      * ``tools._roll_back_failed_revision`` -- the QC verdict path.
+
+    What it does, in this order:
+
+      1. find the change request behind this subtask -- ANY status. A
+         subtask with NO request behind it is an ordinary failed piece,
+         the job really did fail, and nothing is rolled back: None
+         comes back and the caller keeps today's behaviour;
+      2. close the request with the reason, so the customer can see
+         what happened and ask again;
+      3. restore the version the customer was given over the failed
+         attempt, and release the snapshot that was the rollback's
+         SOURCE -- an attempt that never shipped must not count as a
+         delivered version (v2.2.100);
+      4. put the job back to DELIVERED, so the customer can ask for
+         another change: the API refuses a change while a job is
+         running.
+
+    The job is only moved when it is not terminal already: a job the
+    operator declined or retired is not the kernel's to deliver, and a
+    job that failed on its own keeps saying so. The FILES are restored
+    either way -- they are the customer's.
+
+    Returns the rollback detail, or None when this was an ordinary
+    failed piece rather than a change-request revision.
+    """
+    from .task import TaskState
+
+    try:
+        st = store_for(company_id)
+        requests = st.all(task_id)
+    except Exception:  # noqa: BLE001
+        return None
+
+    cr = None
+    for candidate in requests:
+        if candidate.subtask_id and candidate.subtask_id == subtask_id:
+            cr = candidate
+            break
+    if cr is None:
+        # No change request behind this piece. It is an ordinary failed
+        # piece and the job really did fail: the caller keeps today's
+        # behaviour.
+        return None
+
+    # The request is closed with the reason, so the customer can see
+    # what happened. A request that is ALREADY closed keeps the record
+    # it has: the customer was told that one.
+    if cr.status in (STATUS_OPEN, STATUS_WORKING):
+        cr.status = STATUS_FAILED
+        cr.notes = str(notes or "")[:800]
+        try:
+            st.save(cr)
+        except Exception:  # noqa: BLE001
+            log.exception("could not record the failed change request %s",
+                          cr.id[:8])
+
+    # The customer's delivery is the snapshot taken when the request
+    # opened: version N-1 for a request that was going to produce N.
+    version = max(1, int(cr.version or 1) - 1)
+    try:
+        restored = restore_version(company_id, task_id, version)
+    except Exception:  # noqa: BLE001
+        log.exception("could not restore version %d of %s",
+                      version, task_id[:8])
+        restored = []
+    # v2.2.100: the snapshot is released NOW, not before -- and only when
+    # the restore actually worked.
+    #
+    # The snapshot was the rollback's SOURCE -- it holds the delivered
+    # version the customer still owns. Once the files are back, the
+    # snapshot is a duplicate of the live folder, and leaving it behind
+    # makes the version counter count the failed attempt as if it were a
+    # delivery. The customer would then be told their next change
+    # produces "version 4" when they have had one version.
+    #
+    # If the restore did NOT work, the snapshot is the ONLY remaining
+    # copy of what the customer received -- so it is kept.
+    if restored:
+        try:
+            release_snapshot(company_id, task_id, version)
+        except OSError:
+            pass
+
+    detail = ("the change did not go through: %s -- the delivered version "
+              "%d is still yours and still downloadable"
+              % (str(notes or "").strip(), version))
+
+    if tasks is not None:
+        try:
+            task = tasks.get(task_id)
+            if task is not None and task.state not in TaskState.terminal():
+                task.transition(TaskState.DELIVERED, by="kernel", force=True,
+                                note=("rolled back: %s" % detail[:160]))
+                tasks.save(task)
+        except Exception:  # noqa: BLE001
+            log.exception("could not return %s to delivered", task_id[:8])
+
+    log.info("a failed revision was rolled back on %s: the delivered "
+             "version %d is live again (%d files restored)",
+             task_id[:8], version, len(restored))
+    return {"task_id": task_id, "change_request_id": cr.id,
+            "version": version, "restored": restored, "detail": detail}
+
+
 def recover_stranded_jobs(company_id: str, tasks: Any) -> list[dict[str, Any]]:
     """Roll back the jobs that a failed revision left stranded.
 
@@ -699,6 +866,33 @@ def recover_stranded_jobs(company_id: str, tasks: Any) -> list[dict[str, Any]]:
     times, and the job was left in ``qc_review`` with the customer's
     delivery overwritten.
 
+    v2.2.103. THE TRIGGER WAS TOO NARROW.
+
+    The recovery only looked at the requests that were still open or
+    working. So a job whose request had ALREADY been marked failed --
+    which is what every path that records a failure does -- was skipped
+    and the job stayed stranded: the customer could not ask for another
+    change (the job was not terminal) and the job could not ship (the
+    delivered version was not on disk).
+
+    That is exactly the state the live Tico Coffee job is in: the
+    request ``2154ab31`` is failed, its revision piece failed, and the
+    job is still ``in_progress``.
+
+    So the trigger is wider now: a request whose piece FAILED and
+    whose job is still open is rolled back, whatever the request's own
+    status says.
+
+    Two rules keep that from doing harm:
+
+      * a job with a LIVE revision (another change-request piece that
+        is running or in_qc) is left alone -- it is in progress, and
+        the rollback would destroy the work in flight;
+      * a request whose version SHIPPED has nothing to roll back.
+
+    The rollback itself is ``rollback_failed_change`` -- the ONE
+    implementation, shared with the QC verdict path and the stall path.
+
     Returns one record per job that was rolled back.
     """
     from .task import SubtaskState, TaskState
@@ -709,7 +903,11 @@ def recover_stranded_jobs(company_id: str, tasks: Any) -> list[dict[str, Any]]:
     except Exception:  # noqa: BLE001
         return out
     for cr in requests:
-        if cr.status not in (STATUS_OPEN, STATUS_WORKING) or not cr.subtask_id:
+        if not cr.subtask_id:
+            continue
+        # A request whose version SHIPPED has nothing to roll back: the
+        # customer has that version, and the files on disk are it.
+        if cr.status == STATUS_DONE:
             continue
         try:
             sub = tasks.get_subtask(cr.subtask_id)
@@ -723,38 +921,30 @@ def recover_stranded_jobs(company_id: str, tasks: Any) -> list[dict[str, Any]]:
         # recovery silently did nothing.
         if getattr(sub, "state", None) != SubtaskState.FAILED:
             continue
-        version = max(1, int(cr.version or 1) - 1)
-        restored = restore_version(company_id, cr.task_id, version)
-        # v2.2.100: the snapshot was the rollback's source. Now that the
-        # delivered files are back, it is released -- an attempt that
-        # never shipped must not count as a delivered version. If the
-        # restore did NOT work, the snapshot is the only remaining copy
-        # of what the customer received, so it is kept.
-        if restored:
-            try:
-                release_snapshot(company_id, cr.task_id, version)
-            except OSError:
-                pass
-        cr.status = STATUS_FAILED
-        cr.notes = (str(getattr(sub, "last_notes", "") or "")
-                    or "the revision failed")[:800]
-        try:
-            st.save(cr)
-        except Exception:  # noqa: BLE001
+        # v2.2.103: a job with a LIVE revision is not stranded. It is
+        # being worked on right now, and the rollback would put the
+        # delivered version back on disk under the piece that is
+        # writing the new one.
+        if live_revision_ids(company_id, cr.task_id, tasks):
             continue
-        try:
-            task = tasks.get(cr.task_id)
-            if task is not None:
-                task.transition(
-                    TaskState.DELIVERED, by="kernel", force=True,
-                    note=("rolled back: the change request %s did not go "
-                          "through; the delivered version %d stands"
-                          % (cr.id[:8], version)))
-                tasks.save(task)
-        except Exception:  # noqa: BLE001
-            pass
-        out.append({"task_id": cr.task_id, "change_request_id": cr.id,
-                    "version": version, "restored": restored})
+        if cr.status not in (STATUS_OPEN, STATUS_WORKING):
+            # v2.2.103: the WIDENED trigger. The request is already
+            # closed, so the only thing left to ask is whether the JOB
+            # is still open. A job that is already terminal is not
+            # stranded: it has an outcome, and the customer can open a
+            # new change against it.
+            try:
+                task = tasks.get(cr.task_id)
+            except Exception:  # noqa: BLE001
+                task = None
+            if task is None or task.state in TaskState.terminal():
+                continue
+        notes = (str(getattr(sub, "last_notes", "") or "")
+                 or "the revision failed")
+        rolled = rollback_failed_change(company_id, cr.task_id, cr.subtask_id,
+                                        notes, tasks=tasks)
+        if rolled:
+            out.append(rolled)
     return out
 
 

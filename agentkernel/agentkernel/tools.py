@@ -459,13 +459,38 @@ def _deliverable_consistency(ctx: Any, parent_id: str,
     The third value says whether a baseline was applied, so the caller
     can tell the worker whether the problems it is shown are the ones
     THIS change introduced.
+
+    v2.2.104. AN INCOMPLETE SET IS NOT JUDGED AT ALL.
+
+    A set that is missing a file cannot be judged for consistency: the
+    CSS and the JS are not there to agree with the HTML. And the
+    checker does not say "this file is missing" -- it says "the page
+    loads 'app.js' with <script> but that file is not part of the
+    deliverable", which is a DEFECT statement about a set that is
+    merely UNFINISHED. Every caller of this function then repeats
+    that defect as a work order.
+
+    Live proof: the Verdem Coffee landing page (task ``dc1c9104``).
+    The worker wrote ``index.html`` and handed the set over; this
+    check called ``app.js`` "not part of the deliverable" and told
+    the worker to "write the file again". The worker rewrote
+    ``index.html`` four times, never wrote ``app.js``, and the job
+    shipped nothing.
+
+    So an incomplete set produces NO findings here. The missing files
+    are named by the ONE decision (``set_completion_action``), and the
+    consistency question is asked only of a set that is complete.
     """
     from . import static_check
     try:
+        baseline = _revision_baseline_files(ctx, parent_id, spec)
+        missing = _missing_declared_files(
+            ctx, parent_id, _effective_set_spec(ctx, parent_id, spec))
+        if missing:
+            return [], [], bool(baseline)
         files = _declared_set_files(ctx, parent_id, spec)
         if not files:
             return [], [], False
-        baseline = _revision_baseline_files(ctx, parent_id, spec)
         findings = static_check.new_findings(files, baseline or None)
         problems = [f.detail for f in findings if f.severity == "error"]
         return findings, problems, bool(baseline)
@@ -490,25 +515,17 @@ def _qc_handoff_problems(ctx: Any, body: dict[str, Any]) -> list[str]:
     the set may be handed over -- and a set that is not a web set, or a
     subtask that is not in scope, produces an empty list, because the
     check never invents a contract the brief did not ask for.
+
+    v2.2.104. The answer comes from the ONE decision
+    (``set_completion_action``), so the gate cannot say one thing here
+    and another thing there. An INCOMPLETE set has no problems: it has
+    missing files, and the missing files are named by the decision that
+    says so.
     """
-    from . import static_check
-    sub_id = getattr(ctx, "current_subtask_id", None)
-    if not sub_id:
+    action, items = _current_set_action(ctx)
+    if action != "inconsistent":
         return []
-    try:
-        sub = ctx.tasks.get_subtask(sub_id)
-    except Exception:  # noqa: BLE001
-        return []
-    if sub is None:
-        return []
-    spec = getattr(sub, "spec", None) or {}
-    if not isinstance(spec, dict):
-        return []
-    parent_id = str(getattr(sub, "parent_id", "")
-                    or getattr(ctx, "current_task_id", "") or "")
-    _findings, problems, _judged = _deliverable_consistency(
-        ctx, parent_id, spec)
-    return [str(p) for p in problems]
+    return [str(p) for p in items]
 
 
 def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any]:
@@ -895,61 +912,45 @@ async def _roll_back_failed_revision(sub: Any, ctx: Any,
     the request is recorded as failed (so the customer can see what
     happened and ask again), and the job goes back to delivered.
 
+    v2.2.104. THE TRIGGER WAS TOO NARROW.
+
+    This used to find the request with ``fail_change_request``, which
+    only matches a request that is still OPEN or WORKING. A request
+    that was ALREADY marked failed -- which is what every path that
+    records a failure does, and what the stall watchdog does -- was
+    skipped ENTIRELY: no restore, no job state, no owner ping. The
+    job stayed stranded with the customer's delivered version
+    overwritten by the failed attempt.
+
+    That is the live Tico Coffee job (``fd52ea79``): the request
+    ``2154ab31`` is failed, its revision piece failed, and the job
+    was still ``in_progress`` with nothing shipped.
+
+    So the rollback itself is NOT here any more: it is
+    ``changes.rollback_failed_change``, the ONE implementation, shared
+    with the boot recovery and the stall path. This function is the
+    QC-verdict path's way of calling it, and the owner ping it owes
+    the customer.
+
     Returns the rollback detail, or None when this was an ordinary
     failed piece rather than a change-request revision.
     """
-    from .task import TaskState
     company_id = str(getattr(ctx, "company_id", "") or "")
     task_id = str(getattr(sub, "parent_id", "") or "")
     if not company_id or not task_id:
         return None
     try:
         from . import changes as change_contract
-        cr = change_contract.fail_change_request(
-            company_id, task_id, str(getattr(sub, "id", "") or ""), notes)
+        rolled = change_contract.rollback_failed_change(
+            company_id, task_id, str(getattr(sub, "id", "") or ""), notes,
+            tasks=getattr(ctx, "tasks", None))
     except Exception:  # noqa: BLE001
-        log.exception("could not record the failed change request")
+        log.exception("could not roll the failed change on %s back",
+                      task_id[:8])
         return None
-    if cr is None:
+    if not rolled:
         return None
-    # The customer's delivery is the snapshot taken when the request
-    # opened: version N-1 for a request that was going to produce N.
-    version = max(1, int(cr.version or 1) - 1)
-    try:
-        restored = change_contract.restore_version(company_id, task_id, version)
-    except Exception:  # noqa: BLE001
-        log.exception("could not restore version %d of %s",
-                      version, task_id[:8])
-        restored = []
-    # v2.2.100: the snapshot is released NOW, not before -- and only when
-    # the restore actually worked.
-    #
-    # The snapshot was the rollback's SOURCE -- it holds the delivered
-    # version the customer still owns. Once the files are back, the
-    # snapshot is a duplicate of the live folder, and leaving it behind
-    # makes the version counter count the failed attempt as if it were a
-    # delivery. The customer would then be told their next change
-    # produces "version 4" when they have had one version.
-    #
-    # If the restore did NOT work, the snapshot is the ONLY remaining
-    # copy of what the customer received -- so it is kept.
-    if restored:
-        try:
-            change_contract.release_snapshot(company_id, task_id, version)
-        except Exception:  # noqa: BLE001
-            log.exception("could not release the snapshot of version %d of %s",
-                          version, task_id[:8])
-    detail = (f"the change did not go through: {str(notes or '').strip()}"
-              f" -- the delivered version {version} is still yours and "
-              f"still downloadable")
-    try:
-        task = ctx.tasks.get(task_id)
-        if task is not None:
-            task.transition(TaskState.DELIVERED, by="kernel", force=True,
-                            note=("rolled back: %s" % detail[:160]))
-            ctx.tasks.save(task)
-    except Exception:  # noqa: BLE001
-        log.exception("could not return %s to delivered", task_id[:8])
+    detail = str(rolled.get("detail") or "")
     try:
         await _ping_owner(ctx, task_id, "the change did not go through",
                            detail,
@@ -959,9 +960,9 @@ async def _roll_back_failed_revision(sub: Any, ctx: Any,
         pass
     log.info("a failed revision was rolled back on %s: the delivered "
              "version %d is live again (%d files restored)",
-             task_id[:8], version, len(restored))
-    return {"change_request_id": cr.id, "version": version,
-            "restored": restored, "detail": detail}
+             task_id[:8], int(rolled.get("version") or 0),
+             len(rolled.get("restored") or []))
+    return rolled
 
 
 @tool(
@@ -1303,6 +1304,11 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     # The QC no longer has read_file -- it looped on it (three identical
     # reads, turn killed, no verdict) -- so the kernel puts the content
     # the QC has to judge straight into the request.
+    # v2.2.104: the refusal for a deliverable SET that is not finished.
+    # It is built here and returned further down, so the deterministic
+    # checks in between still run (they fail the piece and wake the CEO
+    # for a revision, v2.2.75).
+    incomplete_refusal: dict[str, Any] | None = None
     if (to_norm == "QC" and kind_enum == MessageKind.REQUEST
             and isinstance(body, dict)):
         # v2.2.91: the consistency check runs where the HAND-OFF happens.
@@ -1321,7 +1327,74 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         #
         # It is a "not ready" condition, not a failure: the worker is
         # told what is wrong, fixes it, and hands it over again.
-        problems = _qc_handoff_problems(ctx, body)
+        #
+        # v2.2.104. ONE decision, TWO refusals.
+        #
+        # The refusal the worker reads used to be built from the
+        # consistency check alone -- and the consistency check, run on
+        # a HALF-WRITTEN set, does not say "a file is missing". It says
+        # "the page loads 'app.js' with <script> but that file is not
+        # part of the deliverable", which describes a DECLARED file as
+        # an OUTSIDE file, and then says "write the file again".
+        #
+        # Live proof: the Verdem Coffee landing page (task dc1c9104).
+        # The deliverable was a SET of three files. The worker wrote
+        # ``index.html`` and handed the set over, and the kernel told
+        # it that ``app.js`` -- a declared file of the set -- "is not
+        # part of the deliverable". The worker took "write the file
+        # again" literally: it rewrote ``index.html`` four times, never
+        # wrote ``app.js``, and the job shipped nothing.
+        #
+        # So the set is asked FIRST, and the refusal says ONE thing:
+        # a set that is missing files is told to write THOSE files; a
+        # set that is complete and disagrees is told to fix the
+        # disagreement.
+        action, items = _current_set_action(ctx)
+        # v2.2.104. An incomplete set is NOT refused HERE, yet.
+        #
+        # Handing over a half-written set FAILS the piece (v2.2.75) and
+        # wakes the CEO for a revision -- and that behaviour is not
+        # changed by this. So the deterministic checks below still run.
+        # What changes is the WORDING the worker reads: it is told which
+        # files it still owes, instead of being told that its file "does
+        # not hang together".
+        if action == "missing":
+            try:
+                ctx.bus.crutch_counters["deliverable_incomplete_blocked"] = (
+                    ctx.bus.crutch_counters.get(
+                        "deliverable_incomplete_blocked", 0) + 1)
+            except Exception:  # noqa: BLE001
+                pass
+            log.info("qc hand-off refused: the deliverable set is not "
+                     "finished -- %s", "; ".join(items[:4]))
+            note = (
+                "the deliverable is a SET of files and it is NOT finished, "
+                "so it was NOT handed to the reviewer. Still missing: "
+                f"{', '.join(items)}. Write these files now (one write_file "
+                "call per file), then hand the set over."
+            )
+            incomplete_refusal = {
+                "error": note,
+                "refused": "incomplete_set",
+                "missing_paths": list(items),
+                "note": note,
+                "message": note,
+            }
+            # The worker may end its turn after this refusal, so the
+            # NEXT turn gets the same fact in the inbox -- the same ask
+            # the write path and the automatic hand-off make, and the
+            # same ONE action.
+            try:
+                _sub = ctx.tasks.get_subtask(
+                    getattr(ctx, "current_subtask_id", "") or "")
+                if _sub is not None:
+                    await ctx.bus.request_incomplete_set(
+                        str(getattr(_sub, "parent_id", "") or ""), _sub,
+                        list(items))
+            except Exception:  # noqa: BLE001
+                log.exception("could not ask %s for the missing files",
+                              str(getattr(ctx, "role", "") or "")[:16])
+        problems = items if action == "inconsistent" else []
         if problems:
             try:
                 ctx.bus.crutch_counters["deliverable_inconsistent"] = (
@@ -1797,6 +1870,24 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                             parent_id[:8])
                     # Don't publish the message to QC — the worker
                     # should retry, not the LLM QC.
+                    if incomplete_refusal is not None:
+                        # v2.2.104. The set was NOT finished, so the
+                        # worker is told WHICH files it still owes. One
+                        # action, and it is the same action the incomplete
+                        # refusal gives -- "write these files now, then
+                        # hand the set over" -- instead of "revise and
+                        # resend", which says nothing about which files.
+                        return {
+                            "sent": True,
+                            "message_id": "deterministic_failed",
+                            "auto_failed": True,
+                            "failures": failures,
+                            "refused": "incomplete_set",
+                            "missing_paths": list(
+                                incomplete_refusal.get("missing_paths") or []),
+                            "note": incomplete_refusal["note"],
+                            "message": incomplete_refusal["note"],
+                        }
                     return {
                         "sent": True,
                         "message_id": "deterministic_failed",
@@ -1807,6 +1898,20 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                             f"Subtask auto-failed. Please revise and resend to QC."
                         ),
                     }
+
+    # v2.2.104. AN INCOMPLETE SET IS REFUSED HERE.
+    #
+    # The deterministic checks above had their say (and failed the piece
+    # if the files really were missing). Now the hand-off itself is
+    # refused: the reviewer never sees a half-written set, and the
+    # worker is told which files it still owes.
+    #
+    # This is BEFORE the "handing a deliverable to QC IS the delivered
+    # step" block below, because that block moves the subtask to
+    # "in_qc" -- and a set that was NOT handed over must not be marked
+    # as handed over.
+    if incomplete_refusal is not None:
+        return incomplete_refusal
 
     # v3: if this is a QC verdict for a subtask, record the verdict
     # on the subtask and release dependents. The body has
@@ -2025,8 +2130,10 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         if new_state == SubtaskState.IN_QC:
             _spec = getattr(sub, "spec", None) or {}
             if isinstance(_spec, dict):
+                _parent = str(getattr(sub, "parent_id", "") or "")
                 _missing = _missing_declared_files(
-                    ctx, str(getattr(sub, "parent_id", "") or ""), _spec)
+                    ctx, _parent,
+                    _effective_set_spec(ctx, _parent, _spec))
                 if _missing:
                     ctx.bus.crutch_counters["deliverable_incomplete_blocked"] = (
                         ctx.bus.crutch_counters.get(
@@ -3378,19 +3485,22 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         #
         # So the message has to say what is STILL yours to write.
         try:
-            _sub = ctx.tasks.get_subtask(getattr(ctx, "current_subtask_id", "") or "")
-            _spec = getattr(_sub, "spec", None) if _sub is not None else None
-            if isinstance(_spec, dict):
-                _missing = _missing_declared_files(
-                    ctx, str(getattr(_sub, "parent_id", "") or ""), _spec)
-                if _missing:
-                    note = (
-                        f"{path} was already written in this turn. Do NOT call "
-                        "write_file again for THIS file. But this deliverable "
-                        f"is a SET and it is not finished: still missing "
-                        f"{', '.join(_missing)}. Write every missing file (one "
-                        "write_file call per file), then hand it over."
-                    )
+            # v2.2.103: the missing files are named by PATH.
+            #
+            # A worker cannot write "styles.css" -- it writes
+            # "jobs/<task id>/styles.css" -- so the bare name is a name it
+            # cannot act on, and a name it cannot act on is a name it
+            # re-drafts the file it already wrote instead.
+            _missing_paths = list(
+                (_current_declared_set(ctx) or {}).get("missing_paths") or [])
+            if _missing_paths:
+                note = (
+                    f"{path} was already written in this turn. Do NOT call "
+                    "write_file again for THIS file. But this deliverable "
+                    f"is a SET and it is not finished: still missing "
+                    f"{', '.join(_missing_paths)}. Write every missing file "
+                    "(one write_file call per file), then hand it over."
+                )
         except Exception:  # noqa: BLE001
             pass
         return {
@@ -3463,6 +3573,56 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             "note": note,
             "message": note,
         }
+    # v2.2.103: while the declared SET is unfinished, a write to a file
+    # that is ALREADY on disk is REFUSED.
+    #
+    # The live job (Verdem Coffee, task dc1c9104): the deliverable was a
+    # SET of three files -- index.html, styles.css, app.js. The worker
+    # wrote index.html and then wrote it again, four times, and never
+    # wrote app.js. Every rewrite was a whole document generation, and
+    # the turn died on the tool cap with two files still missing and
+    # nothing shipped.
+    #
+    # The reason it could do that: the "already written" rule is scoped
+    # to the TURN (ctx.turn_written_paths), and those four rewrites were
+    # spread over several turns, so the rule never fired. What is NOT
+    # scoped to the turn is the FILE ON DISK: it was already there, and
+    # the set was still unfinished. So while the set is unfinished, a
+    # write to a path that already exists is refused -- the file is not
+    # overwritten, and the worker is told exactly which files it still
+    # owes, by path.
+    #
+    # A revision is NOT blocked by this: the reviewer only ever sees a
+    # COMPLETE set, so by the time a revision runs the rule does not
+    # fire. And a subtask that declares ONE file is not a set at all.
+    _set = _current_declared_set(ctx)
+    _set_missing_paths = list((_set or {}).get("missing_paths") or [])
+    if (len((_set or {}).get("names") or []) > 1
+            and _set_missing_paths and p.is_file()):
+        try:
+            ctx.bus.crutch_counters["redraft_while_set_incomplete"] = (
+                ctx.bus.crutch_counters.get("redraft_while_set_incomplete", 0) + 1
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        note = (
+            f"{path} is already on disk and was NOT changed. This "
+            f"deliverable is a SET of files and it is not finished, so a "
+            f"file that is already written must not be drafted a second "
+            f"time -- the work that is left is the files that are missing. "
+            f"Still missing: {', '.join(_set_missing_paths)}. Write these "
+            f"files now (one write_file call per file), then hand the set "
+            f"over."
+        )
+        return {
+            "error": note,
+            "path": str(p),
+            "refused": "redraft_while_set_incomplete",
+            "missing_files": list((_set or {}).get("missing") or []),
+            "missing_paths": _set_missing_paths,
+            "note": note,
+            "message": note,
+        }
     out: dict[str, Any] = {"path": str(p)}
     if existing_content is not None:
         # Archive the version we are replacing. Nothing is ever lost.
@@ -3510,6 +3670,19 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             out["qc_notified"] = True
         else:
             missing = list(handed.get("missing") or [])
+            problems = list(handed.get("inconsistent") or [])
+            # v2.2.103: the missing files are named by PATH.
+            #
+            # The hand-off knows WHICH declared files are not on disk
+            # (``_missing_declared_files``, the one reader of the brief's
+            # contract); this turns those names into the paths the worker
+            # has to write.
+            _parent = str((_current_declared_set(ctx) or {}).get("parent_id") or "")
+            missing_paths: list[str] = []
+            for _name in missing:
+                _pth = _declared_file_path(_parent, _name)
+                if _pth and _pth not in missing_paths:
+                    missing_paths.append(_pth)
             if missing:
                 # v2.2.58: the deliverable is a SET and the set is not
                 # finished. Say so, and say what is left -- a worker
@@ -3518,26 +3691,21 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
                 # about to stop being true.
                 out["deliverable_incomplete"] = True
                 out["missing_files"] = missing
-                out["note"] = (
-                    f"Wrote {path}. This deliverable is a SET of files and "
-                    f"it is not finished: still missing {', '.join(missing)}. "
-                    "Write every missing file (one write_file call per "
-                    "file) before you hand the work over."
-                )
-            problems = list(handed.get("inconsistent") or [])
+                out["missing_paths"] = missing_paths
             if problems:
                 # v2.2.68: the files do not hang together. Say so HERE,
                 # in the tool result the worker is already reading, so
-                # it can fix the names and write the file again --
-                # instead of spending its whole turn hunting for the
-                # mismatch by hand.
+                # it can fix the names -- instead of spending its whole
+                # turn hunting for the mismatch by hand.
                 out["deliverable_inconsistent"] = True
                 out["problems"] = problems
-                out["note"] = (
-                    f"Wrote {path}. The deliverable is NOT ready: the files "
-                    f"do not hang together. Fix the problems below, write "
-                    f"the file again, and only then hand the work over."
-                )
+            # v2.2.103: ONE action. The note says what to do next, and
+            # when the set is unfinished that is the missing files --
+            # never a rewrite of the file that is already on disk.
+            _note = _write_completion_note(path, missing, missing_paths, problems)
+            if _note:
+                out["note"] = _note
+                out["message"] = _note
     elif handed:
         out["qc_notified"] = True
     return out
@@ -4157,7 +4325,12 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, A
     parent_id = str(getattr(subtask, "parent_id", "")
                     or getattr(ctx, "current_task_id", "") or "")
     # v2.2.58: the set must be COMPLETE before the reviewer sees it.
-    missing = _missing_declared_files(ctx, parent_id, spec)
+    #
+    # v2.2.104: the contract is the EFFECTIVE one (the parent's, when
+    # the subtask's own spec carries none), so this agrees with the ONE
+    # decision (``set_completion_action``) about what the set is.
+    missing = _missing_declared_files(
+        ctx, parent_id, _effective_set_spec(ctx, parent_id, spec))
     if missing:
         log.info("auto hand-off: subtask %s is not finished yet -- %d "
                  "declared file(s) still missing: %s",
@@ -4491,6 +4664,284 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
         if not present and name not in missing:
             missing.append(name)
     return missing
+
+
+def _declared_file_path(parent_id: str, name: str) -> str:
+    """The workspace path of a declared file.
+
+    v2.2.103. A declared file is NAMED ("styles.css"); a worker has to
+    WRITE a path ("jobs/<task id>/styles.css"). This is the one place
+    that turns a name into the path, so the kernel never tells a worker
+    to write a name it cannot write.
+
+    The name may already be a path ("jobs/<id>/styles.css"), and then it
+    is the path.
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("jobs/"):
+        return _norm_rel(raw)
+    return f"jobs/{parent_id}/{raw}"
+
+
+def _current_declared_set(ctx: Any) -> dict[str, Any]:
+    """The current subtask's declared deliverable set, and what is missing.
+
+    v2.2.103. ONE place asks the brief what the deliverable is (one
+    reader: ``brief.contract_for``) and the job folder what is on disk
+    (one reader: ``_missing_declared_files``), so the kernel has ONE
+    answer to "what is this deliverable, and what is still missing?".
+
+    The missing files come back as PATHS ("jobs/<task id>/app.js"): a
+    bare name is not something a worker can write, and the path it has to
+    write is the path it must be told.
+
+    v2.2.104. The contract is the EFFECTIVE one -- the parent's, when
+    the subtask's own spec carries none -- so this agrees with the ONE
+    decision (``set_completion_action``) about what the set is.
+    """
+    out: dict[str, Any] = {
+        "parent_id": "",
+        "names": [],
+        "missing": [],
+        "missing_paths": [],
+    }
+    try:
+        sub = ctx.tasks.get_subtask(
+            getattr(ctx, "current_subtask_id", "") or "")
+    except Exception:  # noqa: BLE001
+        return out
+    if sub is None:
+        return out
+    spec = getattr(sub, "spec", None) or {}
+    if not isinstance(spec, dict):
+        return out
+    parent_id = str(getattr(sub, "parent_id", "")
+                    or getattr(ctx, "current_task_id", "") or "")
+    out["parent_id"] = parent_id
+    effective = _effective_set_spec(ctx, parent_id, spec)
+    try:
+        from . import brief as brief_contract
+        contract = brief_contract.contract_for(effective)
+    except Exception:  # noqa: BLE001
+        contract = {}
+    required = contract.get("required_files") or []
+    if isinstance(required, (list, tuple)):
+        for raw in required:
+            name = str(raw or "").strip()
+            if name and name not in out["names"]:
+                out["names"].append(name)
+    missing = _missing_declared_files(ctx, parent_id, effective)
+    out["missing"] = list(missing)
+    paths: list[str] = []
+    for name in missing:
+        path = _declared_file_path(parent_id, name)
+        if path and path not in paths:
+            paths.append(path)
+    out["missing_paths"] = paths
+    return out
+
+
+def _effective_set_spec(ctx: Any, parent_id: str,
+                        spec: dict[str, Any]) -> dict[str, Any]:
+    """The spec that carries the file contract this deliverable really has.
+
+    v2.2.104. The contract comes from the brief (one reader:
+    ``brief.contract_for``). A subtask whose own spec carries no
+    contract inherits the parent job's -- the same fallback
+    ``_declared_set_files`` has always used.
+
+    This matters for the INCOMPLETE case, and it is why the fallback
+    lives here rather than in one caller: without it, the
+    missing-file check (which read the SUBTASK's contract, found
+    nothing and reported no missing files) and the consistency check
+    (which read the PARENT's contract and saw a partial set) would
+    disagree about the same deliverable. That is the live Verdem
+    Coffee shape -- a half-written set judged as if it were whole.
+    """
+    try:
+        from . import brief as brief_contract
+        contract = brief_contract.contract_for(spec or {})
+        if isinstance(contract, dict) and contract.get("required_files"):
+            return {"deliverable_spec": contract}
+        tasks = getattr(ctx, "tasks", None)
+        if tasks is not None:
+            parent = tasks.get(str(parent_id or ""))
+            parent_spec = getattr(parent, "spec", None)
+            if isinstance(parent_spec, dict):
+                pcontract = brief_contract.contract_for(parent_spec)
+                if isinstance(pcontract, dict) and pcontract.get("required_files"):
+                    return {"deliverable_spec": pcontract}
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the file contract of %s",
+                      str(parent_id)[:8])
+    return spec if isinstance(spec, dict) else {}
+
+
+class _NoTasks:
+    """The task store that is not there.
+
+    v2.2.104. ``set_completion_action`` is asked by callers that hold a
+    company id and a task id -- ``agent.py`` and ``bus.py`` -- not a
+    store. The parent job's own brief can carry the file contract, but
+    without a store it cannot be read, so the contract of the spec
+    alone is used. The caller that HAS a store passes it.
+    """
+
+    def get(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+
+class _SetContext:
+    """The little context the set decision needs.
+
+    v2.2.104. The decision is made on a company id (where the files
+    live) and, when there is one, the task store (the parent job's own
+    brief can carry the file contract).
+    """
+
+    def __init__(self, company_id: str, tasks: Any = None) -> None:
+        self.company_id = str(company_id or "")
+        self.tasks = tasks if tasks is not None else _NoTasks()
+
+
+def set_completion_action(company_id: str, task_id: str,
+                          spec: dict[str, Any],
+                          tasks: Any = None) -> tuple[str, list[str]]:
+    """What must the worker do next about the deliverable set?
+
+    Returns ("missing", [<paths>]) when a declared file is not on disk,
+    ("inconsistent", [<problems>]) when the set is complete and the files
+    disagree, and ("ok", []) when there is nothing to say.
+
+    ONE decision, asked in ONE place, so every message the kernel sends
+    about a deliverable gives the SAME action.
+
+    v2.2.104. THE LIVE DEFECT: the Verdem Coffee landing page (task
+    ``dc1c9104``) was a SET of three files -- ``index.html``,
+    ``styles.css`` and ``app.js``. The worker wrote ``index.html`` and
+    handed the set over. The kernel ran the consistency check on the
+    HALF-WRITTEN set, and the check said: the page loads 'app.js' with
+    <script> but that file is not part of the deliverable -- and told
+    the worker to "write the file again". The worker took that
+    literally: it rewrote ``index.html`` four times, never once wrote
+    ``app.js``, and the job shipped nothing.
+
+    A set that is missing a file cannot be judged for consistency: the
+    CSS and the JS are not there to agree with the HTML. So the order
+    is fixed:
+
+      1. is the set COMPLETE? If not, the ONE action is to write the
+         missing files, named by PATH;
+      2. only then, do the files agree? If not, the ONE action is to
+         fix the disagreement.
+
+    The paths, not the names: a worker writes "jobs/<id>/app.js", and a
+    name it cannot act on is a name it guesses at.
+    """
+    ctx = _SetContext(company_id, tasks)
+    parent_id = str(task_id or "")
+    try:
+        missing = _missing_declared_files(
+            ctx, parent_id, _effective_set_spec(ctx, parent_id, spec))
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the declared set of %s",
+                      parent_id[:8])
+        missing = []
+    if missing:
+        paths: list[str] = []
+        for name in missing:
+            path = _declared_file_path(parent_id, name)
+            if path and path not in paths:
+                paths.append(path)
+        return ("missing", paths)
+    try:
+        _findings, problems, _judged = _deliverable_consistency(
+            ctx, parent_id, spec)
+    except Exception:  # noqa: BLE001
+        log.exception("could not check the deliverable of %s",
+                      parent_id[:8])
+        problems = []
+    problems = [str(p) for p in problems]
+    if problems:
+        return ("inconsistent", problems)
+    return ("ok", [])
+
+
+def _current_set_action(ctx: Any) -> tuple[str, list[str]]:
+    """The set action for the piece this turn is about.
+
+    v2.2.104. The ``ToolContext`` flavour of ``set_completion_action``:
+    the current subtask's parent job and its spec, and then the ONE
+    decision. There is no second rule here.
+    """
+    sub_id = getattr(ctx, "current_subtask_id", None)
+    if not sub_id:
+        return ("ok", [])
+    try:
+        sub = ctx.tasks.get_subtask(sub_id)
+    except Exception:  # noqa: BLE001
+        return ("ok", [])
+    if sub is None:
+        return ("ok", [])
+    spec = getattr(sub, "spec", None) or {}
+    if not isinstance(spec, dict):
+        return ("ok", [])
+    parent_id = str(getattr(sub, "parent_id", "")
+                    or getattr(ctx, "current_task_id", "") or "")
+    try:
+        return set_completion_action(
+            str(getattr(ctx, "company_id", "") or ""), parent_id, spec,
+            tasks=getattr(ctx, "tasks", None))
+    except Exception:  # noqa: BLE001
+        log.exception("could not decide the deliverable set of %s",
+                      parent_id[:8])
+        return ("ok", [])
+
+
+def _write_completion_note(path: str, missing: list[str],
+                           missing_paths: list[str],
+                           problems: list[str]) -> str:
+    """The note of a write that did not finish the deliverable. ONE action.
+
+    v2.2.103. The worker reads this note and does what it says, so the
+    note must say ONE thing to do.
+
+    The live job (Verdem Coffee, task ``dc1c9104``): the deliverable was
+    a SET of three files. The worker wrote ``index.html`` and the note it
+    was reading said "write the file again" -- because the "the files do
+    not hang together" note overwrote the "the set is not finished" note
+    that named what was missing. So it wrote ``index.html`` four more
+    times, never wrote ``app.js``, and the job shipped nothing.
+
+    So: when files are missing, the ONE action is to write THOSE files,
+    named by PATH. The problems, if there are any, are stated as what
+    the set must ALSO satisfy once the files exist. The "write the file
+    again" note stays exactly where it belongs: the case where every
+    declared file IS on disk and they disagree.
+    """
+    listed = ", ".join(missing_paths) if missing_paths else ", ".join(missing)
+    if missing:
+        note = (
+            f"Wrote {path}. This deliverable is a SET of files and it is "
+            f"NOT finished: still missing {listed}. Write these files now "
+            f"(one write_file call per file) -- the SET is the deliverable. "
+            f"{path} is already on disk; do not write it a second time."
+        )
+        if problems:
+            note += (
+                " Once they exist, the files must also hang together: "
+                + "; ".join(str(p) for p in problems)
+            )
+        return note
+    if problems:
+        return (
+            f"Wrote {path}. The deliverable is NOT ready: the files "
+            f"do not hang together. Fix the problems below, write "
+            f"the file again, and only then hand the work over."
+        )
+    return ""
 
 
 # ---- the deliverable PACKAGE -------------------------------------------

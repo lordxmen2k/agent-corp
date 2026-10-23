@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -91,8 +92,51 @@ def run_fixture(briefs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 # ---- live mode -----------------------------------------------------------
 
+def _api_key() -> str:
+    """The control plane's API key, if one is configured.
+
+    v2.2.103. The control plane refuses an unkeyed request on every
+    ``/api`` route once a key is configured (that is the "authentication
+    by default, not by configuration" gap that was closed). The live eval
+    runner was still calling the API with no key at all, so it could
+    only ever work against a deployment with no key -- which is not the
+    deployment a customer runs.
+
+    Three sources, in the order the product itself uses them: the
+    environment, the key file, and the repo's secrets file. The key is
+    never printed.
+    """
+    key = str(os.environ.get("AGENT_CORP_API_KEY") or "").strip()
+    if key:
+        return key
+    key_file = str(os.environ.get("AGENT_CORP_API_KEY_FILE") or "").strip()
+    if key_file:
+        try:
+            for line in Path(key_file).read_text(encoding="utf-8").splitlines():
+                if line.strip().startswith("AGENT_CORP_API_KEY="):
+                    return line.split("=", 1)[1].strip().strip("'\"")
+        except OSError:
+            pass
+    secrets = Path(__file__).resolve().parents[1] / "config" / "secrets.env"
+    try:
+        for line in secrets.read_text(encoding="utf-8").splitlines():
+            if line.strip().startswith("AGENT_CORP_API_KEY="):
+                return line.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        pass
+    return ""
+
+
+def _auth_headers() -> dict[str, str]:
+    key = _api_key()
+    return {"X-API-Key": key} if key else {}
+
+
 def _get(url: str, timeout: float = 30.0) -> Any:
-    with urllib.request.urlopen(url, timeout=timeout) as r:
+    req = urllib.request.Request(url, method="GET")
+    for name, value in _auth_headers().items():
+        req.add_header(name, value)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read()
     try:
         return json.loads(raw.decode("utf-8"))
@@ -101,9 +145,11 @@ def _get(url: str, timeout: float = 30.0) -> Any:
 
 
 def _post(url: str, payload: dict, timeout: float = 30.0) -> Any:
+    headers = {"Content-Type": "application/json"}
+    headers.update(_auth_headers())
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"}, method="POST")
+        headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 

@@ -4136,3 +4136,197 @@ survives a cancelled turn and works on the next message; a stopped
 agent releases its inbox (the bus was delivering to a queue nobody
 reads); and a message that arrives during the timeout window is
 delivered, with the pending get never cancelled.
+
+---
+
+### 10.103 A deliverable SET has ONE instruction (v2.2.103)
+
+**Live symptom.** The Verdem Coffee landing page (`dc1c9104`) died with
+two of its three files on disk. The deliverable was a SET -- `index.html`,
+`styles.css`, `app.js` -- and the worker never wrote `app.js`. The whole
+turn, from the message log:
+
+```
+write_file jobs/<task>/index.html   8461 bytes
+write_file jobs/<task>/index.html  11082 bytes
+write_file jobs/<task>/index.html  11826 bytes
+write_file jobs/<task>/styles.css    478 bytes
+write_file jobs/<task>/index.html  12373 bytes
+```
+
+Five writes, and **not one attempt** to write `app.js`. Plus 95
+`run_python` calls and 10 `read_file` calls, nearly all of them
+re-reading the worker's own `index.html`. The turn died on the 30-call
+tool cap; the stall watchdog gave up; the job FAILED.
+
+**The cause.** The kernel told the worker, in the tool result of the
+worker's own `send_message(to="QC")` call:
+
+```
+the deliverable does NOT hang together yet, so it was NOT handed to the
+reviewer. Fix every problem below, write the file again, and then hand
+it over:
+- the page loads 'app.js' with <script> but that file is not part of the
+  deliverable, so the browser gets a 404
+```
+
+Read that as a worker and the trap is obvious. **`app.js` IS a declared
+file of the deliverable, but the kernel said it "is not part of the
+deliverable", and then said "write the file again".** The rational
+reading is "remove the reference to `app.js` from the page" -- not
+"create `app.js`". So the model did exactly that: it stripped the
+`<script>` tag and rewrote `index.html`, four times, each one bigger
+than the last.
+
+The instruction was not wrong by accident. It was **two instructions
+where there must be one**, and the wrong one won:
+
+1. **The consistency check ran on a half-written set.** `app.js` was not
+   on disk, so the check -- run over the files that DO exist -- reported
+   the missing file as a defect: "the page loads `app.js` ... but that
+   file is not part of the deliverable". A set that is missing a file
+   cannot be judged for consistency: the CSS and the JS are not there to
+   agree with the HTML. The check restated the missing file as a fault.
+2. **The action did not match the finding.** "Write the file again" names
+   the file that was already written. The work that was left was a file
+   that did not exist.
+
+**The rule.**
+
+> While a declared file of the SET is missing, the ONLY thing the kernel
+> tells the worker is WHICH FILES ARE MISSING, by path. The consistency
+> check does not run. No message may ever describe a declared file as
+> "not part of the deliverable".
+
+**The fix.**
+
+- `tools.py`: `set_completion_action(company_id, task_id, spec)` is the
+  ONE decision -- `("missing", [paths])`, `("inconsistent", [problems])`
+  or `("ok", [])` -- and every message about a deliverable derives from
+  it. `_current_set_action(ctx)` is the `ToolContext` flavour of the
+  same function, derived from the company-id form.
+- `tools.py`: `_deliverable_consistency` returns no findings while the
+  set is incomplete, so no caller can report a missing file as a defect.
+- `tools.py`: the `send_message(to="QC")` gate gives the missing-files
+  refusal (`refused: "incomplete_set"`) for an incomplete set and keeps
+  today's message verbatim (`refused: "inconsistent_deliverable"`) for a
+  complete one that disagrees.
+- `agent.py`: the force-progress takeover asks the set FIRST. An
+  incomplete set gets "Still missing: jobs/<id>/app.js. Write these
+  files now", and the consistency branch never runs.
+- `bus.py`: the stall watchdog and the consistency ask ask the same
+  question. An incomplete set is answered by the missing-files ask; the
+  consistency ask is only ever built for a complete set.
+- `tools.py`: `write_file`'s result had TWO branches writing
+  `out["note"]`, and the second one overwrote the first. There is now
+  ONE note builder, and it gives ONE action. The missing files are
+  named **by path** (`jobs/<id>/app.js`), because a bare name is not
+  something a worker can write -- and a name it cannot act on is a name
+  it re-drafts the file it already wrote instead.
+- `tools.py`: while the set is unfinished, a write to a file that is
+  ALREADY on disk is **refused** (`refused:
+  "redraft_while_set_incomplete"`), the file is left untouched, and the
+  refusal names the files that are still owed. A re-draft of a whole
+  document is a whole document of generation; four of them cost the
+  live job its entire tool budget.
+
+#### 10.103.1 A failed change never strands the job
+
+**Live symptom.** The Tico Coffee job (`fd52ea79`) could neither ship
+nor fail. The auto-deliver watchdog logged, every fifteen seconds, for
+ever:
+
+```
+auto-deliver: task fd52ea79 has FAILED subtask; skipping
+```
+
+The customer could not ask for another change either: the API refuses a
+change while the job is running, and the job was stuck in `in_progress`.
+
+**The cause.** Three things, all the same shape -- a rule that fires and
+then finds nothing to act on.
+
+1. **The gate counted a dead branch as a blocker.** The failed subtask
+   was a customer change request that failed and was rolled back. It is
+   finished with: the change did not go through, the delivered version
+   stands, and nobody is working on that piece. It is exactly like a
+   `SUPERSEDED` piece, and it was excluded from the gate like one --
+   except it was not.
+2. **The rollback only ran on ONE path.** A revision can fail three
+   ways: the QC ruled "fail" (`tools._roll_back_failed_revision`), the
+   change request was still open so the boot recovery picked it up
+   (`changes.recover_stranded_jobs`), or the STALL watchdog gave up on
+   it (`bus._fail_stalled_task`). The third had no rollback at all: the
+   watchdog failed the subtasks, failed the JOB, and the customer was
+   left with a job that could not ship and a change they could not ask
+   again for.
+3. **The boot recovery's trigger was too narrow.** It only looked at
+   requests that were still open or working. By the time the live job
+   was restarted, the request had already been marked failed -- so the
+   recovery skipped it, and the job stayed stranded.
+
+**The rule.** A failed change is not a failed job: the customer's
+delivery stands, the job goes back to `delivered`, and they can ask
+again.
+
+**The fix.**
+
+- `changes.py`: `rollback_failed_change(company_id, task_id,
+  subtask_id, notes, tasks=None)` is the ONE rollback. It finds the
+  request behind the piece **of any status** (a piece with no request
+  behind it is ordinary work, the job really did fail, and it returns
+  `None` so the caller keeps today's behaviour), closes it, restores
+  the delivered version, releases the snapshot that was the rollback's
+  SOURCE (an attempt that never shipped must not count as a delivered
+  version), and returns the job to `delivered` when the job is not
+  already terminal.
+- `changes.py`: `recover_stranded_jobs` delegates to it, and its trigger
+  is widened -- a request whose subtask is `failed` counts whatever the
+  request's own status says. It still leaves a job alone when a LIVE
+  revision is writing it, because a rollback puts the delivered version
+  back on disk and the in-flight revision is writing over it.
+- `bus.py`: `_fail_stalled_task` rolls a failed change back instead of
+  failing the job, and pings the owner: "the change did not go through
+  -- the delivered version N is still yours and still downloadable".
+- `bus.py`: `_dead_branch_revisions` is the gate's rule. A failed piece
+  is a dead branch when its spec has a `change_request`, that request is
+  closed, and no live revision is writing it. A genuine failure still
+  blocks.
+- `tools.py`: `_roll_back_failed_revision` is now ONE call to the one
+  implementation, keeping the owner ping.
+
+#### 10.103.2 The live eval runner could not authenticate
+
+`evals/run_eval.py` called the control plane with no `X-API-Key` header
+at all. Since the control plane refuses an unkeyed request on every
+`/api` route once a key is configured, the live eval runner could only
+ever work against a deployment with no key -- which is not the
+deployment a customer runs. It now sends the key, read from the
+environment, the key file, or the repo's secrets file, in that order,
+and never prints it.
+
+#### Test
+
+- `agentkernel/tests/test_set_completion.py` (19 tests, **11 fail on
+  the old code**): the write result names the missing files by path;
+  the note has one action and never says "write the file again"; the
+  missing paths survive the problems; a re-draft while the set is
+  unfinished is refused and the file on disk is untouched; a complete
+  set may still be rewritten (a revision must be able to change a
+  delivered file); and the refusal is counted.
+- `agentkernel/tests/test_incomplete_set_action.py` (20 tests, **15 fail
+  on the old code**): a missing file is never described as "not part of
+  the deliverable"; the refusal names every missing path and gives one
+  action; the consistency check is silent on an incomplete set; the
+  force-progress message names the missing paths; and an ALREADY-failed
+  change request is still rolled back.
+- `agentkernel/tests/test_dead_branch_revision.py` (22 tests, **16 fail
+  on the old code**): the stranded job is recovered and the delivered
+  file is live again byte for byte; a job with a live revision is left
+  alone; the gate ignores a dead branch and still blocks on a genuine
+  failure; the stall path delivers instead of failing; and
+  `rollback_failed_change` returns `None` for a piece that is not a
+  change.
+
+CI green: 1069 kernel, 172 control-plane, 45 eval, 41 dashboard,
+manifest 46.

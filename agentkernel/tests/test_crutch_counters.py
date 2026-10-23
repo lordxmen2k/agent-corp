@@ -44,6 +44,11 @@ class TestCrutchCounters(unittest.TestCase):
             "role_turn_end_on_send",
             "ceo_task_id_corrected",
             "duplicate_write_blocked",
+            # v2.2.103: the kernel refused a re-draft of a file that was
+            # already on disk while the deliverable SET was unfinished.
+            # It is an intervention, not a statistic, and not a
+            # deliverable-risk event: the refusal IS the rescue.
+            "redraft_while_set_incomplete",
             # v2.2.12
             "backward_phase_blocked",
             # v2.2.41
