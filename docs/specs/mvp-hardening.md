@@ -4852,3 +4852,103 @@ ends with one package that does not contain a zip inside it.
 
 CI green: 1132 kernel, 172 control-plane, 45 eval, 41 dashboard,
 manifest 46.
+
+---
+
+### 10.112 A failure a LATER request superseded is HISTORY (v2.2.112)
+
+**Live symptom.** The grounded change shipped version 2 of the Tico
+Coffee job: the QC passed it ("styles.css on disk grew 9442 -> 9456
+bytes, exactly the added width: 100%") and the job was waiting for the
+customer's approval.
+
+Then the control plane was recreated, the company restarted, and the
+boot recovery ran. It walked the change requests from the OLDEST,
+found `2154ab31` (failed), judged the job "stranded", and restored
+version 1 **over the shipped version 2**:
+
+> a failed revision was rolled back on fd52ea79: the delivered version
+> 1 is live again (5 files restored)
+
+So the customer's change was gone, and the version-1 snapshot was
+released with it.
+
+**Root cause.** The rollback restores the version the customer was given
+when the request opened. If the job has moved on since, that version is
+not the customer's any more -- and restoring it throws their delivery
+away. The recovery had no notion of "later": it took the first failed
+request it found.
+
+**The rule.** Only the job's LATEST change request may be rolled back.
+An earlier failure is history -- the later request owns the job now.
+
+**The fix.** `changes.py::rollback_failed_change` -- the ONE rollback --
+compares the request's `created_at` with every other request for the
+same job, and refuses to roll back a request a later one superseded.
+The guard is in the one implementation, so the QC verdict path, the
+stall path and the boot safety net are all protected by it.
+
+#### Test
+
+`agentkernel/tests/test_superseded_failure.py` (4 tests, **3 fail on
+the old code**): the shipped version is not rolled back; the snapshot
+of the delivered version is kept; the latest request is still rolled
+back (the OLD case); and the rollback itself refuses a superseded
+request.
+
+---
+
+### 10.113 A request left open on a delivered job is CLOSED (v2.2.113)
+
+**Live symptom.** After the rollback above, the change request
+`d00b5552` was still "working" -- with its work gone. The customer
+could not ask for anything else, and the next change would be told it
+produced version 3, a version that does not exist.
+
+**The rule.** A request that is still open while its job is DELIVERED
+is a request nobody is working on. It is closed -- and closed
+honestly: the versions the customer received are the ones the DONE
+requests say, so a request above that count never shipped and is
+recorded as failed with the reason.
+
+**The fix.** `changes.py::delivered_versions` is the ONE reader of
+"how many versions has the customer actually received", and
+`changes.py::recover_stranded_jobs` closes the request on that basis.
+
+#### Test
+
+`agentkernel/tests/test_ship_is_a_ship.py` (2 of its 4 tests): a
+request left open on a delivered job is closed as failed with the
+reason; and a request whose version shipped is closed as done (the OLD
+case).
+
+---
+
+### 10.114 A release is a SHIP (v2.2.114)
+
+**Live symptom.** The customer approved the grounded change from the
+dashboard. The release set the task's state and stopped -- so the
+archive the customer downloaded still held the version BEFORE their
+change, and the request stayed "working" for ever.
+
+**The rule.** A ship rebuilds the package from the files as they are
+NOW, and closes the change request that asked for this version. Every
+path that ships a job does the same thing.
+
+**The fix.**
+
+- `tools.py::_ship_package` is the ONE place a job's package is
+  rebuilt at delivery, and `tools.py::ship_task` is the ONE way a job
+  is moved to a terminal state. The model's own `update_task` uses
+  them.
+- `company-image/app/main.py`'s release endpoint calls
+  `agentkernel.tools.ship_task` instead of setting the state itself.
+
+#### Test
+
+`agentkernel/tests/test_ship_is_a_ship.py` (2 of its 4 tests): the
+release rebuilds the archive and the archive carries the change; and
+the release closes the change request.
+
+CI green: 1140 kernel, 172 control-plane, 45 eval, 41 dashboard,
+manifest 46.

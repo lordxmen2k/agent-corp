@@ -903,6 +903,41 @@ def rollback_failed_change(company_id: str, task_id: str, subtask_id: str,
         # behaviour.
         return None
 
+    # v2.2.112. A failure that a LATER request has superseded is HISTORY.
+    #
+    # The rollback restores the version the customer was given when this
+    # request opened. If the job has moved on since -- a later request
+    # exists, and it produced a version -- then that version is what the
+    # customer has now, and restoring the OLD one throws their delivery
+    # away.
+    #
+    # Live proof: the Tico Coffee job (``fd52ea79``). It has five change
+    # requests. The oldest (``2154ab31``) failed; the newest
+    # (``d00b5552``) shipped -- the grounded change, version 2, with the
+    # new stylesheet on disk. The boot recovery walked the requests from
+    # the oldest, found the failed one, judged the job stranded, and
+    # RESTORED VERSION 1 over the shipped version 2: the customer's
+    # change was gone, and the version-1 snapshot was released with it.
+    #
+    # So: only the job's LATEST change request may be rolled back. An
+    # earlier failure is history -- the later request owns the job now.
+    for other in requests:
+        if other.id == cr.id:
+            continue
+        try:
+            newer = float(getattr(other, "created_at", 0) or 0)
+        except (TypeError, ValueError):
+            newer = 0.0
+        try:
+            older = float(getattr(cr, "created_at", 0) or 0)
+        except (TypeError, ValueError):
+            older = 0.0
+        if newer > older:
+            log.info("the change request %s is superseded by %s: the "
+                     "earlier failure is history and is not rolled back",
+                     cr.id[:8], other.id[:8])
+            return None
+
     # The request is closed with the reason, so the customer can see
     # what happened. A request that is ALREADY closed keeps the record
     # it has: the customer was told that one.
@@ -961,6 +996,33 @@ def rollback_failed_change(company_id: str, task_id: str, subtask_id: str,
              task_id[:8], version, len(restored))
     return {"task_id": task_id, "change_request_id": cr.id,
             "version": version, "restored": restored, "detail": detail}
+
+
+def delivered_versions(company_id: str, task_id: str) -> int:
+    """The number of versions the customer has ACTUALLY received.
+
+    A request that is still being worked on has not produced a version
+    yet, so it does not count. A request that shipped does.
+
+    v2.2.113. The live version of the job is the files in the job
+    folder, and the snapshot folders are the EARLIER versions. So the
+    number the customer has is what the DONE requests say.
+    """
+    delivered = 1
+    try:
+        requests = store_for(company_id).all(task_id)
+    except Exception:  # noqa: BLE001
+        return delivered
+    for cr in requests:
+        if cr.kind != KIND_CHANGE or not cr.version:
+            continue
+        if cr.status != STATUS_DONE:
+            continue
+        try:
+            delivered = max(delivered, int(cr.version))
+        except (TypeError, ValueError):
+            continue
+    return delivered
 
 
 def recover_stranded_jobs(company_id: str, tasks: Any) -> list[dict[str, Any]]:
@@ -1025,6 +1087,51 @@ def recover_stranded_jobs(company_id: str, tasks: Any) -> list[dict[str, Any]]:
         # customer has that version, and the files on disk are it.
         if cr.status == STATUS_DONE:
             continue
+        # v2.2.113. A request that is still OPEN while its JOB is
+        # DELIVERED is a request nobody is working on.
+        #
+        # It is closed here, and closed HONESTLY: the customer received
+        # the versions the DONE requests say, so a request whose version
+        # is above that never shipped and is recorded as failed. A
+        # request left "working" for ever is a request the customer
+        # believes is being worked on and is not -- and it consumes a
+        # version number, so the NEXT change the customer asks for is
+        # told it produces a version that does not exist.
+        #
+        # Live proof: the Tico Coffee job (fd52ea79). The grounded change
+        # (d00b5552) was made and passed, and then the boot recovery
+        # rolled it back (v2.2.112). The request stayed "working" with
+        # its work gone: the customer could not ask for anything else,
+        # and the next change would be told it produced version 3.
+        if cr.status in (STATUS_OPEN, STATUS_WORKING):
+            try:
+                task = tasks.get(cr.task_id)
+            except Exception:  # noqa: BLE001
+                task = None
+            if task is not None and task.state == TaskState.DELIVERED:
+                delivered = delivered_versions(company_id, cr.task_id)
+                try:
+                    version = int(cr.version or 0)
+                except (TypeError, ValueError):
+                    version = 0
+                if version and version <= delivered:
+                    cr.status = STATUS_DONE
+                    cr.notes = "version %d shipped" % version
+                else:
+                    cr.status = STATUS_FAILED
+                    cr.notes = ("the change did not go through: the work was "
+                                "rolled back before the customer received it, "
+                                "so the delivered version %d still stands"
+                                % delivered)
+                try:
+                    st.save(cr)
+                except Exception:  # noqa: BLE001
+                    log.exception("could not close the change request %s",
+                                  cr.id[:8])
+                    continue
+                log.info("the change request %s was closed while its job "
+                         "was already delivered: %s", cr.id[:8], cr.notes)
+                continue
         try:
             sub = tasks.get_subtask(cr.subtask_id)
         except Exception:  # noqa: BLE001

@@ -1076,11 +1076,33 @@ def set_task_state(task_id: str, body: dict):
     if t is None:
         raise HTTPException(404, f"task {task_id} not found")
     old = t.state
-    # force=True: this is the explicit operator override endpoint, so it
-    # may move a task out of a terminal state.
-    t.transition(new_state, by="kernel", note=note, force=True)
-    s.tasks.save(t)
-    return {"task_id": t.id, "from": old.value, "to": new_state.value, "by": "kernel"}
+    # v2.2.114. A RELEASE is a SHIP, so it goes through the kernel's ONE
+    # ship path: the package is rebuilt from the files as they are NOW,
+    # and the change request that asked for this version is closed.
+    #
+    # Live proof: the Tico Coffee job (fd52ea79). The grounded change
+    # was made, the QC passed it, and the customer approved it through
+    # the dashboard -- and the archive the customer downloaded still held
+    # the version BEFORE their change, because this endpoint set the
+    # state and stopped. The request stayed "working" for ever, so the
+    # customer could not ask for anything else and the next change
+    # would be told it produced a version that does not exist.
+    try:
+        from types import SimpleNamespace
+        from agentkernel.tools import ship_task
+        result = ship_task(
+            SimpleNamespace(
+                company_id=s.config.get("id")
+                or os.environ.get("COMPANY_ID", "unknown"),
+                tasks=s.tasks,
+            ),
+            task_id, new_state, note=note, by="kernel")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"could not ship the job: {e}")
+    if result.get("error"):
+        raise HTTPException(404, result["error"])
+    return {"task_id": task_id, "from": old.value, "to": new_state.value,
+            "by": "kernel"}
 
 
 @app.get("/api/deliverables")

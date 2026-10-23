@@ -2369,10 +2369,7 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # moment the job ships -- not the ones that were there when the QC
     # was called.
     if new_state == TaskState.DELIVERED:
-        try:
-            refresh_task_package(ctx, task_id)
-        except Exception:  # noqa: BLE001
-            log.exception("could not refresh the package for %s", task_id[:8])
+        _ship_package(ctx, task_id)
     # broadcast (dashboard-only, not all agents — task state changes are
     # coordination-relevant, not inbox-flood)
     await ctx.bus.publish(Message.new(
@@ -5292,6 +5289,52 @@ def _package_job(ctx: Any, sub: Any, parent_id: str,
                     parent_id[:8], problems)
     rel = f"jobs/{parent_id}/{archive.name}"
     return rel, manifest.as_dict(), problems
+
+
+def _ship_package(ctx: Any, task_id: str) -> None:
+    """Rebuild the package of a job that SHIPS, and close what it shipped.
+
+    v2.2.114. The ONE place a job's package is rebuilt at delivery, so
+    every path that ships a job does the same thing: the model's own
+    ``update_task``, the auto-deliver watchdog, and the operator's
+    release.
+
+    Live proof: the Tico Coffee job (``fd52ea79``). The grounded change
+    was made, the QC passed it, and the customer approved it from the
+    dashboard -- and the archive they downloaded still held the version
+    BEFORE their change, because the release endpoint set the state and
+    stopped. The change request stayed "working" for ever: the customer
+    could not ask for anything else, and the next change would be told
+    it produced a version that does not exist.
+    """
+    try:
+        refresh_task_package(ctx, task_id)
+    except Exception:  # noqa: BLE001
+        log.exception("could not refresh the package for %s", task_id[:8])
+
+
+def ship_task(ctx: Any, task_id: str, new_state: Any, note: str = "",
+              by: str = "kernel") -> dict[str, Any]:
+    """Move a job to a terminal state -- the ONE way a job ships.
+
+    v2.2.114. The operator's release used to set the state and stop, so
+    the package was never rebuilt and the change request was never
+    closed. It goes through here now, and so does everything else.
+
+    ``force=True``: this is the explicit operator override, so it may
+    move a job out of a terminal state.
+    """
+    from .task import TaskState
+    t = ctx.tasks.get(task_id)
+    if t is None:
+        return {"error": "no such task: %s" % task_id}
+    old = t.state
+    t.transition(new_state, by=by, note=note, force=True)
+    ctx.tasks.save(t)
+    if new_state == TaskState.DELIVERED:
+        _ship_package(ctx, task_id)
+    return {"task_id": t.id, "from": old.value, "to": new_state.value,
+            "by": by}
 
 
 def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], list[str]]:
