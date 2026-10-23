@@ -3312,3 +3312,49 @@ the change, and a shipped file is STILL final for a worker with no
 change request behind it.
 
 ---
+
+### 10.86 A revision whose file is still the QC's version is not done (v2.2.86)
+
+**Live symptom.** The Tico Coffee job (`fd52ea79`). The revision piece
+was re-dispatched at 00:39:37 and the Programmer's turn was interrupted
+by a deploy. The piece stayed `running` and the job sat there with no
+version 2.
+
+**Why nothing noticed.** A revision piece is created with the path of
+the file it REPLACES, so the record says "the worker has a file" and
+every pure rule says "a worker with a file is working". But the file on
+disk is the version the QC already ruled on: **the work has not been
+redone.**
+
+The record cannot tell the two versions apart -- the piece records the
+PATH, not what is at it. So this is the one watchdog rule that has to
+look at the file, and the test is the HASH, for the same reason the
+QC's verdict is tied to a hash: a verdict is about a piece of content,
+and "did the work change?" is a question about content.
+
+The rule asks for the REWRITE, not the hand-over: the recovery
+publishes the "This is a REVISION. The file at that path is the version
+the QC ruled on -- it has not changed since... Redo the work" note, so
+the worker is told to redo it rather than to send the old file to the
+QC (which is the mistake that made an earlier revision impossible to
+complete).
+
+A piece that has only just started running is not a stall -- a worker
+mid-turn must not be interrupted -- so the rule waits for the same
+threshold as every other rule.
+
+#### Test
+
+`agentkernel/tests/test_unchanged_revision.py` -- 4 tests, **3 fail on
+the old code** (the rule does not exist there):
+
+```
+FAILED ...::test_an_unchanged_revision_is_a_stall
+FAILED ...::test_a_rewritten_revision_is_not_a_stall
+FAILED ...::test_a_fresh_revision_is_not_a_stall
+```
+
+The fourth guards the message the worker receives: it must say the file
+at that path is the version the QC ruled on.
+
+---

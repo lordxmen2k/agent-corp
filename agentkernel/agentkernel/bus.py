@@ -1181,6 +1181,19 @@ class MessageBus:
                 stalled = _stall.stalled_tasks(tasks, subs,
                                                now=_time.time(),
                                                stall_seconds=stall_seconds)
+                # v2.2.86: the one rule that has to look at the FILE.
+                #
+                # A revision piece carries the path of the file it
+                # replaces, so the record says "the worker has a file"
+                # and every pure rule says "it is working". The file
+                # on disk is the version the QC already ruled on -- the
+                # work has not been redone.
+                try:
+                    stalled = stalled + self._unchanged_revision_items(
+                        tasks, subs, _time.time(), stall_seconds)
+                except Exception:  # noqa: BLE001
+                    log.exception("stall watchdog: could not check the "
+                                  "unchanged revisions")
                 for item in stalled:
                     task_id = item["task_id"]
                     role = item["role"]
@@ -1690,6 +1703,84 @@ class MessageBus:
             return bool(p is not None and p.exists())
         except Exception:  # noqa: BLE001
             return False
+
+    def _unchanged_revision_items(self, tasks: list[dict[str, Any]],
+                                  subs: list[dict[str, Any]],
+                                  now: float,
+                                  stall_seconds: float) -> list[dict[str, Any]]:
+        """The running revisions whose file is still the QC's version.
+
+        v2.2.86. A revision piece is created with the path of the file
+        it replaces, so the watchdog sees "a worker with a file" and
+        says "it is working". But the file on disk is the version the
+        QC already ruled on: **the work has not been redone**.
+
+        Live proof: the Tico Coffee job (fd52ea79). The revision piece
+        (e94f366c) was re-dispatched at 00:39:37 and the Programmer's
+        turn was interrupted by a deploy. The piece stayed ``running``
+        with the OLD file at its path -- and every watchdog rule said
+        "a worker with a file is working", so nobody asked it again.
+        The job sat there with no version 2, and the change request
+        stayed "working" for ever.
+
+        This is the ONE case the watchdog has to look at the file for,
+        because the record cannot tell the two versions apart: the
+        piece records the PATH, not what is at it.
+
+        The test is the hash, for the same reason the QC's verdict is
+        tied to a hash: a verdict is about a piece of content, and
+        "did the work change?" is a question about content.
+        """
+        out: list[dict[str, Any]] = []
+        by_parent: dict[str, list[dict[str, Any]]] = {}
+        for s in subs or []:
+            by_parent.setdefault(str(s.get("parent_id") or ""), []).append(s)
+        for t in tasks or []:
+            if str(t.get("state") or "") != "in_progress":
+                continue
+            task_id = str(t.get("id") or "")
+            for s in by_parent.get(task_id, []):
+                if str(s.get("state")) != "running":
+                    continue
+                spec = s.get("spec") if isinstance(s.get("spec"), dict) else {}
+                if not str(spec.get("revision_of") or ""):
+                    continue
+                path = str(s.get("deliverable_path") or "")
+                if not path:
+                    continue
+                # The rule reads the piece from the store: the hash
+                # test needs the piece's OWN record (its qc_content_hash
+                # and the piece it revises), not the flat table row.
+                try:
+                    sub = self._task_store.get_subtask(
+                        str(s.get("id") or ""))
+                except Exception:  # noqa: BLE001
+                    sub = None
+                if sub is None:
+                    continue
+                if self._revision_still_unchanged(task_id, sub, path) is None:
+                    # The file HAS changed: the worker redid the work
+                    # and the hand-off is all that is left.
+                    continue
+                try:
+                    since = float(s.get("updated_at") or 0.0)
+                except (TypeError, ValueError):
+                    since = 0.0
+                waited = (now - since) if since else 0.0
+                if not since or waited < stall_seconds:
+                    # The worker may simply be mid-turn. A piece that
+                    # has not been running long enough is not a stall.
+                    continue
+                out.append({
+                    "task_id": task_id,
+                    "phase": "in_progress",
+                    "role": str(s.get("assigned_to") or "") or "Programmer",
+                    "reason": "the revision was not redone",
+                    "waited": waited,
+                    "redispatch_subtask": True,
+                    "redispatch_with_file": True,
+                })
+        return out
 
     async def _publish_stall_recovery(self, task_id: str, role: str,
                                        reason: str = "",
