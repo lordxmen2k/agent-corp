@@ -2988,3 +2988,93 @@ its turn makes no progress, and the loop must tell the originator --
 for every spelling of the originator's role.
 
 ---
+
+### 10.81 A dispatch that was LOST must be re-dispatched (v2.2.81)
+
+**Live symptom.** The Tico Coffee job (`fd52ea79`). The customer asked
+for a change to the delivered landing page, so the kernel created a
+revision piece and dispatched it. A deploy interrupted the worker's
+turn. The piece stayed `ready` and the job -- which the change request
+had re-opened -- could neither finish nor fail:
+
+* the auto-deliver watchdog **skips** a job that has a `ready` subtask;
+* the stall watchdog had **no case** for a `ready` piece at all. It
+  looked at `running` pieces (the worker that dropped its assignment)
+  and at `failed` ones (the COO that owes a revision). A piece that was
+  planned, dispatched, and never picked up fell between them.
+
+So the customer asked for a change and the company went quiet.
+
+**The rule.** A `ready` piece with nobody working on it means the
+dispatch was lost. Re-dispatch it.
+
+#### Two rules had to agree before that worked
+
+**1. The watchdog's orphan filter dropped the piece.** It kept every
+piece the locked plan does not name -- but the kernel creates the
+revision piece **after** the plan is locked, on purpose. The reconciler
+(`plan_reconcile`) already had the right rule: *"the plan does not name
+it" only makes a piece an orphan if it is OLDER than the plan*, because
+the plan carries the timestamp of its newest piece. The watchdog had a
+different, stricter rule.
+
+One rule, one module. The watchdog now uses
+`plan_reconcile.plan_created_at()` for the cutoff.
+
+The state still matters. A `running` piece is not the reconciler's
+business -- it is not in `ORPHANABLE` -- and the watchdog must not
+steal a worker from one (v2.2.66, the failure that pulled the
+Programmer away from the job the customer was waiting for). So the
+exception applies to the states the reconciler would have superseded:
+`ready`, `failed`, `blocked`.
+
+**2. The "already has a deliverable" skip dropped it too.** A revision
+piece carries the path of the version it **replaces**, so
+`deliverable_path` is set. The skip exists for a *finished* artifact
+("the file is written, hand it over") -- there is nothing to hand over
+yet, so a `ready` piece is exempt from it.
+
+**And a piece that is WAITING is not a lost dispatch.** `ready` means
+"dependencies passed, waiting for a worker". If the table says a
+dependency has not passed, the piece is waiting, and re-dispatching it
+would start work the kernel is not ready to start. The watchdog checks
+the dependencies first.
+
+#### What the worker is told
+
+The re-dispatch message for a lost piece says *"This assignment was
+never picked up. Do the work now: write the file and hand it to the
+QC"* -- not the "your file is already written, send it to the QC" note,
+which is about a finished artifact. The spec carries the assignment, and
+for a customer change request it carries the change note.
+
+After the re-dispatch the piece moves to `running`, so the record says
+what is true. A piece that is `ready` while a worker works on it is a
+contradiction the next watchdog pass would trip over.
+
+#### Test
+
+`agentkernel/tests/test_lost_dispatch.py` -- 10 tests, **5 of them fail
+on the old code**:
+
+```
+FAILED test_lost_dispatch.py::...::test_a_ready_piece_with_nobody_working_is_a_stall
+FAILED test_lost_dispatch.py::...::test_the_stall_item_asks_for_a_ready_redispatch
+FAILED test_lost_dispatch.py::...::test_the_revision_piece_is_re_dispatched
+FAILED test_lost_dispatch.py::...::test_the_re_dispatched_piece_moves_to_running
+FAILED test_lost_dispatch.py::...::test_a_ready_piece_with_the_previous_version_path_is_re_dispatched
+```
+
+The other five are **widening guards**, and they pass on the old code
+too: the v2.2.66 orphan rule must keep working (a `running` piece the
+plan does not name is still not re-dispatched), the plan's own piece
+must still be re-dispatched, a piece waiting on a dependency is not a
+lost dispatch, a running piece is not a lost dispatch, and a healthy job
+is not a stall.
+
+The bus tests call the recovery through the signature, so on the old
+code they fail on the **behaviour** -- not on a `TypeError` for a
+keyword that does not exist yet. A test that fails for the wrong reason
+proves nothing.
+
+---

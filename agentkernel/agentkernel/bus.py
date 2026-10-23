@@ -1193,6 +1193,7 @@ class MessageBus:
                             task_id, role, item.get("reason", ""),
                             redispatch=bool(item.get("redispatch_subtask")),
                             with_file=bool(item.get("redispatch_with_file")),
+                            include_ready=bool(item.get("redispatch_ready")),
                         )
                     except Exception:  # noqa: BLE001
                         log.exception("stall watchdog: could not re-ask %s for %s",
@@ -1578,7 +1579,8 @@ class MessageBus:
     async def _publish_stall_recovery(self, task_id: str, role: str,
                                        reason: str = "",
                                        redispatch: bool = False,
-                                       with_file: bool = False) -> None:
+                                       with_file: bool = False,
+                                       include_ready: bool = False) -> None:
         """Ask ``role`` to pick ``task_id`` up again."""
         from .message import Message, MessageKind
 
@@ -1605,19 +1607,53 @@ class MessageBus:
             #
             # v2.2.66: the pieces the LOCKED PLAN names are the pieces
             # that are the job's work. See the filter below.
+            #
+            # v2.2.81: the SAME rule the reconciler uses -- "the plan
+            # does not name it" only makes a piece an ORPHAN if it is
+            # OLDER than the plan. A piece created AFTER the plan was
+            # submitted was added on purpose.
+            #
+            # Live proof: the Tico Coffee job (fd52ea79). A customer
+            # change request created a revision subtask AFTER the plan
+            # was locked -- the kernel creates it, on purpose. The
+            # watchdog's filter dropped it (the plan does not name it),
+            # so the revision sat READY for ever and the job -- which
+            # the change request had re-opened -- could neither finish
+            # nor fail. The reconciler already had the right rule
+            # (``plan_created_at``); the watchdog had a different one.
+            # One rule, one module.
             plan_ids: set[str] | None = None
+            plan_cutoff = 0.0
+            all_subs = (self._task_store.all_subtasks(parent_id=task_id)
+                        if self._task_store is not None else [])
+            try:
+                from . import plan_reconcile as plan_reconcile
+            except Exception:  # noqa: BLE001
+                log.exception("stall watchdog: could not load the "
+                              "reconciler")
+                plan_reconcile = None  # type: ignore[assignment]
             plan = self._existing_plans.get(task_id)
-            if plan:
+            if plan and plan_reconcile is not None:
                 try:
-                    from . import plan_reconcile as plan_reconcile
                     plan_ids = plan_reconcile.plan_subtask_ids(plan)
+                    plan_cutoff = plan_reconcile.plan_created_at(
+                        plan, all_subs)
                 except Exception:  # noqa: BLE001
                     log.exception("stall watchdog: could not read the plan "
                                   "for %s", task_id[:8])
                     plan_ids = None
-            for s in (self._task_store.all_subtasks(parent_id=task_id)
-                      if self._task_store is not None else []):
-                if str(s.state.value) != "running":
+                    plan_cutoff = 0.0
+            for s in all_subs:
+                # v2.2.81: a READY subtask can be re-dispatched too.
+                #
+                # The dispatch was lost (a deploy interrupted the
+                # worker's turn, or the message was swallowed), so the
+                # subtask never started and nobody is working on it. The
+                # worker gets the assignment again, and the subtask
+                # moves to RUNNING so the state is honest.
+                _sstate = str(s.state.value)
+                if _sstate != "running" and not (
+                        include_ready and _sstate == "ready"):
                     continue
                 # v2.2.66: the locked plan is the plan, and the watchdog
                 # must not work against it.
@@ -1635,9 +1671,47 @@ class MessageBus:
                 # re-dispatches the pieces that plan names. A job with
                 # NO plan is unchanged -- there is nothing else to
                 # enforce.
+                #
+                # v2.2.81: with ONE exception -- a piece that the plan
+                # does not name, that was created AFTER the plan was
+                # submitted, and that is in a state the reconciler
+                # would have superseded if it were older. That piece
+                # was ADDED ON PURPOSE (the kernel creates a revision
+                # subtask for a customer change request), so the
+                # watchdog must not drop it.
+                #
+                # The state matters: a RUNNING piece is not the
+                # reconciler's business, and the watchdog must not
+                # steal a worker from one (v2.2.66). Without a cutoff
+                # we cannot tell "left over" from "added on purpose",
+                # so we keep the strict rule -- exactly as the
+                # reconciler does.
                 if plan_ids is not None and str(s.id) not in plan_ids:
-                    continue
-                if s.deliverable_path and not with_file:
+                    orphanable = (getattr(plan_reconcile, "ORPHANABLE", ())
+                                  if plan_reconcile is not None else ())
+                    if not plan_cutoff or _sstate not in orphanable:
+                        continue
+                    try:
+                        _created = float(getattr(s, "created_at", 0.0) or 0.0)
+                    except (TypeError, ValueError):
+                        _created = 0.0
+                    if _created < plan_cutoff:
+                        continue
+                # v2.2.81: a READY piece is EXEMPT from the
+                # "already has a deliverable" skip.
+                #
+                # The skip exists for a RUNNING piece that produced a
+                # file: there is nothing to re-do, only a hand-off. A
+                # READY piece has not been worked on at all -- and its
+                # ``deliverable_path`` is either empty or the path of
+                # the PREVIOUS version, because a customer change
+                # request points the new piece at the file it
+                # replaces.
+                #
+                # Without this exemption the Tico Coffee revision
+                # (fd52ea79) would have been dropped by the very rule
+                # that was meant to protect finished work.
+                if _sstate != "ready" and s.deliverable_path and not with_file:
                     continue
                 spec = s.spec if isinstance(s.spec, dict) else {}
                 # v2.2.51: the path the worker DECLARED is the path the
@@ -1654,6 +1728,15 @@ class MessageBus:
                     "spec": s.spec,
                     "redispatch": True,
                 }
+                if _sstate == "ready":
+                    # The piece was never picked up, so the worker is
+                    # told to DO THE WORK -- not to hand a file over.
+                    # The spec carries the assignment (and, for a
+                    # customer change request, the change note).
+                    body["note"] = (
+                        "This assignment was never picked up. Do the "
+                        "work now: write the file and hand it to the QC."
+                    )
                 if with_file:
                     # The hand-off is only worth asking for if the file
                     # is really there. Asking a worker to hand over a
@@ -1736,11 +1819,27 @@ class MessageBus:
                     task_id=s.parent_id,
                     company_id=self._company_id_for(s.parent_id) or "",
                 ))
+                # v2.2.81: a re-dispatched READY subtask moves to
+                # RUNNING, so the state says what is true. Otherwise the
+                # job has a subtask that is "ready" and a worker working
+                # on it, and the next watchdog pass sees a contradiction.
+                if _sstate == "ready":
+                    try:
+                        from .task import SubtaskState
+                        s.transition(SubtaskState.RUNNING, by="harness",
+                                     note="re-dispatched: the assignment "
+                                          "was never picked up")
+                        self._task_store.save_subtask(s)
+                    except Exception:  # noqa: BLE001
+                        log.exception("stall watchdog: could not move the "
+                                      "re-dispatched subtask %s to running",
+                                      s.id[:8])
                 log.warning(
                     "stall watchdog: re-dispatched subtask %s to %s (%s)",
                     s.id[:8], s.assigned_to,
-                    "the file was never handed to the QC" if with_file
-                    else "the worker never produced a file",
+                    "the assignment was never picked up" if _sstate == "ready"
+                    else ("the file was never handed to the QC" if with_file
+                          else "the worker never produced a file"),
                 )
             return
 

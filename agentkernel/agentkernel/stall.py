@@ -76,6 +76,28 @@ def _subtask_states(subs: list[dict[str, Any]], task_id: str) -> list[dict[str, 
     return [s for s in subs if s.get("parent_id") == task_id]
 
 
+def _dependencies_met(sub: dict[str, Any],
+                      subs_by_id: dict[str, dict[str, Any]]) -> bool:
+    """Are this piece's dependencies satisfied?
+
+    v2.2.81. A READY piece is "dependencies passed, waiting for a
+    worker" by definition. If the table says otherwise, the piece is
+    WAITING for a dependency -- not lost -- and re-dispatching it would
+    start work the kernel is not ready to start.
+
+    An unknown dependency is not treated as unmet: the table may be
+    trimmed, and the kernel's own dispatch is the authority on what a
+    worker is told.
+    """
+    for dep_id in (sub.get("depends_on") or []):
+        dep = subs_by_id.get(str(dep_id))
+        if dep is None:
+            continue
+        if str(dep.get("state") or "") != "passed":
+            return False
+    return True
+
+
 def stalled_tasks(
     tasks: list[dict[str, Any]],
     subs: list[dict[str, Any]],
@@ -141,6 +163,46 @@ def stalled_tasks(
                         "redispatch_subtask": True,
                     })
             elif not running:
+                # v2.2.81: a READY subtask with nobody working on it is
+                # a job nobody is doing.
+                #
+                # The rules above look at RUNNING subtasks (the worker
+                # that dropped its assignment) and at FAILED ones (the
+                # COO that owes a revision). A subtask that is READY --
+                # planned, dispatched, and then never picked up -- fell
+                # between them: not running, not failed, and the job sat
+                # there with nothing happening.
+                #
+                # Live proof: the Tico Coffee job (fd52ea79). A customer
+                # change request created a revision subtask; the worker's
+                # turn was interrupted by a deploy; the subtask stayed
+                # READY; and the auto-deliver watchdog skipped the job
+                # ("has READY/BLOCKED subtask; skipping") while the
+                # stall watchdog had no case at all.
+                #
+                # The condition is "nothing is running and something is
+                # READY": the dispatch was lost, so re-dispatch it.
+                #
+                # v2.2.81: a piece whose dependencies are NOT met is
+                # waiting, not lost -- it must not be re-dispatched.
+                subs_by_id = {str(s.get("id") or ""): s for s in subs}
+                ready = [s for s in live
+                         if str(s.get("state")) == "ready"
+                         and _dependencies_met(s, subs_by_id)]
+                if ready:
+                    changed = phase_changed_at(t)
+                    waited = now - changed if changed else 0.0
+                    if changed and waited >= stall_seconds:
+                        out.append({
+                            "task_id": str(t.get("id") or ""),
+                            "phase": phase,
+                            "role": str(ready[0].get("assigned_to") or "") or "COO",
+                            "reason": "the subtask was never started",
+                            "waited": waited,
+                            "redispatch_subtask": True,
+                            "redispatch_ready": True,
+                        })
+                        continue
                 # v2.2.49: nothing is working on this task and a
                 # subtask was REJECTED, so the COO owes a revision.
                 #
