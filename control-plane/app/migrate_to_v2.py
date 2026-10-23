@@ -29,6 +29,7 @@ from datetime import datetime
 
 from app import db as v08
 from app import bot_models as v2
+from app import catalog as catalog_mod
 
 log = logging.getLogger("agent-corp.migrate-v2")
 
@@ -473,7 +474,7 @@ def _copy_company_to_bot(engine) -> int:
                     container_port=c.container_port,
                     base_url=c.base_url,
                     system_prompt=None,
-                    model_chain=chain,
+                    model_chain=catalog_mod.stamp_chain_capabilities(chain),
                     thinking_mode_override="auto",
                     capabilities=[],
                     guardrails=c.guardrails or [],
@@ -544,7 +545,8 @@ def _seed_default_pack(engine) -> int:
                 container_port=0,
                 base_url="",
                 system_prompt=spec.get("system_prompt"),
-                model_chain=spec.get("model_chain", []),
+                model_chain=catalog_mod.stamp_chain_capabilities(
+                    spec.get("model_chain", [])),
                 thinking_mode_override=spec.get("thinking_mode_override", "auto"),
                 capabilities=spec.get("capabilities", []),
                 guardrails=spec.get("guardrails", []),

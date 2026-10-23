@@ -55,6 +55,12 @@ STEPS: list[tuple[str, list[str], str]] = [
     ("Control-plane test suite", [sys.executable, "-m", "pytest",
                                   "control-plane/tests", "-q",
                                   *CONTROL_PLANE_IGNORES], "."),
+    # The company is the other half of the runtime, and it has tests of
+    # its own: what a company can DO (the capabilities it hands its
+    # agents) is decided there. A suite that the pipeline never runs is
+    # a suite that does not exist.
+    ("Company test suite", [sys.executable, "-m", "pytest",
+                             "company-image/tests", "-q"], "."),
     ("Eval set (fixture mode)", [sys.executable, "evals/run_eval.py",
                                  "--mode", "fixture"], "."),
     ("Eval scorer tests", [sys.executable, "-m", "pytest",

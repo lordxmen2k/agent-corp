@@ -56,6 +56,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from app import avatars
+from app import catalog as catalog_mod
 from app.bot_models import (
     Bot, BotCreditAccount, BotModel, BotEvent,
     Routine, Thread, Plugin, UserAccount,
@@ -354,7 +355,8 @@ def create_bot(body: dict[str, Any]):
             volume_path=f"/data/users/local/bots/{bot_id}",
             network_alias=f"bot-{bot_id}",
             system_prompt=body.get("system_prompt"),
-            model_chain=body.get("model_chain") or [{"model_id": "claude-sonnet-4-6", "prefer": "auto"}],
+            model_chain=catalog_mod.stamp_chain_capabilities(
+                body.get("model_chain") or [{"model_id": "claude-sonnet-4-6", "prefer": "auto"}]),
             thinking_mode_override=body.get("thinking_mode_override", "auto"),
             capabilities=body.get("capabilities") or [],
             guardrails=body.get("guardrails") or [],
@@ -378,7 +380,11 @@ def update_bot(bot_id: str, body: dict[str, Any]):
             if field in body:
                 setattr(b, field, body[field])
         if "model_chain" in body:
-            b.model_chain = body["model_chain"]
+            # v2.2.124. The chain travels to the company as it is written,
+            # so the capability of each model travels with it. The company
+            # learns that image-01 renders an image WITHOUT keeping a
+            # second copy of the catalog.
+            b.model_chain = catalog_mod.stamp_chain_capabilities(body["model_chain"])
         if "capabilities" in body:
             b.capabilities = body["capabilities"]
         if "guardrails" in body:

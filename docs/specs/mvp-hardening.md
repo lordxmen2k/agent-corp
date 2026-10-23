@@ -5267,3 +5267,148 @@ authenticated and 9 of the tests answered 401. The suite was failing
 because of the developer's environment, not because of the code. The child
 now boots an explicitly UNCONFIGURED control plane (an empty secrets
 file), so the tests measure the code and nothing else.
+
+---
+
+### 10.121 A verdict that covers ONE file of a set (v2.2.121)
+
+**The rule.** *A QC verdict is final for the content it judged.* It was
+implemented over ONE FILE.
+
+**Live symptom.** A landing page is a SET -- `index.html`,
+`styles.css`, `app.js` -- and the QC is handed the ENTRY. So:
+
+* the QC rules "pass" on `index.html`;
+* the worker then changes `styles.css`;
+* the hash of `index.html` is unchanged, so the verdict STANDS;
+* the job ships with a stylesheet nobody ever looked at.
+
+The customer got a page that was never reviewed. The kernel's own rule
+said "the content it judged", and it meant one file of the content.
+
+**The fix.** ONE fingerprint, over the WHOLE deliverable: the entry plus
+every DECLARED file of the set, in a deterministic order (sorted by
+name, names and hashes only -- no absolute path, no timestamp, so the
+value is stable across processes and restarts).
+
+* The writer (the QC verdict handler) and the readers (the revision
+  check, the stall watchdog) call the SAME function
+  (`tools._deliverable_fingerprint`), so the two sides cannot disagree.
+  A fingerprint written by one and compared by the other is worth
+  nothing if the two sides can compute different values.
+* The declared set comes from the kernel's own contract reader
+  (`brief.contract_for`), with the job's brief of record as the
+  fallback -- a piece's own spec is the COO's composition of the
+  contract, not the contract itself.
+* A piece that declares NO set stores exactly the plain content hash it
+  stored before, so every document job is untouched.
+* A set judged by the OLD kernel does not match the new fingerprint, so
+  the QC is allowed to rule once more. That is the SAFE direction: a
+  re-review, never a blind pass.
+
+**Measured.** 12 kernel tests, 5 of them fail on the old code. The
+regression is the first one: a change to `styles.css` after the QC
+passed the page must NOT let the verdict stand.
+
+**Collateral.** `scripts/repair_deliverable.py` compares the recorded
+hash with a single file's hash. For a set it now matches nothing, so it
+says why -- "a SET deliverable is fingerprinted over every file it
+contains" -- instead of printing a bare "no match" that made a correct
+record look broken.
+
+---
+
+### 10.122 A score that does not say what it measured (v2.2.122)
+
+**The symptom.** v2.2.120 made the Quality score panel work. It had a
+second defect: it could not tell a perfect MEASUREMENT from five empty
+ones.
+
+A product job's brief is PROSE ("build a landing page for a coffee
+roaster..."), so the rubric's brief for it declares almost nothing: a
+file name, maybe a file set, maybe a few strings. The rubric's rule for
+a criterion the brief does not state is "the brief asked for nothing",
+which it scores as 1.0. So the panel said:
+
+    1.0 / 1.0   excellent
+      contract      1.0
+      structure     1.0    <- nothing to measure
+      substance     1.0    <- nothing to measure
+      fidelity      1.0    <- nothing to measure
+      completeness  1.0    <- nothing to measure
+      constraints   1.0    <- nothing to measure
+
+and the control plane dropped the rubric's `issues` on the floor, so
+the customer could not see a reason either. Six perfect criteria, five
+of which had nothing behind them.
+
+**The fix.** The rubric says, per dimension, whether the brief stated
+anything for it -- ONE table (`_stated_dimensions`), keyed by the same
+brief keys each dimension function reads -- and the product puts that
+note on the criterion, and the panel renders it under its criterion in
+the muted style the panel already uses for secondary text.
+
+* The note is additive: the scores, the total, the gates, `passed` and
+  the issues are IDENTICAL with and without it. A fully specified brief
+  has no notes at all and its numbers do not move.
+* The wording is the one the codebase already used for this idea: "the
+  brief asked for nothing".
+* The old rubric (no `notes`) still works: the product reads
+  `result.get("notes") or {}`.
+
+**Measured.** 21 Python tests and 5 dashboard tests, 18 of them fail on
+the old code.
+
+**An honest detail.** Only 2 of the 28 eval briefs state all six
+dimensions; the other 26 carry at least one note, most often
+`constraints`. The notes do not move any eval number -- the eval report
+does not print them -- but a criterion the brief said nothing about
+now says so wherever it is shown.
+
+---
+
+### 10.123 An image that was rendered and then lost (v2.2.123)
+
+**The symptom.** The image deliverable path is real and works: the
+MiniMax image API answered with a real 1024x1024 PNG in the deployed
+container (`error: None`, `model: image-01`, a hosted URL), the QC
+reviews a render's bytes as image parts, and the deterministic checks
+already switch to the IMAGE checks for a render, so a card's
+`min_words` never applies to a picture.
+
+And then the bytes were lost. The download made exactly ONE attempt:
+
+    download: {'bytes': 0, 'error': 'URLError: <urlopen error [Errno -5]
+               No address associated with hostname>'}
+
+The container resolves the image host through Docker's embedded
+resolver, which forwards to the host's resolver; that resolver
+intermittently answers "temporary failure in name resolution".
+Measured on the live deployment: five resolutions, one failure, in the
+same minute. The render had already been PAID for.
+
+**The fix.** The download is retried -- a capped number of times, with
+a pause between attempts -- because a download that fails ONCE is not a
+failed download. Only a NETWORK-level failure is retried: a 404 means
+the file is not there, and asking again will not make it appear. Every
+retry loop in this kernel has a cap, and this one does too.
+
+**Measured.** 4 kernel tests, 2 fail on the old code.
+
+---
+
+### 10.124 A measurement that is lost measures nothing (v2.2.124)
+
+**The symptom.** The live eval spread was killed after an hour with NO
+report. The report was written only when the LAST brief finished, and a
+live brief -- a thread, a dispatch, a company, a worker, a review --
+takes tens of minutes. Four briefs of real work, measured, and thrown
+away because the tool that measured them had no way to say what it knew
+yet.
+
+**The fix.** The report is written after EVERY brief, and atomically: it
+goes to a temporary name in the same directory and is moved onto the
+target, so a reader sees the old report or the new one and never half
+of one.
+
+**Measured.** 3 tests, all fail on the old code.

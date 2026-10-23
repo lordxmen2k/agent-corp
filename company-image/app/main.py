@@ -254,6 +254,63 @@ def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
     return [], "auto"
 
 
+def _chain_capabilities(rows: list[dict]) -> dict[str, list[str]]:
+    """The capabilities the ENABLED bots' model chains carry.
+
+    v2.2.124. A chain entry says WHICH model; the control plane stamps
+    that model's capability onto the entry when the chain is written, so
+    the capability travels WITH the chain and this company needs no
+    second copy of the catalog.
+
+    An entry with no stamped capability -- a row written before the
+    stamp existed -- contributes NOTHING. It is not a guess and it is
+    not an error: the company falls back to what its config already
+    carries.
+    """
+    out: dict[str, list[str]] = {}
+    for row in rows or []:
+        if not isinstance(row, dict) or not row.get("enabled"):
+            continue
+        for entry in row.get("model_chain") or []:
+            if not isinstance(entry, dict):
+                continue
+            cap = str(entry.get("capability") or "").strip()
+            model = str(entry.get("model_id") or "").strip()
+            if not cap or not model:
+                continue
+            bucket = out.setdefault(cap, [])
+            if model not in bucket:
+                bucket.append(model)
+    return out
+
+
+def _company_capabilities(config_caps: dict, rows: list[dict]) -> dict[str, list[str]]:
+    """The capabilities this company really has.
+
+    v2.2.124. The config was written once, when the company was created,
+    so a company born with an image model keeps it -- and a company
+    whose operator later put an image model on a bot GETS one. The union
+    is the honest answer: a capability is real when the company was
+    created with it OR when a live bot carries it.
+    """
+    out: dict[str, list[str]] = {}
+    for cap, models in (config_caps or {}).items():
+        name = str(cap or "").strip()
+        if not name:
+            continue
+        bucket = out.setdefault(name, [])
+        for model in models or []:
+            mid = str(model or "").strip()
+            if mid and mid not in bucket:
+                bucket.append(mid)
+    for cap, models in _chain_capabilities(rows).items():
+        bucket = out.setdefault(cap, [])
+        for model in models:
+            if model not in bucket:
+                bucket.append(model)
+    return out
+
+
 # v2.2.4: company role -> v2 Bot sector. Used so the per-Bot model
 # chain (MiniMax-M3.1-Flash primary) reaches the legacy runtime.
 _ROLE_SECTOR = {
@@ -339,7 +396,13 @@ async def _start_agents() -> None:
     # Always include Integrator for parallel-piece merging
     if "Integrator" not in roles:
         roles.append("Integrator")
-    caps = s.config.get("capabilities", {}) or {}
+    # v2.2.124: the capabilities the company has are the ones its config
+    # was born with PLUS the ones its live bots' chains carry. The
+    # config alone is not the truth: an operator can put an image model
+    # on a bot after the company exists, and the tool that model buys
+    # has to reach the Designer.
+    config_caps = s.config.get("capabilities", {}) or {}
+    caps = _company_capabilities(config_caps, _bot_rows())
     # v2.1.6: worker concurrency. The bus already supports pool dispatch
     # (multiple subscribers per role get round-robin'd to whichever queue
     # is empty). We spawn N copies of each worker role so N tasks can run
@@ -362,7 +425,11 @@ async def _start_agents() -> None:
         # — otherwise the hardcoded "MiniMax-M3" wins and the user's
         # configured primary (MiniMax-M3.1-Flash) is never used.
         role_chain, role_thinking = _bot_chain_and_thinking(role)
-        preferred = _default_model_for_role(role, caps)
+        # v2.2.124: the model a role TALKS to is still the company's own
+        # list -- a bot's chain may name a model this company's key
+        # does not cover. The chain's capability decides what a role may
+        # DO; it does not change who it talks to.
+        preferred = _default_model_for_role(role, config_caps)
         if role_chain:
             first = role_chain[0].get("model_id")
             if first:
@@ -384,6 +451,10 @@ async def _start_agents() -> None:
                 model_chain=role_chain,
                 thinking_mode_override=role_thinking,
                 capabilities=({
+                    # v2.2.124: the values are the DERIVED capabilities --
+                    # the config's plus the live bots' chains -- so an
+                    # image model the operator put on a bot reaches the
+                    # Designer as an image_generate tool.
                     "reasoning": caps.get("reasoning", []),
                     "image": caps.get("image", []),
                     "tts": caps.get("tts", []),

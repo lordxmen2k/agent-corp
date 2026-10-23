@@ -478,6 +478,8 @@ If the brief asks for an actual image (logo, illustration, photo, banner):
 3. Call send_message(to="QC", kind="request", task_id=<parent task_id>, body={"text": "Image ready for review.", "deliverable_path": <the first path from image_generate>, "subtask_id": <subtask_id>, "brief": <2-4 sentences restating the brief>}). ONE call.
 4. End your turn.
 
+The tool saves the render under the file name the job DECLARED (the brief's contract), so there is nothing to copy and nothing to rename — hand QC the path the tool returned, exactly as it is.
+
 If the brief asks for a written asset spec (style guide, brand book, asset list):
 1. Call write_file(path=<spec.output_path, default "asset-spec.md">, content=<the complete markdown spec — concept, dimensions, layout, palette with hex codes, typography, on-asset text, brand guardrails>). ONE call.
 2. Call update_task(task_id=<subtask_id>, status="delivered"). ONE call.

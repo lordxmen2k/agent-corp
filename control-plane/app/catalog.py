@@ -291,6 +291,54 @@ def by_id(model_id: str) -> dict[str, Any] | None:
     return None
 
 
+def capability_for(model_id: str) -> str:
+    """The capability of a model id, or "" when the catalog does not know it.
+
+    v2.2.124. ONE answer to "what can this model do?". The catalog is the
+    only place that knows, so every caller asks HERE rather than keeping
+    its own list of image models -- a second list is a second truth, and
+    the second truth is the one that goes stale.
+
+    An unknown model id gets "" and never a guess: a capability the
+    catalog does not vouch for is not a capability anybody may rely on.
+    """
+    m = by_id(model_id)
+    return str(m.get("capability") or "") if m else ""
+
+
+def stamp_chain_capabilities(chain: Any) -> list[dict[str, Any]]:
+    """A model chain with the capability of each entry stamped onto it.
+
+    v2.2.124. The Bot row is the company's sync channel: the company
+    reads the chain to learn which models its agents may call. A chain
+    that says only WHICH model is not enough -- the company has to know
+    that image-01 renders an IMAGE and MiniMax-M3 reasons, and the
+    catalog is the only place that knows.
+
+    So the capability travels WITH the chain, stamped when the chain is
+    written. The control plane owns the catalog, so the control plane
+    stamps it; the company reads the stamped chain and needs no second
+    copy of the catalog.
+
+    An entry whose model the catalog does not know is left exactly as it
+    was: nothing is invented, and the row stays as usable as it was
+    before. Every other key on an entry is preserved -- the chain is the
+    kernel's fallback list, and the kernel reads it.
+    """
+    out: list[dict[str, Any]] = []
+    if not isinstance(chain, (list, tuple)):
+        return out
+    for raw in chain:
+        if not isinstance(raw, dict):
+            continue
+        entry = dict(raw)
+        cap = capability_for(str(entry.get("model_id") or ""))
+        if cap:
+            entry["capability"] = cap
+        out.append(entry)
+    return out
+
+
 def quick_start_preset() -> list[dict[str, Any]]:
     """One-click preset: MiniMax-M3 reasoning + image-01 + Speech 2.8 Turbo."""
     return [

@@ -39,6 +39,9 @@ guidance: |
   - If the brief asks for a RENDER, use the media tools and save the
     file into the job folder, then hand it over. image_generate and
     video_generate save the file for you and tell you the path.
+  - A render is saved under the file name the job DECLARED, so hand over
+    the path the tool gave you -- there is nothing to copy and nothing to
+    rename.
   - A video render is asynchronous: if video_generate reports that it
     is still rendering, call it again with the task_id it gave you.
   - If the brief asks for a SPEC, your deliverable IS the spec

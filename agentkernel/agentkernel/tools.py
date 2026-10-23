@@ -15,6 +15,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from .budgets import EXT_LIMIT, EXT_MAX, HARD_CAP, add_task_extra, role_budget
@@ -6672,6 +6673,79 @@ def _text_tools(models: list[str]) -> list[Tool]:
     return [_text_gen]
 
 
+def _declared_render_name(ctx: Any) -> str:
+    """The file name the job's contract gives this deliverable, or "".
+
+    v2.2.124. A render saved as ``image-0.png`` fails a job that asked
+    for ``poster.png``: the contract check looks for the DECLARED file,
+    and the Designer's tools carry no ``run_python``, so it cannot copy
+    or rename a binary it did not write. So the render is saved under the
+    name the contract declares.
+
+    ONE reader of the contract: ``brief.contract_for``. This does not
+    parse a brief or a spec a second time -- it asks the same reader
+    the missing-file check asks, and takes the same fallback.
+
+    "" means the job declared no contract, and the caller keeps the old
+    ``image-0.png`` name.
+    """
+    try:
+        from . import brief as brief_contract
+        sub = None
+        tasks = getattr(ctx, "tasks", None)
+        if tasks is not None:
+            sub = tasks.get_subtask(
+                getattr(ctx, "current_subtask_id", "") or "")
+        spec = getattr(sub, "spec", None) if sub is not None else None
+        if not isinstance(spec, dict):
+            spec = {}
+        parent_id = str(getattr(sub, "parent_id", "")
+                        or getattr(ctx, "current_task_id", "") or "")
+        own = brief_contract.contract_for(spec)
+        effective = _effective_set_spec(ctx, parent_id, spec)
+        contract = brief_contract.contract_for(effective)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the declared deliverable name")
+        return ""
+    if not isinstance(contract, dict):
+        contract = {}
+    entry = str((own or {}).get("entry") or contract.get("entry") or "").strip()
+    if entry:
+        return entry
+    # No entry named: a deliverable set of exactly ONE declared file IS
+    # that file. A job that asks for "poster.png" and nothing else wants
+    # the render under that name; a job that asks for two files has no
+    # single answer, so it keeps the old name.
+    required = contract.get("required_files") or []
+    if isinstance(required, (list, tuple)) and len(required) == 1:
+        return str(required[0] or "").strip()
+    return ""
+
+
+def _render_dest(folder: Path, name: str) -> Path | None:
+    """The file a declared name names, inside the job folder -- or None.
+
+    v2.2.124. The declared name is the job's, not the tool's, so it may
+    not be allowed to walk out of the job folder: a name that escapes is
+    refused and the caller keeps the old name. Nothing is written
+    outside the job the customer asked for.
+    """
+    rel = str(name or "").replace("\\", "/").strip()
+    if not rel or rel.startswith("/"):
+        return None
+    head = rel.split("/")[0]
+    if ":" in head:
+        return None
+    try:
+        root = folder.resolve()
+        target = (folder / rel).resolve()
+    except OSError:
+        return None
+    if target != root and root not in target.parents:
+        return None
+    return folder / rel
+
+
 def _image_tools(models: list[str]) -> list[Tool]:
     @tool(
         name="image_generate",
@@ -6721,12 +6795,28 @@ def _image_tools(models: list[str]) -> list[Tool]:
             dest_dir = base
         dest_dir.mkdir(parents=True, exist_ok=True)
         saved_paths: list[str] = []
+        # v2.2.124: the render is saved under the name the JOB declared,
+        # so the contract check finds the file the customer asked for.
+        # With no contract the old name stands.
+        declared = _declared_render_name(ctx)
         # n>1 case: API may return multiple URLs/data.
         # For now we accept single-url payloads; for b64_json with n>1 we
         # would need to parse a list. The minimax API returns one of:
         #   - data.url (single)
         #   - data.b64_json (single)
         # If n>1 and the provider supports it, the response shape is a list.
+
+        def _dest(ext: str) -> Path:
+            """Where this render goes: the declared name, or the old one."""
+            if declared:
+                named = _render_dest(dest_dir, declared)
+                if named is not None:
+                    if not named.suffix:
+                        named = named.with_name(named.name + "." + ext)
+                    named.parent.mkdir(parents=True, exist_ok=True)
+                    return named
+            return dest_dir / f"image-{len(saved_paths)}.{ext}"
+
         if result.get("url"):
             ext = "png"
             url = result["url"]
@@ -6736,7 +6826,7 @@ def _image_tools(models: list[str]) -> list[Tool]:
                 ext = "jpg"
             elif url.lower().endswith(".webp"):
                 ext = "webp"
-            dest = dest_dir / f"image-{len(saved_paths)}.{ext}"
+            dest = _dest(ext)
             dl = await client.download_to_file(url, str(dest))
             if dl.get("error"):
                 return {"error": f"download failed: {dl['error']}", "url": url, "model": model}
@@ -6744,7 +6834,7 @@ def _image_tools(models: list[str]) -> list[Tool]:
         elif result.get("b64_json"):
             import base64
             ext = "png"
-            dest = dest_dir / f"image-{len(saved_paths)}.{ext}"
+            dest = _dest(ext)
             try:
                 dest.write_bytes(base64.b64decode(result["b64_json"]))
                 saved_paths.append(str(dest))
