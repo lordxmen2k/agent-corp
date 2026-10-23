@@ -5183,11 +5183,61 @@ def _package_target_name(spec: dict[str, Any], primary_path: str) -> str:
     The stem of the declared deliverable, so the archive reads as the
     deliverable it contains: "landing-page.zip" for a landing page,
     "deliverable.zip" for a job that never named one.
+
+    v2.2.111. The name is the SAME for every version of a job.
+
+    It used to fall back to the stem of the piece's primary path, so a
+    job whose deliverable is ``index.html`` was packed as ``index.zip``.
+    A revision of that job was packed as ``index.zip`` too -- but the
+    version the customer had already downloaded was ``deliverable.zip``,
+    because that is what the first delivery was called. So the archive
+    the customer clicks changed NAME between versions, and the folder
+    ended up holding two: the new one and the stale one.
+
+    Live proof: the Tico Coffee job (``fd52ea79``). Version 1 shipped
+    ``deliverable.zip`` (5877 bytes). The grounded change shipped
+    version 2 -- and the kernel built ``index.zip`` (6375 bytes) and
+    left ``deliverable.zip`` in the folder, stale. The kernel's own
+    verifier said so: "deliverable.zip is in the deliverable folder but
+    not in the package".
+
+    The archive names the DELIVERABLE, not one of its files. A job that
+    never named one is "deliverable". And the name does not change when
+    the job is revised.
+
+    ``primary_path`` is kept for the callers, and is deliberately NOT
+    used: the primary path is the ENTRY file, and the entry file is
+    not the deliverable's name.
     """
     from pathlib import Path
     declared = str(spec.get("deliverable_filename") or "").strip()
-    base = Path(declared).stem if declared else Path(primary_path).stem
+    base = Path(declared).stem if declared else "deliverable"
     return (base or "deliverable")
+
+
+def _kernel_archives(folder: Any) -> list[Any]:
+    """The archives in a job folder that the KERNEL built.
+
+    A kernel package always has its sidecar manifest next to it, so the
+    sidecar is what identifies it. An archive the WORKER supplied is an
+    input asset, not a package, and it is left alone.
+
+    v2.2.111. The folder must hold ONE package. A package left over
+    under an old name would otherwise be packed INTO the new package,
+    and the customer would download a zip with a zip inside it.
+    """
+    out = []
+    try:
+        for p in sorted(folder.iterdir()):
+            if not p.is_file():
+                continue
+            if p.name.lower().endswith((".zip", ".tar", ".tar.gz", ".tgz")):
+                sidecar = p.with_name(p.name + ".manifest.json")
+                if sidecar.exists():
+                    out.append(p)
+    except OSError:
+        pass
+    return out
 
 
 def _package_job(ctx: Any, sub: Any, parent_id: str,
@@ -5211,6 +5261,23 @@ def _package_job(ctx: Any, sub: Any, parent_id: str,
     name = _package_target_name(spec, primary)
     ext = {"zip": ".zip", "tar": ".tar", "tar.gz": ".tar.gz"}[fmt]
     archive = folder / f"{name}{ext}"
+    # v2.2.111. The folder holds ONE package. A package left over under
+    # an old name is removed before the new one is built -- otherwise it
+    # is packed INTO the new one, and the customer downloads a zip with
+    # a zip inside it. Only the KERNEL's own packages are removed (they
+    # are the ones with a sidecar manifest); an archive the worker
+    # supplied is an input asset and stays.
+    for old in _kernel_archives(folder):
+        if old.name == archive.name:
+            continue
+        try:
+            old.unlink()
+        except OSError:
+            pass
+        try:
+            old.with_name(old.name + ".manifest.json").unlink()
+        except OSError:
+            pass
     try:
         manifest = _pkg.package_directory(
             folder, archive, fmt,
@@ -5246,10 +5313,15 @@ def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], l
     files are still the contract -- this only makes the archive agree
     with them.
 
-    The archive it rebuilds is the one the kernel ALREADY built for this
-    job, found by its own ``.manifest.json`` sidecar. Recomputing the
-    name from the spec would be a second source of truth, and a job with
-    two archives is a job whose customer cannot tell which one to open.
+    The archive it rebuilds is the one the KERNEL'S RULE names -- the
+    same rule the hand-off uses. v2.2.111. It used to hunt for the
+    archive by its sidecar instead, and a job with two archives (one
+    under an old name) made the hunt pick whichever sorted first. So
+    the two paths could disagree about the archive's NAME, and the
+    customer's download changed depending on which path ran.
+
+    One rule, one name, and the folder holds ONE package: the rule
+    names it, and any other package the kernel built is removed.
     """
     from pathlib import Path as _P
     from . import package as _pkg
@@ -5258,36 +5330,36 @@ def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], l
     if not folder.is_dir():
         return "", {}, []
 
-    archive = None
+    subs: list[Any] = []
     try:
-        for sidecar in sorted(folder.glob("*.manifest.json")):
-            candidate = folder / sidecar.name[: -len(".manifest.json")]
-            if candidate.is_file():
-                archive = candidate
-                break
+        subs = list(ctx.tasks.all_subtasks(parent_id=task_id) or [])
     except Exception:  # noqa: BLE001
-        archive = None
+        subs = []
+    sub = next((s for s in subs if getattr(s, "deliverable_path", "")), None)
+    spec = dict(getattr(sub, "spec", None) or {}) if sub is not None else {}
+    primary = str(getattr(sub, "deliverable_path", "") or "") if sub is not None else ""
+    try:
+        fmt = _pkg.normalise_format(spec.get("package_format"))
+    except Exception:  # noqa: BLE001
+        fmt = _pkg.DEFAULT_PACKAGE_FORMAT
+    ext = {"zip": ".zip", "tar": ".tar", "tar.gz": ".tar.gz"}[fmt]
+    archive = folder / f"{_package_target_name(spec, primary)}{ext}"
 
-    if archive is None:
-        # No package yet: name it the way the hand-off would have.
-        subs: list[Any] = []
+    # v2.2.111. The folder holds ONE package. A package left over under
+    # another name is removed before the new one is built -- otherwise it
+    # is packed INTO the new one, and the customer downloads a zip with
+    # a zip inside it.
+    for old in _kernel_archives(folder):
+        if old.name == archive.name:
+            continue
         try:
-            subs = list(ctx.tasks.all_subtasks(parent_id=task_id) or [])
-        except Exception:  # noqa: BLE001
-            subs = []
-        sub = next((s for s in subs if getattr(s, "deliverable_path", "")), None)
-        spec = dict(getattr(sub, "spec", None) or {}) if sub is not None else {}
-        primary = str(getattr(sub, "deliverable_path", "") or "") if sub is not None else ""
+            old.unlink()
+        except OSError:
+            pass
         try:
-            fmt = _pkg.normalise_format(spec.get("package_format"))
-        except Exception:  # noqa: BLE001
-            fmt = _pkg.DEFAULT_PACKAGE_FORMAT
-        ext = {"zip": ".zip", "tar": ".tar", "tar.gz": ".tar.gz"}[fmt]
-        archive = folder / f"{_package_target_name(spec, primary)}{ext}"
-    else:
-        low = archive.name.lower()
-        fmt = ("tar.gz" if (low.endswith(".tar.gz") or low.endswith(".tgz"))
-               else "tar" if low.endswith(".tar") else "zip")
+            old.with_name(old.name + ".manifest.json").unlink()
+        except OSError:
+            pass
 
     try:
         # v2.2.78: the version of the deliverable this package holds.

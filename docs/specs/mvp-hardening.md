@@ -4791,3 +4791,64 @@ code).
 
 CI green: 1127 kernel, 172 control-plane, 45 eval, 41 dashboard,
 manifest 46.
+
+---
+
+### 10.111 The archive has ONE name, and it does not change (v2.2.111)
+
+**Live symptom.** The grounded change shipped version 2 of the Tico
+Coffee job -- and the customer got a broken delivery:
+
+* version 1 shipped `deliverable.zip` (5877 bytes);
+* version 2 built **`index.zip`** (6375 bytes) and left the stale
+  `deliverable.zip` in the folder next to it.
+
+The kernel's own verifier said so, and the delivery went out anyway:
+
+> the package for fd52ea79 did not verify: ['deliverable.zip is in the
+> deliverable folder but not in the package']
+
+So the archive the customer had already downloaded did not carry their
+change, and the new one had a name they had never seen. Both were in
+the folder.
+
+**Root cause.** `_package_target_name` fell back to the stem of the
+piece's primary path -- the ENTRY file. A job whose deliverable is
+`index.html` was therefore packed as `index.zip`, while the version the
+customer already had was `deliverable.zip`. The function's own
+docstring said the fallback was "deliverable.zip for a job that never
+named one" -- the code never did that.
+
+Every live job showed it: the Tico page, the fresh landing page and the
+Northwind note all ship `deliverable.zip`, and the rule said
+`index.zip` / `launch-note.zip` for all three.
+
+**The rule.** The archive names the DELIVERABLE, not one of its files.
+A job that never named one is "deliverable". And the name does not
+change when the job is revised.
+
+**The fix.**
+
+- `tools.py::_package_target_name` uses the declared deliverable
+  filename's stem, and otherwise "deliverable". The primary path is
+  deliberately NOT used: the primary path is the entry file, and the
+  entry file is not the deliverable's name.
+- `tools.py::_kernel_archives` recognises the kernel's own packages by
+  their sidecar manifest, so an archive the WORKER supplied (an input
+  asset) is never touched.
+- Both packaging paths -- the hand-off (`_package_job`) and the
+  delivery refresh (`refresh_task_package`) -- use the SAME rule and
+  remove any other package the kernel built. So the folder holds one
+  package, and a package left over under an old name can never be
+  packed INTO the new one (a zip inside a zip).
+
+#### Test
+
+`agentkernel/tests/test_package_one_name.py` (5 tests, **3 fail on the
+old code**): a job that never named one is "deliverable"; the name does
+not change between versions; a declared name still wins (the OLD
+case); only the kernel's own packages are recognised; and the folder
+ends with one package that does not contain a zip inside it.
+
+CI green: 1132 kernel, 172 control-plane, 45 eval, 41 dashboard,
+manifest 46.
