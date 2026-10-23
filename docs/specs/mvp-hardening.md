@@ -5512,3 +5512,53 @@ is spinning. The reviewer is better placed to say what is wrong than a
 model that keeps drawing.
 
 **Measured.** The same 17 tests, 16 of them failing on the old code.
+
+### 10.127 A job that has not been PLANNED cannot ship itself (v2.2.127)
+
+**The symptom.** The first Marigold cover job -- the one the format fix
+was measured on -- shipped a file that nobody had looked at.
+
+The sequence, from the live message log:
+
+    1792776511  OWNER -> CEO       request   the cover
+    1792776524  CEO -> Sales      request   ...vet for scope fit, return a verdict
+    1792776524  CEO -> CFO        request   ...return a quote
+    1792776537  CEO                status    turn stopped: waiting on Sales
+    1792776551  CFO -> CEO        response  Quote: real_cost $180, sell $180
+    1792776559  Sales              status    tool: image_generate
+    1792776581  Sales              tool_call tool=image_generate
+    1792776594  kernel             delivered auto-delivered by kernel watchdog
+
+Three things went wrong, and only the third was the watchdog's fault.
+
+*The Sales agent rendered the cover instead of answering.* It was asked
+for a scope VERDICT. It holds the company's image capability, and the
+Sales card tells it to produce a visual, so it produced one -- and wrote
+it into the job folder, which is its working directory. It never sent a
+verdict, so the barrier never completed, so the CEO was never woken to
+plan the job.
+
+*The CEO's turn ended before the plan was submitted.* It had asked both
+advisors, so the fan-out turn ended. That is right. But the wake-up
+that should have followed (the barrier) never came, because one
+advisor answered with a picture instead of an answer.
+
+*The watchdog shipped the picture.* For a job with NO subtasks it falls
+back to "are there files in the job folder?" -- and the file was there.
+The rule that was already in the kernel ("do not ship while QC has not
+ruled") only applied to jobs WITH subtasks, so a job that never got a
+plan sailed straight past it. No plan, no QC, no reviewer.
+
+**The fix.** A file in the job folder is not a deliverable until the job
+has been PLANNED. The ladder says when the work starts: ``COO_ASSIGNED``,
+where the plan is submitted. So the watchdog does not ship a task that
+is still ``submitted``, ``quoting``, ``quoted`` or ``sales_review`` -- the
+phases before there is a plan to have worked to.
+
+This does not stop the watchdog from doing its job: a job whose piece
+the QC has passed still ships unattended, which is what the watchdog is
+for. It stops it shipping something nobody asked for and nobody looked
+at.
+
+**Measured.** 4 tests, 3 fail on the old code. The one that passes is
+the case that did not change: a reviewed job is still shipped.

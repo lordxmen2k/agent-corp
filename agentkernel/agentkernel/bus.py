@@ -712,6 +712,42 @@ class MessageBus:
                         TaskState.AWAITING_USER_APPROVAL.value,
                     ):
                         continue
+                    # v2.2.127: A JOB THAT HAS NOT BEEN PLANNED CANNOT
+                    # BE SHIPPED BY THE WATCHDOG.
+                    #
+                    # Live proof: the Marigold Press spring cover. The CEO
+                    # fanned out for a quote and its turn ended before
+                    # the plan was submitted. The Sales agent -- asked for
+                    # a scope verdict, and holding the company's image
+                    # capability -- rendered the cover instead of
+                    # answering, so the render landed in the job folder.
+                    #
+                    # And then the watchdog shipped it: for a job with NO
+                    # subtasks it falls back to "are there files in the
+                    # job folder?", and the file was there. No plan, no
+                    # QC, no reviewer: the customer received a file that
+                    # nobody had looked at. The rule that was already
+                    # there ("do not ship while QC has not ruled") only
+                    # applied to jobs WITH subtasks, so a job that never
+                    # got a plan sailed past it.
+                    #
+                    # A file in the job folder is not a deliverable until
+                    # the job has been planned. The ladder says when the
+                    # work starts: COO_ASSIGNED, where the plan is
+                    # submitted. Before that, what is in the folder is
+                    # somebody's work in progress.
+                    if state in (
+                        TaskState.SUBMITTED.value,
+                        TaskState.QUOTING.value,
+                        TaskState.QUOTED.value,
+                        TaskState.SALES_REVIEW.value,
+                    ):
+                        log.info(
+                            "auto-deliver: task %s is still %s -- the plan "
+                            "has not been submitted, so nothing in the job "
+                            "folder is a deliverable yet; skipping",
+                            t["id"][:8], state)
+                        continue
                     # v2.2.57: reconcile the plan BEFORE reading the
                     # pieces.
                     #
