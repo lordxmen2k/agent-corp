@@ -203,8 +203,31 @@ def checks_for(checks: Any, brief_sections: Any = None) -> dict[str, Any]:
 #            package: zip
 
 #: A line that DECLARES the files the deliverable must contain.
+#:
+#: A declaration ends with a COLON: "Required files:", "REQUIRED
+#: deliverable files:". Prose that merely MENTIONS the deliverable files
+#: is not a declaration.
+#:
+#: v2.2.107. The pattern did not require the colon, so it matched any
+#: sentence that happened to contain the words. Two live consequences:
+#:
+#:   * The kernel's OWN revision brief says "Write ONLY the deliverable
+#:     files named above. NEVER write a zip, an archive, a manifest" --
+#:     and the reader turned that sentence into a file list of "an
+#:     archive" and "a manifest". The deliverable set then looked
+#:     unfinished when every file was on disk, so the job could not
+#:     ship.
+#:   * The kernel's OWN brief for a normal job says "REQUIRED
+#:     deliverable files: index.html, styles.css" -- and the reader
+#:     returned the first file as "REQUIRED deliverable files:
+#:     index.html", because the prefix was stripped with a DIFFERENT
+#:     pattern than the one that matched the line.
+#:
+#: So the colon is required, and the SAME pattern matches the line and
+#: strips the prefix off it: two patterns for one contract is how the
+#: two defects above happened.
 _DECLARES_FILES = re.compile(
-    r"required\s+files|files\s+required|deliverable\s+files", re.I)
+    r"(?:required\s+files|files\s+required|deliverable\s+files)\s*:", re.I)
 
 #: The contract block header.
 _CONTRACT_BLOCK = re.compile(
@@ -252,8 +275,13 @@ def declared_files(text: str) -> list[str]:
         for match in re.finditer(r"`([^`\n]+?)`", line):
             found.append(match.group(1))
         if not found:
-            # the tail of the declaring line, comma separated
-            tail = re.sub(r"^.*?required\s+files\s*:?\s*", "", line, flags=re.I)
+            # The tail of the declaring line, comma separated. The
+            # prefix is stripped with the SAME pattern that matched the
+            # line (v2.2.107) -- two patterns for one contract is how
+            # "REQUIRED deliverable files: index.html" came back as a
+            # file NAME.
+            match = _DECLARES_FILES.search(line)
+            tail = line[match.end():] if match else ""
             if tail.strip():
                 found.extend(_split_list(tail))
         for nxt in lines[i + 1:]:

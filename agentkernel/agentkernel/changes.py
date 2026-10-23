@@ -655,6 +655,80 @@ def restore_version(company_id: str, task_id: str, version: int) -> list[str]:
     return restored
 
 
+def restore_revision_baseline(company_id: str, task_id: str,
+                               spec: dict[str, Any]) -> list[str]:
+    """Put the DELIVERED version's files back, except the file the change
+    is about.
+
+    v2.2.108. A revision changes THE DELIVERED VERSION. The assignment
+    says so in as many words: "the others are already on disk -- do NOT
+    rewrite them". So the folder must hold the delivered version, or
+    that sentence is a lie and the revision ships whatever was left
+    behind.
+
+    Live proof: the Tico Coffee job (``fd52ea79``). Three change
+    requests failed. Each of them rewrote ``index.html`` -- the wrong
+    file -- and the rollbacks restored the delivered version for the
+    first two. The third (the request that is being worked on now,
+    ``8fba91ed``) has a revision piece that rewrote ``index.html`` four
+    times, and while it is RUNNING the folder holds that rewrite
+    (9496 bytes) instead of the delivered page (5924 bytes). The
+    re-asked revision would then have "left index.html exactly as it
+    is" -- and shipped the broken rewrite as the customer's version 2.
+
+    So the baseline is restored before the revision is worked on. The
+    file the change is ABOUT is NOT restored: that is the worker's job,
+    and a restore there would throw away the change the customer asked
+    for.
+
+    Returns the relative paths that were restored.
+    """
+    spec = spec if isinstance(spec, dict) else {}
+    try:
+        version = int(spec.get("base_version") or 0)
+    except (TypeError, ValueError):
+        version = 0
+    if version <= 0:
+        # Without the base version there is nothing to restore from.
+        return []
+    folder = job_folder(company_id, task_id)
+    snap = version_dir(company_id, task_id, version)
+    if not folder.is_dir() or not snap.is_dir():
+        return []
+
+    target = _file_name(str(spec.get("target_file") or ""))
+    if not target:
+        try:
+            declared = ((spec.get("deliverable_spec") or {})
+                        .get("required_files") or [])
+            target = _named_target_file(str(spec.get("qc_feedback") or ""),
+                                        declared)
+        except Exception:  # noqa: BLE001
+            target = ""
+
+    restored: list[str] = []
+    try:
+        for f in sorted(snap.rglob("*")):
+            if not f.is_file():
+                continue
+            rel = _rel_posix(f, snap)
+            if rel.startswith(VERSIONS_DIR + "/") or rel.startswith(".revisions/"):
+                continue
+            if target and rel.split("/")[-1] == target:
+                # The file the change is ABOUT: the worker's job.
+                continue
+            dest = folder / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(f, dest)
+                restored.append(rel)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return restored
+
+
 def fail_change_request(company_id: str, task_id: str, subtask_id: str,
                         reason: str) -> ChangeRequest | None:
     """Record the request whose work FAILED.
@@ -1063,9 +1137,65 @@ def _norm(path: str) -> str:
     return str(path or "").strip().replace("\\", "/")
 
 
+def _file_name(declared: str) -> str:
+    """The NAME of a declared file, from a name or a path."""
+    text = _norm(declared)
+    if not text:
+        return ""
+    return text.split("/")[-1]
+
+
+def _named_target_file(change: str, files: list[str]) -> str:
+    """Which file of the deliverable the customer's words are about.
+
+    v2.2.105. A customer who says "In styles.css the .hero-cta rule has
+    no width rule" is talking about ``styles.css`` -- and the kernel can
+    see that, because the declared set is a short list of file names and
+    the customer's words are DATA (never a format string; see v2.2.99).
+
+    The file whose name appears EARLIEST in the change is the one the
+    change is about. The ones named later are the ones that must NOT
+    change: "every line of index.html and every line of app.js must stay
+    exactly as they are" mentions two files and asks for neither.
+
+    Empty when the customer's words name no declared file. Then the
+    kernel falls back to the entry file and the assignment says which
+    file it is reading as the subject of the change -- so a worker that
+    believes otherwise can say so in one line instead of rewriting the
+    wrong file.
+    """
+    text = str(change or "").lower()
+    best_name = ""
+    best_at = -1
+    for declared in files or []:
+        name = _file_name(declared)
+        if not name:
+            continue
+        at = text.find(name.lower())
+        if at < 0:
+            continue
+        if best_at < 0 or at < best_at:
+            best_name, best_at = name, at
+    return best_name
+
+
+def _resolve_target(change: str, files: list[str], target: str = "") -> str:
+    """The file of the deliverable the customer's change is about.
+
+    ONE answer, asked in ONE place: the target the caller gave wins,
+    otherwise the file the customer's words name first. Both the brief
+    and the spec read it from here, so they cannot disagree about which
+    file the change is in.
+    """
+    name = _file_name(target)
+    if name:
+        return name
+    return _named_target_file(change, files)
+
+
 def _revision_brief(change: str, out_path: str, files: list[str],
                     context: str, live: int, company_id: str = "",
-                    task_id: str = "") -> str:
+                    task_id: str = "", target: str = "") -> str:
     """The assignment a revision worker reads, in the order it reads it.
 
     1. the customer's change, in their words -- FIRST;
@@ -1091,6 +1221,22 @@ def _revision_brief(change: str, out_path: str, files: list[str],
     out in full (so a worker that resolves it absolutely lands in the
     right place), and that there is no other copy of the files and no
     other path to write to.
+
+    v2.2.105: the ONE path is the file the CUSTOMER NAMED, not the
+    entry file. Live proof: the same Tico job, a second time. The
+    customer asked for a change in ``styles.css`` ("In styles.css the
+    .hero-media rule has no width rule"), the assignment said "WRITE TO
+    THIS ONE PATH: jobs/<task>/index.html", and the worker dutifully
+    rewrote ``index.html`` -- four times, once per revision attempt --
+    and never touched the file the change was about. Three change
+    requests failed that way and the customer got nothing.
+
+    So the assignment now says which file the change is about, and it
+    no longer contradicts itself: it used to say "WRITE TO THIS ONE
+    PATH" and then, a few lines later, "The deliverable is a SET of
+    files. Write EVERY one of them". A worker that reads both writes
+    the entry file. The other files are now named as the ones that must
+    NOT change.
     """
     out: list[str] = []
     out.append("THE CUSTOMER'S CHANGE (in their words -- this is the job):")
@@ -1099,17 +1245,35 @@ def _revision_brief(change: str, out_path: str, files: list[str],
     out.append("")
     out.append("--- REVISION OF THE DELIVERED VERSION ---")
     out.append("")
-    out.append("1. WRITE TO THIS ONE PATH -- the SAME path the current "
-               "version is on:")
-    out.append("")
+    target_name = _resolve_target(change, files, target)
     entry = _job_relative(company_id, task_id, out_path)
+    if target_name:
+        # The path of the file the change is ABOUT, not the entry file.
+        for declared in files or []:
+            if _file_name(declared) == target_name:
+                entry = _job_relative(company_id, task_id, declared) or entry
+                break
     if not entry and files:
         entry = _job_relative(company_id, task_id, files[0])
+    if target_name:
+        out.append("1. WRITE TO THIS ONE PATH -- the file the customer's "
+                   "change is about, at the SAME path the current version "
+                   "is on:")
+    else:
+        out.append("1. WRITE TO THIS ONE PATH -- the SAME path the current "
+                   "version is on:")
+    out.append("")
     if entry:
         out.append("   " + entry)
     else:
         out.append("   jobs/%s/<file> -- the same path the current version "
                    "is on" % (task_id or "<task_id>"))
+    if target_name:
+        out.append("")
+        out.append("   The customer asked for a change in %s. THAT is the "
+                   "file you write. It is already on disk at the path "
+                   "above -- change it in place and write it back to the "
+                   "same path." % target_name)
     out.append("")
     out.append("   That is the path the write_file tool expects: it is "
                "relative to the company's workspace folder, and the "
@@ -1125,12 +1289,23 @@ def _revision_brief(change: str, out_path: str, files: list[str],
                "exist as far as the kernel is concerned.")
     if files:
         out.append("")
-        out.append("   The deliverable is a SET of files. Write EVERY one "
-                   "of them, each at its own path, into that same folder:")
+        out.append("   The deliverable is a SET of files, and the others "
+                   "are already on disk. Do NOT rewrite them:")
         for declared in files:
             relative = _job_relative(company_id, task_id, declared)
-            if relative:
-                out.append("     - " + relative)
+            if not relative:
+                continue
+            name = _file_name(declared)
+            if target_name and name == target_name:
+                out.append("     - %s   <-- THE FILE TO WRITE" % relative)
+            else:
+                out.append("     - %s   (leave it exactly as it is)"
+                           % relative)
+        out.append("")
+        out.append("   Write ONLY the file named above. Writing the others "
+                   "again is not a revision: it is a rewrite the customer "
+                   "did not ask for, and it is what made every earlier "
+                   "attempt at this change fail.")
     out.append("")
     out.append("2. THE CURRENT CONTENT IS ALREADY IN THIS MESSAGE:")
     out.append("")
@@ -1166,12 +1341,22 @@ def _revision_brief(change: str, out_path: str, files: list[str],
     out.append("")
     out.append("5. IF WHAT THEY NAMED IS NOT THERE:")
     out.append("")
-    out.append("   If the thing the customer named is NOT in the file you "
-               "are given, it is not there. Do NOT go looking for it: do "
-               "not re-read the file, do not read the other files of the "
-               "set, and do not run python to search the workspace for "
-               "it. Say so in ONE line -- that it is not there -- and "
-               "change nothing. Everything else stays exactly as it is.")
+    if target_name:
+        out.append("   If the thing the customer named is NOT in %s, it is "
+                   "not there. Do NOT go looking for it: do not re-read the "
+                   "file, do not read the other files of the set, and do "
+                   "not run python to search the workspace for it. Say so "
+                   "in ONE line -- that it is not there -- and change "
+                   "nothing. Everything else stays exactly as it is."
+                   % target_name)
+    else:
+        out.append("   If the thing the customer named is NOT in the file "
+                   "you are given, it is not there. Do NOT go looking for "
+                   "it: do not re-read the file, do not read the other "
+                   "files of the set, and do not run python to search the "
+                   "workspace for it. Say so in ONE line -- that it is not "
+                   "there -- and change nothing. Everything else stays "
+                   "exactly as it is.")
     if context:
         out.append("")
         out.append(CONTEXT_HEADING)
@@ -1182,7 +1367,7 @@ def _revision_brief(change: str, out_path: str, files: list[str],
 
 def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
                    live: int, company_id: str = "",
-                   task_id: str = "") -> dict[str, Any]:
+                   task_id: str = "", target: str = "") -> dict[str, Any]:
     """The spec a revision piece is dispatched with.
 
     The KEYS other code reads are all still there -- ``revision_of``,
@@ -1192,6 +1377,10 @@ def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
 
     v2.2.101 adds ONE key: ``base_version``, the delivered version this
     revision was asked against. Nothing else is changed.
+
+    v2.2.105 adds ONE more: ``target_file``, the file of the deliverable
+    the customer's change is about. It is what the assignment points the
+    worker at, and it is what the QC judges the change against.
 
     The contract is preserved STRUCTURALLY (the file set, the entry
     point, the required sections), so the QC can still check the
@@ -1214,8 +1403,21 @@ def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
     if contract:
         files = [str(f) for f in (contract.get("required_files") or [])]
 
+    # v2.2.105: WHICH FILE the change is about.
+    #
+    # The target the customer named wins. Otherwise the file whose name
+    # appears FIRST in the customer's words wins -- the customer's change
+    # is the first thing the assignment shows them, so the file they name
+    # first is the one they are talking about.
+    target_name = _resolve_target(change, files, target)
+    if not target_name:
+        target_name = _named_target_file(change, files)
+
     spec["brief"] = _revision_brief(change, out_path, files, context, live,
-                                    company_id=company_id, task_id=task_id)
+                                    company_id=company_id, task_id=task_id,
+                                    target=target_name)
+    if target_name:
+        spec["target_file"] = target_name
 
     # v2.2.101: WHICH delivered version this revision was asked against.
     #
@@ -1293,6 +1495,84 @@ def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
         "are. If you find another copy of them somewhere else, ignore it: "
         "it is not what the kernel reads.")
     return spec
+
+
+def refresh_revision_spec(spec: dict[str, Any], company_id: str = "",
+                           task_id: str = "", store: Any = None) -> dict[str, Any]:
+    """Re-render a revision's assignment from the contract it was made from.
+
+    v2.2.106. The assignment a revision worker reads is DERIVED: it is
+    the customer's words, the declared file set, the delivered version
+    and the base version, rendered into one piece of text. The CONTRACT
+    is what the customer asked for; the rendering is the kernel's
+    current rules for how to say it.
+
+    A revision piece therefore carries a rendering that can go STALE.
+    Live proof: the Tico Coffee job (``fd52ea79``). The revision piece
+    ``0c62cfaa`` was created before v2.2.105, so its assignment said
+    "WRITE TO THIS ONE PATH: index.html" and "Write EVERY one of them"
+    -- while the customer had asked for a change in ``styles.css``. The
+    stall watchdog re-asked the piece with that SAME stored spec, so
+    the worker was told the wrong thing again on every re-ask, and the
+    job could neither ship nor fail.
+
+    The re-dispatch republishes the stored spec, so the stale rendering
+    was permanent. This function makes the re-dispatch re-render it:
+    the CONTRACT (the customer's words, the file set, the base version)
+    is unchanged, and only the wording is brought up to date.
+
+    The spec is returned UNCHANGED when it is not a revision, or when
+    the pieces it needs are missing -- a re-render that cannot be
+    faithful must not guess.
+    """
+    spec = dict(spec or {})
+    if not str(spec.get("revision_of") or ""):
+        return spec
+    change = str(spec.get("qc_feedback") or "")
+    if not change:
+        return spec
+    out_path = str(spec.get("output_path") or "")
+    try:
+        live = int(spec.get("base_version") or 0)
+    except (TypeError, ValueError):
+        live = 0
+
+    # The ORIGINAL spec -- the one the revision was made from. It holds
+    # the brief the customer delivered against, which is what the
+    # assignment shows as CONTEXT.
+    original: dict[str, Any] = {}
+    if store is not None:
+        try:
+            base = store.get_subtask(str(spec.get("revision_of") or ""))
+        except Exception:  # noqa: BLE001
+            base = None
+        base_spec = getattr(base, "spec", None)
+        if isinstance(base_spec, dict) and base_spec:
+            original = base_spec
+    if not original:
+        # Without the original there is no brief to show as context, but
+        # the contract is still here (``deliverable_spec``). The old
+        # assignment is NOT reused as context: it is the thing being
+        # replaced.
+        original = {k: v for k, v in spec.items() if k != "brief"}
+
+    try:
+        fresh = _revision_spec(
+            original, change, out_path, live, company_id=company_id,
+            task_id=task_id, target=str(spec.get("target_file") or ""))
+    except Exception:  # noqa: BLE001
+        return spec
+    for key in ("revision_of", "change_request", "output_path"):
+        if spec.get(key):
+            fresh[key] = spec[key]
+    fresh["qc_feedback"] = change
+    # The CONTRACT is never re-derived from thin air: if the original
+    # did not carry one, the revision's own contract stays. A re-render
+    # that silently dropped the file set would break the QC.
+    for key in ("deliverable_spec", "required_sections"):
+        if not fresh.get(key) and spec.get(key):
+            fresh[key] = spec[key]
+    return fresh
 
 
 # ---- opening a change -----------------------------------------------------
@@ -1422,8 +1702,33 @@ async def open_change_request(
     # first, the one path to write, and nothing that could be mistaken
     # for a job to investigate. The brief's content survives as
     # labelled context (see ``_revision_spec``).
+    #
+    # v2.2.105: the file the change is ABOUT.
+    #
+    # The customer names it -- "In styles.css the .hero-cta rule has no
+    # width rule" -- and the kernel used to point the worker at the
+    # ENTRY file instead, so the worker rewrote index.html and never
+    # touched styles.css. Three change requests on the live Tico job
+    # failed exactly that way.
+    #
+    # So: the target the caller gave wins; otherwise the file the
+    # customer's words name FIRST wins. The declared set is the list of
+    # file names, so the customer's words are matched against it.
+    declared: list[str] = []
+    try:
+        contract = brief_contract.contract_for(old_spec)
+        if contract:
+            declared = [str(f) for f in (contract.get("required_files") or [])]
+    except Exception:  # noqa: BLE001
+        declared = []
+    target_file = str(target or "").strip() or _named_target_file(body, declared)
+    if target_file:
+        # The request records it, so the customer's Changes panel shows
+        # WHICH file the change was about.
+        cr.target = target_file
     old_spec = _revision_spec(old_spec, body, out_path, live,
-                              company_id=company_id, task_id=task_id)
+                              company_id=company_id, task_id=task_id,
+                              target=target_file)
     old_spec["revision_of"] = sub.id
     old_spec["change_request"] = cr.id
     old_spec["qc_feedback"] = body

@@ -1862,20 +1862,47 @@ class MessageBus:
                     path = ""
                 if path:
                     paths.append(path)
-        body: dict[str, Any] = {
-            "subtask_id": sub_id,
-            "task_id": task_id,
-            "title": getattr(subtask, "title", ""),
-            "spec": getattr(subtask, "spec", None),
-            "redispatch": True,
-            "text": (
+        # v2.2.105. The wording is the ONE builder's.
+        #
+        # This ask is what the worker reads on the next wake-up, and it
+        # used to say "Write EVERY missing file" -- which is TWO actions
+        # at once. The live job (c2dc804d) shows what a model does with
+        # that: it picked the file it already had, wrote it again, and
+        # the set was never finished.
+        #
+        # So the ask says ONE thing now: the FIRST file that does not
+        # exist yet, by path. It is the SAME string the write refusal
+        # produces, because both are the ONE builder.
+        text = ""
+        try:
+            from .tools import _declared_set_for_subtask, _one_thing_to_do
+            _state = _declared_set_for_subtask(
+                self._company_id_for(task_id)
+                or getattr(self, "_company_id", "") or "",
+                str(task_id or ""), subtask, self._task_store)
+            text = _one_thing_to_do(_state)
+        except Exception:  # noqa: BLE001
+            log.exception("could not build the set ask for %s",
+                          str(task_id or "")[:8])
+            text = ""
+        if not text:
+            # The set could not be read. The ask still has to say what
+            # to write, so it falls back to the files it was given.
+            text = (
                 "Your deliverable is a SET of files and it is not finished. "
                 f"Still missing: {', '.join(paths or names)}. Write EVERY missing "
                 "file (one write_file call per file, into the job folder), "
                 "then hand the set over to the QC. The set is the "
                 "deliverable: a page that references a stylesheet or script "
                 "you did not write is not finished."
-            ),
+            )
+        body: dict[str, Any] = {
+            "subtask_id": sub_id,
+            "task_id": task_id,
+            "title": getattr(subtask, "title", ""),
+            "spec": getattr(subtask, "spec", None),
+            "redispatch": True,
+            "text": text,
             "missing_files": list(names),
             "missing_paths": list(paths),
         }
@@ -2008,6 +2035,73 @@ class MessageBus:
         except Exception:  # noqa: BLE001
             return False
 
+    def _revision_target_unchanged(self, task_id: str,
+                                   spec: dict[str, Any]) -> bool:
+        """Has the file the customer asked about changed since the version
+        they asked to change?
+
+        v2.2.105. A revision piece records the path of the ENTRY file --
+        that is the file it produces -- so a revision that changed the
+        WRONG file looks like progress to every rule that looks at that
+        path.
+
+        Live proof: the Tico Coffee job (``fd52ea79``). The customer
+        asked for a change in ``styles.css``. The revision worker
+        rewrote ``index.html`` four times and never touched
+        ``styles.css``. The stall watchdog saw the entry file change,
+        said "it is working", and never re-asked it -- so the job could
+        neither ship nor fail, the customer could not ask for anything
+        else, and the job sat there for hours.
+
+        The test is the file the change was asked ABOUT, against the
+        BASE VERSION the customer had: if that file still says what the
+        base version said, the change has not been made.
+
+        The target comes from the piece's own spec: ``target_file`` when
+        the piece was created with it (v2.2.105), and otherwise from the
+        CUSTOMER'S OWN WORDS, which the piece carries as
+        ``qc_feedback`` -- so a revision created before this rule existed
+        is still judged by the file it was about.
+        """
+        name = str(spec.get("target_file") or "").strip()
+        if not name:
+            try:
+                from .changes import _named_target_file
+                declared = ((spec.get("deliverable_spec") or {})
+                            .get("required_files") or [])
+                name = _named_target_file(
+                    str(spec.get("qc_feedback") or ""), declared)
+            except Exception:  # noqa: BLE001
+                name = ""
+        if not name:
+            return False
+        try:
+            base = int(spec.get("base_version") or 0)
+        except (TypeError, ValueError):
+            base = 0
+        if base <= 0:
+            return False
+        company_id = (self._company_id_for(task_id)
+                      or getattr(self, "_company_id", "") or "")
+        try:
+            from .changes import version_files
+            before = version_files(company_id, task_id, base)
+        except Exception:  # noqa: BLE001
+            return False
+        old = before.get(str(name).split("/")[-1])
+        if old is None:
+            return False
+        try:
+            from .tools import _resolve_workspace_file
+            rel = "jobs/%s/%s" % (task_id, str(name).split("/")[-1])
+            p = _resolve_workspace_file(company_id, rel, task_id)
+            if p is None or not p.exists():
+                return True
+            current = p.read_text(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            return False
+        return current == old
+
     def _unchanged_revision_items(self, tasks: list[dict[str, Any]],
                                   subs: list[dict[str, Any]],
                                   now: float,
@@ -2049,23 +2143,37 @@ class MessageBus:
                 spec = s.get("spec") if isinstance(s.get("spec"), dict) else {}
                 if not str(spec.get("revision_of") or ""):
                     continue
-                path = str(s.get("deliverable_path") or "")
-                if not path:
-                    continue
-                # The rule reads the piece from the store: the hash
-                # test needs the piece's OWN record (its qc_content_hash
-                # and the piece it revises), not the flat table row.
-                try:
-                    sub = self._task_store.get_subtask(
-                        str(s.get("id") or ""))
-                except Exception:  # noqa: BLE001
-                    sub = None
-                if sub is None:
-                    continue
-                if self._revision_still_unchanged(task_id, sub, path) is None:
-                    # The file HAS changed: the worker redid the work
-                    # and the hand-off is all that is left.
-                    continue
+                reason = "the revision was not redone"
+                if str(spec.get("change_request") or ""):
+                    # v2.2.105: a CUSTOMER change is judged on the file
+                    # the customer asked about, not on the entry file.
+                    #
+                    # The entry file is the file the piece produces, so a
+                    # revision that changed the WRONG file looks exactly
+                    # like a revision that did the work. The Tico Coffee
+                    # job sat in in_progress for hours because of it.
+                    if not self._revision_target_unchanged(task_id, spec):
+                        continue
+                    reason = ("the file the customer asked about was not "
+                              "changed")
+                else:
+                    path = str(s.get("deliverable_path") or "")
+                    if not path:
+                        continue
+                    # The rule reads the piece from the store: the hash
+                    # test needs the piece's OWN record (its qc_content_hash
+                    # and the piece it revises), not the flat table row.
+                    try:
+                        sub = self._task_store.get_subtask(
+                            str(s.get("id") or ""))
+                    except Exception:  # noqa: BLE001
+                        sub = None
+                    if sub is None:
+                        continue
+                    if self._revision_still_unchanged(task_id, sub, path) is None:
+                        # The file HAS changed: the worker redid the work
+                        # and the hand-off is all that is left.
+                        continue
                 try:
                     since = float(s.get("updated_at") or 0.0)
                 except (TypeError, ValueError):
@@ -2079,7 +2187,7 @@ class MessageBus:
                     "task_id": task_id,
                     "phase": "in_progress",
                     "role": str(s.get("assigned_to") or "") or "Programmer",
-                    "reason": "the revision was not redone",
+                    "reason": reason,
                     "waited": waited,
                     "redispatch_subtask": True,
                     "redispatch_with_file": True,
@@ -2245,11 +2353,83 @@ class MessageBus:
                 # to fix. Asking for a hand-off without the path asks
                 # the worker to start over on a file it already wrote.
                 path = str(s.deliverable_path or spec.get("output_path") or "")
+                # v2.2.106. A REVISION that is re-asked gets a FRESH
+                # assignment.
+                #
+                # The assignment a revision worker reads is DERIVED from
+                # the contract (the customer's words, the file set, the
+                # base version). The CONTRACT does not change, but the
+                # RENDERING does -- and a piece carries the rendering it
+                # was created with.
+                #
+                # Live proof: the Tico Coffee job (fd52ea79). The
+                # revision piece 0c62cfaa was created before v2.2.105,
+                # so its assignment said "WRITE TO THIS ONE PATH:
+                # index.html" while the customer had asked for a change
+                # in styles.css. The re-dispatch republished the STORED
+                # spec, so the worker was told the wrong thing again on
+                # every re-ask: the job could neither ship nor fail.
+                #
+                # So the re-dispatch re-renders it. The customer's words
+                # and the file set are untouched -- only the wording
+                # comes up to date.
+                _spec = spec
+                if str(spec.get("revision_of") or ""):
+                    # v2.2.108. A revision changes THE DELIVERED
+                    # VERSION, so the folder must hold it.
+                    #
+                    # The assignment says "the others are already on
+                    # disk -- do NOT rewrite them". If a failed attempt
+                    # left a rewrite of another file in the folder, that
+                    # sentence is a lie: the revision would "leave it
+                    # exactly as it is" and ship the broken attempt as
+                    # the customer's next version.
+                    #
+                    # So the baseline is restored BEFORE the worker is
+                    # told anything -- except the file the change is
+                    # ABOUT, which is the worker's job.
+                    _cid = (self._company_id_for(task_id)
+                            or getattr(self, "_company_id", "") or "")
+                    try:
+                        from .changes import restore_revision_baseline
+                        _restored = restore_revision_baseline(
+                            _cid, str(task_id or ""), spec)
+                        if _restored:
+                            log.warning(
+                                "stall watchdog: restored the delivered "
+                                "baseline of %s before re-asking (%d files)",
+                                str(task_id or "")[:8], len(_restored))
+                    except Exception:  # noqa: BLE001
+                        log.exception("could not restore the baseline of "
+                                      "%s", str(task_id or "")[:8])
+                    try:
+                        from .changes import refresh_revision_spec
+                        _spec = refresh_revision_spec(
+                            spec,
+                            company_id=_cid,
+                            task_id=str(task_id or ""),
+                            store=self._task_store)
+                    except Exception:  # noqa: BLE001
+                        log.exception("could not re-render the assignment "
+                                      "of %s", str(task_id or "")[:8])
+                        _spec = spec
+                    if _spec is not spec and self._task_store is not None:
+                        # The state file must say what the worker was
+                        # told: the piece now carries the fresh
+                        # assignment, so the next reader sees the same
+                        # thing the worker did.
+                        try:
+                            s.spec = _spec
+                            self._task_store.save_subtask(s)
+                        except Exception:  # noqa: BLE001
+                            log.exception("could not save the fresh "
+                                          "assignment of %s",
+                                          str(task_id or "")[:8])
                 body: dict[str, Any] = {
                     "subtask_id": s.id,
                     "task_id": s.parent_id,
                     "title": s.title,
-                    "spec": s.spec,
+                    "spec": _spec,
                     "redispatch": True,
                 }
                 if _sstate == "ready":
@@ -2289,10 +2469,34 @@ class MessageBus:
                     # Unchanged -> the work was not redone. Changed ->
                     # the worker wrote a new version and the only thing
                     # left is the hand-off.
-                    revision_note = self._revision_still_unchanged(
-                        task_id, s, path)
-                    if revision_note is not None:
-                        body["note"] = revision_note
+                    #
+                    # v2.2.108. For a CUSTOMER CHANGE the test is the
+                    # file the change was asked ABOUT.
+                    #
+                    # The piece records the path of the ENTRY file -- the
+                    # file it produces -- so testing that path says
+                    # nothing about the change the customer asked for.
+                    # The live Tico Coffee job (fd52ea79) is the proof:
+                    # the customer asked for a change in styles.css, the
+                    # entry file was index.html, and the re-ask asked the
+                    # worker to redo index.html -- the wrong file, for the
+                    # fourth time.
+                    _revision_note = None
+                    if str(spec.get("change_request") or ""):
+                        if self._revision_target_unchanged(task_id, spec):
+                            _revision_note = (
+                                "This is a REVISION of the delivered version. "
+                                "The file the customer asked about has NOT "
+                                "changed since they asked, so the change has "
+                                "not been made yet. Make the change in that "
+                                "ONE file, write it back to the same path, "
+                                "and only then send it to the QC. Do not "
+                                "hand over the file that is already there.")
+                    else:
+                        _revision_note = self._revision_still_unchanged(
+                            task_id, s, path)
+                    if _revision_note is not None:
+                        body["note"] = _revision_note
                         body["needs_rewrite"] = True
                     else:
                         # v2.2.104. THE SET IS ASKED FIRST.

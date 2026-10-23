@@ -4330,3 +4330,363 @@ and never prints it.
 
 CI green: 1069 kernel, 172 control-plane, 45 eval, 41 dashboard,
 manifest 46.
+
+---
+
+### 10.104 The kernel says ONE thing to do, and names it (v2.2.104)
+
+**Live symptom.** The fresh landing page (`c2dc804d`, "Build a landing
+page for Tico Coffee Roasters") produced three files -- `index.html`,
+`styles.css`, `app.js` -- and all three ended up on disk. But the
+Engineer never reached the QC, and the job never shipped.
+
+The log says why: the worker wrote `index.html`, and then wrote it
+**again**, three more times. The kernel refused it three more times.
+Every refusal was a whole document generation -- a 6 KB HTML page --
+spent on an action the kernel had already refused. The two files that
+were missing were never written, and the stall watchdog re-asked the
+piece twice and then gave up.
+
+**Why the model kept going.** Every message the worker read said
+"write these files" or "write the file again":
+
+- the bus's ask said *"Still missing: styles.css, app.js. Write EVERY
+  missing file (one write_file call per file)"* -- **two actions at
+  once**, and the file the worker already had was not excluded;
+- the write refusal said *"Still missing: ... Write these files now"* --
+  the same two actions;
+- the note the worker read immediately after a successful write said
+  *"Wrote index.html. ... still missing styles.css, app.js. Write these
+  files now (one write_file call per file)"* -- the same two actions,
+  in the one place where the model was about to choose.
+
+"Write the file" is the file the model **already had**. That is how it
+got stuck: the message never said *which* file to write NEXT, so the
+model picked the one it knew, and the missing-files message sat in its
+inbox, unread, for the whole turn.
+
+**The rule.** One message, one action, and the action is a PATH. The
+first missing file is THE action; the rest are what comes after it;
+the file that is already on disk is named as DONE, so it cannot be
+picked.
+
+**The fix.**
+
+- `tools.py::_one_thing_to_do(state)` is the **ONE builder** for "what
+  is the worker told to do next". It names the first missing file by
+  path, lists the others as what comes after, names the on-disk files
+  as already written, and never says "write the file again".
+- `tools.py::_declared_set_for_subtask(company_id, task_id, subtask,
+  tasks)` reads the declared set for a piece the bus holds -- the bus
+  has no `ToolContext`, and it must ask the **same** question, or the
+  two messages drift. `_current_declared_set` (the `ToolContext`
+  flavour) is the one reader underneath it.
+- The three call sites now share the builder and are therefore
+  **byte-identical**: the bus's "your deliverable is a SET and it is
+  not finished" ask (`bus.py::_ask_to_pick_up`), the write refusal
+  (`tools.py::_write_file`), and the note after a successful write
+  (`tools.py::_write_completion_note`).
+- `agent.py::_refusal_action_key` and `_turn_refusals`: **a refusal the
+  model repeats is not information -- it is a loop.** The SECOND refusal
+  of the SAME action (tool + path) ends the turn, so the next wake-up
+  -- the queued missing-files message -- drives a DIFFERENT action. The
+  FIRST refusal does not: one correction is a correction, and a turn
+  that ends on the first refusal would kill the worker that is one edit
+  away from finishing. A `write_file` to a DIFFERENT path is progress
+  and is allowed to continue.
+
+**Why the second refusal ends the turn.** The 4-consecutive-errors
+tripwire is too slow for this: it lets the model burn four whole
+documents on one action it has already been told to stop doing. The
+turn-ending rule costs one refused write instead of four.
+
+#### Test
+
+`agentkernel/tests/test_one_thing_to_do.py` (19 tests, **10 fail on the
+old code**): the builder names the first missing file by path; the bus
+ask, the write refusal and the write note are byte-identical; the
+already-written file is named as done; the message never says "write
+the file again"; a missing file is never described as "not part of the
+deliverable"; the second refusal of the same action ends the turn; a
+refusal of a DIFFERENT path does not; and the first refusal does not.
+
+---
+
+### 10.105 A revision points at the file the customer NAMED (v2.2.105)
+
+**Live symptom.** The Tico Coffee job (`fd52ea79`) took three change
+requests and failed all three. Every one of them said the same thing:
+
+> In styles.css the .hero-media rule has no width rule, so the photo
+> does not fill its column. Add the single declaration `width: 100%` to
+> that one rule and change nothing else.
+
+The customer was talking about **styles.css**. The assignment the
+revision worker read said:
+
+```
+1. WRITE TO THIS ONE PATH -- the SAME path the current version is on:
+
+   jobs/fd52ea79-0871-49cd-8aac-eff589c6f861/index.html
+   ...
+   The deliverable is a SET of files. Write EVERY one of them, each at
+   its own path, into that same folder:
+```
+
+So the worker rewrote `index.html` -- once per attempt, four times
+across the live job -- and never touched the file the change was about.
+The QC ruled "the requested change is not implemented and the page was
+changed anyway", every time.
+
+Two things were wrong, and both were in the assignment:
+
+1. **The ONE path was the ENTRY file, not the file the customer named.**
+   The kernel knew the file set; it did not look at the customer's words.
+2. **The assignment contradicted itself.** "WRITE TO THIS ONE PATH" and
+   then, a few lines later, "Write EVERY one of them". A worker that
+   reads both writes the entry file, because the entry file is the one
+   path it was given.
+
+**The rule.** The ONE path is the file the CUSTOMER NAMED. The other
+files of the set are named as the ones that must NOT change.
+
+**The fix.**
+
+- `changes.py::_named_target_file(change, files)` -- the file whose name
+  appears EARLIEST in the customer's words is the one the change is
+  about. The ones named later are the ones that must not change:
+  "every line of index.html and every line of app.js must stay exactly
+  as they are" mentions two files and asks for neither. The customer's
+  words are DATA (never a format string; see v2.2.99).
+- `changes.py::_resolve_target(change, files, target)` is the ONE
+  answer: the target the caller gave wins, otherwise the file the
+  customer's words name first. The brief and the spec both read it from
+  here, so they cannot disagree.
+- `changes.py::_revision_brief` now says "WRITE TO THIS ONE PATH -- the
+  file the customer's change is about", names the target explicitly
+  ("The customer asked for a change in styles.css. THAT is the file
+  you write"), and lists the other files as "(leave it exactly as it
+  is)". It no longer says "Write EVERY one of them".
+- `changes.py::open_change_request` infers the target when the caller
+  did not name one, and records it on the request -- so the customer's
+  Changes panel shows WHICH file the change was about.
+- `changes.py::_revision_spec` records `target_file`, the file the
+  change is in, for the QC to judge it against.
+
+**The watchdog could not see it either.** The stall watchdog already
+had a rule for this -- `_unchanged_revision_items`, "a running revision
+whose file is still the QC's version" -- but it tested the piece's
+`deliverable_path`, which is the ENTRY file. A revision that changed
+the wrong file therefore looked like progress, and the watchdog never
+re-asked it. A job whose revision explores for ever is a job that can
+neither ship nor fail: the Changes panel refused a new request because
+the job was still running, and the job never stopped running.
+
+The rule now tests the file the change was asked about, against the
+base version the customer had (`base_version`, v2.2.101): if that file
+still says what the base version said, the change has not been made,
+and the piece is a stall like any other.
+
+`bus.py::_revision_target_unchanged(task_id, spec)` is that rule. The
+target comes from the piece's own `target_file` when it has one, and
+otherwise from the CUSTOMER'S OWN WORDS -- so a revision created
+before this rule existed is still judged by the file it was about.
+
+#### Test
+
+`agentkernel/tests/test_revision_target_file.py` (11 tests, **8 fail on
+the old code**): the kernel can tell which file the customer named; a
+change that names no file has no target; the brief points at the named
+file and not at the entry file; the brief no longer contradicts itself;
+the other files are named as the ones that must not change; the brief
+says which file the change is about; a change that names no file falls
+back to the entry; and the spec records `target_file`.
+
+`agentkernel/tests/test_revision_stall_target.py` (4 tests, **2 fail on
+the old code**): a change made on the WRONG file is a stall, and the
+stall item says so ("the file the customer asked about was not
+changed"); a change made on the file the customer named is NOT a stall;
+an explicit `target_file` wins; and a piece with no base version is
+not judged at all -- there is nothing to compare against.
+
+The tests call the kernel the SAME way on both the old and the new
+code, so the old code fails on the BEHAVIOUR, not on a missing name.
+
+CI green: 1102 kernel, 172 control-plane, 45 eval, 41 dashboard,
+manifest 46.
+
+---
+
+### 10.106 A re-asked revision gets a FRESH assignment (v2.2.106)
+
+**Live symptom.** The Tico Coffee job (`fd52ea79`) had a revision piece
+(`0c62cfaa`) created under the OLD rules, so its assignment said
+"WRITE TO THIS ONE PATH: index.html" while the customer had asked for a
+change in `styles.css`. The stall watchdog re-asked the piece -- and
+republished the **stored** spec, stale wording and all. So the worker
+was told the wrong thing again on every re-ask, and the job could
+neither ship nor fail.
+
+This is the same class of defect as v2.2.105, one level up: v2.2.105
+fixed what the assignment SAYS, and v2.2.106 fixes the fact that a
+revision could keep saying it for ever.
+
+**The rule.** The assignment a revision worker reads is DERIVED: the
+customer's words, the declared file set, the delivered version and the
+base version, rendered into one piece of text. The CONTRACT is what the
+customer asked for; the RENDERING is the kernel's current rules for how
+to say it. The contract does not change, so a re-dispatch must RE-RENDER
+the assignment.
+
+**The fix.**
+
+- `changes.py::refresh_revision_spec(spec, company_id, task_id, store)`
+  re-renders a revision's spec from the contract it was made from: the
+  original piece's spec (for the brief, shown as context), the
+  customer's words (`qc_feedback`), the base version and the target.
+  The revision keys (`revision_of`, `change_request`, `qc_feedback`,
+  `base_version`, `target_file`) and the file set are carried over, so
+  the contract is never re-derived from thin air.
+- `bus.py::_publish_stall_recovery` re-renders the spec of a revision
+  before it republishes it, and SAVES it -- so the state file says what
+  the worker was told.
+
+A spec that is not a revision is returned unchanged, and a re-render
+that cannot be faithful does not guess.
+
+#### Test
+
+`agentkernel/tests/test_revision_fresh_assignment.py` (6 tests) pins the
+function's contract: the assignment is re-rendered; it points at the
+named file; the file set is not re-derived away; the customer's words
+are untouched; a piece that is not a revision is untouched; and the
+target is recorded.
+
+`agentkernel/tests/test_revision_fresh_assignment_bus.py` (4 tests,
+**3 fail on the old code**) is the BEHAVIOURAL proof: it calls the bus
+exactly as the watchdog does and reads the message the worker was sent.
+On the old code the stale brief is republished unchanged -- so the test
+fails on the behaviour, not on a missing name.
+
+CI green: 1119 kernel, 172 control-plane, 45 eval, 41 dashboard,
+manifest 46.
+
+---
+
+### 10.107 A brief DECLARES files with a colon (v2.2.107)
+
+**Live symptom.** The Tico Coffee revision (`0c62cfaa`) was re-asked
+with a deliverable set that had never been missing anything. The set
+check said six files were missing:
+
+```
+jobs/<id>/The kernel builds deliverable.zip and deliverable.zip.manifest.json itself
+jobs/<id>/at delivery
+jobs/<id>/from the files you write. Write ONLY the deliverable files named above. NEVER write a zip
+jobs/<id>/a manifest
+jobs/<id>/an archive
+jobs/<id>/or a second copy of the files anywhere else
+```
+
+Every one of those "files" is a **sentence**.
+
+**Root cause.** `brief.py::declared_files` -- the ONE reader of a
+brief's file declaration -- matched the WORDS "deliverable files"
+anywhere in a line, and stripped the prefix with a DIFFERENT pattern
+than the one that matched the line. Two consequences, both in the
+kernel's own text:
+
+1. The kernel's own revision brief says "Write ONLY the deliverable
+   files named above. NEVER write a zip, an archive, a manifest" -- and
+   that sentence became a file list. The deliverable set then looked
+   unfinished when every file was on disk, so the job could not ship.
+2. The kernel's own brief for a normal job says "REQUIRED deliverable
+   files: index.html, styles.css" -- and the reader returned the first
+   file as the string `REQUIRED deliverable files: index.html`, because
+   the prefix was stripped with a pattern that does not match "deliverable
+   files".
+
+**The rule.** A declaration ends with a **COLON**. Prose that mentions
+the deliverable files is not a declaration. And the same compiled
+pattern MATCHES the declaring line and STRIPS the prefix off it: two
+patterns for one contract is exactly how both defects happened.
+
+**The fix.** `brief.py::_DECLARES_FILES` now requires the colon, and
+the tail of the declaring line is taken from `match.end()` of that same
+pattern.
+
+#### Test
+
+`agentkernel/tests/test_brief_declared_files.py` (7 tests, **3 fail on
+the old code**): the block form, the inline backtick form and the
+inline plain form all still parse (the OLD cases, proved to still
+work); the kernel's own "REQUIRED deliverable files: ..." now parses
+correctly; prose that mentions the files declares nothing; and a brief
+that declares nothing declares nothing.
+
+`agentkernel/tests/test_revision_watchdog.py` (11 tests) is the OLD
+CASE for v2.2.106: a revision whose file HAS changed may still be
+handed over. It passes on the old code AND on the new code.
+
+CI green: 1119 kernel, 172 control-plane, 45 eval, 41 dashboard,
+manifest 46.
+
+---
+
+### 10.108 A revision starts from the DELIVERED version (v2.2.108)
+
+**Live symptom.** The assignment a revision worker reads says, in as
+many words:
+
+> The deliverable is a SET of files, and the others are already on
+> disk. Do NOT rewrite them.
+
+So the folder must hold the DELIVERED version -- or that sentence is a
+lie, and the revision ships whatever was left behind.
+
+On the live Tico Coffee job (`fd52ea79`) it was a lie. Three change
+requests failed, each rewriting `index.html` (the wrong file). The
+rollbacks restored the delivered version for the first two, but the
+request being worked on now (`8fba91ed`) has a revision piece that
+rewrote `index.html` four times: while that piece runs, the folder
+holds **the rewrite** (9496 bytes) instead of **the delivered page**
+(5924 bytes). A revision that "leaves index.html exactly as it is"
+would have shipped the broken rewrite as the customer's version 2.
+
+**The rule.** A revision changes THE DELIVERED VERSION. So the
+baseline is restored before the revision is worked on -- **except the
+file the change is about**, which is the worker's job, and a restore
+there would throw the change away.
+
+**The fix.**
+
+- `changes.py::restore_revision_baseline(company_id, task_id, spec)`
+  copies the base version's files back into the job folder, skipping
+  the target. It restores nothing without a `base_version` -- a QC
+  revision (which has none) works on what is in the folder.
+- `bus.py::_publish_stall_recovery` restores the baseline BEFORE the
+  worker is told anything, so the assignment and the folder agree.
+- `bus.py::_publish_stall_recovery` also applies the v2.2.105 rule to
+  the HAND-OFF: for a customer change, "has the work been redone?" is
+  tested on the file the customer asked about, not on the piece's
+  `deliverable_path` (the ENTRY file). Before, the re-ask told the
+  worker "the file at that path is the version the QC REJECTED -- redo
+  it", which pointed at `index.html` -- the wrong file, for the fourth
+  time on the live job.
+
+#### Test
+
+`agentkernel/tests/test_revision_baseline.py` (6 tests, **6 fail on the
+old code**): a failed attempt's rewrite is restored; every other file
+is restored; the file the change is about is NOT restored; an explicit
+target is honoured; without a base version nothing is restored; and a
+folder that already holds the delivered version is untouched (the OLD
+case).
+
+`agentkernel/tests/test_revision_fresh_assignment_bus.py` (5 tests) is
+the BEHAVIOURAL proof through the bus: the re-ask restores the
+delivered version, and the re-ask asks for the CUSTOMER'S change
+rather than for a rewrite of the entry file.
+
+CI green: 1127 kernel, 172 control-plane, 45 eval, 41 dashboard,
+manifest 46.

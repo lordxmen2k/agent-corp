@@ -3491,16 +3491,23 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             # "jobs/<task id>/styles.css" -- so the bare name is a name it
             # cannot act on, and a name it cannot act on is a name it
             # re-drafts the file it already wrote instead.
-            _missing_paths = list(
-                (_current_declared_set(ctx) or {}).get("missing_paths") or [])
+            _set = _current_declared_set(ctx)
+            _missing_paths = list((_set or {}).get("missing_paths") or [])
             if _missing_paths:
-                note = (
-                    f"{path} was already written in this turn. Do NOT call "
-                    "write_file again for THIS file. But this deliverable "
-                    f"is a SET and it is not finished: still missing "
-                    f"{', '.join(_missing_paths)}. Write every missing file "
-                    "(one write_file call per file), then hand it over."
-                )
+                # v2.2.105. ONE thing to do.
+                #
+                # The old note said "Write every missing file (one
+                # write_file call per file)" -- more than one action, and
+                # the file the worker had just written was in the room.
+                # The live job (c2dc804d) shows what a model does with
+                # that: it wrote index.html again, and again.
+                #
+                # So the note names ONE file -- the FIRST missing one --
+                # and it is the SAME string the bus's ask is.
+                _state = dict(_set or {})
+                _state["on_disk_paths"] = list(
+                    _state.get("on_disk_paths") or []) + [str(path)]
+                note = _one_thing_to_do(_state) or note
         except Exception:  # noqa: BLE001
             pass
         return {
@@ -3605,15 +3612,33 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             )
         except Exception:  # noqa: BLE001
             pass
-        note = (
-            f"{path} is already on disk and was NOT changed. This "
-            f"deliverable is a SET of files and it is not finished, so a "
-            f"file that is already written must not be drafted a second "
-            f"time -- the work that is left is the files that are missing. "
-            f"Still missing: {', '.join(_set_missing_paths)}. Write these "
-            f"files now (one write_file call per file), then hand the set "
-            f"over."
-        )
+        # v2.2.105. ONE thing to do: the file that does not exist YET.
+        #
+        # The old note said "Write these files now (one write_file call
+        # per file)" -- which is TWO actions at once, and it listed the
+        # file the worker already had among the things to write. The
+        # live job (c2dc804d) shows what a model does with that: it
+        # wrote index.html again, three more times, and the two files
+        # that were missing were never written.
+        #
+        # So the note names ONE file -- the FIRST missing one, by path
+        # -- and says exactly what to do with it. It is the SAME string
+        # the bus's ask produces (ONE builder), so the two cannot drift.
+        _state = dict(_set or {})
+        _state["on_disk_paths"] = list(
+            _state.get("on_disk_paths") or []) + [str(path)]
+        note = _one_thing_to_do(_state)
+        if not note:
+            # The set says what is missing, so this cannot happen --
+            # but a refusal without an action is a turn spent for
+            # nothing, so the old wording stands in as the floor.
+            note = (
+                f"{path} is already on disk and was NOT changed. This "
+                f"deliverable is a SET of files and it is not finished: "
+                f"still missing {', '.join(_set_missing_paths)}. Write these "
+                f"files now (one write_file call per file), then hand the "
+                f"set over."
+            )
         return {
             "error": note,
             "path": str(p),
@@ -3677,12 +3702,15 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             # (``_missing_declared_files``, the one reader of the brief's
             # contract); this turns those names into the paths the worker
             # has to write.
-            _parent = str((_current_declared_set(ctx) or {}).get("parent_id") or "")
+            _set = _current_declared_set(ctx) or {}
+            _parent = str(_set.get("parent_id") or "")
             missing_paths: list[str] = []
             for _name in missing:
                 _pth = _declared_file_path(_parent, _name)
                 if _pth and _pth not in missing_paths:
                     missing_paths.append(_pth)
+            if not missing_paths:
+                missing_paths = [str(p) for p in (_set.get("missing_paths") or [])]
             if missing:
                 # v2.2.58: the deliverable is a SET and the set is not
                 # finished. Say so, and say what is left -- a worker
@@ -3702,7 +3730,12 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             # v2.2.103: ONE action. The note says what to do next, and
             # when the set is unfinished that is the missing files --
             # never a rewrite of the file that is already on disk.
-            _note = _write_completion_note(path, missing, missing_paths, problems)
+            #
+            # v2.2.105: built by the ONE builder, with the declared set
+            # the ONE reader returned, so this note says the same thing
+            # as the bus's ask and as the re-draft refusal.
+            _note = _write_completion_note(path, missing, missing_paths,
+                                           problems, state=_set)
             if _note:
                 out["note"] = _note
                 out["message"] = _note
@@ -4902,7 +4935,8 @@ def _current_set_action(ctx: Any) -> tuple[str, list[str]]:
 
 def _write_completion_note(path: str, missing: list[str],
                            missing_paths: list[str],
-                           problems: list[str]) -> str:
+                           problems: list[str],
+                           state: dict[str, Any] | None = None) -> str:
     """The note of a write that did not finish the deliverable. ONE action.
 
     v2.2.103. The worker reads this note and does what it says, so the
@@ -4920,15 +4954,34 @@ def _write_completion_note(path: str, missing: list[str],
     the set must ALSO satisfy once the files exist. The "write the file
     again" note stays exactly where it belongs: the case where every
     declared file IS on disk and they disagree.
+
+    v2.2.105: this note is now built by ``_one_thing_to_do`` -- the ONE
+    builder -- so the message the worker reads IMMEDIATELY after a
+    successful write says the same thing as the message the bus sends it
+    and as the refusal it gets for a re-draft. Before this, this note
+    still said "write these files now (one write_file call per file)":
+    a list of two things to do, in the one place where the model was
+    about to choose. The live job read it, and re-wrote the file it
+    already had.
+
+    ``state`` is what the ONE declared-set reader returns. It is optional
+    so that a caller without a context can still get a note.
     """
     listed = ", ".join(missing_paths) if missing_paths else ", ".join(missing)
     if missing:
-        note = (
-            f"Wrote {path}. This deliverable is a SET of files and it is "
-            f"NOT finished: still missing {listed}. Write these files now "
-            f"(one write_file call per file) -- the SET is the deliverable. "
-            f"{path} is already on disk; do not write it a second time."
-        )
+        note = ""
+        if state:
+            try:
+                note = _one_thing_to_do(state)
+            except Exception:  # noqa: BLE001
+                note = ""
+        if not note:
+            note = (
+                f"Wrote {path}. This deliverable is a SET of files and it is "
+                f"NOT finished: still missing {listed}. Write these files now "
+                f"(one write_file call per file) -- the SET is the deliverable. "
+                f"{path} is already on disk; do not write it a second time."
+            )
         if problems:
             note += (
                 " Once they exist, the files must also hang together: "
@@ -4942,6 +4995,165 @@ def _write_completion_note(path: str, missing: list[str],
             f"the file again, and only then hand the work over."
         )
     return ""
+
+
+# ---- ONE THING TO DO ---------------------------------------------------
+#
+# v2.2.105. THE LIVE DEFECT: the landing-page job ``c2dc804d``.
+#
+# The deliverable was a SET of three files: index.html, styles.css,
+# app.js. The worker wrote index.html -- and then wrote it AGAIN, three
+# more times, and the kernel refused it three more times. Every refusal
+# was a whole document generation (a 6 KB HTML page) spent on an action
+# the kernel had already refused, and the two files that were missing
+# were never written.
+#
+# Why the model kept going: every message it read said "write these
+# files now" or "write the file again", and "the file" is the file it
+# ALREADY had. The message never said WHICH file to write NEXT, so the
+# model picked the one it knew, and the missing-files message sat in
+# its inbox, unread, for the whole turn.
+#
+# So the message says ONE thing now, and the thing it says is a PATH:
+# the FIRST missing file is THE action, the rest are what comes after
+# it, the file that is already on disk is named as DONE, and a missing
+# file is a file that does not exist YET -- never a file that is "not
+# part of the deliverable".
+#
+# ONE builder, TWO callers: the ``write_file`` refusal and the bus's
+# "your deliverable is a SET and it is not finished" ask. They are the
+# same string, so they cannot drift.
+
+
+class _SubtaskStore:
+    """A store that holds ONE subtask, and the real store behind it.
+
+    v2.2.105. The declared-set reader takes a ``ToolContext``. The bus
+    holds a company id, a task id and a subtask -- not a context -- and
+    it has to ask the SAME question, or the two messages drift.
+    """
+
+    def __init__(self, subtask: Any, store: Any = None) -> None:
+        self._subtask = subtask
+        self._store = store
+
+    def get_subtask(self, _sub_id: str = "") -> Any:
+        return self._subtask
+
+    def get(self, task_id: str) -> Any:
+        # The parent job, for the reader's spec fallback.
+        if self._store is None:
+            return None
+        try:
+            return self._store.get(task_id)
+        except Exception:  # noqa: BLE001
+            return None
+
+
+class _SubtaskView:
+    """The declared-set reader's view of ONE subtask.
+
+    v2.2.105. Just enough of a ``ToolContext`` for the ONE reader.
+    """
+
+    def __init__(self, company_id: str, task_id: str, subtask: Any,
+                 tasks: Any = None) -> None:
+        self.company_id = str(company_id or "")
+        self.current_task_id = str(task_id or "")
+        self.current_subtask_id = str(getattr(subtask, "id", "") or "")
+        self.tasks = _SubtaskStore(subtask, tasks)
+
+
+def _declared_set_for_subtask(company_id: str, task_id: str, subtask: Any,
+                               tasks: Any = None) -> dict[str, Any]:
+    """The declared set of ONE subtask, read the ONE way.
+
+    v2.2.105. ``_current_declared_set`` is the ``ToolContext`` flavour of
+    this reader. The bus cannot call it (it holds no context), and the
+    bus MUST ask the same question -- so it asks through this view.
+    """
+    if subtask is None:
+        return {}
+    try:
+        return _current_declared_set(
+            _SubtaskView(company_id, task_id, subtask, tasks))
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the declared set of %s",
+                      str(task_id or "")[:8])
+        return {}
+
+
+def _one_thing_to_do(state: dict[str, Any]) -> str:
+    """The message that tells a worker WHICH FILE TO WRITE NEXT.
+
+    v2.2.105. The ONE builder for "what is the worker told to do next".
+
+    ``state`` is what the ONE declared-set reader returns: the declared
+    NAMES, the missing NAMES, the missing PATHS, and (optionally) the
+    paths that are already on disk.
+
+    The rules, in the order the model reads them:
+
+    * the FIRST missing file is THE action, named by PATH -- a worker
+      cannot write "styles.css", it writes "jobs/<id>/styles.css";
+    * the rest are listed as what comes AFTER that one;
+    * a file that is already on disk is named as DONE -- "do not write
+      it again" -- so the model cannot pick it as the action;
+    * a missing file is a file that does not exist YET. It is never
+      described as "not part of the deliverable", and the message never
+      says "write the file again": "the file" is the file the worker
+      already has, and that is how the worker got stuck.
+
+    Returns "" when there is nothing missing -- there is no action to
+    name, and a message without an action is a message that costs a
+    turn for nothing.
+    """
+    state = state if isinstance(state, dict) else {}
+    parent_id = str(state.get("parent_id") or "")
+    names = [str(n) for n in (state.get("names") or []) if str(n or "").strip()]
+    missing = [str(n) for n in (state.get("missing") or [])
+               if str(n or "").strip()]
+    paths = [str(p) for p in (state.get("missing_paths") or [])
+             if str(p or "").strip()]
+    if not paths:
+        for name in missing:
+            p = _declared_file_path(parent_id, name)
+            if p and p not in paths:
+                paths.append(p)
+    if not paths:
+        return ""
+    on_disk: list[str] = []
+    for name in names:
+        if name in missing:
+            continue
+        p = _declared_file_path(parent_id, name)
+        if p and p not in on_disk:
+            on_disk.append(p)
+    for raw in (state.get("on_disk_paths") or []):
+        p = str(raw or "").strip()
+        if p and p not in on_disk:
+            on_disk.append(p)
+    first = paths[0]
+    rest = paths[1:]
+    lines: list[str] = []
+    if names:
+        lines.append(f"Your deliverable is a SET of {len(names)} files "
+                     "and it is not finished.")
+    else:
+        lines.append("Your deliverable is a SET of files and it is not "
+                     "finished.")
+    if on_disk:
+        lines.append(f"{', '.join(on_disk)} is already on disk.")
+    lines.append(f"THE NEXT FILE IS: {first} (that file does not exist "
+                 "yet).")
+    lines.append(f'Do this now: write_file(path="{first}", content=...)')
+    if rest:
+        lines.append(f"After that one is on disk: {', '.join(rest)}")
+    if on_disk:
+        lines.append(f"Do not write {', '.join(on_disk)} again -- it is "
+                     "already written and was NOT changed.")
+    lines.append("When every file is on disk, hand the set over to the QC.")
+    return " ".join(lines)
 
 
 # ---- the deliverable PACKAGE -------------------------------------------

@@ -73,6 +73,38 @@ def _repeat_call_detected(entries, names: set[str], times: int) -> bool:
     return len({e[2] for e in window}) == len(window)
 
 
+def _refusal_action_key(tc: Any, out: Any) -> str:
+    """The key of the action a tool result REFUSED. "" when it did not.
+
+    v2.2.105. A refusal is the kernel saying "I am not doing that": the
+    result carries a refusal marker (``refused``) or says the file was
+    already written (``already_written``). A plain failure is not a
+    refusal -- a failure says "that did not work", and the
+    4-consecutive-errors tripwire already covers a model that keeps
+    failing the same way.
+
+    The action is the tool plus the PATH. A ``write_file`` to the same
+    path twice is the same action; a ``write_file`` to a DIFFERENT path
+    is a different action, because it is the work the kernel asked for.
+    """
+    if not isinstance(out, dict):
+        return ""
+    if not out.get("refused") and not out.get("already_written"):
+        return ""
+    args = getattr(tc, "arguments", None) or {}
+    name = str(getattr(tc, "name", "") or "")
+    path = str(args.get("path") or "")
+    if path:
+        return f"{name} {path}"
+    # A tool with no path argument is keyed by its arguments, so two
+    # DIFFERENT calls to it are not mistaken for one action.
+    try:
+        blob = json.dumps(args, sort_keys=True)[:200]
+    except Exception:  # noqa: BLE001
+        blob = ""
+    return f"{name} {blob}".strip()
+
+
 def _read_is_inline_draft(entries, inline_paths: set[str]) -> bool:
     """Is the repeated read of a file the kernel already put inline?
 
@@ -391,6 +423,22 @@ class Agent:
     # than the draft already on disk.
     _turn_draft_attempts: dict[str, int] = field(default_factory=dict)
     _turn_draft_rejected: set[str] = field(default_factory=set)
+    # v2.2.105. The actions the kernel REFUSED in this turn, and how many
+    # times each one was refused.
+    #
+    # A refusal the model REPEATS is not information -- it is a loop.
+    # The live job (c2dc804d) shows the cost: the worker wrote
+    # index.html four times, the kernel refused it three times, and
+    # every refusal was a whole document generation (a 6 KB HTML page)
+    # spent on an action that had already been refused. The
+    # missing-files message sat in the worker's inbox, unread, for the
+    # whole turn.
+    #
+    # So the SECOND refusal of the SAME action ends the turn, and the
+    # next wake-up -- the queued missing-files message -- drives a
+    # DIFFERENT action. The FIRST refusal does not: one correction is a
+    # correction, not a loop.
+    _turn_refusals: dict[str, int] = field(default_factory=dict)
     # Cumulative token spend for this agent's current run (used by the
     # budget guard in think_and_act).
     _run_input_tokens: int = 0
@@ -1006,6 +1054,11 @@ class Agent:
         # accepted may not.
         self._turn_draft_attempts: dict[str, int] = {}
         self._turn_draft_rejected: set[str] = set()
+        # v2.2.105. The refusals of THIS turn. Reset per turn, because
+        # the turn is the unit: a refusal in the last turn is history,
+        # and the model may act on it again after it has read the
+        # message that explains it.
+        self._turn_refusals: dict[str, int] = {}
         # v3: track fan-out requests the CEO is making this turn. When
         # the turn ends with >1 outstanding request, we open a barrier.
         self._fan_out_reqs: list[tuple[str, str, str]] = []  # (barrier_id, recipient, task_id)
@@ -1599,6 +1652,63 @@ class Agent:
                         self._turn_stop_reason = (
                             f"waiting on {out.get('waiting_on') or 'a reply'}"
                         )
+                    # v2.2.105. A REFUSAL THE MODEL REPEATS IS NOT
+                    # INFORMATION.
+                    #
+                    # Live proof: the landing-page job c2dc804d. The
+                    # worker wrote index.html and then wrote it again,
+                    # three more times; the kernel refused it three more
+                    # times; and every refusal was a whole document
+                    # generation (a 6 KB HTML page) spent on an action
+                    # the kernel had already refused. The missing-files
+                    # message sat in the worker's inbox, unread, for the
+                    # whole turn, so nothing in the turn ever pointed at
+                    # the file that did not exist yet.
+                    #
+                    # The 4-consecutive-errors tripwire is too slow for
+                    # this: it lets the model burn four whole documents
+                    # on one action it has already been told to stop
+                    # doing. So the SECOND refusal of the SAME action
+                    # ends the turn NOW, and the next wake-up -- the
+                    # queued missing-files message -- drives a DIFFERENT
+                    # action.
+                    #
+                    # The FIRST refusal does NOT end the turn. One
+                    # correction is a correction, not a loop: the model
+                    # may simply have got the path slightly wrong, and
+                    # a turn that ends on the first refusal would kill
+                    # the worker that is one edit away from finishing.
+                    #
+                    # The action is the tool plus the PATH. A write_file
+                    # to the same path twice is the same action; a
+                    # write_file to a DIFFERENT path is progress -- a
+                    # worker that writes the stylesheet after being
+                    # refused for the page is doing the job, and it is
+                    # allowed to continue.
+                    _refused_key = _refusal_action_key(tc, out)
+                    if _refused_key:
+                        _refusals = getattr(self, "_turn_refusals", None)
+                        if _refusals is None:
+                            _refusals = {}
+                            self._turn_refusals = _refusals
+                        _refusals[_refused_key] = (
+                            _refusals.get(_refused_key, 0) + 1)
+                        if _refusals[_refused_key] >= 2:
+                            log.warning(
+                                "turn ended after stop reason: the same "
+                                "action was refused twice (%s) (%s)",
+                                _refused_key, self.config.role,
+                            )
+                            # No crutch counter here: the counter registry
+                            # is a fixed list (an unregistered counter is
+                            # dropped on restart, and a NEW key would
+                            # change that list), and this rule is already
+                            # visible in the log line above.
+                            self._turn_stopped = True
+                            self._turn_stop_reason = (
+                                f"the same action was refused twice "
+                                f"({_refused_key})")
+                            break
                     # v3.8: stall detection. If the same tool + same
                     # idempotent return fires 2x in a row, the model is
                     # in a "I don't know what to do" loop. Force turn
@@ -2144,11 +2254,29 @@ class Agent:
                 "finished -- telling the worker which files are missing",
                 self.current_task_id[:8],
             )
-            await self._publish_to_self(
-                "Your deliverable is a SET of files and it is NOT "
-                f"finished. Still missing: {', '.join(items)}. Write these "
-                "files now (one write_file call per file), then hand the "
-                "set over to the QC.")
+            # v2.2.105. ONE thing to do: the FIRST file that does not
+            # exist yet, by path. The wording is the ONE builder's --
+            # the same string the write refusal and the bus's ask give
+            # -- so the worker cannot be told two different things
+            # about the same set.
+            text = ""
+            try:
+                from .tools import (_declared_set_for_subtask,
+                                    _one_thing_to_do)
+                text = _one_thing_to_do(_declared_set_for_subtask(
+                    self.config.company_id or "", self.current_task_id or "",
+                    sub, self.tasks))
+            except Exception:  # noqa: BLE001
+                log.exception("could not build the set ask for %s",
+                              self.current_task_id[:8])
+                text = ""
+            if not text:
+                text = (
+                    "Your deliverable is a SET of files and it is NOT "
+                    f"finished. Still missing: {', '.join(items)}. Write these "
+                    "files now (one write_file call per file), then hand the "
+                    "set over to the QC.")
+            await self._publish_to_self(text)
             return False
         # v2.2.70: the kernel does not hand over a set that does not
         # hang together -- the same rule the automatic hand-off applies
