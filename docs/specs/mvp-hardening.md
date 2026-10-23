@@ -3889,3 +3889,85 @@ subtests): a change request whose text contains `%`, `%s`, `%(name)s` or
 `%'` works and carries the text verbatim; the version numbering is
 unaffected; the old shape is shown to crash for real; and no shipped
 module formats a runtime string.
+
+### 10.100 The version number counts DELIVERIES (v2.2.100)
+
+**Live symptom.** The Tico Coffee job (``fd52ea79``) had delivered
+exactly ONE version of its landing page. Its ``.versions/`` folder held
+THREE snapshots, and its change-request list held three requests:
+
+| request | status | version | what happened |
+|---------|--------|---------|---------------|
+| `2154ab31` | failed | 2 | the revision rewrote the page instead of editing it; the reviewer was right |
+| `6a1c37bf` | failed | 3 | the reviewer was right again |
+| `1691529c` | **open** | 4 | the request CRASHED half-way through (the `%`-format bug of v2.2.99), after the snapshot and the record had already been written |
+
+The version number was derived from the number of snapshot folders::
+
+    current_version = len(.versions/v*) + 1
+
+so it counted every **ATTEMPT**. The customer's next change request was
+going to be told:
+
+> This is version 5 of the deliverable; version 4 stays downloadable.
+
+They had received one version.
+
+**The rule.**
+
+> A version number counts DELIVERIES. A change request that fails does
+> not produce a version, does not leave a snapshot behind, and does not
+> close the customer's ability to ask again. A request that never
+> reached the worker is closed, not left open for ever.
+
+**The fix.** Three parts, all in the kernel:
+
+1. **`current_version` counts the versions the customer RECEIVED.** It
+   is the highest version a change request produced and the company
+   shipped. A request being worked on RIGHT NOW counts too, so a package
+   built while the revision is in flight is stamped with the version it
+   is about to become -- and it stops counting the moment that request
+   fails.
+2. **A failed attempt releases its snapshot.** The snapshot exists so the
+   customer keeps the version they had *while a revision is in flight*.
+   When the revision fails, the customer never received a new version, so
+   the snapshot is a duplicate of the live folder -- and leaving it
+   behind made the counter count the attempt as a delivery. It is
+   released only AFTER the rollback has restored the live files from it
+   (the snapshot IS the rollback's source), and only when that restore
+   actually worked: if it did not, the snapshot is the only remaining
+   copy of what the customer received, so it is kept.
+3. **A request that never reached the worker is closed.** A request with
+   no subtask behind it is not work in progress. It is recorded as
+   failed, with a note the customer can read.
+
+**The reconcile.** `reconcile_versions` makes the version state agree
+with the delivered history: the snapshots that belong are the ones below
+the delivered version, plus the one a request in flight is using;
+everything else is an attempt that never shipped, and it goes. It runs
+when a change request is opened and at boot, so the live Tico job is
+repaired on the next boot: three phantom snapshots removed, one zombie
+request closed, and the customer's next change is version 2.
+
+**The ordering.** `open_change_request` now builds the WHOLE assignment
+before it commits to anything. The snapshot and the request record are
+what the Changes panel shows and what the version counter counts -- so
+if the assignment had raised, the customer would have had a request
+with no work behind it, which is exactly the zombie the `%`-format
+crash left behind. Compute first, then commit.
+
+#### What changed for the customer
+
+The version they received is still theirs, and it is still downloadable
+-- it is LIVE in the job folder, which is where the download endpoint
+serves it from. What changed is that it is no longer kept TWICE, and
+that the number on the next change is the number they actually have.
+
+#### Test
+
+`agentkernel/tests/test_version_numbering.py` (11 tests): a failed
+change does not consume a version number and does not leave a snapshot
+behind; a SHIPPED change does produce the next version (the old case
+still works); a zombie request is closed and does not consume a version;
+the reconcile repairs the bookkeeping and not the customer's files; and
+the old counting rule is shown to be wrong.

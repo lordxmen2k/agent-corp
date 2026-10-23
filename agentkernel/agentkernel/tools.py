@@ -850,6 +850,24 @@ async def _roll_back_failed_revision(sub: Any, ctx: Any,
         log.exception("could not restore version %d of %s",
                       version, task_id[:8])
         restored = []
+    # v2.2.100: the snapshot is released NOW, not before -- and only when
+    # the restore actually worked.
+    #
+    # The snapshot was the rollback's SOURCE -- it holds the delivered
+    # version the customer still owns. Once the files are back, the
+    # snapshot is a duplicate of the live folder, and leaving it behind
+    # makes the version counter count the failed attempt as if it were a
+    # delivery. The customer would then be told their next change
+    # produces "version 4" when they have had one version.
+    #
+    # If the restore did NOT work, the snapshot is the ONLY remaining
+    # copy of what the customer received -- so it is kept.
+    if restored:
+        try:
+            change_contract.release_snapshot(company_id, task_id, version)
+        except Exception:  # noqa: BLE001
+            log.exception("could not release the snapshot of version %d of %s",
+                          version, task_id[:8])
     detail = (f"the change did not go through: {str(notes or '').strip()}"
               f" -- the delivered version {version} is still yours and "
               f"still downloadable")

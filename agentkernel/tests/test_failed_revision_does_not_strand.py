@@ -156,12 +156,27 @@ class TestAFailedRevisionIsRolledBack(unittest.TestCase):
         self.assertFalse((self.h.folder / "index.zip").exists(),
                          "a file the failed attempt added must not be delivered")
 
-    def test_the_snapshot_is_never_touched(self):
-        """Every version the customer received stays downloadable."""
+    def test_the_customer_still_has_the_version_they_received(self):
+        """Every version the customer received stays downloadable.
+
+        v2.2.100. The snapshot of a FAILED attempt is released -- it was a
+        duplicate of the live folder, never a version of its own, and
+        leaving it behind made the version counter count the attempt as
+        if it were a delivery.
+
+        The version itself is still the customer's: it is LIVE in the job
+        folder, which is where the download endpoint serves it from. So
+        nothing the customer received is lost -- it is simply not kept
+        twice.
+        """
         self.h.rule_fail("the requested change is not implemented")
-        self.assertTrue((self.h.v1 / "index.html").is_file())
         self.assertEqual("<html>APPROVED PAGE</html>",
-                         (self.h.v1 / "index.html").read_text(encoding="utf-8"))
+                         (self.h.folder / "index.html").read_text(encoding="utf-8"))
+        self.assertEqual(".wrap{color:#111}",
+                         (self.h.folder / "styles.css").read_text(encoding="utf-8"))
+        # The failed attempt's own snapshot is released.
+        self.assertFalse(self.h.v1.exists(),
+                         "the snapshot of a failed attempt must be released")
 
     def test_the_request_is_recorded_as_failed_with_the_reason(self):
         """A request left in 'working' for ever is a lie."""

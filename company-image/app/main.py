@@ -635,6 +635,30 @@ async def _replay_pending_wakeups() -> None:
     except Exception as _e:  # noqa: BLE001
         log.warning("could not roll back stranded jobs: %s", _e)
 
+    # v2.2.100: reconcile the VERSION STATE of every job with change
+    # requests.
+    #
+    # The version number is what the customer is told ("This is version
+    # 2 of the deliverable"), so it has to count the versions they
+    # RECEIVED. Two failed revisions used to leave two snapshot folders
+    # behind, and the number was derived from those folders -- so a job
+    # that had delivered one version called its next change version 5.
+    #
+    # This is also what closes the requests that never reached the
+    # worker: the live Tico job had one, left "open" since the
+    # %-format crash, with no subtask behind it.
+    try:
+        from agentkernel.changes import reconcile_company
+        for rec in reconcile_company(COMPANY_ID or ""):
+            log.info("reconciled the version state of %s: %d delivered "
+                     "version(s), %d snapshot(s) of failed attempts removed, "
+                     "%d request(s) that never reached the worker closed",
+                     str(rec.get("task_id") or "")[:8], rec.get("delivered"),
+                     len(rec.get("removed_snapshots") or []),
+                     len(rec.get("closed_requests") or []))
+    except Exception as _e:  # noqa: BLE001
+        log.warning("could not reconcile the version state: %s", _e)
+
 
 async def _stop_agents() -> None:
     s = _state()

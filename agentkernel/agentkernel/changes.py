@@ -237,16 +237,185 @@ def current_version(company_id: str, task_id: str) -> int:
 
     Version 1 is the first delivery. Every change request snapshots the
     live version and produces the next one.
+
+    v2.2.100. This used to be "the number of snapshot folders plus one",
+    which counted every ATTEMPT rather than every DELIVERY. Two failed
+    revisions left two snapshot folders behind, so a job that had
+    delivered ONE version reported the next change as version 5 -- and
+    the customer was told "This is version 5 of the deliverable" about
+    what was, in fact, their second version.
+
+    The version number now counts the versions the customer RECEIVED: it
+    is the highest version a change request produced and the company
+    shipped. A request that is being worked on RIGHT NOW counts too, so
+    a package built while the revision is in flight is stamped with the
+    version it is about to become -- and it stops counting the moment
+    that request fails.
+
+    A request with NO subtask behind it is not work in progress: it is a
+    request that never reached the worker, and it does not count either.
     """
-    base = job_folder(company_id, task_id) / VERSIONS_DIR
-    snaps = 0
+    delivered = 1
+    pending = 1
     try:
-        for p in base.glob("v*"):
-            if p.is_dir():
-                snaps += 1
+        requests = store_for(company_id).all(task_id)
+    except Exception:  # noqa: BLE001
+        return 1
+    for cr in requests:
+        if cr.kind != KIND_CHANGE or not cr.version:
+            continue
+        try:
+            version = int(cr.version)
+        except (TypeError, ValueError):
+            continue
+        if cr.status == STATUS_DONE:
+            delivered = max(delivered, version)
+        elif (cr.status in (STATUS_OPEN, STATUS_WORKING)
+              and cr.subtask_id):
+            pending = max(pending, version)
+    return max(delivered, pending)
+
+
+def release_snapshot(company_id: str, task_id: str, version: int) -> bool:
+    """Give back the snapshot a FAILED change request took.
+
+    v2.2.100. The snapshot exists so the customer keeps the version they
+    had WHILE a revision is in flight. When the revision FAILS the
+    customer never received a new version, so the snapshot is a duplicate
+    of what is live -- and leaving it behind makes the version counter
+    count an attempt as if it were a delivery.
+
+    It is released only AFTER the rollback has restored the live files
+    from it: the snapshot IS the rollback's source, and releasing it
+    first would leave nothing to restore.
+    """
+    snap = version_dir(company_id, task_id, version)
+    if not snap.is_dir():
+        return False
+    try:
+        shutil.rmtree(snap, ignore_errors=True)
     except OSError:
-        pass
-    return snaps + 1
+        return False
+    return not snap.exists()
+
+
+def reconcile_versions(company_id: str, task_id: str) -> dict[str, Any]:
+    """Make the version state agree with what the customer received.
+
+    v2.2.100. Two things used to drift apart from the delivered history:
+
+    * the SNAPSHOTS -- every change request took one, including the ones
+      that FAILED, so the folder held a snapshot per ATTEMPT. Three
+      folders for a job that had delivered one version.
+    * the REQUESTS -- a request that crashed before its work existed was
+      left "open" for ever, with no subtask. The customer saw a request
+      the company was never working on, and it consumed a version
+      number.
+
+    The live version is the number of versions DELIVERED, so the
+    snapshots that belong are the ones BELOW the delivered version, plus
+    the one a request in flight is using. Every other snapshot is an
+    attempt that never shipped, and it goes.
+
+    Returns what it changed, so the boot log can say so out loud.
+    """
+    try:
+        st = store_for(company_id)
+        requests = st.all(task_id)
+    except Exception:  # noqa: BLE001
+        return {"delivered": 1, "removed_snapshots": [], "closed_requests": []}
+
+    delivered = 1
+    in_flight: set[int] = set()
+    for cr in requests:
+        if cr.kind != KIND_CHANGE or not cr.version:
+            continue
+        try:
+            version = int(cr.version)
+        except (TypeError, ValueError):
+            continue
+        if cr.status == STATUS_DONE:
+            delivered = max(delivered, version)
+        elif (cr.status in (STATUS_OPEN, STATUS_WORKING)
+              and cr.subtask_id):
+            in_flight.add(version - 1)
+
+    legit = set(range(1, delivered)) | in_flight
+
+    removed: list[str] = []
+    base = job_folder(company_id, task_id) / VERSIONS_DIR
+    if base.is_dir():
+        try:
+            candidates = sorted(p for p in base.glob("v*") if p.is_dir())
+        except OSError:
+            candidates = []
+        for p in candidates:
+            try:
+                number = int(p.name[1:])
+            except ValueError:
+                continue
+            if number in legit:
+                continue
+            try:
+                shutil.rmtree(p, ignore_errors=True)
+            except OSError:
+                continue
+            if not p.exists():
+                removed.append(p.name)
+
+    # A request with no work behind it is not a request the company is
+    # working on. It is closed so the customer can see what happened --
+    # and so it stops consuming a version number.
+    closed: list[str] = []
+    for cr in requests:
+        if cr.status not in (STATUS_OPEN, STATUS_WORKING) or cr.subtask_id:
+            continue
+        cr.status = STATUS_FAILED
+        cr.notes = ("the request did not reach the worker: nothing was "
+                    "changed and the delivered version stands")
+        try:
+            st.save(cr)
+        except Exception:  # noqa: BLE001
+            continue
+        closed.append(cr.id[:8])
+
+    if removed or closed:
+        log.info("the version state of %s was reconciled: %d delivered "
+                 "version(s), %d snapshot(s) of failed attempts removed, "
+                 "%d request(s) closed",
+                 task_id[:8], delivered, len(removed), len(closed))
+    return {"delivered": delivered, "removed_snapshots": removed,
+            "closed_requests": closed}
+
+
+def reconcile_company(company_id: str) -> list[dict[str, Any]]:
+    """Reconcile the version state of every job in a company.
+
+    v2.2.100. Called at boot. The live Tico Coffee job is what this
+    exists for: three snapshot folders for one delivered version, and a
+    change request that had been left "open" with no work behind it
+    since the %-format crash. Both are repaired before the customer can
+    ask for another change, so the version they are told about is the
+    version they actually have.
+    """
+    try:
+        requests = store_for(company_id).all()
+    except Exception:  # noqa: BLE001
+        return []
+    task_ids: list[str] = []
+    for cr in requests:
+        if cr.task_id and cr.task_id not in task_ids:
+            task_ids.append(cr.task_id)
+    out: list[dict[str, Any]] = []
+    for tid in task_ids:
+        try:
+            rec = reconcile_versions(company_id, tid)
+        except Exception:  # noqa: BLE001
+            continue
+        if rec.get("removed_snapshots") or rec.get("closed_requests"):
+            rec["task_id"] = tid
+            out.append(rec)
+    return out
 
 
 def list_versions(company_id: str, task_id: str) -> list[dict[str, Any]]:
@@ -487,6 +656,16 @@ def recover_stranded_jobs(company_id: str, tasks: Any) -> list[dict[str, Any]]:
             continue
         version = max(1, int(cr.version or 1) - 1)
         restored = restore_version(company_id, cr.task_id, version)
+        # v2.2.100: the snapshot was the rollback's source. Now that the
+        # delivered files are back, it is released -- an attempt that
+        # never shipped must not count as a delivered version. If the
+        # restore did NOT work, the snapshot is the only remaining copy
+        # of what the customer received, so it is kept.
+        if restored:
+            try:
+                release_snapshot(company_id, cr.task_id, version)
+            except OSError:
+                pass
         cr.status = STATUS_FAILED
         cr.notes = (str(getattr(sub, "last_notes", "") or "")
                     or "the revision failed")[:800]
@@ -926,10 +1105,13 @@ async def open_change_request(
         return {"error": ("this job has no delivered work to change -- "
                            "ask a question instead")}
 
+    # v2.2.100. Reconcile FIRST: the snapshots of failed attempts and the
+    # requests that never reached the worker are cleaned up before the
+    # version number is read, so the customer is told the version they
+    # actually have.
+    reconcile_versions(company_id, task_id)
+
     live = current_version(company_id, task_id)
-    copied = snapshot_version(company_id, task_id, live)
-    cr.version = live + 1
-    st.add(cr)
 
     # The revision subtask. The kernel creates it -- the customer asked
     # for a change, and making the CEO and the COO agree that a change
@@ -971,6 +1153,20 @@ async def open_change_request(
         "stays downloadable.")
     if out_path:
         old_spec["output_path"] = out_path
+
+    # v2.2.100: the side effects come AFTER the computation.
+    #
+    # The snapshot and the request record are what the customer's Changes
+    # panel shows and what the version counter counts. If anything above
+    # had raised, the request would have existed with no work behind it
+    # -- which is exactly the zombie the live Tico job had after the
+    # %-format crash: a request the customer could see, that nobody was
+    # working on, that consumed a version number.
+    #
+    # So: build the whole assignment FIRST, then commit to it.
+    copied = snapshot_version(company_id, task_id, live)
+    cr.version = live + 1
+    st.add(cr)
 
     new_sub = Subtask.new(
         parent_id=task_id,
