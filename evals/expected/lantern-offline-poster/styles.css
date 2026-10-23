@@ -1,0 +1,108 @@
+/* Dusk Market poster.
+ *
+ * Printed and copied to stalls on a USB stick, so this file has to work
+ * from a file:// path on a machine with no network connection. Everything
+ * it needs is in these two files: no remote stylesheet, no remote font,
+ * no script at all.
+ *
+ * The typeface is a system stack that ends in a generic family, so the
+ * poster still sets on a machine that has none of the named fonts
+ * installed.
+ */
+
+:root {
+  --ink: #16110d;
+  --paper: #f4ece0;
+  --accent: #b4522c;
+  --rule: #d8c7b0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+}
+
+.masthead {
+  padding: 3rem 1.5rem 2.5rem;
+  text-align: center;
+  border-bottom: 4px solid var(--accent);
+}
+
+.eyebrow {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.title {
+  margin: 0;
+  font-size: 3.4rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.date {
+  margin: 1rem 0 0.25rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.venue {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.entry {
+  margin: 1.25rem 0 0;
+  font-size: 1rem;
+}
+
+main {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.5rem;
+}
+
+h2 {
+  margin: 0 0 1rem;
+  font-size: 1.5rem;
+  border-bottom: 2px solid var(--rule);
+  padding-bottom: 0.5rem;
+}
+
+.stall-list {
+  margin: 0;
+  padding-left: 1.25rem;
+  font-size: 1.15rem;
+}
+
+.stall-list li {
+  margin-bottom: 0.5rem;
+}
+
+.notes p {
+  margin: 0 0 1rem;
+}
+
+.footer {
+  padding: 1.5rem;
+  text-align: center;
+  border-top: 2px solid var(--rule);
+  font-size: 0.9rem;
+}
+
+@media print {
+  body {
+    background: #ffffff;
+  }
+}

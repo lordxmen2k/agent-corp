@@ -498,12 +498,7 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
         except Exception:  # noqa: BLE001
             p = None
         if p is not None and p.exists():
-            try:
-                content_hash = hashlib.sha256(
-                    p.read_bytes()
-                ).hexdigest()[:32]
-            except Exception:  # noqa: BLE001
-                content_hash = ""
+            content_hash = _content_hash(p)
 
     # The verdict already stands and the file has not changed: keep it.
     #
@@ -3438,6 +3433,47 @@ def _owns_path(ctx: Any, path: str) -> bool:
         if rec and rec == target:
             return True
     return False
+
+
+def _content_hash_bytes(data: bytes) -> str:
+    """The fingerprint of some CONTENT: sha256, truncated to 32 hex chars.
+
+    v2.2.87. One fingerprint, one place -- this is the value the QC's
+    verdict records and the watchdog compares against.
+    """
+    import hashlib
+    try:
+        return hashlib.sha256(data).hexdigest()[:32]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _content_hash(path: Any) -> str:
+    """The fingerprint of a file's content, or "" if it cannot be read.
+
+    v2.2.87. ONE fingerprint, ONE place.
+
+    The QC's verdict records the hash of the content it judged, and the
+    watchdog compares that hash with the file on disk to answer "did
+    the work change?". The two sides used DIFFERENT algorithms: the
+    verdict stored ``sha256(...)[:32]`` and the watchdog computed the
+    full 64-character sha256. They could never be equal -- so the
+    comparison always said "the file changed", and the rule that
+    recognises "this revision was never redone" never fired once.
+
+    Live proof: the Tico Coffee job (fd52ea79). The revision piece was
+    running with the QC's version still at its path, and the watchdog
+    had no idea: the verdict's hash was 32 characters and the file's was
+    64, so "unchanged" and "changed" looked identical.
+
+    The value is the truncated sha256 the verdict already stores, so the
+    verdicts already on disk still compare correctly.
+    """
+    from pathlib import Path
+    try:
+        return _content_hash_bytes(Path(path).read_bytes())
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _resolve_deliverable_path(ctx: Any, sub: Any, reported: str) -> str:

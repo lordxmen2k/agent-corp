@@ -1,0 +1,134 @@
+/**
+ * The quality score of a job.
+ *
+ * The score is the product's own measure of the work, so it is shown
+ * as it is. A low score is a low score -- it is never rounded up, never
+ * hidden, and never replaced by a cheerful label. And a job nobody has
+ * scored yet says so, because "not scored" and "scored zero" are
+ * different facts and a zero would be a lie.
+ */
+import React, { useEffect, useState } from "react";
+import { api, ThreadScore } from "../lib/api";
+import {
+  criteriaOf,
+  formatScore,
+  scoreRatio,
+  scoreTone,
+  scoredValue,
+  ScoreTone,
+} from "../lib/score";
+
+/** The colour a tone is drawn in. */
+const TONE_CLASS: Record<ScoreTone, string> = {
+  good: "pill-success",
+  fair: "pill-amber",
+  poor: "pill-danger",
+};
+
+const TONE_BAR: Record<ScoreTone, string> = {
+  good: "bg-accent",
+  fair: "bg-amber",
+  poor: "bg-danger",
+};
+
+export function ScorePanel({ threadId }: { threadId: string }) {
+  const [score, setScore] = useState<ThreadScore | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    api
+      .threadScore(threadId)
+      .then((s) => {
+        if (cancelled) return;
+        setScore(s);
+        setError(null);
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setScore(null);
+        setError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [threadId]);
+
+  const value = scoredValue(score);
+  const max = score && Number.isFinite(score.max_score) ? score.max_score : 1;
+  const ratio = value == null ? 0 : scoreRatio(value, max);
+  const tone = scoreTone(ratio);
+  const criteria = criteriaOf(score);
+
+  return (
+    <div className="mt-5">
+      <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1.5">
+        Quality score
+      </div>
+
+      {loading && (
+        <div className="rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2 text-sm text-text-dim">
+          Scoring this job…
+        </div>
+      )}
+
+      {!loading && error && (
+        <div className="rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2">
+          <div className="text-sm text-text-muted">
+            The quality score is not available for this job.
+          </div>
+          <div className="text-[11px] text-text-dim mt-1 break-words">{error}</div>
+        </div>
+      )}
+
+      {!loading && !error && value == null && (
+        <div className="rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2">
+          <div className="text-sm text-text-muted">Not scored yet</div>
+          <div className="text-[11px] text-text-dim mt-1">
+            Nobody has scored this job yet, so there is no score to show.
+          </div>
+        </div>
+      )}
+
+      {!loading && !error && value != null && score && (
+        <div className="rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2.5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className={`pill ${TONE_CLASS[tone]}`}>{score.band || "unbanded"}</span>
+            <span className="font-mono text-sm text-text">{formatScore(value, max)}</span>
+          </div>
+
+          {criteria.length > 0 && (
+            <div className="mt-2.5 space-y-1.5">
+              {criteria.map((c) => {
+                const cMax = Number.isFinite(c.max) && c.max > 0 ? c.max : 1;
+                const cRatio = scoreRatio(c.score, cMax);
+                const cTone = scoreTone(cRatio);
+                return (
+                  <div key={c.name}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-text-muted truncate">{c.name}</span>
+                      <span className="text-[11px] font-mono text-text-dim shrink-0">
+                        {formatScore(c.score, cMax)}
+                      </span>
+                    </div>
+                    <div className="h-1 rounded-full bg-card mt-0.5 overflow-hidden">
+                      <div
+                        className={`h-full ${TONE_BAR[cTone]}`}
+                        style={{ width: `${Math.round(cRatio * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

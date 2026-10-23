@@ -129,7 +129,47 @@ export interface DeliverableVersion {
   version: number;
   snapshot: string;
   live: boolean;
-  files: { path: string; bytes: number }[];
+  /** v2.2.88: `workspace_path` is the path the deliverable endpoint
+   *  serves. The dashboard uses it instead of knowing the on-disk
+   *  layout -- a layout is not a contract. */
+  files: { path: string; bytes: number; workspace_path?: string }[];
+}
+
+/** The CHANGES area of one job: the requests and the versions. */
+export interface ThreadChanges {
+  changes: ChangeRequest[];
+  versions: DeliverableVersion[];
+  /** Set by the control plane when this thread has no job to change. */
+  note?: string;
+  /** The job the versions belong to (the kernel's task id). */
+  task_id?: string;
+}
+
+// The quality score of a job.
+export interface ScoreCriterion {
+  name: string;
+  score: number;
+  max: number;
+}
+
+export interface ThreadScore {
+  /** null when the job has not been scored. */
+  score: number | null;
+  max_score: number;
+  band: string;
+  criteria: ScoreCriterion[];
+  /**
+   * false means "not scored yet". It NEVER means a score of zero: a
+   * job nobody has looked at is not a bad job, it is an unscored one.
+   */
+  scored: boolean;
+}
+
+/** Whether the control plane's API is behind a key. */
+export interface AuthKeyStatus {
+  /** The configured key, or "" when the API is open. */
+  key: string;
+  auth_required: boolean;
 }
 
 export interface Routine {
@@ -278,7 +318,7 @@ export interface CatalogModel {
 }
 
 // API base URL. We resolve relative paths against this. Default is the
-// origin the page was loaded from — that way the request always lands on
+// origin the page was loaded from â€” that way the request always lands on
 // the same host the user opened the dashboard in. To override at build
 // time, set VITE_API_BASE (e.g. "http://localhost:8080").
 const API_BASE: string =
@@ -319,6 +359,68 @@ export function setApiKey(key: string): void {
   }
 }
 
+/**
+ * An error from the control plane, with the status code kept.
+ *
+ * The kernel's REFUSALS are answers, not accidents: a 400 means the
+ * request was empty, a 409 means the job is still running (or has
+ * nothing to change). The dashboard has to be able to tell those
+ * apart, so the status code travels with the message.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  /** The server's own words, with the JSON wrapper peeled off. */
+  readonly detail: string;
+
+  constructor(status: number, statusText: string, detail: string) {
+    const head = statusText ? `${status} ${statusText}` : String(status);
+    super(detail ? `${head}: ${detail}` : head);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+/**
+ * The human-readable part of an error body.
+ *
+ * FastAPI answers an error with {"detail": "..."}. The control plane
+ * forwards the company runtime's answer verbatim, so the detail can be
+ * a JSON body wrapped in a JSON string. Unwrap both, and fall back to
+ * the raw text when it is not JSON at all.
+ */
+export function errorDetail(body: string): string {
+  const text = (body || "").trim();
+  if (!text) return "";
+  try {
+    return detailFrom(JSON.parse(text)) || text;
+  } catch {
+    return text;
+  }
+}
+
+function detailFrom(value: unknown): string {
+  if (typeof value === "string") {
+    const inner = value.trim();
+    if (!inner) return "";
+    if (inner.startsWith("{") || inner.startsWith("[")) {
+      try {
+        return detailFrom(JSON.parse(inner)) || inner;
+      } catch {
+        return inner;
+      }
+    }
+    return inner;
+  }
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    for (const key of ["detail", "message", "error"]) {
+      const v = obj[key];
+      if (typeof v === "string" && v.trim()) return detailFrom(v);
+    }
+  }
+  return "";
+}
+
 async function http<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -333,13 +435,104 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
       // The key is missing or wrong. Drop it so the next attempt starts
       // from a clean state, and say so plainly.
       setApiKey("");
-      throw new Error(
-        "401 unauthorized: this API needs an API key. Set one and retry."
+      throw new ApiError(
+        401,
+        r.statusText,
+        "this API needs an API key. Set one and retry."
       );
     }
-    throw new Error(`${r.status} ${r.statusText}: ${text}`);
+    throw new ApiError(r.status, r.statusText, errorDetail(text));
   }
   return r.json() as Promise<T>;
+}
+
+/**
+ * Fetch a deliverable's bytes WITH the API key.
+ *
+ * v2.2.88. A browser's `<a href>` cannot send a header, so when the API
+ * is protected every plain download link 401s -- the customer sees a
+ * broken download instead of their file. So the bytes are fetched with
+ * the key and handed to the browser as a blob.
+ */
+export async function deliverableBytes(
+  companyId: string,
+  filePath: string,
+): Promise<Blob> {
+  const headers: Record<string, string> = {};
+  const key = getApiKey();
+  if (key) headers["X-API-Key"] = key;
+  const r = await fetch(
+    url(
+      `/api/companies/${companyId}/deliverables/raw?path=${encodeURIComponent(
+        filePath,
+      )}`,
+    ),
+    { headers },
+  );
+  if (!r.ok) {
+    const text = await r.text();
+    if (r.status === 401) setApiKey("");
+    throw new ApiError(r.status, r.statusText, errorDetail(text));
+  }
+  return r.blob();
+}
+
+/**
+ * Download a deliverable file, with the API key.
+ *
+ * The blob is handed to the browser through a temporary link with the
+ * `download` attribute, so the file keeps its name and the browser
+ * saves it rather than opening it.
+ */
+export async function downloadDeliverable(
+  companyId: string,
+  filePath: string,
+  filename?: string,
+): Promise<void> {
+  const blob = await deliverableBytes(companyId, filePath);
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = filename || filePath.split("/").pop() || "deliverable";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Give the browser a moment to start the download before the blob is
+  // released.
+  setTimeout(() => URL.revokeObjectURL(href), 10000);
+}
+
+/**
+ * Open a deliverable in a new tab, with the API key.
+ *
+ * The tab is opened SYNCHRONOUSLY, before the fetch, because a tab
+ * opened after an await is a popup and the browser blocks it. The
+ * blank tab is then pointed at the bytes once they arrive.
+ */
+export async function previewDeliverable(
+  companyId: string,
+  filePath: string,
+): Promise<void> {
+  const win = window.open("", "_blank");
+  try {
+    const blob = await deliverableBytes(companyId, filePath);
+    const href = URL.createObjectURL(blob);
+    if (win) {
+      win.location.href = href;
+    } else {
+      // No tab (the browser blocked it): fall back to a download.
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = filePath.split("/").pop() || "deliverable";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(href), 60000);
+  } catch (err) {
+    if (win) win.close();
+    throw err;
+  }
 }
 
 export const api = {
@@ -400,10 +593,7 @@ export const api = {
   // v2.2.78: the CHANGES area of a finished job. A change request
   // re-opens the job and produces the next version of the deliverable;
   // the version the customer already has stays downloadable.
-  threadChanges: (id: string) =>
-    http<{ changes: ChangeRequest[]; versions: DeliverableVersion[] }>(
-      `/api/v2/threads/${id}/changes`,
-    ),
+  threadChanges: (id: string) => http<ThreadChanges>(`/api/v2/threads/${id}/changes`),
   createThreadChange: (
     id: string,
     body: { text: string; kind?: "change" | "question"; target?: string },
@@ -412,6 +602,14 @@ export const api = {
       `/api/v2/threads/${id}/changes`,
       { method: "POST", body: JSON.stringify(body) },
     ),
+
+  // The quality score of a job: the product's own measure of the work,
+  // with the criteria it was judged on.
+  threadScore: (id: string) => http<ThreadScore>(`/api/v2/threads/${id}/score`),
+
+  // Operator only: whether this control plane's API is behind a key,
+  // and the key itself so the operator can copy it.
+  authKey: () => http<AuthKeyStatus>("/api/v2/auth/key"),
 
   // routines
   listRoutines: () => http<{ routines: Routine[] }>("/api/v2/routines"),
@@ -422,7 +620,7 @@ export const api = {
   runRoutineNow: (id: string) => http<{ routine_id: string; thread_id: string }>(`/api/v2/routines/${id}/run-now`, { method: "POST" }),
 
   // plugins / connections
-  // skills — reusable multi-step workflows
+  // skills â€” reusable multi-step workflows
   listSkills: (botId?: string) =>
     http<{ skills: Skill[] }>(`/api/v2/skills${botId ? `?bot_id=${encodeURIComponent(botId)}` : ""}`),
   getSkill: (id: string) => http<Skill>(`/api/v2/skills/${id}`),
@@ -433,7 +631,7 @@ export const api = {
   runSkill: (id: string, body?: { title?: string; assigned_bots?: string[] }) =>
     http<{ thread_id: string; skill_id: string }>(`/api/v2/skills/${id}/run`, { method: "POST", body: JSON.stringify(body || {}) }),
 
-  // approvals — user gates destructive actions
+  // approvals â€” user gates destructive actions
   listApprovals: (status: "pending" | "approved" | "denied" | "expired" = "pending") =>
     http<{ approvals: Approval[] }>(`/api/v2/approvals?status=${status}`),
   approveRequest: (id: string) => http<Approval>(`/api/v2/approvals/${id}/approve`, { method: "POST" }),
@@ -471,10 +669,66 @@ export const api = {
   // ("jobs/<task>/<file>") and must be passed through untouched.
   deliverableUrl: (id: string, filePath: string) =>
     `/api/companies/${id}/deliverables/raw?path=${encodeURIComponent(filePath)}`,
+
+  // v2.2.88: downloads and previews that carry the API key. A plain
+  // href cannot send a header, so a protected API would 401 every
+  // download.
+  downloadDeliverable,
+  previewDeliverable,
+
+  // The headers that carry the API key, for callers that fetch bytes
+  // themselves (an <img> preview, for instance).
+  authHeaders: (): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    const key = getApiKey();
+    if (key) headers["X-API-Key"] = key;
+    return headers;
+  },
 };
 
 export function streamUrl(): string {
   // Server-Sent Events for active Bot indicators (future).
   const proto = location.protocol === "https:" ? "https" : "http";
   return `${proto}://${location.host}/api/v2/stream`;
+}
+
+/**
+ * The workspace-relative path of a file that belongs to a version of a
+ * job's deliverable.
+ *
+ * The kernel keeps every superseded version under
+ * ``jobs/<task>/.versions/v<n>/`` and the live one directly in
+ * ``jobs/<task>/``, so an old version stays downloadable through the
+ * ordinary deliverable endpoint -- the customer never loses what they
+ * already received.
+ */
+export function versionFilePath(
+  taskId: string,
+  version: DeliverableVersion,
+  filePath: string,
+): string {
+  const rel = filePath.split("/").filter(Boolean).join("/");
+  const base = version.live
+    ? `jobs/${taskId}`
+    : `jobs/${taskId}/.versions/v${version.version}`;
+  return `${base}/${rel}`;
+}
+
+/**
+ * The path the deliverable endpoint serves for one file of a version.
+ *
+ * v2.2.88. The CONTRACT carries ``workspace_path`` -- the path the
+ * endpoint serves -- so the dashboard does not have to know the on-disk
+ * layout. The derived path stays as the fallback for a server that does
+ * not send it yet.
+ *
+ * A layout is not a contract, and layouts change.
+ */
+export function servedVersionPath(
+  taskId: string,
+  version: DeliverableVersion,
+  file: { path: string; workspace_path?: string },
+): string {
+  if (file.workspace_path) return file.workspace_path;
+  return versionFilePath(taskId, version, file.path);
 }

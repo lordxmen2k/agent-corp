@@ -55,6 +55,46 @@ from app.bot_models import (
 router = APIRouter(prefix="/api/v2", tags=["v2"])
 
 
+# ============================================================
+# Auth — the operator's view of the key, and of the mode
+# ============================================================
+
+@router.get("/auth/key")
+def auth_key(request: Request):
+    """The control plane's API key, for the operator. Owner-only.
+
+    The dashboard has to be able to SHOW the operator the key of the
+    product they are running -- a customer who wants to call the API
+    needs it, and an operator who has lost it needs to get it back.
+    So the product needs a way to hand it out, and that way has to be
+    closed to everyone else.
+
+    The owner credential IS the API key: it is the only credential
+    this control plane has for privileged routes. The route checks it
+    with the same constant-time comparison the middleware uses, so the
+    key is never handed to a caller that could not already use the
+    whole API.
+
+    The MODE is reported either way, and the mode is not a secret:
+
+    * a key configured -> ``{"key": "<the key>", "auth_required": true}``
+    * no key configured -> ``{"key": "", "auth_required": false}``
+
+    The second case is the product's open mode: with nothing
+    configured the API behaves exactly as it always has, and there is
+    no key to publish.
+    """
+    from app import auth as api_auth
+
+    if not api_auth.owner_ok(request):
+        raise HTTPException(
+            401,
+            "this route needs the owner credential: send the API key as "
+            "X-API-Key, or as Authorization: Bearer <key>.")
+    key = api_auth.configured_key()
+    return {"key": key, "auth_required": bool(key)}
+
+
 def _content_type_for(path: Any) -> str:
     """The content type of a stored avatar, from its extension.
 
@@ -622,48 +662,223 @@ def thread_deliverable(thread_id: str):
       - files: list of {name, bytes, content} dicts, newest first.
       - state: thread state as last reported by /live.
     """
-    from app.thread_dispatch import (
-        _resolve_legacy_file, _collect_workspace_deliverables,
-        _package_summary,
-    )
-    # Get the legacy company mapping from the Thread row.
     with make_bot_session() as s:
         t = s.query(Thread).filter_by(id=thread_id).first()
         if not t:
             raise HTTPException(404, "thread not found")
-        legacy_id = None
-        for b in (t.assigned_bots or []):
-            if isinstance(b, str) and b.startswith("legacy:"):
-                legacy_id = b[len("legacy:"):]
-                break
-        state = t.state
-    if not legacy_id:
-        return {"found": False, "files": [], "state": state, "note": "no legacy job dispatched yet"}
+        facts = _thread_facts(t)
+    return _collect_thread_deliverables(facts)
 
-    legacy_task_id = (getattr(t, "legacy_job_id", "") or "").strip()
-    # Resolve the jobs dir under whichever data path the legacy runtime wrote to.
-    base = "/data"
-    candidates = [
-        f"{base}/companies/{legacy_id}/workspace/jobs/{legacy_task_id}",
-        f"{base}/companies/companies/{legacy_id}/workspace/jobs/{legacy_task_id}",
-    ]
-    jobs_dir = None
+
+# ============================================================
+# Quality score — the eval rubric, on a live job
+# ============================================================
+#
+# The rubric (``evals/rubric.py``) scores a deliverable against its
+# brief. It has always been run over eval runs -- by
+# ``evals/run_eval.py`` and, for a live run, by
+# ``scripts/score_live_threads.py`` -- and the number never reached
+# the product: the customer could see the file, not how good it was.
+#
+# This endpoint is the SAME instrument, on the SAME input:
+#
+#   * the deliverable is read by the SAME reader the product already
+#     uses (``_collect_thread_deliverables``), so the score is about
+#     the file the customer downloads;
+#   * the brief is found the SAME way the live scorer finds it -- the
+#     eval brief whose TITLE is the thread's title;
+#   * the scoring itself is ``rubric.score()`` -- the module, not a
+#     copy of it, so the score on the dashboard is the score CI would
+#     give.
+#
+# A job the rubric cannot judge is not an error and not a zero: it is
+# ``scored: false`` with a null score.
+
+# The bands, from the rubric's own pass threshold (0.80) upwards.
+# ONE mapping, used everywhere a score is turned into a label.
+_SCORE_BANDS = (
+    (0.90, "excellent"),
+    (0.80, "good"),
+    (0.60, "needs work"),
+)
+_SCORE_BAND_FLOOR = "poor"
+_UNSCORED_BAND = "unscored"
+
+# The rubric module, loaded once (it is a file, not a package).
+_RUBRIC_MODULE = None
+
+
+def _score_band(score: float | None) -> str:
+    """The human label for a score."""
+    if score is None:
+        return _UNSCORED_BAND
+    for floor, label in _SCORE_BANDS:
+        if score >= floor:
+            return label
+    return _SCORE_BAND_FLOOR
+
+
+def _evals_dir():
+    """Where the eval set lives in this checkout.
+
+    In the repo it is ``<repo>/evals``; in the container the deploy
+    manifest puts it at ``/app/evals`` (the control plane is at
+    ``/app/app``).
+    """
+    from pathlib import Path
+
+    here = Path(__file__).resolve()
+    for cand in (here.parents[2] / "evals", here.parents[1] / "evals",
+                 Path("/app/evals")):
+        try:
+            if (cand / "rubric.py").is_file():
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def _rubric():
+    """The eval rubric (``evals/rubric.py``), loaded once.
+
+    The MODULE, never a copy of it: a second copy of the rubric is a
+    second opinion about what "good" means, and this project has
+    already paid for that mistake once.
+    """
+    global _RUBRIC_MODULE
+    if _RUBRIC_MODULE is not None:
+        return _RUBRIC_MODULE
+    import importlib.util
+    import sys
+
+    d = _evals_dir()
+    if d is None:
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "agent_corp_eval_rubric", d / "rubric.py")
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+    except Exception:  # noqa: BLE001
+        return None
+    _RUBRIC_MODULE = mod
+    return mod
+
+
+def _eval_brief_for(title: str):
+    """The eval brief a thread is running, if it is running one.
+
+    The live eval run opens a thread whose TITLE is the brief's title,
+    and ``scripts/score_live_threads.py`` matches them that way. This
+    is the same match, so a thread that is running an eval brief gets
+    the brief's own criteria -- its required sections, its minimum
+    word count, its banned phrases.
+
+    ``None`` for a product job that is not an eval brief.
+    """
+    mod = _rubric()
+    if mod is None or not (title or "").strip():
+        return None
+    try:
+        briefs = mod.load_briefs()
+    except Exception:  # noqa: BLE001
+        return None
+    want = str(title).strip()
+    loose = None
+    for brief in briefs:
+        bt = str(brief.get("title") or "").strip()
+        if bt == want:
+            return brief
+        if loose is None and bt.lower() == want.lower():
+            loose = brief
+    return loose
+
+
+def _thread_brief(facts: dict[str, Any]):
+    """The rubric brief for a job that is not an eval brief.
+
+    A product job carries its own contract: the file it was told to
+    write (``deliverable_filename``) and the set of files it was told
+    to ship (``deliverable_spec``). That contract is what the rubric's
+    contract gate checks, so it is the brief the rubric gets. The
+    criteria the job does not state are not invented here: the rubric
+    scores them as "the brief asked for nothing", which is what the
+    rubric says when a brief says nothing.
+
+    ``None`` when the job carries no contract at all: there is
+    nothing to judge, and a score with no criteria behind it is a
+    made-up number rather than a measurement.
+    """
+    spec = facts.get("deliverable_spec") or {}
+    if not isinstance(spec, dict):
+        spec = {}
+    filename = str(facts.get("deliverable_filename") or "").strip()
+    required = [str(f) for f in (spec.get("required_files") or [])]
+    if not filename and not required:
+        return None
+    rubric: dict[str, Any] = {}
+    if required:
+        rubric["required_files"] = required
+    return {
+        "id": f"thread:{facts.get('id')}",
+        "title": facts.get("title") or "",
+        "output_path": filename or required[0],
+        "rubric": rubric,
+    }
+
+
+def _thread_facts(t) -> dict[str, Any]:
+    """The facts about a thread the deliverable reader and the scorer need."""
+    return {
+        "id": t.id,
+        "title": t.title or "",
+        "state": t.state,
+        "assigned_bots": list(t.assigned_bots or []),
+        "legacy_job_id": (getattr(t, "legacy_job_id", "") or "").strip(),
+        "deliverable_filename": (getattr(t, "deliverable_filename", "") or "").strip(),
+        "deliverable_spec": getattr(t, "deliverable_spec", None) or {},
+    }
+
+
+def _collect_thread_deliverables(facts: dict[str, Any]) -> dict[str, Any]:
+    """The deliverable of a thread: its files, its package, its manifest.
+
+    ONE reader. ``GET /threads/{id}/deliverable`` shows the files to
+    the customer and ``GET /threads/{id}/score`` scores them, so the
+    two can never disagree about what the job shipped.
+    """
     import os
-    for p in candidates:
-        if os.path.exists(p):
-            jobs_dir = p
-            break
 
-    if not jobs_dir or not os.path.exists(jobs_dir):
-        return {"found": False, "files": [], "state": state, "note": "no deliverable on disk yet"}
+    from app.thread_dispatch import (
+        _collect_workspace_deliverables, _package_summary,
+        _resolve_legacy_file,
+    )
+
+    legacy_id = None
+    for b in (facts.get("assigned_bots") or []):
+        if isinstance(b, str) and b.startswith("legacy:"):
+            legacy_id = b[len("legacy:"):]
+            break
+    state = facts.get("state")
+    if not legacy_id:
+        return {"found": False, "files": [], "state": state,
+                "note": "no legacy job dispatched yet"}
+
+    legacy_task_id = facts.get("legacy_job_id") or ""
+    # The jobs folder of the job, under whichever data path the legacy
+    # runtime wrote to. ``_resolve_legacy_file`` is the one resolver:
+    # {data}/{id}/workspace/jobs/{task},
+    # {data}/companies/{id}/workspace/jobs/{task}, and
+    # {data}/companies/companies/{id}/workspace/jobs/{task}.
+    jobs_dir = _resolve_legacy_file(legacy_id, f"workspace/jobs/{legacy_task_id}")
+    if not jobs_dir or not os.path.isdir(jobs_dir):
+        return {"found": False, "files": [], "state": state,
+                "note": "no deliverable on disk yet"}
 
     files = _collect_workspace_deliverables(jobs_dir)
-    # v2.2.55: the PACKAGE and its MANIFEST.
-    #
-    # The customer gets the deliverable two ways: every file listed and
-    # individually downloadable, and one archive to download instead.
-    # The individual files are the contract -- a corrupt archive costs a
-    # click, not the work -- so the listing is never withheld.
     package = None
     manifest: dict[str, Any] = {}
     package, manifest = _package_summary(files)
@@ -676,6 +891,136 @@ def thread_deliverable(thread_id: str):
         "state": state,
         "legacy_task_id": legacy_task_id,
     }
+
+
+def _is_deliverable_file(entry: dict[str, Any]) -> bool:
+    """Is this file part of the deliverable, or is it the kernel's packaging?
+
+    The archive and its manifest are the kernel's sidecars, not the
+    customer's files -- the same rule the live scorer uses.
+    """
+    name = str(entry.get("name") or "")
+    if not name:
+        return False
+    if name.endswith(".manifest.json"):
+        return False
+    if name.endswith((".zip", ".tar", ".tar.gz", ".tgz")):
+        return False
+    return True
+
+
+def _unscored() -> dict[str, Any]:
+    """The answer for a job the rubric cannot judge.
+
+    Not an error and not a zero: a zero would say "this job is bad",
+    and a job that has not shipped yet is not bad.
+    """
+    return {"score": None, "max_score": 1.0, "band": _UNSCORED_BAND,
+            "criteria": [], "scored": False}
+
+
+def _score_thread(facts: dict[str, Any],
+                  deliverable: dict[str, Any]) -> dict[str, Any]:
+    """Score a thread's deliverable with the eval rubric."""
+    mod = _rubric()
+    if mod is None:
+        return _unscored()
+
+    files = [f for f in (deliverable.get("files") or [])
+             if isinstance(f, dict) and _is_deliverable_file(f)]
+    if not files:
+        # Nothing shipped: there is no deliverable to judge.
+        return _unscored()
+
+    brief = _eval_brief_for(facts.get("title") or "") or _thread_brief(facts)
+    if brief is None:
+        # No brief the rubric can use: no criteria, so no measurement.
+        return _unscored()
+
+    from pathlib import Path
+
+    contents: dict[str, str] = {}
+    for entry in files:
+        name = str(entry.get("name") or "")
+        if name and name not in contents:
+            contents[name] = str(entry.get("content") or "")
+
+    fname = Path(str(brief.get("output_path") or "")).name
+    if not fname:
+        fname = str(files[0].get("name") or "")
+    content = ""
+    path_used = fname
+    files_arg = None
+
+    if fname in contents:
+        content = contents[fname]
+        path_used = fname
+    else:
+        # The job shipped something else. The contract gate has to say
+        # so, so the path handed to the rubric is the file that WAS
+        # shipped -- a job that answered with the wrong file is a bad
+        # job, not an unjudged one.
+        actual = str(files[0].get("name") or "")
+        path_used = actual
+        content = contents.get(actual, "")
+
+    required = (brief.get("rubric") or {}).get("required_files") or []
+    if required:
+        # A SET deliverable is scored as a set: the contract gate asks
+        # whether every declared file is there, so the scorer has to
+        # hold them all. This is the live scorer's rule.
+        declared = {str(n).lstrip("./") for n in required}
+        subset = {n: c for n, c in contents.items() if n.lstrip("./") in declared}
+        if subset:
+            files_arg = subset
+            if fname in subset:
+                content = subset[fname]
+                path_used = fname
+            else:
+                # The entry the brief named is missing, but the rest of
+                # the set is here -- the contract gate must say so.
+                content = "\n".join(subset.values())
+                path_used = fname
+
+    try:
+        result = mod.score(brief, content, path=path_used, files=files_arg)
+    except Exception:  # noqa: BLE001
+        return _unscored()
+
+    scores = result.get("scores") or {}
+    criteria = [{"name": str(name),
+                 "score": round(float(scores.get(name, 0.0)), 4),
+                 "max": 1.0}
+                for name in mod.DIMENSIONS]
+    total = round(float(result.get("total") or 0.0), 4)
+    return {"score": total, "max_score": 1.0, "band": _score_band(total),
+            "criteria": criteria, "scored": True}
+
+
+@router.get("/threads/{thread_id}/score")
+def thread_score(thread_id: str):
+    """The quality score of a job's deliverable.
+
+    The SAME rubric the eval uses (``evals/rubric.py``) -- the module,
+    not a copy -- so the number on the dashboard is the number CI
+    would give for the same file.
+
+    A job with no deliverable yet, or one the rubric cannot judge, is
+    ``scored: false`` with a null score: it is not an error, and it is
+    not a zero.
+
+    This route is NOT owner-only. It shows the quality of a job, and
+    the dashboard shows it to whoever can see the job. It carries the
+    API key like every other ``/api`` route when one is configured,
+    and nothing more.
+    """
+    with get_bot_session() as s:
+        t = s.query(Thread).filter_by(id=thread_id).first()
+        if not t:
+            raise HTTPException(404, "thread not found")
+        facts = _thread_facts(t)
+    deliverable = _collect_thread_deliverables(facts)
+    return _score_thread(facts, deliverable)
 
 
 def _thread_to_dict(t: Thread, full: bool = False) -> dict[str, Any]:

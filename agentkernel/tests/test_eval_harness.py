@@ -46,13 +46,37 @@ class TestTheEvalSet(unittest.TestCase):
     def setUp(self) -> None:
         self.briefs = rubric.load_briefs()
 
-    def test_there_are_twenty_three_briefs(self) -> None:
+    def test_the_set_covers_the_shapes_it_must_cover(self) -> None:
         """v2.2.60: 23 -- the twenty documents plus THREE real freelance
         jobs: a landing page (three files, has to load), an interactive
         web app (a brew calculator) and a browser game (a canvas arcade
         game). The set is not documents-only any more, and the test says
-        so."""
-        self.assertEqual(len(self.briefs), 23)
+        so.
+
+        v2.2.88: the COUNT was hard-coded here, so every brief the set
+        gained meant editing this test -- and a test that has to be
+        edited whenever the thing it measures grows is a test that
+        quietly stops being run. The invariant is the SHAPES, not the
+        count: a landing page, an app and a game must be in the set, and
+        so must the briefs that DISCRIMINATE (the ones a competent but
+        imperfect agent does not score 1.000 on).
+        """
+        ids = {b["id"] for b in self.briefs}
+        for required in ("ticoshop-landing-page",
+                         "ticoshop-roast-calculator",
+                         "ticoshop-drip-arcade"):
+            self.assertIn(required, ids,
+                          "the set must contain the real freelance shapes: "
+                          "a landing page, an app and a game")
+        for discriminating in ("kestrel-scope-proposal",
+                               "northgate-migration-pack",
+                               "lantern-offline-poster",
+                               "cobalt-launch-plan",
+                               "bar-sol-menu-pack"):
+            self.assertIn(discriminating, ids,
+                          "the set must contain briefs that discriminate: a "
+                          "compliant but plausible deliverable must not "
+                          "score full marks on them")
 
     def test_the_brief_ids_are_unique(self) -> None:
         ids = [b["id"] for b in self.briefs]
@@ -146,18 +170,20 @@ class TestTheFixtureMode(unittest.TestCase):
     def test_every_reference_deliverable_passes_its_own_rubric(self) -> None:
         """If this fails, the rubric is unsatisfiable and the set is
         theatre."""
-        results = run_eval.run_fixture(rubric.load_briefs())
-        self.assertEqual(len(results), 23)
+        briefs = rubric.load_briefs()
+        results = run_eval.run_fixture(briefs)
+        self.assertEqual(len(results), len(briefs))
         failed = [(r["id"], r["issues"]) for r in results if not r["passed"]]
         self.assertEqual(failed, [],
                          f"these reference deliverables fail their own "
                          f"rubric: {failed}")
 
     def test_the_summary_is_complete(self) -> None:
-        results = run_eval.run_fixture(rubric.load_briefs())
+        briefs = rubric.load_briefs()
+        results = run_eval.run_fixture(briefs)
         summary = rubric.aggregate(results)
-        self.assertEqual(summary["briefs"], 23)
-        self.assertEqual(summary["passed"], 23)
+        self.assertEqual(summary["briefs"], len(briefs))
+        self.assertEqual(summary["passed"], len(briefs))
         self.assertEqual(summary["pass_rate"], 1.0)
         for d in rubric.DIMENSIONS:
             self.assertIn(d, summary["dimensions"])

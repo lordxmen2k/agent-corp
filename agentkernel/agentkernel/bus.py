@@ -1382,22 +1382,26 @@ class MessageBus:
             return ""
 
     def _file_hash(self, task_id: str, rel_path: str) -> str:
-        """The sha256 of a deliverable file, or "" if it cannot be read.
+        """The fingerprint of a deliverable file, or "" if it cannot be read.
 
         The path is resolved with the SAME helper ``write_file`` used
         (v2.2.51), so the kernel hashes the file the worker actually
         wrote -- not a path that merely looks right.
+
+        v2.2.87: it is the SAME fingerprint the QC's verdict records.
+        The two sides used different algorithms (truncated sha256 versus
+        the full sha256), so they could never be equal and every
+        "has this file changed?" question answered wrongly.
         """
-        import hashlib
         if not rel_path:
             return ""
         try:
-            from .tools import _resolve_workspace_file
+            from .tools import _content_hash, _resolve_workspace_file
             p = _resolve_workspace_file(self._company_id or "", rel_path,
                                         task_id)
             if p is None or not Path(p).is_file():
                 return ""
-            return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+            return _content_hash(p)
         except Exception:  # noqa: BLE001
             return ""
 

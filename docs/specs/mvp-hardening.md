@@ -3358,3 +3358,62 @@ The fourth guards the message the worker receives: it must say the file
 at that path is the version the QC ruled on.
 
 ---
+
+### 10.87 One fingerprint, one place (v2.2.87)
+
+**Live symptom.** The rule added in 10.86 -- "a revision whose file is
+still the QC's version is not done" -- never fired once. The Tico Coffee
+job (`fd52ea79`) had exactly the shape it was written for: the revision
+piece `e94f366c` was `running`, the file at its path was the version the
+QC had passed, and the watchdog had no idea.
+
+**The defect.** The two sides of the comparison used DIFFERENT
+algorithms for the same fingerprint:
+
+```python
+# the QC's verdict (tools.py)          # the watchdog (bus.py)
+hashlib.sha256(p.read_bytes())         hashlib.sha256(p.read_bytes())
+        .hexdigest()[:32]              .hexdigest()
+```
+
+One was 32 characters, the other 64. **They could never be equal.** So
+every "has this file changed?" question answered wrongly: the watchdog
+always believed the file had changed, which means:
+
+* the "this revision was never redone" rule never fired;
+* the note that tells the worker to REDO the work was never sent;
+* and the v2.2.69 guard -- "the file at that path is the version the QC
+  rejected, do not hand it over" -- never fired either, which is how a
+  revision ended up trying to hand the rejected file to the QC.
+
+The rule was correct and the comparison was broken. A rule that cannot
+fire is indistinguishable from a rule that does not exist.
+
+**The fix.** One fingerprint, one place: `tools._content_hash()` is the
+only thing that fingerprints a file, and `bus._file_hash()` calls it.
+The value is the truncated sha256 the verdict **already** stored, so
+the verdicts already on disk still compare correctly.
+
+The same lesson as everywhere else in this list: one concept, one
+implementation. Two implementations of "the fingerprint of this file"
+is two answers to the same question, and they disagreed.
+
+**The test fixture was wrong too.** `test_revision_watchdog.py` built
+its verdict hash with a third form (the full sha256), so the fixture
+passed against the broken pair and failed against the fixed one. The
+fixture now asks the kernel for the fingerprint
+(`tools._content_hash_bytes`) instead of inventing one -- which is the
+rule for a test as well: never hard-code the value the production code
+computes.
+
+#### Test
+
+`agentkernel/tests/test_unchanged_revision.py` -- two new tests:
+
+* `test_the_two_hashes_are_the_same_value` -- the verdict's fingerprint
+  and the watchdog's fingerprint of the same file must be equal;
+* `test_an_unchanged_revision_is_recognised_after_a_verdict` -- the
+  whole chain: a QC verdict, then a revision that never redid the work,
+  must be recognised.
+
+---

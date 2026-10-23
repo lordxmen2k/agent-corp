@@ -51,6 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkernel.bus import MessageBus  # noqa: E402
 from agentkernel.task import Subtask, SubtaskState, Task  # noqa: E402
 from agentkernel.task_store import TaskStore  # noqa: E402
+from agentkernel.tools import _content_hash_bytes  # noqa: E402
 
 
 class _Harness:
@@ -80,8 +81,8 @@ class _Harness:
                               "not match the markup", force=True)
         self.old.last_verdict = "fail"
         self.old.deliverable_path = self.job_rel
-        self.old.qc_content_hash = hashlib.sha256(
-            file_content.encode("utf-8")).hexdigest()
+        self.old.qc_content_hash = _content_hash_bytes(
+            file_content.encode("utf-8"))
         self.store.save_subtask(self.old)
 
         rev_spec: dict[str, Any] = {

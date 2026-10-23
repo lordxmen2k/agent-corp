@@ -92,6 +92,13 @@ PAIRS: list[tuple[str, str]] = [
     ("control-plane/app/bot_models.py", "/app/app/bot_models.py"),
     ("control-plane/app/avatars.py", "/app/app/avatars.py"),
     ("control-plane/app/docker_ops.py", "/app/app/docker_ops.py"),
+    # The EVAL RUBRIC and the eval set. The control plane scores a
+    # live job with the SAME module the eval uses -- not a copy of
+    # it -- so both have to reach the container. Without them the
+    # score endpoint cannot judge a job and says so, instead of
+    # guessing a number.
+    ("evals/rubric.py", "/app/evals/rubric.py"),
+    ("evals/briefs.json", "/app/evals/briefs.json"),
     ("company-image/app/main.py", "/company-image/app/main.py"),
 ]
 

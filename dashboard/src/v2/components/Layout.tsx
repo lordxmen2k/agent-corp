@@ -7,6 +7,7 @@ const NAV = [
   { to: "/v2/work", label: "Work", icon: "✦" },
   { to: "/v2/schedules", label: "Schedules", icon: "↻" },
   { to: "/v2/connections", label: "Connections", icon: "◈" },
+  { to: "/v2/operator", label: "Operator", icon: "◎" },
   { to: "/v2/settings", label: "Settings", icon: "○" },
 ];
 

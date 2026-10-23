@@ -17,12 +17,22 @@ objectively checkable:
 ``substance``    it says enough -- the word count clears the minimum.
 ``fidelity``     it contains no placeholder or banned filler.
 ``completeness`` every required field or column is there.
+``constraints``  the hard promises the brief made are kept: no network
+                 call, exactly six sections, the menu and the price list
+                 saying the same number.
 
 The content-level rules are the SAME code the kernel uses to decide
 whether a deliverable is acceptable (``agentkernel.drafts.check_text``),
 so the rubric and the QC can never disagree about what "good" means. A
 file the kernel would reject cannot score above the pass threshold on
 the matching brief.
+
+``constraints`` is the rubric's own sixth dimension and it is OFF by
+default: it carries no weight unless a brief declares constraint checks,
+so the briefs that existed before it are scored EXACTLY as they were. A
+brief that declares constraints turns it on, and then it is a gate like
+the other four: a deliverable that breaks a stated promise does not
+pass, however good the rest of it is.
 
 This module is import-safe and dependency-free: CI runs it with no API
 key and no network.
@@ -47,23 +57,51 @@ BRIEFS_PATH = EVALS_DIR / "briefs.json"
 EXPECTED_DIR = EVALS_DIR / "expected"
 
 # The default weighting. A brief may override any of them.
+#
+# ``constraints`` is OFF by default (weight 0.0): a brief that does not
+# declare constraint checks is scored exactly as it was before the
+# dimension existed, and its total does not move by a thousandth.
 DEFAULT_WEIGHTS: dict[str, float] = {
     "contract": 0.15,
     "structure": 0.30,
     "substance": 0.25,
     "fidelity": 0.20,
     "completeness": 0.10,
+    "constraints": 0.0,
 }
 
 DIMENSIONS = tuple(DEFAULT_WEIGHTS)
 
 DEFAULT_PASS_THRESHOLD = 0.80
 
+# The constraint keys a brief may declare. Every one of them is a
+# REGEX, so a brief can say "exactly six level-2 headings"
+# (``(?m)^##\s``) and not just "the word six appears".
+#
+#   required_regex     [regex, ...]      every one must match
+#   forbidden_regex    [regex, ...]      none may match
+#   min_counts         {regex: int}      must match at least int times
+#   max_counts         {regex: int}      must match at most int times
+#   per_file_required  {file: [regex]}  must match in THAT file
+#   per_file_forbidden {file: [regex]}  must not match in THAT file
+#   per_file_min_counts{file: {regex: int}}
+#   per_file_max_counts{file: {regex: int}}
+CONSTRAINT_KEYS = (
+    "required_regex",
+    "forbidden_regex",
+    "min_counts",
+    "max_counts",
+    "per_file_required",
+    "per_file_forbidden",
+    "per_file_min_counts",
+    "per_file_max_counts",
+)
+
 
 # ---- briefs -------------------------------------------------------------
 
 def load_briefs(path: Path | str | None = None) -> list[dict[str, Any]]:
-    """The eval set: 20 briefs."""
+    """The eval set: 28 briefs."""
     p = Path(path) if path else BRIEFS_PATH
     data = json.loads(p.read_text(encoding="utf-8"))
     briefs = data["briefs"] if isinstance(data, dict) else data
@@ -227,6 +265,113 @@ def _completeness_score(brief: dict[str, Any], content: str) -> tuple[float, str
         "missing field(s): " + ", ".join(str(m) for m in missing)
 
 
+# ---- constraints ---------------------------------------------------------
+#
+# The five dimensions above are the kernel's checks, and they all ask
+# the same kind of question: is the file THERE, does it have the right
+# SHAPE, is it long enough, is it clean, are the fields filled in.
+#
+# A brief can promise things that none of those questions can see. The
+# poster that must open from a USB stick with no network call. The
+# checklist that must have exactly six items, each with an owner. The
+# menu and the price list that must say the same number. A deliverable
+# that breaks one of those promises is not "a bit less good" -- it is
+# the wrong deliverable, and the old rubric scored it 1.000.
+#
+# So a brief may declare CONSTRAINTS, and the scorer checks them
+# against the files themselves. A brief that declares none is scored
+# exactly as it was before this existed.
+
+def _has_constraints(brief: dict[str, Any]) -> bool:
+    rubric = brief.get("rubric") or {}
+    return any(rubric.get(key) for key in CONSTRAINT_KEYS)
+
+
+def _constraint_files(brief: dict[str, Any], content: str,
+                      files: dict[str, str] | None) -> dict[str, str]:
+    """The files a per-file constraint is checked against.
+
+    A set deliverable has the mapping it was given. A document brief
+    has one file: the one the brief asked for.
+    """
+    if files:
+        return {str(name).lstrip("./"): body for name, body in files.items()}
+    name = Path(str(brief.get("output_path") or "deliverable.md")).name
+    return {name: content or ""}
+
+
+def _constraints_score(brief: dict[str, Any], content: str,
+                       files: dict[str, str] | None = None
+                       ) -> tuple[float, str]:
+    """The hard promises the brief made, checked against the files.
+
+    Returns 1.0 when every constraint holds and 0.0 when any of them does
+    not, plus a message naming the ones that do not.
+    """
+    rubric = brief.get("rubric") or {}
+    if not _has_constraints(brief):
+        return 1.0, ""
+    file_map = _constraint_files(brief, content, files)
+    package = "\n".join(file_map.values())
+    checks: list[tuple[str, bool]] = []
+
+    for pattern in rubric.get("required_regex") or []:
+        checks.append((f"must match {pattern!r}",
+                       re.search(str(pattern), package) is not None))
+    for pattern in rubric.get("forbidden_regex") or []:
+        checks.append((f"must not match {pattern!r}",
+                       re.search(str(pattern), package) is None))
+    for pattern, want in (rubric.get("min_counts") or {}).items():
+        found = len(re.findall(str(pattern), package))
+        checks.append((f"must match {pattern!r} at least {int(want)} time(s), "
+                       f"found {found}", found >= int(want)))
+    for pattern, want in (rubric.get("max_counts") or {}).items():
+        found = len(re.findall(str(pattern), package))
+        checks.append((f"must match {pattern!r} at most {int(want)} time(s), "
+                       f"found {found}", found <= int(want)))
+
+    for name, patterns in (rubric.get("per_file_required") or {}).items():
+        body = file_map.get(str(name).lstrip("./"))
+        for pattern in patterns or []:
+            checks.append((
+                f"{name} must match {pattern!r}",
+                body is not None and re.search(str(pattern), body) is not None))
+    for name, patterns in (rubric.get("per_file_forbidden") or {}).items():
+        body = file_map.get(str(name).lstrip("./"))
+        for pattern in patterns or []:
+            checks.append((
+                f"{name} must not match {pattern!r}",
+                body is None or re.search(str(pattern), body) is None))
+    for name, wanted in (rubric.get("per_file_min_counts") or {}).items():
+        body = file_map.get(str(name).lstrip("./")) or ""
+        for pattern, want in (wanted or {}).items():
+            found = len(re.findall(str(pattern), body))
+            checks.append((f"{name} must match {pattern!r} at least "
+                           f"{int(want)} time(s), found {found}",
+                           found >= int(want)))
+    for name, wanted in (rubric.get("per_file_max_counts") or {}).items():
+        body = file_map.get(str(name).lstrip("./")) or ""
+        for pattern, want in (wanted or {}).items():
+            found = len(re.findall(str(pattern), body))
+            checks.append((f"{name} must match {pattern!r} at most "
+                           f"{int(want)} time(s), found {found}",
+                           found <= int(want)))
+
+    if not checks:
+        return 1.0, ""
+    failures = [label for label, ok in checks if not ok]
+    if not failures:
+        return 1.0, ""
+    # BINARY, and deliberately so.
+    #
+    # A promise is a contract, not a score. A poster that phones home is
+    # not "a bit less good" than one that does not -- it is the wrong
+    # poster, and a partial credit would put it within a few thousandths
+    # of a correct one. That is exactly the floor check this dimension
+    # exists to end.
+    return 0.0, "; ".join(failures[:6])
+
+
 def score(brief: dict[str, Any], content: str,
           path: str | None = None,
           files: dict[str, str] | None = None) -> dict[str, Any]:
@@ -248,6 +393,7 @@ def score(brief: dict[str, Any], content: str,
     substance, i_substance = _substance_score(brief, content)
     fidelity, i_fidelity = _fidelity_score(brief, content)
     completeness, i_completeness = _completeness_score(brief, content)
+    constraints, i_constraints = _constraints_score(brief, content, files)
 
     scores = {
         "contract": contract,
@@ -255,11 +401,12 @@ def score(brief: dict[str, Any], content: str,
         "substance": substance,
         "fidelity": fidelity,
         "completeness": completeness,
+        "constraints": constraints,
     }
     weights = _weights(brief)
     total = sum(scores[k] * weights.get(k, 0.0) for k in scores)
     issues = [i for i in (i_contract, i_structure, i_substance,
-                          i_fidelity, i_completeness) if i]
+                          i_fidelity, i_completeness, i_constraints) if i]
     threshold = float(brief.get("pass_threshold", DEFAULT_PASS_THRESHOLD))
 
     # GATES.
@@ -272,12 +419,18 @@ def score(brief: dict[str, Any], content: str,
     #
     # ``completeness`` is the rubric's own dimension and stays weighted:
     # it says how much of what was asked for is actually there.
+    #
+    # ``constraints`` is the rubric's own dimension too, and it IS a
+    # gate -- but only for a brief that declares constraint checks. A
+    # brief that declares none has the same four gates it always had.
     gates = {
         "contract": contract,
         "structure": structure,
         "substance": substance,
         "fidelity": fidelity,
     }
+    if _has_constraints(brief):
+        gates["constraints"] = constraints
     failed_gates = [k for k, v in gates.items() if v < 1.0]
     return {
         "id": brief.get("id"),
@@ -325,7 +478,7 @@ def format_report(results: list[dict[str, Any]],
     """A human-readable report."""
     lines = []
     head = (f"{'brief':<32}{'role':<13}{'con':>5}{'str':>5}{'sub':>5}"
-            f"{'fid':>5}{'cmp':>5}{'total':>8}  ")
+            f"{'fid':>5}{'cmp':>5}{'cst':>5}{'total':>8}  ")
     lines.append(head)
     lines.append("-" * len(head))
     for r in results:
@@ -334,7 +487,8 @@ def format_report(results: list[dict[str, Any]],
         lines.append(
             f"{str(r['id'])[:31]:<32}{str(r['role'])[:12]:<13}"
             f"{s['contract']:>5.2f}{s['structure']:>5.2f}{s['substance']:>5.2f}"
-            f"{s['fidelity']:>5.2f}{s['completeness']:>5.2f}{r['total']:>8.3f}"
+            f"{s['fidelity']:>5.2f}{s['completeness']:>5.2f}"
+            f"{s.get('constraints', 1.0):>5.2f}{r['total']:>8.3f}"
             f"  {mark}")
         for issue in r.get("issues", []):
             lines.append(f"      - {issue}")
@@ -345,7 +499,8 @@ def format_report(results: list[dict[str, Any]],
         f"{'MEAN':<32}{'':<13}"
         f"{dims.get('contract', 0):>5.2f}{dims.get('structure', 0):>5.2f}"
         f"{dims.get('substance', 0):>5.2f}{dims.get('fidelity', 0):>5.2f}"
-        f"{dims.get('completeness', 0):>5.2f}{summary['mean_total']:>8.3f}")
+        f"{dims.get('completeness', 0):>5.2f}"
+        f"{dims.get('constraints', 1.0):>5.2f}{summary['mean_total']:>8.3f}")
     lines.append(f"pass rate: {summary['passed']}/{summary['briefs']} "
                  f"({summary['pass_rate'] * 100:.0f}%)")
     return "\n".join(lines)

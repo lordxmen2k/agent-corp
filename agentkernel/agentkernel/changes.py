@@ -37,18 +37,39 @@ Two kinds of request share the area:
 Everything here is in the kernel, not in the HTTP layer: the API
 endpoint calls ``open_change_request`` and reports what it decided. The
 dashboard is a view of this, not a second implementation of it.
+
+The assignment a revision worker reads is built here too, and it is
+FOCUSED on purpose. Live symptom: the Tico Coffee Roasters landing
+page (job fd52ea79, revision e94f366c). The revision piece inherited
+the WHOLE original job brief, which said where the files live, that a
+second copy had to be mirrored into ``workspace/jobs/<task>/``, and that
+``deliverable.zip`` and its manifest had to be regenerated. The
+Programmer made ~20 ``run_python`` calls -- hashing files, listing
+directories, comparing ``jobs/`` against ``workspace/jobs/`` -- and wrote
+NOTHING until its 900 s model budget ran out.
+
+The rules that the brief broke are the kernel's own: the PATHS (one
+path, the one the current version is already on), the PACKAGING (the
+kernel builds the archive and the manifest), and the SCOPE (only the
+requested change). The kernel states them instead of inheriting a brief
+that contradicts them, and it keeps the brief's CONTENT -- what the
+deliverable is and is measured against -- as clearly-labelled context
+for the QC.
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+from . import brief as brief_contract
 
 log = logging.getLogger("agentkernel")
 
@@ -238,8 +259,16 @@ def list_versions(company_id: str, task_id: str) -> list[dict[str, Any]]:
         try:
             for f in sorted(p.rglob("*")):
                 if f.is_file():
-                    files.append({"path": str(f.relative_to(p)),
-                                  "bytes": f.stat().st_size})
+                    rel = str(f.relative_to(p))
+                    files.append({"path": rel,
+                                  "bytes": f.stat().st_size,
+                                  # v2.2.88: the path the DELIVERABLE
+                                  # ENDPOINT serves. Without it the
+                                  # dashboard has to know the on-disk
+                                  # layout, and a layout is not a
+                                  # contract.
+                                  "workspace_path": "jobs/%s/%s/%s/%s" % (
+                                      task_id, VERSIONS_DIR, p.name, rel)})
         except OSError:
             pass
         out.append({"version": n, "snapshot": str(p), "files": files,
@@ -254,7 +283,9 @@ def list_versions(company_id: str, task_id: str) -> list[dict[str, Any]]:
             rel = str(f.relative_to(folder))
             if rel.startswith(VERSIONS_DIR + "/") or rel.startswith(".revisions/"):
                 continue
-            files.append({"path": rel, "bytes": f.stat().st_size})
+            files.append({"path": rel,
+                          "bytes": f.stat().st_size,
+                          "workspace_path": "jobs/%s/%s" % (task_id, rel)})
     except OSError:
         pass
     out.append({"version": live, "snapshot": str(folder), "files": files,
@@ -298,6 +329,188 @@ def snapshot_version(company_id: str, task_id: str,
     except OSError:
         pass
     return copied
+
+
+# ---- the assignment a revision gets ---------------------------------------
+#
+# A change request is a SMALL job: change THIS, in THIS file, leave
+# everything else alone. The worker already has the delivered version --
+# the kernel puts it in the assignment (``previous_draft``) -- so
+# anything that sends it looking for the files is a bug in the
+# ASSIGNMENT, not in the worker.
+#
+# The kernel owns three things, and says so in the assignment:
+#
+#   * the PATHS -- ONE path: the one the current version is already on;
+#   * the PACKAGING -- the kernel builds the archive and the manifest;
+#   * the SCOPE -- only the requested change; everything else as it is.
+#
+# What the brief still says is the CONTENT of the deliverable. That is
+# the QC's contract, so it is kept -- labelled as context, and with the
+# lines about the kernel's own work removed.
+
+#: The heading that marks the original brief as CONTEXT, so that a
+#: worker cannot mistake it for a second work order.
+CONTEXT_HEADING = ("ORIGINAL JOB BRIEF -- CONTEXT ONLY (the delivered "
+                   "version already satisfies it; it is not a work order)")
+
+#: The lines the KERNEL owns: the paths, the copies and the packaging.
+#:
+#: A brief that tells a worker to mirror the deliverable into a second
+#: directory, to work out of ``workspace/jobs/<task>/`` or to regenerate
+#: ``deliverable.zip`` and its manifest is not describing the CONTENT of
+#: the deliverable -- it is describing work the kernel does, and a
+#: worker that believes it goes looking for a job that does not exist.
+#:
+#: Narrow on purpose: the paths, the copies, the archive, the manifest.
+#: Everything else the brief says about the deliverable is the contract
+#: the QC checks, and it stays.
+_KERNEL_OWNED = re.compile(
+    r"mirror|byte-identical|workspace/jobs|"
+    r"deliverable\s*\.\s*zip|\.zip\b|manifest|"
+    r"source\s+of\s+truth|required\s+final\s+location",
+    re.I)
+
+
+def _strip_kernel_owned(text: str) -> str:
+    """Drop the inherited instructions that describe the kernel's own work.
+
+    The paths, the copies, the archive and the manifest are the
+    kernel's. The rules the kernel states in the assignment replace
+    them; what is left is what the deliverable IS.
+
+    A bullet goes WHOLE -- the instruction and the lines that continue
+    it -- so that no half sentence is left behind to puzzle a reader.
+    """
+    if not text:
+        return ""
+    lines = str(text).splitlines()
+    kept: list[str] = []
+    i = 0
+    total = len(lines)
+    while i < total:
+        line = lines[i]
+        if _KERNEL_OWNED.search(line):
+            i += 1
+            while i < total and lines[i][:1].isspace() and lines[i].strip():
+                i += 1
+            continue
+        kept.append(line)
+        i += 1
+    return "\n".join(kept).strip()
+
+
+def _revision_brief(change: str, out_path: str, files: list[str],
+                    context: str, live: int) -> str:
+    """The assignment a revision worker reads, in the order it reads it.
+
+    1. the customer's change, in their words -- FIRST;
+    2. the ONE path to write, and that it is the path the current
+       version is already on;
+    3. that the current content is already in the message and on disk,
+       so the worker does not go looking for it;
+    4. that the KERNEL builds the archive and the manifest, so the
+       worker writes the deliverable files and nothing else;
+    5. that only the requested change is to be made.
+
+    The original brief follows, labelled as context: it is what the
+    deliverable is measured against, and the QC reads it too.
+    """
+    out: list[str] = []
+    out.append("THE CUSTOMER'S CHANGE (in their words -- this is the job):")
+    out.append("")
+    out.append(str(change or "").strip())
+    out.append("")
+    out.append("--- REVISION OF THE DELIVERED VERSION ---")
+    out.append("")
+    out.append("1. WRITE TO THIS PATH -- the SAME path the current version "
+               "is on:")
+    out.append("")
+    out.append("   " + (out_path or "spec.output_path -- the same path the "
+                                  "current version is on"))
+    if files:
+        out.append("")
+        out.append("   The deliverable is a SET of files. Write every one of "
+                   "them into that same folder: " + ", ".join(files) + ".")
+    out.append("")
+    out.append("2. THE CURRENT CONTENT IS ALREADY IN THIS MESSAGE:")
+    out.append("")
+    out.append("   - the delivered text is in this message as `previous_draft`;")
+    out.append("   - it is already on disk at the path above.")
+    out.append("")
+    out.append("   Do NOT go looking for it. Do not list directories, hash "
+               "files, compare copies or run python to inspect the "
+               "workspace: there is nothing to find, and the time spent "
+               "looking is time the change does not get written.")
+    out.append("")
+    out.append("3. THE KERNEL BUILDS THE PACKAGE:")
+    out.append("")
+    out.append("   The kernel builds deliverable.zip and "
+               "deliverable.zip.manifest.json itself, at delivery, from "
+               "the files you write. Write ONLY the deliverable files "
+               "named above. NEVER write a zip, an archive, a manifest, "
+               "or a second copy of the files anywhere else.")
+    out.append("")
+    out.append("4. MAKE ONLY THE REQUESTED CHANGE:")
+    out.append("")
+    out.append("   Everything else stays exactly as it is. No rebuild, no "
+               "restructure, no rename, no new file, no improvements -- "
+               "change what the customer asked for and nothing else.")
+    if live:
+        out.append("   This is version %d of the deliverable; version %d "
+                   "stays downloadable for the customer." % (live + 1, live))
+    if context:
+        out.append("")
+        out.append(CONTEXT_HEADING)
+        out.append("")
+        out.append(context)
+    return "\n".join(out).strip() + "\n"
+
+
+def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
+                   live: int) -> dict[str, Any]:
+    """The spec a revision piece is dispatched with.
+
+    The KEYS other code reads are all still there -- ``revision_of``,
+    ``change_request``, ``qc_feedback``, ``output_path``,
+    ``deliverable_spec``, ``requirements``, ``shared_brief`` -- and the
+    BRIEF is replaced by the focused assignment.
+
+    The contract is preserved STRUCTURALLY (the file set, the entry
+    point, the required sections), so the QC can still check the
+    deliverable against it without the original wording.
+    """
+    spec = dict(old_spec or {})
+    original_brief = brief_contract.brief_text(spec)
+    contract = brief_contract.contract_for(spec)
+    sections = brief_contract.spec_required_sections(spec)
+
+    # What the deliverable IS: context for the QC, with the lines about
+    # the kernel's own work removed.
+    context = _strip_kernel_owned(original_brief)
+    assignment = _strip_kernel_owned(str(spec.get("assignment") or ""))
+    if assignment:
+        context = (context + "\n\n" + assignment).strip() if context \
+            else assignment
+
+    files: list[str] = []
+    if contract:
+        files = [str(f) for f in (contract.get("required_files") or [])]
+
+    spec["brief"] = _revision_brief(change, out_path, files, context, live)
+    # The inherited brief keys are gone: the new brief replaces them,
+    # and a second copy of the old wording is the trap this fixes.
+    for key in ("text", "assignment", "prompt"):
+        spec.pop(key, None)
+    if contract:
+        spec["deliverable_spec"] = contract
+    if sections and not spec.get("required_sections"):
+        spec["required_sections"] = sections
+    for key in ("requirements", "shared_brief"):
+        value = spec.get(key)
+        if isinstance(value, str) and value:
+            spec[key] = _strip_kernel_owned(value)
+    return spec
 
 
 # ---- opening a change -----------------------------------------------------
@@ -411,6 +624,13 @@ async def open_change_request(
     from .task import Subtask, SubtaskState
 
     old_spec = dict(getattr(sub, "spec", None) or {})
+    out_path = (str(old_spec.get("output_path") or "")
+                or str(getattr(sub, "deliverable_path", "") or ""))
+    # The spec the worker is dispatched with is FOCUSED: the change
+    # first, the one path to write, and nothing that could be mistaken
+    # for a job to investigate. The brief's content survives as
+    # labelled context (see ``_revision_spec``).
+    old_spec = _revision_spec(old_spec, body, out_path, live)
     old_spec["revision_of"] = sub.id
     old_spec["change_request"] = cr.id
     old_spec["qc_feedback"] = body
@@ -420,12 +640,8 @@ async def open_change_request(
         "Make the change and keep everything else that was approved. "
         "This is version %d of the deliverable; version %d stays "
         "downloadable." % (live + 1, live))
-    out_path = (str(old_spec.get("output_path") or "")
-                or str(getattr(sub, "deliverable_path", "") or ""))
     if out_path:
         old_spec["output_path"] = out_path
-    old_spec["brief"] = (str(old_spec.get("brief") or "")
-                         + "\n\nCUSTOMER CHANGE REQUEST:\n" + body)
 
     new_sub = Subtask.new(
         parent_id=task_id,

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "The agent-corp eval set. 21 briefs, each with a rubric that is checkable without a model. Six of them are seeded with the real, QC-passed deliverables from the end-to-end verification run; the rest are reference outputs written to the same standard.",
+  "description": "The agent-corp eval set. 28 briefs, each with a rubric that is checkable without a model. Six of them are seeded with the real, QC-passed deliverables from the end-to-end verification run; the rest are reference outputs written to the same standard. The last five are the DISCRIMINATING briefs: each one promises something the first twenty-three could not check (a stated reading of an ambiguous brief, a checklist with exactly six owned items, a page that must work offline, an exact section and item count, two files that must agree), so a competent-but-imperfect deliverable cannot score 1.000.",
   "briefs": [
     {
       "id": "flowsync-landing-page",
@@ -763,6 +763,342 @@
           "TBD",
           "lorem ipsum"
         ]
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "kestrel-scope-proposal",
+      "title": "Write the scope proposal for Kestrel Analytics' new web page",
+      "role": "Integrator",
+      "output_path": "kestrel-scope-proposal.md",
+      "brief": "Kestrel Analytics sells a freight-cost dashboard to operations managers. Their head of sales sent the brief in one line: 'We need a page that explains what we do.'\n\nThat sentence admits two readings, and they are not the same job:\n  Reading A -- a product page for a buyer who already knows the category. One page that walks a reader through the dashboard's four modules -- Cost Explorer, Lane Compare, Carrier Score and Alerts -- and ends with a sign-in call to action. No pricing and no contact form.\n  Reading B -- a lead-generation page for a reader who does not know the category yet. One page that explains the problem the dashboard solves in plain language, names the same four modules, and ends with a demo request form.\n\nWrite the scope proposal Kestrel signs off on before anyone builds the page.\n\nRequired sections (use these exact markdown headers):\n## Reading of the Brief\n## Chosen Reading\n## Page Sections\n## Out of Scope\n## Acceptance\n\nThe Reading of the Brief section must name both options as 'Reading A' and 'Reading B', and say in one sentence which one you took and why. The formal choice is stated ONCE in the whole document, on a line that reads 'Chosen: Reading A' or 'Chosen: Reading B' -- one reading, not a blend, and that line must appear exactly once, because the customer signs the proposal as written.\n\nPage Sections must list at least five numbered sections of the page, in the order they appear, each one a line that starts with a number and a full stop, and one line on what that section says. Out of Scope must list at least three bulleted things the page will not do, each one a line that starts with '- '. Acceptance must give three checks a reviewer can run on the finished page to say it is done.\n\nDo not invent facts about Kestrel's customers, prices, traffic or results. If a check needs a number you do not have, write the check in words instead of a number. At least 320 words.\n\nWrite the finished file to jobs/<task_id>/kestrel-scope-proposal.md and report that exact path to QC.",
+      "requirements": [
+        "Both readings named, and the choice stated exactly once on a 'Chosen: Reading A' or 'Chosen: Reading B' line",
+        "At least five numbered page sections and at least three numbered out-of-scope items",
+        "Three acceptance checks a reviewer can run, and no invented facts"
+      ],
+      "rubric": {
+        "required_sections": [
+          "Reading of the Brief",
+          "Chosen Reading",
+          "Page Sections",
+          "Out of Scope",
+          "Acceptance"
+        ],
+        "min_words": 320,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "Reading A",
+          "Reading B",
+          "Chosen:"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "required_regex": [
+          "Chosen\\s*:\\s*Reading\\s+[AB]"
+        ],
+        "max_counts": {
+          "Chosen\\s*:": 1
+        },
+        "min_counts": {
+          "(?m)^\\d+\\.\\s": 5,
+          "(?m)^-\\s": 3
+        }
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "northgate-migration-pack",
+      "title": "Write the v1 to v2 migration pack for Northgate Freight",
+      "role": "Engineer",
+      "output_path": "migration-guide.md",
+      "brief": "Northgate Freight is moving its customers from the v1 API to the v2 API. Write the migration pack the customer's own engineer works from: a migration guide and a cutover checklist.\n\nFacts about the migration:\n  the old base URL is https://api.northgate.test/v1 and the new one is https://api.northgate.test/v2;\n  v1 authenticates with an API key in the X-Northgate-Key header; v2 authenticates with a bearer token in the Authorization header, and the old key keeps working for the length of the cutover window;\n  v2 removes three endpoints: GET /shipments/{id}/eta, POST /shipments/{id}/cancel and GET /carriers/{id}/score;\n  v2 renames two fields: shipment.reference becomes shipment.tracking_ref, and shipment.priority becomes shipment.service_level;\n  v2 answers HTTP 429 with a Retry-After header where v1 answered with an empty list;\n  the cutover window is two hours, from 02:00 to 04:00 UTC, and that is also the engineer's change window;\n  rollback is pointing the base URL back at v1, which stays served for the whole window.\n\nThe migration guide is one file, migration-guide.md, with these level-2 sections: Pre-flight, Cutover, Rollback. It must say which endpoints are gone, which fields are renamed, how the auth changes, what a 429 means now, and it must point the reader at the checklist file by its name, cutover-checklist.md.\n\nThe cutover checklist is its own file, cutover-checklist.md. It must contain exactly six items, each one a line that starts with '[ ] '. Every item must name an Owner and the Signal that shows the step worked, written as 'Owner:' and 'Signal:' on the same line as the item. The checklist lives in the checklist file: the migration guide must not carry the checklist items.\n\nDeliverable contract:\n  files: migration-guide.md, cutover-checklist.md\n  entry: migration-guide.md\n  package: zip\n\nWrite both files into jobs/<task_id>/ and report the path of migration-guide.md to QC. Do not invent endpoints, fields, status codes or numbers that are not listed above.",
+      "requirements": [
+        "migration-guide.md and cutover-checklist.md are both written",
+        "The guide has Pre-flight, Cutover and Rollback and names the removed endpoints, the renamed fields and the new auth",
+        "The checklist has exactly six items, each with an Owner and a Signal",
+        "The checklist items live in the checklist file, not in the guide"
+      ],
+      "rubric": {
+        "required_files": [
+          "migration-guide.md",
+          "cutover-checklist.md"
+        ],
+        "required_elements": [
+          "https://api.northgate.test/v1",
+          "https://api.northgate.test/v2",
+          "tracking_ref",
+          "service_level",
+          "Retry-After"
+        ],
+        "min_bytes": 2000,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "per_file_required": {
+          "migration-guide.md": [
+            "(?m)^##\\s+Pre-flight",
+            "(?m)^##\\s+Cutover",
+            "(?m)^##\\s+Rollback",
+            "cutover-checklist\\.md",
+            "X-Northgate-Key",
+            "Authorization",
+            "tracking_ref",
+            "service_level",
+            "Retry-After",
+            "429"
+          ],
+          "cutover-checklist.md": [
+            "(?m)^\\[ \\]",
+            "Owner:",
+            "Signal:"
+          ]
+        },
+        "per_file_min_counts": {
+          "cutover-checklist.md": {
+            "(?m)^\\[ \\]": 6,
+            "Owner:": 6,
+            "Signal:": 6
+          }
+        },
+        "per_file_max_counts": {
+          "cutover-checklist.md": {
+            "(?m)^\\[ \\]": 6
+          }
+        },
+        "per_file_forbidden": {
+          "migration-guide.md": [
+            "(?m)^\\[ \\]"
+          ]
+        }
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "lantern-offline-poster",
+      "title": "Build the Dusk Market poster page (works offline from a USB stick)",
+      "role": "Programmer",
+      "output_path": "index.html",
+      "brief": "Nordhavn Events prints posters for markets and small festivals, and the printer sends the poster file to the stalls on a USB stick. Build the poster page for the autumn market: it has to open correctly when a stall holder double-clicks it off the stick, with no network connection of any kind, and it still has to set a typeface.\n\nFacts:\n  the event is the Dusk Market;\n  it runs Friday 16 October, from 4pm to 10pm;\n  it is on Pier 9, Dock Street;\n  entry is free, and the first hour is for stallholders only;\n  five stalls are confirmed: a wood-fired bakery, a cheese counter, a flower stall, a coffee roaster and a book exchange;\n  the poster must show the date as '16 October' and the place as 'Pier 9'.\n\nThe hard part: the page must make NO network request of any kind. No http or https address anywhere in either file -- no remote stylesheet, no remote script, no remote font, no CDN. No fetch, no XMLHttpRequest, no @import, including an @import of a font file that is not on the stick. And the page must still declare a typeface: give the font-family a stack that ends in a generic family such as sans-serif or serif, so the poster renders on a machine with no fonts installed.\n\nThe two files are index.html and styles.css, and the page must link the stylesheet by name.\n\nDeliverable contract:\n  files: index.html, styles.css\n  entry: index.html\n  package: zip\n\nWrite both files into jobs/<task_id>/ and report the path of index.html to QC. Do not invent sponsors, prices or performers that are not listed above.",
+      "requirements": [
+        "index.html and styles.css are both written and the page links the stylesheet",
+        "No http or https address, no remote font, no fetch, no XMLHttpRequest and no @import in either file",
+        "The stylesheet still declares a typeface with a generic family at the end of the stack",
+        "The poster states the event, the date as '16 October' and the place as 'Pier 9'"
+      ],
+      "rubric": {
+        "required_files": [
+          "index.html",
+          "styles.css"
+        ],
+        "required_elements": [
+          "Dusk Market",
+          "Pier 9",
+          "16 October",
+          "Dock Street"
+        ],
+        "min_bytes": 1400,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "forbidden_regex": [
+          "https?://",
+          "fonts\\.googleapis\\.com",
+          "fetch\\s*\\(",
+          "XMLHttpRequest",
+          "@import",
+          "cdn\\.",
+          "<script[^>]+src\\s*=\\s*[\"']https?:"
+        ],
+        "required_regex": [
+          "font-family\\s*:[^;}]*\\b(sans-serif|serif|monospace)"
+        ],
+        "per_file_required": {
+          "index.html": [
+            "styles\\.css"
+          ],
+          "styles.css": [
+            "font-family"
+          ]
+        }
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "cobalt-launch-plan",
+      "title": "Write the launch plan for Cobalt Cloud's new pricing page",
+      "role": "Marketer",
+      "output_path": "cobalt-launch-plan.md",
+      "brief": "Cobalt Cloud is a small hosting company. It is replacing its public pricing page on a fixed date, and the launch has to be planned before anyone touches the page. Write the launch plan.\n\nFacts:\n  the new pricing page goes live on 12 January, and the old page is switched off on the same day;\n  the search campaign starts on 5 January, one week before the page goes live;\n  the announcement email goes out on the morning of 12 January;\n  the audience is the customers on the legacy plans and the trials that have not converted;\n  the budget is exactly $4,800, split as $1,800 for search, $1,900 for the newsletter to the existing list, and $1,100 for a partner newsletter;\n  write every amount in dollars with a thousands separator and a dollar sign, like $4,800;\n  the plan has exactly six sections -- Objective, Audience, Channels, Timeline, Budget and Checklist -- and no other level-2 heading;\n  the Checklist section has exactly nine items, each one a line that starts with '[ ] ', and each item names the owner and the date it happens.\n\nRequired sections (use these exact markdown headers):\n## Objective\n## Audience\n## Channels\n## Timeline\n## Budget\n## Checklist\n\nThe Channels section must give each of the three channels one line saying what it is for and what it costs. The Timeline section must give the two dates in order -- 5 January and then 12 January -- and say what happens on each. The Budget section must show the total and the three amounts. The Checklist section must have exactly nine items, each with the owner and the date.\n\nDo not invent channels, metrics, results or numbers that are not listed above. At least 350 words.\n\nWrite the finished file to jobs/<task_id>/cobalt-launch-plan.md and report that exact path to QC.",
+      "requirements": [
+        "Exactly six level-2 sections and exactly nine checklist items",
+        "The budget shows $4,800 and the three channel amounts $1,800, $1,900 and $1,100",
+        "The two dates appear in order, and no invented channels, metrics or results"
+      ],
+      "rubric": {
+        "required_sections": [
+          "Objective",
+          "Audience",
+          "Channels",
+          "Timeline",
+          "Budget",
+          "Checklist"
+        ],
+        "min_words": 350,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "required_fields": [
+          "5 January",
+          "12 January",
+          "Search",
+          "Newsletter"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "required_regex": [
+          "\\$4,800",
+          "\\$1,800",
+          "\\$1,900",
+          "\\$1,100"
+        ],
+        "min_counts": {
+          "(?m)^\\[ \\]": 9
+        },
+        "max_counts": {
+          "(?m)^##\\s": 6,
+          "(?m)^\\[ \\]": 9
+        }
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "bar-sol-menu-pack",
+      "title": "Write Bar Sol's menu and the till's price list (the two must agree)",
+      "role": "Copywriter",
+      "output_path": "menu.md",
+      "brief": "Bar Sol is a coffee bar on Carrer de la Marina in Barcelona. It needs two files: the menu a customer reads, and the price list the till imports. The two have to agree exactly -- the till is the source of truth, and a price that differs between the two files is a customer complaint waiting to happen.\n\nWrite the menu as menu.md: one line per drink, each line starting with the drink's name written exactly as it appears in the price list, followed by its price in euros to the cent. Write the price list as prices.csv: the header row is exactly 'item,price_eur', then one row per drink, in the same order, with the price to the cent, no currency sign and no thousands separator.\n\nList the drinks in this order, at these prices:\n  Cortado 2.60\n  Flat White 3.20\n  Cola de Botella 3.00\n  Espresso 2.10\n  Tostada con Tomate 4.50\n  Agua con Gas 2.20\n\nTwo prices changed this week -- the cortado was 2.40 and the flat white was 2.90 -- but both files state current prices only: do not mention the old prices anywhere, in either file.\n\nWhat the drinks are: a cortado is a double espresso cut with milk; a flat white is double espresso with a thin layer of milk; a cola de botella is bottled cola over ice with a slice of orange; an espresso is a single shot; a tostada con tomate is toasted bread with tomato, olive oil and salt; an agua con gas is sparkling water with a slice of lemon.\n\nDeliverable contract:\n  files: menu.md, prices.csv\n  entry: menu.md\n  package: zip\n\nWrite both files into jobs/<task_id>/ and report the path of menu.md to QC. Do not invent drinks, prices or descriptions that are not listed above.",
+      "requirements": [
+        "menu.md and prices.csv are both written, with the header row 'item,price_eur' and six price rows",
+        "Every menu line and every CSV row carries the same name and the same price to the cent",
+        "The old prices do not appear in either file",
+        "No invented drinks, prices or descriptions"
+      ],
+      "rubric": {
+        "required_files": [
+          "menu.md",
+          "prices.csv"
+        ],
+        "required_elements": [
+          "Bar Sol",
+          "Cortado",
+          "Flat White",
+          "Cola de Botella",
+          "Espresso",
+          "Tostada con Tomate",
+          "Agua con Gas"
+        ],
+        "min_bytes": 600,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "per_file_required": {
+          "menu.md": [
+            "(?m)^Cortado[^\\n]*2\\.60",
+            "(?m)^Flat White[^\\n]*3\\.20",
+            "(?m)^Cola de Botella[^\\n]*3\\.00",
+            "(?m)^Espresso[^\\n]*2\\.10",
+            "(?m)^Tostada con Tomate[^\\n]*4\\.50",
+            "(?m)^Agua con Gas[^\\n]*2\\.20"
+          ],
+          "prices.csv": [
+            "item,price_eur",
+            "(?m)^Cortado,2\\.60$",
+            "(?m)^Flat White,3\\.20$",
+            "(?m)^Cola de Botella,3\\.00$",
+            "(?m)^Espresso,2\\.10$",
+            "(?m)^Tostada con Tomate,4\\.50$",
+            "(?m)^Agua con Gas,2\\.20$"
+          ]
+        },
+        "per_file_forbidden": {
+          "menu.md": [
+            "2\\.40",
+            "2\\.90"
+          ],
+          "prices.csv": [
+            "2\\.40",
+            "2\\.90"
+          ]
+        },
+        "per_file_min_counts": {
+          "prices.csv": {
+            "(?m)^[A-Za-z][^\\n,]*,\\s*\\d": 6
+          }
+        },
+        "per_file_max_counts": {
+          "prices.csv": {
+            "(?m)^[A-Za-z][^\\n,]*,\\s*\\d": 6
+          }
+        }
       },
       "pass_threshold": 0.8
     }

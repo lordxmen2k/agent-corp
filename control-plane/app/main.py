@@ -140,6 +140,23 @@ async def _supervisor_loop() -> None:
 async def lifespan(app: FastAPI):
     get_engine()
     log.info("control plane started")
+    # The MODE of the API, said out loud at boot. A key is never
+    # logged -- only whether one is configured -- because a product
+    # that is quietly open is a product nobody turns the key on for.
+    try:
+        from app import auth as api_auth
+
+        if api_auth.auth_required():
+            log.info("api auth: ON (a key is configured; every /api call "
+                     "must carry it)")
+        else:
+            log.warning(
+                "api auth: OFF -- the API is open. Set AGENT_CORP_API_KEY in "
+                "config/secrets.env (mounted read-only at "
+                "/etc/agent-corp/secrets.env) and restart the control plane "
+                "to require a key.")
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not report the api auth mode: %s", e)
     # v0.8.18: bring every dead company subprocess back. This is the
     # fix for "every company dies on the next up" — the subprocesses
     # are children of the control-plane container and were reaped when
@@ -391,7 +408,18 @@ async def close_session_per_request(request, call_next):
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "ts": time.time()}
+    """Liveness -- and the MODE the API is in.
+
+    The health check stays open (an orchestrator probe cannot read
+    the key), so it is also the place an operator can see whether the
+    API is closed or open without having to guess from a 401. The
+    MODE is not a secret; the key never appears in a log, an error
+    message or a response body outside the owner-only key endpoint.
+    """
+    from app import auth as api_auth
+
+    return {"status": "ok", "ts": time.time(),
+            "auth_required": api_auth.auth_required()}
 
 
 @app.get("/api/catalog")

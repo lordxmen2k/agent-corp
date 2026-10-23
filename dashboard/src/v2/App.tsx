@@ -6,6 +6,7 @@ import { ThreadsView } from "./views/ThreadsView";
 import { RoutinesView } from "./views/RoutinesView";
 import { PluginsView } from "./views/PluginsView";
 import { SettingsView } from "./views/SettingsView";
+import { OperatorView } from "./views/OperatorView";
 import { AvatarProvider } from "./lib/avatars";
 
 export default function App() {
@@ -26,6 +27,7 @@ export default function App() {
           <Route path="connections" element={<PluginsView />} />
           <Route path="plugins" element={<PluginsView />} />
           <Route path="settings" element={<SettingsView />} />
+          <Route path="operator" element={<OperatorView />} />
         </Route>
       </Routes>
     </AvatarProvider>
