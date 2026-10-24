@@ -5683,3 +5683,151 @@ cannot happen is not a verification.** The behaviour was right in the
 test and wrong in the product, because the product runs somewhere else.
 The deployment check now asks the deployed container the same question
 the test asked the host.
+
+
+### 10.129 The hand-over may not ship the version the QC REJECTED (v2.2.129)
+
+**The symptom.** The eval spread scored the Kestrel scope proposal
+**0.00**. The QC had rejected a draft and named four concrete fixes
+("LENGTH: the document is ~200 words, below the 320-word floor and far
+short of the 500-700 target", plus three more). The revision subtask
+ran. The delivered file was **byte-identical** to the rejected draft:
+the same sha256 ``0c9012bd...``, 1368 bytes, 23 lines. Not one of the
+four fixes was applied.
+
+**It was not a model failure, and the feedback was never lost.** The
+QC's four fixes reached the revision worker **verbatim** -- the
+dispatch body carried all 2371 characters of them. The model was not
+the problem.
+
+**The root cause.** A kernel path. The revision worker replied in prose
+instead of calling ``write_file``, its turn ended, and the end-of-turn
+hand-over gate found the deliverable **on disk** and handed it to the
+QC -- the rejected bytes, byte for byte. The gate checked that the file
+**exists**. It never checked that the file **changed**.
+
+    "The deliverable is on disk" is not the same claim as
+    "the deliverable is new".
+
+**The fix.** Before handing over, the gate compares the file's
+**content hash** with the hash the QC judged. A verdict is about a
+piece of content, and "did the work change?" is a question about
+content -- so the test is a hash, and it is the SAME hash: the
+rejected piece's ``qc_content_hash``, computed with the same
+``tools._deliverable_fingerprint`` the verdict handler stored.
+
+When they match, the hand-over is REFUSED and the worker is told, in
+the SAME words the bus's unchanged-revision detector uses, to redo the
+work. One builder, so the worker cannot be told two different things
+about the same file.
+
+**Three more defects behind it, all in the same loop.**
+
+1. ``submit_plan``'s dedupe skipped FAILED pieces but not
+   **SUPERSEDED** ones. The COO's third plan ("revision of
+   writer618f74a8") matched the SUPERSEDED piece ``778381a7`` by title
+   overlap (0.83 >= 0.3), so **no new subtask was created** and the job
+   was left with ZERO live subtasks -- which the auto-deliver watchdog
+   read as "files exist, ship it".
+2. The dispatch loop **ignored the return value** of
+   ``sub.transition(READY, ...)``. The transition was refused (the piece
+   was SUPERSEDED, and SUPERSEDED is terminal), the piece stayed
+   SUPERSEDED, and the kernel dispatched it anyway. The worker died
+   instantly with "subtask ... is superseded; ending turn".
+3. The dedupe's **reuse** path dispatched the REUSED piece's own spec,
+   throwing away the new plan's ``qc_feedback``. So the third dispatch
+   carried the FIRST QC's 1668-character notes instead of the SECOND
+   QC's 2433-character ones.
+
+The detector already existed -- ``bus._revision_still_unchanged`` --
+but was structurally unreachable: it needed the task in ``in_progress``
+and the piece ``running``, and the piece flipped ``running`` ->
+``in_qc`` in 1.6 seconds.
+
+**The lesson.** *A gate that checks "is the artifact there?" must also
+check "is it NEW?"* And *a transition that is refused must not be
+dispatched anyway.* Both are one-line omissions with a 0.00 on the
+scoreboard.
+
+### 10.130 A cap that resets each turn is not a cap (v2.2.130)
+
+**The symptom.** The live cover job bought **TWENTY-FOUR paid renders**
+for ONE cover. Twenty-four images the customer paid for, one of them
+delivered.
+
+**The root cause.** The cap was ``Agent._MAX_DELIVERABLE_REPLACEMENTS =
+3`` and the counter was ``self._deliverable_replacements = 0``, reset at
+the **start of every turn**. The agent is recreated per turn; the TASK
+is not.
+
+    A per-turn limit is for the model's looping (a loop guard).
+    A per-job limit is for the customer's wallet (a spend cap).
+
+**The fix.** The counter that bounds the customer's money lives on the
+TASK: ``Task.render_count``, persisted by the task store (atomic
+temp-file + replace), read by ``TaskStore.job_render_count`` and
+incremented by ``TaskStore.record_job_render``. The policy lives in ONE
+place -- ``budgets.max_job_renders()`` -- and the enforcement point
+asks the JOB, not the turn. The agent's in-memory counter is SEEDED
+from the job, so the agent knows where it is.
+
+**The same rule, applied to a capability.** The capabilities were
+company-wide: one derived set handed to every agent, so the Sales agent
+held the image tool. On the live job the Sales agent -- asked for a
+scope VERDICT -- rendered the cover instead of answering, and the job
+stalled until a watchdog papered over it.
+
+The rule is the same shape: *a capability on a Bot reaches the COMPANY;
+a capability in a hand reaches the ROLE that owns that work.* So
+``roster.ROLE_CAPABILITIES`` maps each role to the buckets it may use
+(Designer: image, video, tts; Copywriter, Programmer, Integrator and
+the rest: reasoning; CEO, CFO, COO, QC, Sales: NONE -- they reason and
+judge, they do not produce artifacts), and the company derives each
+agent's set as (what the company HAS) INTERSECT (what that ROLE may
+use). The map is checked against the role cards, so it cannot drift
+away from what the cards actually say.
+
+### 10.131 The model must see the result of the tool it just called (v2.2.131)
+
+**This is the defect that made every other number on the scoreboard
+look the way it did.**
+
+**The symptom.** Two things, measured on the live company:
+
+* **187,526,260 input tokens against 17,503,434 output tokens.** A
+  ratio of 10.7 to 1. The output is the model's own work; the input was
+  mostly the kernel re-sending what it had already sent.
+* A job took **1,000 minutes** to deliver. The median gap between two
+  tool calls inside a task was 8 s, the 99th percentile was **550 s**.
+
+**The root cause.** The agent keeps two lists: ``history`` (its memory
+across turns) and ``ctx`` (the message list the model is actually
+called with). They were kept in step for the FIRST message of a turn
+and then **diverged**: the assistant message and every tool result were
+appended to ``history`` only. So the SECOND model call in the same turn
+was made with the **exact same messages** as the first.
+
+The model was blind inside its own turn. It could not see that its
+script had run, that its file had been written, that a message had been
+refused. It kept re-sampling. The evidence is in the live log:
+
+* **691 ``run_python`` calls in one job, 687 of them DISTINCT scripts.**
+  Blind re-sampling, not a loop the guard could see.
+* **442 "already written" refusals.** The model wrote the same file
+  again and again, because it never saw the write succeed.
+* **274 refused re-sends to Sales and CFO.** The model re-asked, because
+  it never saw the refusal.
+
+**The fix.** ONE writer -- ``Agent._append_history`` -- appends to both
+lists, so they cannot drift apart again. And the history is now
+**compacted**: the design said "compacted at ~50-60% context fill (see
+``_compact``)", and ``_compact`` was never written. The compaction drops
+the OLDEST part, never leaves an orphaned tool result at the front (a
+tool result without the assistant message that asked for it is a
+protocol error), and tells the model that something was dropped.
+
+**The lesson.** *Two lists that must agree need ONE writer.* And *a
+model that cannot see its own tool results is not looping -- it is
+blind*, so no loop guard will ever catch it. The loop guards looked
+fine, because there was no loop: there was a model being asked the same
+question 687 times and never being told the answer.

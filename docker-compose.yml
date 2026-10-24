@@ -43,14 +43,47 @@ services:
     # anything that can reach this port can use the API. The dashboard
     # is a LOCAL operator tool, the control plane itself is not
     # published at all, and this keeps the two of them that way.
+    #
+    # The bind address is an ENV VAR so an operator can expose it
+    # DELIBERATELY -- BIND_ADDR=0.0.0.0 docker compose up -d -- and
+    # the default stays the loopback. Exposing the dashboard means
+    # exposing the control plane's API to whoever can reach the port,
+    # so it is a decision somebody has to make out loud, with TLS
+    # (see below) and a key in config/secrets.env.
+    #
+    # TLS_PORT is the host port the dashboard's HTTPS is published on.
+    # The container always listens on 443; 8443 is the default here
+    # because 443 on the host needs root on Linux.
+    #
+    # With BIND_ADDR unset the published mapping is "127.0.0.1:8080:80"
+    # for HTTP and "127.0.0.1:8443:443" for HTTPS -- the loopback, as it
+    # has always been. `docker compose config` prints what it resolved
+    # to, and that is the thing to check after changing it.
     ports:
-      - "127.0.0.1:8080:80"
+      - "${BIND_ADDR:-127.0.0.1}:8080:80"
+      - "${BIND_ADDR:-127.0.0.1}:${TLS_PORT:-8443}:443"
     volumes:
       # The ONE secrets file, mounted read-only at the same path the
       # control plane uses. The dashboard reads AGENT_CORP_API_KEY out
       # of it when it starts and sends it with every /api call, so the
       # browser never has to be given the key.
       - ./config/secrets.env:/etc/agent-corp/secrets.env:ro
+      # OPTIONAL TLS. The operator puts the certificate and the key in
+      # ./config/tls on the host: server.crt + server.key, or
+      # fullchain.pem + privkey.pem, or cert.pem + key.pem.
+      #
+      # With no certificate there, the dashboard serves plain HTTP
+      # exactly as it did before: the entrypoint takes the HTTPS block
+      # out of the nginx config, because nginx refuses to start on a
+      # certificate that is not there. The stack must start either way.
+      #
+      # Docker creates ./config/tls when it is not there. It stays
+      # empty and nothing reads it.
+      - ./config/tls:/etc/agent-corp/tls:ro
+    environment:
+      # The port the dashboard's HTTPS is published on, so the plain-HTTP
+      # redirect sends the browser to the port that is actually there.
+      AGENT_CORP_PUBLIC_HTTPS_PORT: "${TLS_PORT:-8443}"
     depends_on:
       - control-plane
     networks:

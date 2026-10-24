@@ -70,6 +70,11 @@ class TaskStore:
                     notes=d.get("notes", []),
                     history=d.get("history", []),
                     deadline_at=d.get("deadline_at", 0.0),
+                    # v2.2.130: the job's paid-render count. A task
+                    # written before this field existed carries none,
+                    # and 0 is the honest answer for a job that has
+                    # bought nothing.
+                    render_count=d.get("render_count", 0),
                 )
                 self._cache[t.id] = t
         except Exception:
@@ -106,6 +111,10 @@ class TaskStore:
             "cost_virtual": t.cost_virtual, "cost_real": t.cost_real,
             "revisions": t.revisions, "notes": t.notes, "history": t.history,
             "deadline_at": t.deadline_at,
+            # v2.2.130: the job's paid-render count. It is written on
+            # EVERY save, so the number survives the atomic
+            # temp-file + replace round trip and the next boot.
+            "render_count": getattr(t, "render_count", 0) or 0,
         }
 
     def get(self, task_id: str) -> Task | None:
@@ -118,6 +127,45 @@ class TaskStore:
         self._cache[t.id] = t
         self._close_open_subtasks(t)
         self._save()
+
+    # ---- v2.2.130: the JOB's paid-render count ----
+    #
+    # The agent is recreated every turn. The TASK is not. So a cap on
+    # the customer's money has to be counted on the job, not on the
+    # agent -- see ``budgets.max_job_renders``.
+
+    def job_render_count(self, task_id: str) -> int:
+        """How many PAID RENDERS this JOB has bought so far.
+
+        0 for a task this store does not know. The count is read from
+        the TASK, so a new agent, a new turn, or a whole new process
+        reads the same number.
+        """
+        t = self.get(task_id)
+        if t is None:
+            return 0
+        try:
+            return max(0, int(getattr(t, "render_count", 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def record_job_render(self, task_id: str, count: int = 1) -> int:
+        """Count ``count`` more PAID RENDERS against this JOB, and
+        persist it.
+
+        Returns the job's new total. The number is written through
+        ``save()``, so it survives the atomic write and the next boot:
+        a turn that buys a render cannot get a free one by being a
+        new turn.
+
+        An unknown task returns 0 -- there is no job to charge.
+        """
+        t = self.get(task_id)
+        if t is None:
+            return 0
+        total = t.record_render(count)
+        self.save(t)
+        return total
 
     def _close_open_subtasks(self, t: Task) -> None:
         """A FINISHED TASK HAS NO OPEN SUBTASKS.

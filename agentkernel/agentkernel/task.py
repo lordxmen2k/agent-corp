@@ -67,6 +67,17 @@ class Task:
     # v3.1: per-job deadline. Absolute timestamp (time.time()).
     # 0.0 means "no deadline." The kernel auto-declines if past.
     deadline_at: float = 0.0
+    # v2.2.130: the number of PAID RENDERS this JOB has bought.
+    #
+    # A cap that resets every turn is not a cap. The agent is
+    # recreated every turn; the TASK is not. The live Marigold Press
+    # cover job bought TWENTY-FOUR paid renders for ONE cover because
+    # the replacement counter was reset at the START OF EVERY TURN.
+    #
+    # So the counter lives on the TASK, because the task IS the job,
+    # and it is persisted with it (see ``task_store``). The policy --
+    # how many renders a job may buy -- lives in ``budgets``.
+    render_count: int = 0
 
     @staticmethod
     def new(title: str, spec: dict[str, Any], created_by: str) -> "Task":
@@ -127,6 +138,24 @@ class Task:
             "by": by,
             "text": text,
         })
+
+    def record_render(self, count: int = 1) -> int:
+        """Count ``count`` more PAID RENDERS against this job.
+
+        Returns the job's new total. One render is one artifact the
+        CUSTOMER pays for, so the number belongs to the job and not to
+        the turn that happened to produce it.
+
+        The caller persists the task (see ``TaskStore.record_job_render``)
+        -- this method only counts.
+        """
+        try:
+            step = max(0, int(count))
+        except (TypeError, ValueError):
+            step = 0
+        self.render_count = max(0, int(self.render_count or 0)) + step
+        self.updated_at = time.time()
+        return self.render_count
 
     def to_json(self) -> str:
         d = asdict(self)

@@ -34,8 +34,9 @@ import urllib.request
 
 from fastapi import HTTPException
 
+from app import budget_gate, metrics, notify
 from app.bot_models import Bot, Thread, get_bot_session, make_bot_session
-from app.db import Company, make_session
+from app.db import Company, CreditAccount, make_session
 from app.log_tail import read_log_generations, read_tail_lines
 
 log = logging.getLogger("agent-corp.thread-dispatch")
@@ -128,6 +129,16 @@ def _bootstrap_default_legacy_company(s: Any) -> Company | None:
         guardrails=config["guardrails"],
     )
     s.add(new_row)
+    s.flush()
+    # v2.2.132: the spend gate needs a measured balance for this
+    # company as well. A company without a credit account has no
+    # balance, and the gate would have nothing to enforce on it.
+    s.add(CreditAccount(
+        company_id=company_id,
+        starting_balance=1_000_000.0,
+        current_balance=1_000_000.0,
+        total_spent=0.0,
+    ))
     s.commit()
     s.refresh(new_row)
     log.info("auto-bootstrapped legacy company %s (%s) at %s",
@@ -152,6 +163,25 @@ def _is_port_alive(port: int | None) -> bool:
         return False
 
 
+def _all_over_the_floor(s: Any, companies: list[Company]) -> bool:
+    """True when EVERY company this deployment knows about is over its
+    spend floor.
+
+    It exists so a dead deployment cannot walk around the gate: the
+    dispatch path bootstraps a fresh company when no runtime is alive,
+    and a fresh company comes with a full balance. If that were allowed
+    while every company is out of credits, "press retry" would be a
+    gate bypass.
+    """
+    if not companies:
+        return False
+    for c in companies:
+        decision = budget_gate.evaluate(c.id, session=s)
+        if not decision["blocked"]:
+            return False
+    return True
+
+
 def _stripped_pick_legacy_company(s: Any, sector: str | None) -> Company | None:
     """Find a healthy legacy company for a thread dispatch. Prefers
     running status AND a responsive port, falls back to a sector match.
@@ -160,17 +190,36 @@ def _stripped_pick_legacy_company(s: Any, sector: str | None) -> Company | None:
     still says 'running'). We probe the port to make sure we'll actually
     be able to POST /api/jobs — otherwise the user gets a 502 Bad
     Gateway and we end up auto-bootstrapping more dead companies.
+
+    v2.2.132: a company that is over its SPEND FLOOR is not a
+    candidate. New work does not go to a company that cannot pay for
+    it, and when every live company is over its floor the dispatch is
+    REFUSED (402) with the reason -- not quietly served by a fresh
+    company with a full balance.
     """
     # Pass 1: only consider companies whose subprocess is actually alive.
     candidates: list[Company] = []
-    for c in s.query(Company).filter(Company.status.in_(("running", "starting"))).all():
-        if _is_port_alive(c.container_port):
-            candidates.append(c)
-        else:
+    blocked: list[tuple[Company, dict]] = []
+    every = s.query(Company).all()
+    for c in every:
+        if c.status not in ("running", "starting"):
+            continue
+        if not _is_port_alive(c.container_port):
             log.warning(
                 "dispatch: company %s (%s) status=%s but port %s refuses — skipping",
                 c.id, c.name, c.status, c.container_port,
             )
+            continue
+        decision = budget_gate.evaluate(c.id, session=s)
+        if decision["blocked"]:
+            blocked.append((c, decision))
+            log.warning(
+                "dispatch: company %s (%s) is over its spend floor — "
+                "not dispatching to it: %s",
+                c.id, c.name, decision["reason"],
+            )
+            continue
+        candidates.append(c)
     if candidates:
         preferred_names = SECTOR_LEGACY.get((sector or "generalist").lower(), [])
         for name in preferred_names:
@@ -178,7 +227,32 @@ def _stripped_pick_legacy_company(s: Any, sector: str | None) -> Company | None:
                 if c.name.lower().startswith(name.lower()[:20]):
                     return c
         return candidates[0]
+    if blocked:
+        # Every LIVE company is over its floor. Stop the work they are
+        # already doing, and refuse the new work with the reason.
+        for c, decision in blocked:
+            try:
+                budget_gate.stop_in_flight(c.id, decision["reason"])
+            except Exception as e:  # noqa: BLE001
+                log.warning("dispatch: could not stop the in-flight jobs of "
+                            "%s: %s", c.id, e)
+        reasons = "; ".join(d["reason"] for _, d in blocked)
+        raise HTTPException(402, f"the spend gate is closed: {reasons}")
     # Pass 2: no live subprocess anywhere — bootstrap a default and wait.
+    #
+    # v2.2.132: but NOT when every company the operator still has alive
+    # is over its floor -- see _all_over_the_floor. A company that was
+    # stopped on purpose is not one of them: it is not coming back, and
+    # it is not the gate's business.
+    alive = [c for c in every if c.status in ("running", "starting")]
+    if _all_over_the_floor(s, alive):
+        reasons = []
+        for c in alive:
+            reasons.append(budget_gate.evaluate(c.id, session=s)["reason"])
+        raise HTTPException(
+            402,
+            "the spend gate is closed for every company: " + "; ".join(reasons),
+        )
     legacy = _bootstrap_default_legacy_company(s)
     if legacy is None:
         return None
@@ -205,6 +279,15 @@ def dispatch_thread_via_bot(thread_id: str) -> dict:
         t = s.query(Thread).filter_by(id=thread_id).first()
         if not t:
             raise HTTPException(404, "thread not found")
+        # v2.2.132: a FINISHED job is not dispatched again. This is what
+        # makes CANCEL stick: without it, a cancelled thread could be
+        # dispatched a second time and the job would keep running.
+        if t.state in budget_gate.TERMINAL_THREAD_STATES:
+            raise HTTPException(
+                409,
+                f"thread {thread_id} is {t.state}; a finished job is not "
+                "dispatched again",
+            )
         # Pick the chief_of_staff Bot, or the first assigned Bot.
         assigned = t.assigned_bots or []
         if assigned:
@@ -289,6 +372,11 @@ def dispatch_thread_via_bot(thread_id: str) -> dict:
         except (AttributeError, Exception):
             pass
         s.commit()
+
+    # v2.2.132: the dispatch HAPPENED -- the runtime took the job. This
+    # is the one place that counts it, so the counter cannot drift from
+    # the jobs that really ran.
+    metrics.incr("agent_corp_jobs_dispatched_total", company_id=legacy.id)
 
     return {
         "thread_id": thread_id,
@@ -491,6 +579,13 @@ def poll_thread(thread_id: str) -> dict:
         t = s.query(Thread).filter_by(id=thread_id).first()
         if not t:
             raise HTTPException(404, "thread not found")
+        # v2.2.132: a CANCELLED job is TERMINAL. The runtime's retired
+        # task reads back as `retired`, and the state map below turns
+        # `retired` into "done" -- so without this a cancelled job would
+        # look like it shipped. That is limbo with a happy face.
+        cancelled = (t.state == "cancelled")
+        title = t.title or ""
+        legacy_job_id = (getattr(t, "legacy_job_id", "") or "").strip()
         legacy_id = None
         for b in (t.assigned_bots or []):
             if isinstance(b, str) and b.startswith("legacy:"):
@@ -626,7 +721,10 @@ def poll_thread(thread_id: str) -> dict:
         # the release button never appeared.
         "awaiting_user_approval": "awaiting_user",
     }
-    if legacy_task_state in v2_map:
+    if cancelled:
+        # Terminal. Nothing below may move it.
+        derived_from = "cancelled"
+    elif legacy_task_state in v2_map:
         state = v2_map[legacy_task_state]
         derived_from = "legacy_task_state"
     else:
@@ -654,7 +752,11 @@ def poll_thread(thread_id: str) -> dict:
     # v2.1: keep the v2 Thread row in sync. The dashboard reads
     # `state` from the row, so we need to write the actual state
     # back rather than relying on the transient /live response.
-    if t.state != state:
+    #
+    # v2.2.132: a CANCELLED job is terminal, so its row is not
+    # rewritten from a retired runtime task. And a state CHANGE is an
+    # EVENT: it is counted, and the customer is told.
+    if not cancelled and t.state != state:
         try:
             with make_bot_session() as bs:
                 row = bs.query(Thread).filter_by(id=thread_id).first()
@@ -662,6 +764,15 @@ def poll_thread(thread_id: str) -> dict:
                     row.state = state
                     bs.commit()
                     t.state = state  # refresh in-memory row
+            _record_transition(
+                thread_id=thread_id,
+                state=state,
+                company_id=legacy_id or "",
+                job_id=(legacy_task_id or legacy_job_id or ""),
+                note=legacy_task_note,
+                title=title,
+                deliverable_files=deliverable_files,
+            )
         except Exception as e:  # noqa: BLE001
             log.warning("poll_thread: failed to update thread.state: %s", e)
 
@@ -684,4 +795,165 @@ def poll_thread(thread_id: str) -> dict:
         "deliverables": deliverable_files,
     "package": _package_summary(deliverable_files)[0],
     "manifest": _package_summary(deliverable_files)[1],
+    }
+
+
+# --------------------------------------------------------------------------
+# v2.2.132: counting what happened, and telling the customer
+# --------------------------------------------------------------------------
+
+def _record_transition(thread_id: str, state: str, company_id: str,
+                       job_id: str, note: str | None, title: str,
+                       deliverable_files: list[dict[str, Any]]) -> None:
+    """A job changed state: count it, and tell the customer.
+
+    This is the ONE place a job is counted as delivered or failed, and
+    the ONE place a ship/fail notification is raised. It runs on the
+    TRANSITION, so a dashboard left open on a finished job counts it
+    once and tells the customer once.
+
+    Neither the counter nor the notification can take the poll down:
+    both are written to be failure-proof, because a metric that is
+    worth less than the job it measures is not worth having.
+    """
+    if state not in ("done", "failed"):
+        return
+    if state == "done":
+        metrics.incr("agent_corp_jobs_delivered_total", company_id=company_id)
+        event = "job.delivered"
+    else:
+        metrics.incr("agent_corp_jobs_failed_total", company_id=company_id)
+        event = "job.failed"
+        # A provider failure is not a structured event anywhere: the
+        # runtime's own words are what we have, and they are read in
+        # one place (metrics.classify_provider_error).
+        provider = metrics.classify_provider_error(note)
+        if provider:
+            metrics.incr("agent_corp_provider_errors_total",
+                         provider=provider, company_id=company_id)
+    payload = {
+        "thread_id": thread_id,
+        "title": title,
+        "state": state,
+        "company_id": company_id,
+        "job_id": job_id,
+        "reason": note or "",
+        "deliverables": [str(entry.get("name"))
+                         for entry in (deliverable_files or [])
+                         if isinstance(entry, dict) and entry.get("name")],
+    }
+    notify.enqueue(event, payload, company_id=company_id,
+                   thread_id=thread_id, job_id=job_id)
+
+
+# --------------------------------------------------------------------------
+# v2.2.132: cancelling a job that is running
+# --------------------------------------------------------------------------
+
+def _retire_legacy_job(company_id: str, job_id: str) -> dict[str, Any]:
+    """Retire a running job in the company runtime.
+
+    Retiring is the runtime's own way of saying "this job is over": it
+    moves the task to the terminal ``retired`` state, and it works on a
+    task that is still running (the store retires with force). It is
+    the one real way to stop work that has already started.
+    """
+    from app.db import Company, make_session
+
+    with make_session() as s:
+        legacy = s.query(Company).filter(Company.id == company_id).first()
+    if not legacy:
+        return {"attempted": False, "ok": False,
+                "detail": f"company {company_id} is not on file"}
+    base = (legacy.base_url or
+            f"http://localhost:{legacy.container_port}").rstrip("/")
+    url = f"{base}/api/jobs/{job_id}/retire"
+    try:
+        req = urllib.request.Request(url, data=b"", method="POST")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            code = int(getattr(r, "status", 200) or 200)
+            return {"attempted": True, "ok": 200 <= code < 300,
+                    "detail": f"HTTP {code}", "url": url}
+    except urllib.error.HTTPError as e:
+        return {"attempted": True, "ok": False,
+                "detail": f"HTTP {e.code}: {e.reason}", "url": url}
+    except Exception as e:  # noqa: BLE001
+        return {"attempted": True, "ok": False,
+                "detail": f"{type(e).__name__}: {e}", "url": url}
+
+
+def cancel_thread(thread_id: str, reason: str = "",
+                  by: str = "operator") -> dict[str, Any]:
+    """CANCEL a job that is running.
+
+    The job moves to the terminal state ``cancelled`` and the company
+    runtime retires the job it was running, so the work stops instead
+    of finishing in the background. The thread's row is terminal, the
+    poll cannot rewrite it (a retired runtime task reads back as
+    ``retired``, which the state map turns into "done"), and a
+    dispatch is refused for a finished job -- so a cancelled job cannot
+    come back to life.
+
+    A job that already shipped, failed or was abandoned is refused with
+    409: cancelling a finished job is not a thing, and saying so is
+    better than pretending it happened.
+    """
+    from app.bot_models import Thread, make_bot_session
+
+    with make_bot_session() as s:
+        t = s.query(Thread).filter_by(id=thread_id).first()
+        if not t:
+            raise HTTPException(404, "thread not found")
+        state = t.state
+        title = t.title or ""
+        legacy_id = None
+        for b in (t.assigned_bots or []):
+            if isinstance(b, str) and b.startswith("legacy:"):
+                legacy_id = b[len("legacy:"):]
+                break
+        job_id = (getattr(t, "legacy_job_id", "") or "").strip()
+
+    note = (reason or "").strip() or f"cancelled by {by}"
+
+    if state == "cancelled":
+        # Cancelling twice is not an error -- it is the same answer.
+        return {"thread_id": thread_id, "state": "cancelled", "title": title,
+                "reason": note, "by": by, "already_cancelled": True,
+                "legacy_company_id": legacy_id, "legacy_job_id": job_id,
+                "runtime_stop": {"attempted": False, "ok": False,
+                                 "detail": "the job was already cancelled"}}
+    if state in budget_gate.TERMINAL_THREAD_STATES:
+        raise HTTPException(
+            409,
+            f"thread {thread_id} already finished ({state}); there is "
+            "nothing to cancel",
+        )
+
+    # Stop the runtime's job FIRST. The state must not say "cancelled"
+    # while the work is still running.
+    if legacy_id and job_id:
+        stop = _retire_legacy_job(legacy_id, job_id)
+    else:
+        stop = {"attempted": False, "ok": False,
+                "detail": "this job was never dispatched to a runtime"}
+
+    with make_bot_session() as s:
+        row = s.query(Thread).filter_by(id=thread_id).first()
+        if row is not None:
+            row.state = "cancelled"
+            row.brief_failure_reason = note
+            row.updated_at = datetime.now().timestamp()
+            s.commit()
+
+    metrics.incr("agent_corp_jobs_cancelled_total", company_id=legacy_id or "")
+
+    return {
+        "thread_id": thread_id,
+        "state": "cancelled",
+        "title": title,
+        "reason": note,
+        "by": by,
+        "legacy_company_id": legacy_id,
+        "legacy_job_id": job_id,
+        "runtime_stop": stop,
     }

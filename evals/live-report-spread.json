@@ -1,0 +1,206 @@
+{
+  "mode": "live",
+  "engine": "company",
+  "provider": "",
+  "model": "",
+  "briefs_run": 5,
+  "tokens": null,
+  "summary": {
+    "briefs": 5,
+    "scored": 5,
+    "errored": 0,
+    "error_ids": [],
+    "passed": 1,
+    "pass_rate": 0.2,
+    "mean": 0.38878,
+    "minimum": 0.0,
+    "maximum": 1.0,
+    "spread": 1.0,
+    "stdev": 0.476487,
+    "histogram": [
+      3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2
+    ],
+    "scores": [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.9439
+    ]
+  },
+  "results": [
+    {
+      "id": "kestrel-scope-proposal",
+      "title": "Write the scope proposal for Kestrel Analytics' new web page",
+      "role": "Integrator",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 2400s timeout; last state: working:ceo_review"
+      ],
+      "words": 0,
+      "state": "working:ceo_review",
+      "thread_id": "1193b59a6061",
+      "task_id": "cbc59594-f0c8-4693-9426-76d1dd9addb7",
+      "timed_out": true,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "northgate-migration-pack",
+      "title": "Write the v1 to v2 migration pack for Northgate Freight",
+      "role": "Engineer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1156,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "6211acbfeb5d",
+      "task_id": "4940196a-3058-4878-97d2-66ef48930bd5",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "lantern-offline-poster",
+      "title": "Build the Dusk Market poster page (works offline from a USB stick)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: failed)"
+      ],
+      "words": 0,
+      "state": "failed",
+      "thread_id": "6e3c1c350b21",
+      "task_id": "e97d6585-8fda-4042-bacb-e4a64a613913",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "cobalt-launch-plan",
+      "title": "Write the launch plan for Cobalt Cloud's new pricing page",
+      "role": "Marketer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 2400s timeout; last state: working:failed"
+      ],
+      "words": 0,
+      "state": "working:failed",
+      "thread_id": "3fc9fb7d5390",
+      "task_id": "a8ff5b51-aae0-46eb-9383-b70454997fe8",
+      "timed_out": true,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "bar-sol-menu-pack",
+      "title": "Write Bar Sol's menu and the till's price list (the two must agree)",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 0.8571428571428571,
+        "substance": 0.8166666666666667,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": false,
+        "substance": false,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [
+        "structure",
+        "substance"
+      ],
+      "total": 0.9439,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "missing section(s): Bar Sol",
+        "490 bytes, the brief asked for at least 600"
+      ],
+      "words": 85,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "fe6e14f99eab",
+      "task_id": "73a5bf66-a97c-4030-97a3-1daf62a66c7b",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    }
+  ]
+}

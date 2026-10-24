@@ -45,6 +45,9 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.125: the kernel watched the declared deliverable and
             # counted the times the worker replaced it.
             "deliverable_replaced",
+            # v2.2.129: the hand-over was refused because the file was
+            # still the version the QC rejected.
+            "revision_handoff_refused",
             "ceo_task_id_corrected",
             "duplicate_write_blocked",
             # v2.2.103: the kernel refused a re-draft of a file that was

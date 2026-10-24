@@ -2,6 +2,7 @@
 
 Endpoints:
 - GET  /api/health                       — liveness
+- GET  /api/metrics                      — Prometheus metrics (v2.2.132)
 - GET  /api/catalog                      — full model catalog
 - GET  /api/catalog/{capability}         — catalog filtered
 - GET  /api/companies                    — list all companies
@@ -11,7 +12,11 @@ Endpoints:
 - POST /api/companies/{id}/jobs          — submit a job
 - POST /api/companies/{id}/jobs/{job_id}/retire — retire a job
 - GET  /api/companies/{id}/log           — replay message log
-- GET  /api/companies/{id}/meter         — credit burn snapshot
+- GET  /api/companies/{id}/meter         — credit burn snapshot + spend gate
+- POST /api/v2/threads/{id}/cancel        — cancel a running job (v2.2.132)
+- GET/PUT /api/v2/spend-gate[/{id}]       — the spend floor (v2.2.132)
+- GET/PUT /api/v2/notify/config          — the webhook (v2.2.132)
+- GET  /api/v2/notify/outbox             — what was dispatched (v2.2.132)
 - WS   /api/companies/{id}/stream        — live avatar + log stream
 - GET  /api/companies/{id}/quickstart    — get the Quick Start config
 - POST /api/companies/{id}/recharge      — add credits
@@ -93,6 +98,34 @@ class RechargeIn(BaseModel):
 
 _SUPERVISOR_INTERVAL_SECONDS = 30
 
+# v2.2.132: the notification outbox is drained on its own clock. It is
+# short because a customer should hear about a shipped job quickly, and
+# it is a separate task because the shipping path only WRITES the
+# outbox -- the HTTP call must never be in the request path.
+_NOTIFY_INTERVAL_SECONDS = 2.0
+
+
+async def _notify_loop() -> None:
+    """v2.2.132: send what is in the notification outbox.
+
+    The outbox is written by the shipping path; this is what sends it.
+    It runs in the background, so a webhook endpoint that hangs,
+    refuses the connection or times out cannot stop a job from
+    shipping -- it can only make the outbox grow, and the outbox is
+    durable.
+    """
+    from app import notify
+
+    await asyncio.sleep(_NOTIFY_INTERVAL_SECONDS)
+    while True:
+        try:
+            await asyncio.to_thread(notify.flush)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.warning("notify loop error: %s", e)
+        await asyncio.sleep(_NOTIFY_INTERVAL_SECONDS)
+
 
 async def _supervisor_loop() -> None:
     """v0.8.18: periodic subprocess health check.
@@ -129,6 +162,22 @@ async def _supervisor_loop() -> None:
                     log.info("supervisor: triggered %d due routine(s)", triggered)
             except Exception as e:
                 log.warning("supervisor: routine tick failed: %s", e)
+            # v2.2.132: the spend gate sweep. A company that is over its
+            # floor stops getting NEW work, and the work it already has
+            # running is stopped too -- a gate that only stops new work
+            # leaves the runaway running.
+            try:
+                from app import budget_gate
+                summary = await asyncio.to_thread(budget_gate.enforce_all)
+                if summary.get("blocked"):
+                    log.warning(
+                        "spend gate: %d company/companies over the floor: %s",
+                        len(summary["blocked"]),
+                        ", ".join(str(b.get("company_id"))
+                                  for b in summary["blocked"]),
+                    )
+            except Exception as e:
+                log.warning("supervisor: spend gate tick failed: %s", e)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -140,6 +189,19 @@ async def _supervisor_loop() -> None:
 async def lifespan(app: FastAPI):
     get_engine()
     log.info("control plane started")
+    # v2.2.132: create the control-plane tables (the spend gate, the
+    # notification outbox, the metric counters) before the first
+    # request needs them.
+    try:
+        from app import budget_gate
+        from app import metrics as metrics_mod
+        from app import notify
+
+        budget_gate.ensure_ready()
+        notify.ensure_ready()
+        metrics_mod.ensure_ready()
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not create the control-plane tables: %s", e)
     # The MODE of the API, said out loud at boot. A key is never
     # logged -- only whether one is configured -- because a product
     # that is quietly open is a product nobody turns the key on for.
@@ -180,6 +242,8 @@ async def lifespan(app: FastAPI):
         log.error("supervisor boot failed: %s", e)
 
     supervisor_task = asyncio.create_task(_supervisor_loop())
+    # v2.2.132: the notification outbox flusher.
+    notify_task = asyncio.create_task(_notify_loop())
     # v2 plugins: hydrate the plugin manager from DB and start enabled ones.
     # We do this in a thread so the async loop isn't blocked.
     try:
@@ -197,6 +261,14 @@ async def lifespan(app: FastAPI):
             pass
         except Exception as e:
             log.warning("supervisor shutdown error: %s", e)
+        # v2.2.132: and the notification flusher.
+        notify_task.cancel()
+        try:
+            await notify_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            log.warning("notify loop shutdown error: %s", e)
         # Shut down all plugin subprocesses
         try:
             from app.plugin_manager import get_plugin_manager
@@ -351,6 +423,12 @@ except Exception as _secrets_err:
 from app import v2_api, migrate_to_v2
 app.include_router(v2_api.router)
 
+# v2.2.132: the control-plane operations -- the spend gate, cancelling
+# a running job, and the notification outbox. They live in their own
+# module so this file stays about wiring.
+from app import v2132_ops
+app.include_router(v2132_ops.router)
+
 # Run the v0.8.x → v2.0 one-shot migration on import. Idempotent.
 migrate_to_v2.run()
 
@@ -420,6 +498,30 @@ def health():
 
     return {"status": "ok", "ts": time.time(),
             "auth_required": api_auth.auth_required()}
+
+
+@app.get("/api/metrics")
+def metrics_endpoint():
+    """The Prometheus surface.
+
+    v2.2.132. Counters for what happened (jobs dispatched, delivered,
+    failed, cancelled, provider errors), gauges for the state of the
+    world (credits spent, threads by state, the age of the oldest
+    unfinished job, whether the spend gate is closed).
+
+    It sits behind the global API key like every other ``/api`` route:
+    the numbers are about the business, not about the process. The
+    health check stays open -- a liveness probe must not need a
+    credential -- and it stays cheap: this one reads the tables.
+    """
+    from fastapi.responses import Response
+
+    from app import metrics as metrics_mod
+
+    return Response(
+        content=metrics_mod.render_prometheus(),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 @app.get("/api/catalog")
@@ -848,6 +950,12 @@ async def submit_job(company_id: str, body: JobSubmit):
     c = s.query(Company).filter_by(id=company_id).first()
     if not c:
         raise HTTPException(404, "company not found")
+    # v2.2.132: the SPEND GATE. A company that is at or below its floor
+    # does not get more work, and the refusal says why. (The v2 thread
+    # path is gated in thread_dispatch; this is the v0.8 job path.)
+    from app import budget_gate
+
+    budget_gate.enforce(company_id, session=s)
     # Forward to the company container's HTTP API
     import httpx
     payload = {"title": body.title, "spec": body.spec, "submitted_by": "OWNER"}
@@ -878,6 +986,11 @@ async def submit_job(company_id: str, body: JobSubmit):
         raise HTTPException(502, f"company container unreachable: {e}")
     if r.status_code >= 400:
         raise HTTPException(r.status_code, r.text)
+    # v2.2.132: the job was really handed to the runtime. Count it here,
+    # where the answer came back.
+    from app import metrics as metrics_mod
+
+    metrics_mod.incr("agent_corp_jobs_dispatched_total", company_id=company_id)
     return r.json()
 
 
@@ -983,6 +1096,12 @@ def get_meter(company_id: str):
     if not c:
         raise HTTPException(404, "company not found")
     ca = s.query(CreditAccount).filter_by(company_id=company_id).first()
+    # v2.2.132: ONE reader for the burn. The spend gate reads the same
+    # numbers through the same code, so the dashboard and the gate can
+    # never disagree about what a company has spent.
+    from app import budget_gate
+
+    budget_gate.refresh_credit(company_id, session=s)
     meter_path = Path(c.volume_path) / "meter.json"
     snapshot = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "credits": 0.0, "recent": []}
     if meter_path.exists():
@@ -990,17 +1109,6 @@ def get_meter(company_id: str):
             snapshot = json.loads(meter_path.read_text(encoding="utf-8"))
         except Exception:
             pass
-    # Sync virtual-credits-spent from meter.json into the DB CreditAccount
-    # so the dashboard / API reflects real burn, not just the on-disk meter.
-    # This is a lazy sync (per read) — a periodic background sync would be
-    # better in production but this fix is correct and minimal.
-    if ca is not None and snapshot.get("credits") is not None:
-        spent = float(snapshot.get("credits", 0.0))
-        if abs(ca.total_spent - spent) > 0.0001:
-            ca.total_spent = spent
-            ca.current_balance = max(0.0, ca.starting_balance - spent)
-            ca.updated_at = time.time()
-            s.commit()
     return {
         "credit_account": {
             "starting": ca.starting_balance if ca else 0,
@@ -1008,6 +1116,9 @@ def get_meter(company_id: str):
             "spent": ca.total_spent if ca else 0,
         },
         "meter": snapshot,
+        # v2.2.132: and the gate that now ENFORCES it. The meter was
+        # just read, so the gate reads the account it was synced into.
+        "spend_gate": budget_gate.evaluate(company_id, session=s, refresh=False),
     }
 
 

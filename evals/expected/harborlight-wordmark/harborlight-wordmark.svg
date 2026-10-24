@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="wl-title wl-desc">
+  <title id="wl-title">Harborlight Coffee Roasters wordmark</title>
+  <desc id="wl-desc">The word HARBORLIGHT set above COFFEE ROASTERS, with a lighthouse beam cutting through the O.</desc>
+  <rect x="0" y="0" width="512" height="512" fill="#F4F1EA"/>
+  <g fill="none" stroke="#1B3A4B" stroke-width="7">
+    <circle cx="256" cy="196" r="96"/>
+    <circle cx="256" cy="196" r="62"/>
+  </g>
+  <g fill="none" stroke="#E8C36A" stroke-width="13" stroke-linecap="round">
+    <path d="M256 148 L256 244"/>
+    <path d="M300 172 L356 150"/>
+    <path d="M300 220 L356 242"/>
+  </g>
+  <text x="256" y="356" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="54" letter-spacing="5" fill="#1B3A4B">HARBORLIGHT</text>
+  <text x="256" y="404" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="26" letter-spacing="11" fill="#1B3A4B">COFFEE ROASTERS</text>
+  <rect x="176" y="440" width="160" height="2" fill="#E8C36A"/>
+  <text x="256" y="474" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="17" letter-spacing="5" fill="#E8C36A">NEW BEDFORD</text>
+</svg>

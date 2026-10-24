@@ -35,6 +35,7 @@ Env vars
 ``AGENT_BUDGET_EXT_MAX``     max tokens per manual extension (default 2M)
 ``AGENT_MAX_IT_<ROLE>``      per-role max think/act iterations
 ``AGENT_MAX_ITERATIONS``     fallback iteration cap (default 80)
+``AGENT_MAX_JOB_RENDERS``    paid renders ONE JOB may buy (default 3)
 """
 from __future__ import annotations
 
@@ -261,3 +262,59 @@ def max_stall_reasks() -> int:
         except (TypeError, ValueError):
             pass
     return 3
+
+
+# ---- v2.2.130: the JOB's render cap ----
+#
+# A CAP THAT RESETS EACH TURN IS NOT A CAP.
+#
+# The live Marigold Press cover job bought TWENTY-FOUR paid renders
+# for ONE cover. The cap existed the whole time -- three replacements
+# -- but the counter it compared against lived on the AGENT, and the
+# agent is RECREATED at the start of every turn. Every new turn began
+# at zero, so every turn was allowed another three.
+#
+# The thing that limits the CUSTOMER'S MONEY must be counted per JOB.
+# The agent is per turn; the TASK is not. So the counter lives on the
+# task (``Task.render_count``) and the POLICY lives here.
+#
+# The number counts RENDERS -- one deliverable replacement is one
+# artifact the customer paid for. The first artifact is not a
+# replacement and is not counted.
+
+def max_job_renders() -> int:
+    """How many paid renders ONE JOB may buy.
+
+    This is the ONE place the cap is read from. The enforcement point
+    is the agent's deliverable watch, which compares the job's count
+    against this number.
+
+    Env var: ``AGENT_MAX_JOB_RENDERS`` (default 3). An operator can
+    lower it without a code change; a broken value falls back to the
+    default rather than silently disabling the cap.
+    """
+    env = os.environ.get("AGENT_MAX_JOB_RENDERS")
+    if env:
+        try:
+            return max(0, int(env))
+        except (TypeError, ValueError):
+            pass
+    return 3
+
+
+def job_render_cap_reached(render_count: int, cap: int | None = None) -> bool:
+    """True when the JOB has already bought more renders than it may.
+
+    ``render_count`` is the job's total (``Task.render_count``), not
+    this turn's. ``cap`` overrides the policy for a caller that has
+    one; otherwise :func:`max_job_renders` decides.
+
+    The comparison is "more than the cap", so a job may buy exactly
+    ``max_job_renders()`` renders and the next one is refused.
+    """
+    limit = max_job_renders() if cap is None else max(0, int(cap))
+    try:
+        count = int(render_count)
+    except (TypeError, ValueError):
+        count = 0
+    return count > limit

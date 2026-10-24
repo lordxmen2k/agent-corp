@@ -1,0 +1,47 @@
+1
+00:00:00,000 --> 00:00:01,500
+The river runs fast before sunrise.
+
+2
+00:00:01,500 --> 00:00:03,000
+Nobody is on the water yet.
+
+3
+00:00:03,000 --> 00:00:05,000
+Kettle River Pale Ale.
+
+4
+00:00:05,000 --> 00:00:07,000
+Brewed where the river leaves the valley.
+
+5
+00:00:07,000 --> 00:00:08,500
+The pour comes out of the kettle.
+
+6
+00:00:08,500 --> 00:00:10,000
+Into a can, and the foam settles.
+
+7
+00:00:10,000 --> 00:00:11,500
+Brewed on the Kettle River.
+
+8
+00:00:11,500 --> 00:00:13,000
+The can sits on the dock in the wind.
+
+9
+00:00:13,000 --> 00:00:15,000
+Salt Creek Brewing Co.
+
+10
+00:00:15,000 --> 00:00:17,000
+Three cans go up, and nobody says anything.
+
+11
+00:00:17,000 --> 00:00:18,500
+Kettle River Pale Ale.
+
+12
+00:00:18,500 --> 00:00:20,000
+Salt Creek Brewing Co.

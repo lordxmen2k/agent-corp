@@ -60,6 +60,44 @@ class UserAccount(BotBase):
     updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
 
 
+# ---- Customer (a paying customer of the platform) ----
+#
+# v2.1.31. Until now the control plane had exactly ONE identity: the
+# operator's API key. A customer of the platform could not be
+# represented at all, so every job in the database belonged to
+# everybody -- GET /api/v2/threads returned every job of every company
+# to anyone who could reach the API, and a job had no owner to point
+# at.
+#
+# A Customer is that missing identity: a stable id, a name, and a
+# credential of its OWN (the operator's key is not a customer
+# credential, and a customer credential never grants the operator's
+# powers).
+#
+# The credential is stored as a SHA-256 hash, never in plaintext: a
+# copy of the database is not a copy of the customers' keys, and the
+# plaintext key exists exactly once -- in the response that issues it.
+#
+# The customer's id is what a job carries in ``owner_user_id``, so
+# ownership of a job is the SAME column the operator's rows already
+# use ("local"). One column, two kinds of owner -- not a parallel
+# concept.
+class Customer(BotBase):
+    __tablename__ = "customer"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(128), default="")
+    # The hash of the customer's key. The key itself is never stored.
+    api_key_hash: Mapped[str] = mapped_column(String(64), default="")
+    # The first characters of the key, so an operator can tell two
+    # customers apart without ever seeing a credential.
+    api_key_prefix: Mapped[str] = mapped_column(String(16), default="")
+    # active | revoked. A revoked customer keeps its rows (the jobs it
+    # paid for are still its jobs) but its key stops working.
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+    updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+
+
 # ---- Bot (renamed Company) ----
 class Bot(BotBase):
     __tablename__ = "bot"

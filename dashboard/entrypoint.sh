@@ -17,6 +17,21 @@
 # header instead of appending to it: a stale key left in a tab cannot
 # break the dashboard.
 #
+# TLS IS OPTIONAL.
+#
+# The operator may drop a certificate and a key into the TLS directory
+# (./config/tls on the host, mounted read-only at /etc/agent-corp/tls).
+# When they are there, the HTTPS server block is rendered, the plain
+# HTTP server block redirects to HTTPS, and the API key is injected on
+# BOTH.
+#
+# When they are not there, the HTTPS block is removed from the config
+# and the dashboard serves plain HTTP exactly as it did before. That is
+# not a fallback that was planned for -- it is the laptop case, and it
+# has to keep working. nginx REFUSES TO START when ssl_certificate
+# points at a file that is not there, so the block cannot simply be
+# left in the config: it has to be taken out.
+#
 # Usage:
 #   entrypoint.sh                 render the config, then run the CMD
 #   entrypoint.sh --render-only   render the config and stop
@@ -34,6 +49,13 @@ set -eu
 SECRETS_FILE="${AGENT_CORP_SECRETS_FILE:-/etc/agent-corp/secrets.env}"
 TEMPLATE="${AGENT_CORP_NGINX_TEMPLATE:-/etc/nginx/nginx.conf.template}"
 OUTPUT="${AGENT_CORP_NGINX_OUTPUT:-/etc/nginx/conf.d/default.conf}"
+
+# Where the operator's certificate and key are, and the port the
+# dashboard's HTTPS is PUBLISHED on (the container always listens on
+# 443; the host port is the operator's choice, and the HTTP redirect
+# has to send the browser to the port that is actually there).
+TLS_DIR="${AGENT_CORP_TLS_DIR:-/etc/agent-corp/tls}"
+PUBLIC_HTTPS_PORT="${AGENT_CORP_PUBLIC_HTTPS_PORT:-443}"
 
 # Read AGENT_CORP_API_KEY out of a KEY=VALUE secrets file.
 #
@@ -59,6 +81,12 @@ read_api_key() {
         | head -n 1
 }
 
+# Escape a value for a sed replacement: an unescaped & (or the
+# delimiter) would rewrite the config instead of filling it in.
+sed_escape() {
+    printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
+}
+
 KEY="$(read_api_key "$SECRETS_FILE")"
 
 # A key holding a quote or a control character would break the config
@@ -68,23 +96,104 @@ if printf '%s' "$KEY" | grep -q '["[:cntrl:]]'; then
     KEY=""
 fi
 
-# Escape the key for the sed replacement: an unescaped & (or the
-# delimiter) would rewrite the config instead of filling it in.
-ESCAPED_KEY="$(printf '%s' "$KEY" | sed -e 's/[\\&|]/\\&/g')"
+ESCAPED_KEY="$(sed_escape "$KEY")"
 
-# Render the config.
+# ---- TLS ------------------------------------------------------------------
 #
-# ONLY the placeholder is replaced. nginx's own variables ($host,
+# The certificate and the key are the OPERATOR'S. The dashboard never
+# invents one and never ships one: it wires the path and serves what
+# the operator put there.
+#
+# Three name pairs are accepted, in this order, so an operator does not
+# have to rename the files a certificate authority gave them:
+#
+#   server.crt     + server.key
+#   fullchain.pem  + privkey.pem
+#   cert.pem       + key.pem
+#
+# A certificate with NO key is a half-configured deployment: nginx
+# would refuse to start, so the HTTPS block is left out and the
+# dashboard serves plain HTTP -- and says so.
+TLS_CERT=""
+TLS_KEY=""
+find_tls_pair() {
+    for _pair in "server.crt server.key" \
+                 "fullchain.pem privkey.pem" \
+                 "cert.pem key.pem"; do
+        set -- $_pair
+        if [ -f "$TLS_DIR/$1" ] && [ -f "$TLS_DIR/$2" ]; then
+            TLS_CERT="$TLS_DIR/$1"
+            TLS_KEY="$TLS_DIR/$2"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if find_tls_pair; then
+    TLS_ON=1
+else
+    TLS_ON=0
+    if [ -d "$TLS_DIR" ] && [ -n "$(ls -A "$TLS_DIR" 2>/dev/null || true)" ]; then
+        echo "dashboard: $TLS_DIR holds files but no certificate AND key pair -- serving plain HTTP" >&2
+    fi
+fi
+
+# ---- render ---------------------------------------------------------------
+#
+# Two steps, in this order:
+#
+#   1. take out the server blocks that do not belong. With a
+#      certificate, the plain HTTP block goes and the redirect block
+#      comes in; without one, the redirect block and the HTTPS block go.
+#   2. fill the placeholders in.
+#
+# ONLY the placeholders are replaced. nginx's own variables ($host,
 # $remote_addr, $control_plane, $http_upgrade, ...) are left alone: a
 # blanket envsubst over the config would eat them and the dashboard
 # would stop working.
-sed "s|@@AGENT_CORP_API_KEY@@|$ESCAPED_KEY|g" "$TEMPLATE" | tr -d '\r' > "$OUTPUT"
+WORK="${OUTPUT}.work"
+
+if [ "$TLS_ON" = "1" ]; then
+    # Keep the redirect and the HTTPS block; drop the plain server.
+    sed -e '/@@BEGIN_HTTP_PLAIN@@/,/@@END_HTTP_PLAIN@@/d' \
+        "$TEMPLATE" > "$WORK"
+    PORT_SUFFIX=""
+    if [ -n "$PUBLIC_HTTPS_PORT" ] && [ "$PUBLIC_HTTPS_PORT" != "443" ]; then
+        PORT_SUFFIX=":$PUBLIC_HTTPS_PORT"
+    fi
+else
+    # Keep the plain server; drop the redirect and the HTTPS block.
+    sed -e '/@@BEGIN_HTTP_REDIRECT@@/,/@@END_HTTP_REDIRECT@@/d' \
+        -e '/@@BEGIN_TLS@@/,/@@END_TLS@@/d' \
+        "$TEMPLATE" > "$WORK"
+    PORT_SUFFIX=""
+fi
+
+ESCAPED_CERT="$(sed_escape "$TLS_CERT")"
+ESCAPED_KEY_PATH="$(sed_escape "$TLS_KEY")"
+ESCAPED_PORT="$(sed_escape "$PORT_SUFFIX")"
+
+sed -e "s|@@AGENT_CORP_API_KEY@@|$ESCAPED_KEY|g" \
+    -e "s|@@TLS_CERT@@|$ESCAPED_CERT|g" \
+    -e "s|@@TLS_KEY@@|$ESCAPED_KEY_PATH|g" \
+    -e "s|@@HTTPS_PORT@@|$ESCAPED_PORT|g" \
+    -e '/^#[[:space:]]*@@BEGIN_[A-Z_]*@@[[:space:]]*$/d' \
+    -e '/^#[[:space:]]*@@END_[A-Z_]*@@[[:space:]]*$/d' \
+    "$WORK" | tr -d '\r' > "$OUTPUT"
+rm -f "$WORK"
 
 # Say what happened, never the key itself.
 if [ -n "$KEY" ]; then
     echo "dashboard: the control plane's API key came from $SECRETS_FILE" >&2
 else
     echo "dashboard: no AGENT_CORP_API_KEY in $SECRETS_FILE -- the control plane's API is open" >&2
+fi
+
+if [ "$TLS_ON" = "1" ]; then
+    echo "dashboard: serving HTTPS with $TLS_CERT" >&2
+else
+    echo "dashboard: no certificate in $TLS_DIR -- serving plain HTTP" >&2
 fi
 
 if [ "${1:-}" = "--render-only" ]; then

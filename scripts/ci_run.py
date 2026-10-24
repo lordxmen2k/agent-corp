@@ -68,6 +68,14 @@ STEPS: list[tuple[str, list[str], str]] = [
     ("Dashboard test suite", [NPM, "test", "--silent"], "dashboard"),
     ("Deploy manifest", [sys.executable, "scripts/check_drift.py",
                          "--source-only"], "."),
+    # The ops checks: a backup that was never verified is not a backup,
+    # and a TLS wiring that is never rendered is a guess. Both run
+    # against a TEMP directory and a temp render -- no container, no
+    # network, and never the live /data.
+    ("Backup/restore self test", [sys.executable,
+                                  "scripts/backup_self_test.py"], "."),
+    ("Ops self test (TLS, media briefs)", [sys.executable,
+                                           "scripts/ops_self_test.py"], "."),
 ]
 
 

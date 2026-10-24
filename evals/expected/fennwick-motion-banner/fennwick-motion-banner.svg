@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" role="img" aria-labelledby="fn-title fn-desc">
+  <title id="fn-title">Fennwick Cycles looping motion banner</title>
+  <desc id="fn-desc">A wheel turns and its spokes fade in and out while the word FENNWICK stands over it.</desc>
+  <rect x="0" y="0" width="960" height="540" fill="#F7F5F0"/>
+  <g fill="none" stroke="#1F2933" stroke-width="9">
+    <circle cx="480" cy="286" r="164"/>
+    <circle cx="480" cy="286" r="148"/>
+  </g>
+  <g stroke="#E4572E" stroke-width="7" stroke-linecap="round">
+    <line x1="480" y1="286" x2="480" y2="142">
+      <animateTransform attributeName="transform" type="rotate" from="0 480 286" to="360 480 286" dur="2.4s" repeatCount="indefinite"/>
+    </line>
+    <line x1="480" y1="286" x2="480" y2="142" opacity="0.15">
+      <animateTransform attributeName="transform" type="rotate" from="120 480 286" to="480 480 286" dur="2.4s" repeatCount="indefinite"/>
+    </line>
+    <line x1="480" y1="286" x2="480" y2="142" opacity="0.15">
+      <animateTransform attributeName="transform" type="rotate" from="240 480 286" to="600 480 286" dur="2.4s" repeatCount="indefinite"/>
+    </line>
+  </g>
+  <circle cx="480" cy="286" r="26" fill="#1F2933">
+    <animate attributeName="r" values="26;34;26" dur="2.4s" repeatCount="indefinite"/>
+  </circle>
+  <g opacity="0.35">
+    <circle cx="480" cy="286" r="164" fill="none" stroke="#E4572E" stroke-width="3">
+      <animate attributeName="opacity" values="0.15;0.6;0.15" dur="2.4s" repeatCount="indefinite"/>
+    </circle>
+  </g>
+  <text x="480" y="112" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="58" letter-spacing="14" fill="#1F2933">FENNWICK</text>
+  <text x="480" y="498" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="20" letter-spacing="6" fill="#E4572E">COMMUTER BICYCLES, PORTLAND</text>
+</svg>

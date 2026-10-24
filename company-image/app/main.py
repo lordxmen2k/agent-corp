@@ -40,6 +40,11 @@ from agentkernel.message import Message, MessageKind, OWNER
 from agentkernel.meter import Meter
 from agentkernel.model_client import RealModelClient
 from agentkernel.task_store import TaskStore
+# v2.2.130: the canonical ROLE -> CAPABILITY attribution. It lives in
+# the kernel so the kernel, the company image and the tests all read
+# ONE map. See agentkernel.roster for why a capability belongs to a
+# role and not to the whole company.
+from agentkernel import roster as _roster
 
 
 log = logging.getLogger("agent-corp.company")
@@ -311,6 +316,28 @@ def _company_capabilities(config_caps: dict, rows: list[dict]) -> dict[str, list
     return out
 
 
+def _role_capabilities(role: str, company_caps: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The capabilities THIS agent gets.
+
+    v2.2.130. What the company HAS -- ``_company_capabilities``, the
+    config's capabilities union the live bots' stamped model chains --
+    INTERSECTED with what this ROLE may use, which is the canonical
+    role -> capability attribution in ``agentkernel.roster`` (read off
+    the role cards).
+
+    The company-wide view is untouched and still exists: the control
+    plane's provider panel shows what the company bought. What changes
+    is that the tool no longer travels to every role in the company.
+
+    Live symptom this fixes: the company bought an image model, so
+    EVERY agent got ``image_generate`` -- including the Sales agent,
+    which answered a request for a scope VERDICT by rendering the
+    cover artwork instead, and stalled the job until a watchdog papered
+    over it.
+    """
+    return _roster.capabilities_for_role(role, company_caps)
+
+
 # v2.2.4: company role -> v2 Bot sector. Used so the per-Bot model
 # chain (MiniMax-M3.1-Flash primary) reaches the legacy runtime.
 _ROLE_SECTOR = {
@@ -390,7 +417,6 @@ async def _start_agents() -> None:
     # work to a hole, the bus dropped it, and the job died.
     #
     # One list: agentkernel.roster.WORKER_ROLES.
-    from agentkernel import roster as _roster
     roster = s.config.get("roster") or list(_roster.WORKER_ROLES)
     roles = orchestrators + [r for r in roster if r not in orchestrators]
     # Always include Integrator for parallel-piece merging
@@ -451,13 +477,16 @@ async def _start_agents() -> None:
                 model_chain=role_chain,
                 thinking_mode_override=role_thinking,
                 capabilities=({
-                    # v2.2.124: the values are the DERIVED capabilities --
-                    # the config's plus the live bots' chains -- so an
-                    # image model the operator put on a bot reaches the
-                    # Designer as an image_generate tool.
-                    "reasoning": caps.get("reasoning", []),
-                    "image": caps.get("image", []),
-                    "tts": caps.get("tts", []),
+                    # v2.2.130: the values are the PER-ROLE capabilities:
+                    # what the company HAS (the derived capabilities --
+                    # the config's plus the live bots' chains) INTERSECTED
+                    # with what this ROLE may use. So an image model the
+                    # operator put on a bot still reaches the Designer
+                    # as an image_generate tool -- and reaches nobody
+                    # else. The Sales agent asked for a verdict and
+                    # rendered the cover instead; that cannot happen
+                    # now, because Sales owns no media capability.
+                    **_role_capabilities(role, caps),
                 }),
             )
             agent = Agent(config=cfg, bus=s.bus, tasks=s.tasks, meter=s.meter, model_client=s.model_client)

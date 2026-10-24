@@ -291,6 +291,18 @@ STATISTIC_COUNTERS = frozenset({
     # incomplete-set refusal: a statistic, not a rescue. The job was
     # never at risk -- the kernel caught it before the reviewer did.
     "deliverable_inconsistent",
+    # v2.2.129: the hand-over was REFUSED because the file on disk was
+    # still the version the QC REJECTED. The kernel compared the
+    # content hash, caught it, and told the worker to redo the work
+    # instead of shipping the rejected bytes.
+    #
+    # This is the SAME shape as "deliverable_inconsistent": a statistic,
+    # not a rescue. The job was never at risk -- the kernel caught it
+    # BEFORE the reviewer, and the reviewer is the one who used to see
+    # the same file twice. Counting it as an intervention would make
+    # the quality budget a measure of the kernel's own gate, which is
+    # exactly the mistake v2.2.54 fixed.
+    "revision_handoff_refused",
 })
 
 
@@ -2960,6 +2972,13 @@ class MessageBus:
             # v2.2.125: the kernel watched the declared deliverable and
             # counted the times the worker replaced it.
             "deliverable_replaced": 0,
+            # v2.2.129: the hand-over was refused because the file on
+            # disk was still the version the QC REJECTED. The kernel
+            # compared the content hash, caught it, and told the worker
+            # to redo the work. It is a STATISTIC (it is in
+            # STATISTIC_COUNTERS): the kernel caught it before the
+            # reviewer did, so the job was never at risk.
+            "revision_handoff_refused": 0,
             "role_turn_end_on_send": 0,      # turn ended after the role sent its contribution
             # v2.2.76: ONE counter for the ONE behaviour "the kernel said
             # stop and wait". It covers the open BARRIER and the

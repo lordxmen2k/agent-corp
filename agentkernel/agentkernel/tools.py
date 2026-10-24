@@ -331,6 +331,38 @@ def _pin_deliverable_filename(spec: dict[str, Any], parent_task: Any,
     return spec
 
 
+def _merge_plan_spec(existing: dict[str, Any],
+                     incoming: dict[str, Any]) -> dict[str, Any]:
+    """Merge a plan item's spec over the spec of a REUSED piece.
+
+    v2.2.128. The dedupe reuses a piece that is already there, and the
+    reused piece's OWN spec is what gets dispatched -- so the newest QC
+    verdict was thrown away.
+
+    Live symptom: task cbc59594. The third dispatch carried the FIRST
+    reviewer's 1,668 characters of notes instead of the SECOND
+    reviewer's 2,433 characters. The worker was told to fix the wrong
+    thing.
+
+    Only the keys the new item ACTUALLY provides are taken. An empty
+    value is not a value: a plan item that names no output_path must
+    not erase the piece's output_path, and one that names no
+    revision_of must not erase the piece's revision_of.
+    """
+    merged = dict(existing) if isinstance(existing, dict) else {}
+    if not isinstance(incoming, dict):
+        return merged
+    for key, value in incoming.items():
+        if value is None:
+            continue
+        if isinstance(value, str) and not value.strip():
+            continue
+        if isinstance(value, (dict, list, tuple)) and not value:
+            continue
+        merged[key] = value
+    return merged
+
+
 @dataclass
 class Tool:
     name: str
@@ -2970,6 +3002,26 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             # it.
             if s.state == SubtaskState.FAILED:
                 continue
+            # v2.2.128: a SUPERSEDED piece is never "the same piece"
+            # either.
+            #
+            # A superseded piece is one that a PREVIOUS revision
+            # already replaced. It is history, exactly like a failed
+            # piece: the plan that names that work again is asking for
+            # the work to be DONE AGAIN, so reusing the replaced piece
+            # made the revision do nothing at all.
+            #
+            # Live symptom: task cbc59594. The COO's third plan said
+            # "revision of writer618f74a8". The dedupe skipped that
+            # piece (it was in revision_targets) and skipped the
+            # FAILED pieces, but it matched the SUPERSEDED piece
+            # 778381a7 on title-word overlap -- 0.83, over the 0.3
+            # threshold. So ``existing`` was the superseded piece, NO
+            # new piece was created, and the job was left with ZERO
+            # live pieces, which the auto-deliver watchdog then
+            # shipped.
+            if s.state == SubtaskState.SUPERSEDED:
+                continue
             if s.assigned_to.lower() != item["assigned_to"].lower():
                 continue
             ex_norm = (s.title or "").strip().lower()
@@ -2986,6 +3038,27 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 existing = s
                 break
         if existing is not None:
+            # v2.2.128: a REUSED piece must carry the NEWEST QC verdict.
+            #
+            # The reused piece's own spec is what gets dispatched, so
+            # without this merge the plan's freshest ``qc_feedback``
+            # -- the reviewer's most recent, corrected notes -- was
+            # thrown away and the worker was sent back to the notes
+            # of an earlier review.
+            #
+            # Live symptom: task cbc59594. The third dispatch carried
+            # the FIRST QC's 1,668 characters of notes instead of the
+            # SECOND QC's 2,433 characters.
+            merged = _merge_plan_spec(existing.spec or {},
+                                      item.get("spec") or {})
+            if merged != (existing.spec or {}):
+                existing.spec = merged
+                ctx.tasks.save_subtask(existing)
+                log.info(
+                    "submit_plan: reused subtask %s now carries the "
+                    "plan's newest spec (qc_feedback %s chars)",
+                    existing.id[:8], len(str(merged.get("qc_feedback") or "")),
+                )
             created.append((existing, item))
             title_to_sub[norm_title] = existing
             continue
@@ -3124,37 +3197,68 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
 
     # Phase 4: transition READY (where deps are satisfied) and dispatch
     dispatched: list[str] = []
+    refused: list[dict[str, Any]] = []
     plan_record: list[dict] = []
     for sub, item in created:
         all_subs = {s.id: s for s in ctx.tasks.all_subtasks(parent_id=task_id)}
         if sub.is_ready(all_subs):
-            sub.transition(SubtaskState.READY, by="harness", note="plan ready")
-            ctx.tasks.save_subtask(sub)
-            # Dispatch the worker
-            await ctx.bus.publish(Message.new(
-                from_role=ctx.role,
-                to_role=sub.assigned_to,
-                kind=MessageKind.REQUEST,
-                body={
-                    # v2.2.13: the ids come FIRST. The event body is
-                    # rendered into the worker's prompt and the spec is
-                    # long; when the body was truncated the tail went
-                    # first, and the tail was the subtask id. Without it
-                    # the worker updated the PARENT task instead of its
-                    # own subtask.
+            # v2.2.128: a REFUSED transition is not a dispatch.
+            #
+            # ``Subtask.transition`` returns False when the piece may
+            # not move -- a terminal piece (passed, failed or
+            # superseded) does not go back to READY. The old code threw
+            # the answer away and dispatched the piece anyway.
+            #
+            # Live symptom: task cbc59594. The piece the plan reused
+            # was SUPERSEDED, so the READY transition was refused and
+            # the piece stayed superseded -- and the kernel handed it
+            # to a worker, which died at once with "subtask ... is
+            # superseded; ending turn".
+            if not sub.transition(SubtaskState.READY, by="harness",
+                                  note="plan ready"):
+                state = getattr(sub.state, "value", str(sub.state))
+                refused.append({
                     "subtask_id": sub.id,
-                    "task_id": task_id,
                     "title": sub.title,
-                    "spec": sub.spec,
-                },
-                task_id=task_id,
-                company_id=ctx.company_id,
-            ))
-            sub.transition(SubtaskState.RUNNING, by="harness", note="dispatched from plan")
-            ctx.tasks.save_subtask(sub)
-            # v2.2.11: a worker picking up a subtask is the in-progress phase.
-            task_flow.on_worker_dispatch(ctx.tasks, task_id, by="harness")
-            dispatched.append(sub.id)
+                    "state": state,
+                    "reason": (f"the piece is {state} and may not start "
+                               "again"),
+                })
+                log.error(
+                    "submit_plan: refused to dispatch subtask %s -- the "
+                    "READY transition was refused (state=%s). The plan "
+                    "does not dispatch it.",
+                    sub.id[:8], state,
+                )
+            else:
+                ctx.tasks.save_subtask(sub)
+                # Dispatch the worker
+                await ctx.bus.publish(Message.new(
+                    from_role=ctx.role,
+                    to_role=sub.assigned_to,
+                    kind=MessageKind.REQUEST,
+                    body={
+                        # v2.2.13: the ids come FIRST. The event body is
+                        # rendered into the worker's prompt and the spec is
+                        # long; when the body was truncated the tail went
+                        # first, and the tail was the subtask id. Without it
+                        # the worker updated the PARENT task instead of its
+                        # own subtask.
+                        "subtask_id": sub.id,
+                        "task_id": task_id,
+                        "title": sub.title,
+                        "spec": sub.spec,
+                    },
+                    task_id=task_id,
+                    company_id=ctx.company_id,
+                ))
+                sub.transition(SubtaskState.RUNNING, by="harness",
+                               note="dispatched from plan")
+                ctx.tasks.save_subtask(sub)
+                # v2.2.11: a worker picking up a subtask is the
+                # in-progress phase.
+                task_flow.on_worker_dispatch(ctx.tasks, task_id, by="harness")
+                dispatched.append(sub.id)
         plan_record.append({
             "subtask_id": sub.id,
             "title": sub.title,
@@ -3186,7 +3290,9 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         log.exception("submit_plan: plan reconciliation failed for %s",
                       str(task_id)[:8])
 
-    deferred = [s.id for s, _ in created if s.id not in dispatched]
+    refused_ids = {str(r.get("subtask_id")) for r in refused}
+    deferred = [s.id for s, _ in created
+                if s.id not in dispatched and s.id not in refused_ids]
     return {
         "task_id": task_id,
         "submitted": True,
@@ -3194,10 +3300,15 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         "subtask_ids": [s.id for s, _ in created],
         "dispatched": dispatched,
         "deferred": deferred,
+        # v2.2.128: the pieces the kernel refused to dispatch are named
+        # here. A plan must not claim it dispatched work it did not
+        # dispatch.
+        "refused": refused,
         "plan_locked": True,
         "note": (
             f"plan submitted: {len(created)} subtasks, "
-            f"{len(dispatched)} dispatched, {len(deferred)} deferred."
+            f"{len(dispatched)} dispatched, {len(deferred)} deferred, "
+            f"{len(refused)} refused."
         ),
     }
 

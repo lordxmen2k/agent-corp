@@ -88,6 +88,111 @@ def _repeat_call_detected(entries, names: set[str], times: int) -> bool:
     return len({e[2] for e in window}) == len(window)
 
 
+def _history_chars(history: list[dict[str, Any]]) -> int:
+    """Rough size of a history list, in characters."""
+    total = 0
+    for h in history or []:
+        try:
+            total += len(json.dumps(h, ensure_ascii=False, default=str))
+        except Exception:  # noqa: BLE001
+            total += 500
+    return total
+
+
+def max_history_chars() -> int:
+    """How much history the kernel is willing to carry, in characters.
+
+    v2.2.131. Every model call re-sends the WHOLE history. That is
+    required -- the provider needs the assistant messages intact so the
+    reasoning chain survives -- but it means the cost of a turn grows
+    with the length of the turn. A turn that makes 30 tool calls sends
+    30 tool results, plus every one of them again on the next call.
+
+    Measured on the live company: 187.5 MILLION input tokens against
+    17.5 MILLION output tokens -- a ratio of 10.7 to 1. The output is
+    the model's own work; the input is mostly the kernel re-sending
+    what it already sent. And the wall clock follows the tokens: the
+    median gap between two tool calls inside a task is 8 s, but the
+    99th percentile is 550 s, because the longer the context grows, the
+    slower every call after it gets.
+
+    So the history has a CEILING. Above it, the oldest part is dropped
+    and the model is told that it was dropped.
+    """
+    raw = os.environ.get("AGENT_MAX_HISTORY_CHARS", "").strip()
+    if raw:
+        try:
+            return max(4000, int(raw))
+        except ValueError:
+            pass
+    # ~24k tokens of history at roughly 2.5 chars per token. The
+    # MiniMax context is 512k, so this is a small fraction of it -- the
+    # point is the COST of re-sending, not the limit of the provider.
+    return 60000
+
+
+def _compact_history(history: list[dict[str, Any]],
+                     max_chars: int | None = None) -> list[dict[str, Any]]:
+    """Drop the OLDEST history so the context stays affordable.
+
+    v2.2.131. The design said the history is "compacted at ~50-60%
+    context fill (see _compact)" -- and ``_compact`` was never written.
+    The history therefore grew without bound, and every model call
+    paid for all of it.
+
+    The rules of a safe compaction:
+
+    1. Drop from the FRONT. The newest messages are the ones the model
+       is working on; the oldest are the ones it has already used.
+    2. Never start the kept history with a ``tool`` message. A tool
+       result without the assistant message that asked for it is a
+       protocol error, and the provider rejects it.
+    3. Keep the groups intact: an assistant message and the tool
+       results that answer it travel together.
+    4. Say what happened. A model that finds its context has changed
+       needs to know that something was dropped, or it treats the gap
+       as the conversation never happening.
+    """
+    if not history:
+        return history
+    limit = max_history_chars() if max_chars is None else max_chars
+    if _history_chars(history) <= limit:
+        return history
+
+    # Walk from the front and find the first index whose SUFFIX fits.
+    # The suffix must not begin with a tool result.
+    keep_from = len(history)
+    for i in range(len(history)):
+        suffix = history[i:]
+        if suffix and str(suffix[0].get("role") or "") == "tool":
+            # An orphaned tool result: skip past it.
+            continue
+        if _history_chars(suffix) <= limit:
+            keep_from = i
+            break
+    if keep_from >= len(history):
+        # Even the last message is too big: keep the last one and let
+        # the cap do its work. A single enormous message is better than
+        # no message at all.
+        keep_from = len(history) - 1
+
+    dropped = history[:keep_from]
+    kept = history[keep_from:]
+    if not dropped:
+        return kept
+    marker = {
+        "role": "user",
+        "content": (
+            f"[context compacted: {len(dropped)} earlier message(s) of this "
+            "task were removed to keep the context affordable. The "
+            "task-scoped replay below still carries what the other agents "
+            "said. The deliverable, the brief and the current assignment "
+            "are unchanged.]"
+        ),
+    }
+    return [marker] + kept
+
+
 def _refusal_action_key(tc: Any, out: Any) -> str:
     """The key of the action a tool result REFUSED. "" when it did not.
 
@@ -165,6 +270,7 @@ from .budgets import (  # noqa: E402
     HARD_CAP as BUDGET_HARD_CAP,
     add_task_extra,
     effective_cap,
+    job_render_cap_reached,
     role_budget,
     role_max_iterations,
     task_extra,
@@ -375,7 +481,8 @@ class Agent:
     # assistant message preserved across turns (including reasoning_details
     # and tool_calls) so the reasoning chain stays intact. We keep the
     # full message objects here, not flattened text. Append-only during
-    # think_and_act; compacted at ~50-60% context fill (see _compact).
+    # think_and_act, and compacted by ``_compact_history`` so the
+    # context stays affordable.
     history: list[dict[str, Any]] = field(default_factory=list)
     # Per-task state for the CEO. Keyed by task_id. Each entry is a
     # dict with: step (1-7), revision_count, deliverables_expected (int),
@@ -433,6 +540,11 @@ class Agent:
     # its deliverable once; a same-turn re-draft of the same path is
     # refused.
     _turn_written_paths: set[str] = field(default_factory=set)
+    # v2.2.130: how many times THIS JOB's deliverable has been replaced.
+    # It belongs to the JOB, not to the agent: the agent is recreated
+    # per turn and the task is not. A cap that resets each turn is not
+    # a cap -- the live run bought 24 paid renders for one cover.
+    _deliverable_replacements: int = 0
     # v2.2.32: keep-the-best state for the current turn. A path may be
     # drafted again only if the previous candidate was rejected as worse
     # than the draft already on disk.
@@ -990,7 +1102,12 @@ class Agent:
         # "Stopped changing" is measured against the file's own bytes, so
         # it starts empty for every turn.
         self._deliverable_settled: tuple[int, int] | None = None
-        self._deliverable_replacements = 0
+        # v2.2.130: the in-memory replacement counter is SEEDED FROM THE
+        # JOB, not from zero. The old code reset it to 0 every turn,
+        # which made the cap a per-turn cap -- and a per-turn cap does
+        # not bound what the customer pays for. The JOB's counter is
+        # the truth; this one is the agent's view of it.
+        self._deliverable_replacements = self._job_replacements_so_far()
         # v2.2.126: the hand-over may happen MID-turn, as soon as the
         # deliverable stops changing. This flag remembers that it did.
         self._handed_mid_turn = False
@@ -1141,6 +1258,10 @@ class Agent:
             resp: ModelResponse | None = None
             last_err: Exception | None = None
             budget_exhausted = False
+            # v2.2.131: keep the live context under the ceiling before
+            # the call. The context grows inside a turn as the model
+            # works, and every call re-sends all of it.
+            self._compact_context(ctx)
             for attempt in range(max_retries):
                 # v2.2.33: never start an attempt the turn cannot afford.
                 remaining = turn_budget - model_time_spent
@@ -1319,7 +1440,7 @@ class Agent:
             # Carry any extra fields the provider returned (reasoning_details, etc.)
             for k, v in (resp.extra or {}).items():
                 assistant_msg[k] = v
-            self.history.append(assistant_msg)
+            self._append_history(ctx, assistant_msg)
 
             # v2.2.52: a response the provider CUT OFF is not a finished
             # turn. The provider says so in ``finish_reason`` and the
@@ -1354,7 +1475,7 @@ class Agent:
                         f"{self._truncations} times")
                     self._set_state("waiting", self._turn_stop_reason)
                     break
-                self.history.append({
+                self._append_history(ctx, {
                     "role": "user",
                     "content": (
                         "Your previous response was CUT OFF by the output "
@@ -1478,7 +1599,7 @@ class Agent:
                             break
                         self._inline_read_guidance += 1
                         try:
-                            self.history.append({
+                            self._append_history(ctx, {
                                 "role": "user",
                                 "content": (
                                     "Do NOT call read_file again -- that file's "
@@ -1523,7 +1644,7 @@ class Agent:
                             )
                         }
                         tool_result_content = json.dumps(out)[:8000]
-                        self.history.append({
+                        self._append_history(ctx, {
                             "role": "tool",
                             "tool_call_id": f"call_{i}_{resp.tool_calls.index(tc)}",
                             "content": tool_result_content,
@@ -1611,7 +1732,20 @@ class Agent:
                             and not self._handed_mid_turn
                             and not (isinstance(out, dict) and out.get("error"))):
                         settled, replaced = await self._watch_deliverable()
-                        if settled or replaced > self._MAX_DELIVERABLE_REPLACEMENTS:
+                        # v2.2.130: the cap that bounds the customer's
+                        # money is read from the JOB, not from this
+                        # turn's counter. The turn counter is what the
+                        # worker did in THIS turn; the job counter is
+                        # what the customer has paid for so far.
+                        _job_renders = replaced
+                        _store = getattr(self, "tasks", None)
+                        if _store is not None and self.current_task_id:
+                            try:
+                                _job_renders = _store.job_render_count(
+                                    self.current_task_id)
+                            except Exception:  # noqa: BLE001
+                                _job_renders = replaced
+                        if settled or job_render_cap_reached(_job_renders):
                             if await self._hand_off_deliverable_on_disk(event):
                                 self._handed_mid_turn = True
                                 self._turn_stopped = True
@@ -1888,7 +2022,7 @@ class Agent:
                     ))
                     # tool result message for the next model call
                     tool_result_content = json.dumps(_safe(out), ensure_ascii=False)[:8000]
-                    self.history.append({
+                    self._append_history(ctx, {
                         "role": "tool",
                         "tool_call_id": f"call_{i}_{resp.tool_calls.index(tc)}",
                         "content": tool_result_content,
@@ -2364,6 +2498,74 @@ class Agent:
         except Exception:  # noqa: BLE001
             return False
 
+    def _revision_file_is_unchanged(self, sub: Any, path: str) -> str:
+        """The rejected content hash, when this file IS the rejected version.
+
+        v2.2.129. Returns the rejected hash as a string when the file on
+        disk is BYTE-FOR-BYTE the version the QC rejected, and ``""``
+        when it is not.
+
+        The chain of facts:
+
+        1. A revision subtask's spec carries ``revision_of``: the id of
+           the piece it replaces.
+        2. The rejected piece carries ``qc_content_hash``: the hash of
+           the content the QC judged (v2.2.18). It is the hash of the
+           WHOLE SET when the piece declares one (v2.2.121).
+        3. So the question "did the worker actually redo the work?" is
+           answered by comparing the CURRENT fingerprint of the file
+           with the hash the QC recorded.
+
+        The fingerprint comes from ``tools._deliverable_fingerprint``
+        -- ONE implementation, the same one the verdict handler stored
+        -- so the two sides cannot disagree about what "the same
+        content" means. The spec used is the spec of the piece that was
+        JUDGED, because that is the spec that says which files the set
+        has.
+
+        When the piece is not a revision, or the QC never recorded a
+        hash, or the file cannot be read, the answer is ``""``: do not
+        guess. A false "unchanged" would block a legitimate hand-over.
+        """
+        spec = getattr(sub, "spec", None)
+        spec = spec if isinstance(spec, dict) else {}
+        revision_of = str(spec.get("revision_of") or "")
+        if not revision_of:
+            return ""
+        try:
+            old = self.tasks.get_subtask(revision_of)
+        except Exception:  # noqa: BLE001
+            return ""
+        if old is None:
+            return ""
+        rejected = str(getattr(old, "qc_content_hash", "") or "")
+        if not rejected:
+            # The QC never recorded a hash for the piece this revises,
+            # so there is nothing to compare against. Do NOT guess.
+            return ""
+        try:
+            from .tools import (_deliverable_fingerprint,
+                                effective_deliverable_spec)
+            company_id = self.config.company_id or ""
+            # The EFFECTIVE spec of the piece that was JUDGED: the same
+            # resolution the bus's own fingerprint uses, so the two
+            # sides cannot disagree about what the set contains.
+            effective = effective_deliverable_spec(
+                company_id, self.current_task_id or "",
+                getattr(old, "spec", None) or {}, self.tasks)
+            current = _deliverable_fingerprint(
+                company_id, self.current_task_id or "",
+                str(path or ""), effective)
+        except Exception:  # noqa: BLE001
+            log.exception("could not fingerprint the deliverable of %s",
+                          self.current_task_id[:8])
+            return ""
+        if not current or current != rejected:
+            # The content changed (or cannot be read): the worker wrote
+            # a new version.
+            return ""
+        return rejected
+
     # v3.9: the roles that OWN a deliverable. A role that owns none has
     # nothing to hand over -- the reviewer judges FILES, and these roles
     # do not produce files.
@@ -2373,8 +2575,8 @@ class Agent:
     })
 
     # v2.2.126: how many times a worker may REPLACE its declared
-    # deliverable in one turn before the kernel stops it and hands over
-    # what is on disk.
+    # deliverable before the kernel stops it and hands over what is on
+    # disk.
     #
     # Every replacement is a fresh artifact the customer pays for. The
     # Marigold Press cover job generated TWENTY-EIGHT renders for one
@@ -2383,7 +2585,95 @@ class Agent:
     # Three replacements is enough to refine a picture; a fourth means
     # the model is spinning, and the reviewer is better placed to say
     # what is wrong than a model that keeps drawing.
-    _MAX_DELIVERABLE_REPLACEMENTS = 3
+    #
+    # v2.2.130: this constant is GONE. It was a per-TURN cap, and a
+    # cap that resets each turn is not a cap: the live run bought 24
+    # paid renders for one cover because every new turn started again
+    # at zero. The policy now lives in ONE place -- ``budgets.
+    # max_job_renders()`` -- and it is counted on the JOB, because the
+    # agent is recreated per turn and the task is not.
+    _MAX_DELIVERABLE_REPLACEMENTS = 3  # noqa: N816 - kept for compatibility
+
+    def _job_replacements_so_far(self) -> int:
+        """How many times THIS JOB's deliverable has been replaced.
+
+        v2.2.130. The counter that bounds the customer's money lives on
+        the TASK, because the agent is recreated per turn and the task
+        is not. The old code kept the count on the agent and reset it
+        to 0 at the start of every turn -- which made the cap a
+        per-TURN cap. The live run bought TWENTY-FOUR paid renders for
+        ONE cover because each turn started again at zero.
+
+        Returns 0 when the job is unknown or the store cannot answer;
+        a counter that cannot be read must not invent a number.
+        """
+        store = getattr(self, "tasks", None)
+        task_id = getattr(self, "current_task_id", None)
+        if store is None or not task_id:
+            return 0
+        try:
+            return int(store.job_render_count(task_id) or 0)
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the job render count")
+            return 0
+
+    def _append_history(self, ctx: list[dict[str, Any]],
+                        entry: dict[str, Any]) -> None:
+        """Record a message in the history AND in the live context.
+
+        v2.2.131. THE MODEL WAS NEVER SEEING ITS OWN TOOL RESULTS.
+
+        The history is the agent's memory across turns; the context
+        (``ctx``) is the message list the model is called with. They
+        were kept in step for the FIRST message of a turn and then
+        diverged: the assistant message and every tool result were
+        appended to ``self.history`` only, so the SECOND model call in
+        the same turn was made with the EXACT same messages as the
+        first.
+
+        Measured on the live company, that is not a small thing:
+
+        * 691 ``run_python`` calls in ONE job, 687 of them DISTINCT
+          scripts -- the model was re-sampling blindly, because it
+          could not see what its own script had returned;
+        * 442 "already written" refusals -- the model wrote the same
+          file again and again, because it never saw the write
+          succeed;
+        * 274 refused re-sends to Sales and CFO -- the model re-asked,
+          because it never saw the refusal;
+        * 187.5 MILLION input tokens against 17.5 MILLION output. The
+          history grew with results the model never read, and every
+          later turn re-sent all of it.
+
+        So the two lists must be kept in step. ONE writer, so they
+        cannot drift apart again.
+        """
+        self.history.append(entry)
+        ctx.append(entry)
+
+    def _compact_context(self, ctx: list[dict[str, Any]]) -> None:
+        """Keep the LIVE context under the history ceiling.
+
+        v2.2.131. The context grows inside a turn as the model works.
+        The ceiling that the design called for ("compacted at ~50-60%
+        context fill") was never implemented, so a long turn paid for
+        every tool result it had ever produced -- twice, once in the
+        history and once in the live context.
+
+        The compaction drops the OLDEST part and never leaves an
+        orphaned tool result at the front, so the provider's contract
+        (a tool result answers an assistant message that asked for it)
+        still holds.
+        """
+        limit = max_history_chars()
+        if _history_chars(ctx) <= limit:
+            return
+        compacted = _compact_history(ctx, limit)
+        ctx[:] = compacted
+        # The HISTORY is the agent's memory and is compacted at the turn
+        # boundary (in ``_build_context``). It is NOT rewritten here:
+        # the context also carries the bus replay and the wake-up
+        # event, which are not history and must not become history.
 
     async def _watch_deliverable(self) -> tuple[bool, int]:
         """Watch the DECLARED deliverable between tool calls.
@@ -2442,6 +2732,28 @@ class Agent:
                 return True, self._deliverable_replacements
             # The worker replaced the file. That is another artifact.
             self._deliverable_replacements += 1
+            # v2.2.130. THE CAP IS PER JOB, NOT PER TURN.
+            #
+            # Live symptom: the Marigold cover job bought TWENTY-FOUR
+            # paid renders for ONE cover. The old cap was
+            # ``_MAX_DELIVERABLE_REPLACEMENTS = 3`` on the AGENT, and the
+            # agent's counter was reset at the start of every turn --
+            # the agent is recreated per turn, the TASK is not. A cap
+            # that resets each turn is not a cap: the customer paid for
+            # 24 renders and got one cover.
+            #
+            # So the counter that BOUNDS THE CUSTOMER'S MONEY lives on
+            # the task, and it survives the turn. The in-memory counter
+            # is seeded from it, so the agent still knows where it is.
+            _store = getattr(self, "tasks", None)
+            _tid = getattr(self, "current_task_id", None)
+            if _store is not None and _tid:
+                try:
+                    _job_total = _store.record_job_render(_tid)
+                    if _job_total:
+                        self._deliverable_replacements = _job_total
+                except Exception:  # noqa: BLE001
+                    log.exception("could not record the job render count")
             try:
                 self.bus.crutch_counters["deliverable_replaced"] = (
                     self.bus.crutch_counters.get("deliverable_replaced", 0) + 1)
@@ -2548,6 +2860,57 @@ class Agent:
         if not path:
             return False
         if not await self._deliverable_already_on_disk(path):
+            return False
+        # v2.2.129. THE HAND-OVER MAY NOT SHIP THE VERSION THE QC
+        # REJECTED.
+        #
+        # Live symptom: the Kestrel scope proposal (task cbc59594).
+        # The QC rejected a draft and named four fixes ("~200 words,
+        # below the 320-word floor"). The revision subtask ran, the
+        # model replied in prose instead of calling write_file, and the
+        # turn ended. This gate then found the file on disk and handed
+        # it to the QC -- the REJECTED bytes, sha256 0c9012bd, 1368
+        # bytes, byte for byte. The QC correctly said "byte-identical
+        # to the draft you already rejected", and the job shipped it
+        # anyway.
+        #
+        # The gate checked that the file EXISTS. It never checked that
+        # the file CHANGED. "The deliverable is on disk" is not the
+        # same claim as "the deliverable is new".
+        #
+        # The test is the CONTENT HASH, for the same reason the verdict
+        # is tied to a hash: a verdict is about a piece of content, and
+        # "did the work change?" is a question about content. The
+        # rejected piece's ``qc_content_hash`` is the hash the QC
+        # judged; the revision's spec names the piece it replaces.
+        unchanged = self._revision_file_is_unchanged(sub, path)
+        if unchanged:
+            log.warning(
+                "hand-off on disk REFUSED for %s: the file at %s is the "
+                "version the QC REJECTED (content hash %s). Telling the "
+                "worker to redo the work instead of handing over the "
+                "rejected bytes.",
+                self.current_task_id[:8], path, unchanged,
+            )
+            try:
+                self.bus.crutch_counters["revision_handoff_refused"] = (
+                    self.bus.crutch_counters.get(
+                        "revision_handoff_refused", 0) + 1
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            # ONE thing to do: redo the work the QC asked for. The
+            # note is the SAME one the bus's unchanged-revision
+            # detector gives (one builder, so the worker cannot be
+            # told two different things about the same file).
+            await self._publish_to_self(
+                "This is a REVISION. The file at that path is still the "
+                "version the QC REJECTED -- it has not changed since the "
+                "QC ruled on it. Redo the work: address every point in "
+                "the QC's feedback, write the file again, and only then "
+                "send it to the QC. Do not hand over the file that is "
+                "already there; it is the one that was rejected."
+            )
             return False
         # v2.2.104. THE SET IS ASKED FIRST.
         #
@@ -2899,6 +3262,13 @@ class Agent:
                 sys = f"{sys}\n\n# METER SNAPSHOT\n{snap}"
         msgs: list[dict[str, Any]] = [{"role": "system", "content": sys}]
         # 1) preserved history (full assistant messages with reasoning + tool_calls)
+        #
+        # v2.2.131: COMPACTED. Every model call re-sends this list, so
+        # an unbounded history is an unbounded bill and an unbounded
+        # wait. The compaction drops the OLDEST part, never starts the
+        # kept part with an orphaned tool result, and tells the model
+        # that something was dropped.
+        self.history = _compact_history(self.history)
         for h in self.history:
             msgs.append(dict(h))  # shallow copy
         # 2) bus replay as plain user/assistant text for cross-agent visibility

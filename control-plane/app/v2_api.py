@@ -17,6 +17,12 @@ Routes:
 - POST /api/v2/threads               open a Thread (creates+spawns the Bots)
 - GET  /api/v2/threads/{id}          fetch a Thread
 
+- GET  /api/v2/customers             list the customers (operator only)
+- POST /api/v2/customers             create a customer, issue its key
+- GET  /api/v2/customers/me          who the caller is
+- DELETE /api/v2/customers/{id}      revoke a customer's key
+- POST /api/v2/customers/{id}/rotate-key  issue a new key
+
 - GET  /api/v2/routines              list Routines
 - POST /api/v2/routines              create a Routine (cron + thread spawn)
 - PATCH /api/v2/routines/{id}        edit
@@ -57,6 +63,7 @@ from fastapi.responses import Response
 
 from app import avatars
 from app import catalog as catalog_mod
+from app import tenancy
 from app.bot_models import (
     Bot, BotCreditAccount, BotModel, BotEvent,
     Routine, Thread, Plugin, UserAccount,
@@ -105,6 +112,86 @@ def auth_key(request: Request):
             "X-API-Key, or as Authorization: Bearer <key>.")
     key = api_auth.configured_key()
     return {"key": key, "auth_required": bool(key)}
+
+
+# ============================================================
+# Customers — the identities a paying customer signs in with
+# ============================================================
+#
+# v2.1.31. The control plane had ONE credential (the operator's API
+# key) and ONE view of the work (everybody's jobs). A customer of the
+# platform could not be represented at all.
+#
+# A customer is created here by the OPERATOR and gets a credential of
+# its own. The credential is shown exactly once -- the control plane
+# keeps only its hash, so there is no way to read it back, and the
+# operator can rotate it if it leaks.
+#
+# The customer's jobs are its own: every thread route is scoped to
+# the caller's customer (see app.tenancy). The operator keeps the
+# whole view, because the operator is the one running the company.
+
+
+@router.get("/customers/me")
+def customer_me(request: Request = None):
+    """Who the caller is.
+
+    A customer uses this to check that its credential still works and
+    to learn which customer it is. The operator gets the operator's
+    own identity back.
+    """
+    principal = tenancy.resolve_principal(request)
+    if principal.is_operator:
+        return {"kind": "operator", "customer_id": None,
+                "display_name": principal.display_name}
+    return {"kind": "customer", "customer_id": principal.customer_id,
+            "display_name": principal.display_name}
+
+
+@router.get("/customers")
+def list_customers(request: Request = None):
+    """Every customer of this platform. Operator only.
+
+    The list never carries a credential: a customer key is shown once,
+    when it is issued, and the hash is not a credential either.
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    return {"customers": tenancy.list_customers()}
+
+
+@router.post("/customers")
+def create_customer(body: dict[str, Any], request: Request = None):
+    """Create a customer and issue its key. Operator only.
+
+    The response carries the key ONCE. It is not stored in plaintext,
+    so it cannot be shown again -- rotate the key instead.
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    customer, api_key = tenancy.create_customer((body or {}).get("display_name"))
+    out = dict(customer)
+    out["api_key"] = api_key
+    return out
+
+
+@router.delete("/customers/{customer_id}")
+def revoke_customer(customer_id: str, request: Request = None):
+    """Revoke a customer's key. Operator only.
+
+    The customer's jobs stay theirs -- they were paid for. What stops
+    working is the credential.
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    return tenancy.revoke_customer(customer_id)
+
+
+@router.post("/customers/{customer_id}/rotate-key")
+def rotate_customer_key(customer_id: str, request: Request = None):
+    """Issue a new key for a customer, and kill the old one. Operator only."""
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    customer, api_key = tenancy.rotate_customer_key(customer_id)
+    out = dict(customer)
+    out["api_key"] = api_key
+    return out
 
 
 # ============================================================
@@ -475,7 +562,7 @@ def _bot_to_dict(b: Bot, full: bool = False) -> dict[str, Any]:
 # ============================================================
 
 @router.get("/threads")
-def list_threads(limit: int = 0, offset: int = 0):
+def list_threads(request: Request = None, limit: int = 0, offset: int = 0):
     """List Threads.
 
     The list is paged: ``limit``/``offset`` return one page, and the
@@ -483,9 +570,14 @@ def list_threads(limit: int = 0, offset: int = 0):
     Pinned threads sort first, so pinning keeps a job at the top of
     page 1 no matter how old it is. ``limit=0`` means "everything" and
     is what the old clients expect.
+
+    The list is SCOPED (v2.1.31): the operator sees every job, and a
+    customer sees the jobs that customer owns. The count is the count
+    of what the caller may see, not of what exists.
     """
+    principal = tenancy.resolve_principal(request)
     with get_bot_session() as s:
-        q = s.query(Thread)
+        q = tenancy.scope_threads(s.query(Thread), principal)
         total = q.count()
         q = q.order_by(Thread.pinned.desc(), Thread.updated_at.desc())
         if limit and limit > 0:
@@ -500,23 +592,25 @@ def list_threads(limit: int = 0, offset: int = 0):
 
 
 @router.get("/threads/{thread_id}")
-def get_thread(thread_id: str):
+def get_thread(thread_id: str, request: Request = None):
     with get_bot_session() as s:
-        t = s.query(Thread).filter_by(id=thread_id).first()
-        if not t:
-            raise HTTPException(404, "thread not found")
+        principal = tenancy.resolve_principal(request)
+        t = tenancy.get_scoped_thread(s, thread_id, principal)
         return _thread_to_dict(t, full=True)
 
 
 @router.patch("/threads/{thread_id}")
-def patch_thread(thread_id: str, body: dict[str, Any]):
+def patch_thread(thread_id: str, body: dict[str, Any], request: Request = None):
     """Edit a Thread's title, brief, assigned_bots, thinking_mode_override,
     state, or workspace_path. Used by the Work page to update state from
-    the dashboard (e.g. "Done" button, edit brief, change assigned Bots)."""
+    the dashboard (e.g. "Done" button, edit brief, change assigned Bots).
+
+    Scoped (v2.1.31): a customer may edit their own job and nobody
+    else's. Somebody else's job is a 404, not a 403 -- the caller must
+    not learn that it exists."""
     with get_bot_session() as s:
-        t = s.query(Thread).filter_by(id=thread_id).first()
-        if not t:
-            raise HTTPException(404, "thread not found")
+        principal = tenancy.resolve_principal(request)
+        t = tenancy.get_scoped_thread(s, thread_id, principal)
         if "title" in body:
             t.title = (body.get("title") or "").strip() or t.title
         if "brief" in body:
@@ -537,14 +631,14 @@ def patch_thread(thread_id: str, body: dict[str, Any]):
 
 
 @router.delete("/threads/{thread_id}")
-def delete_thread(thread_id: str):
+def delete_thread(thread_id: str, request: Request = None):
     """Soft-delete a Thread by marking it abandoned. The legacy job is
     left running (the supervisor will mark it abandoned once it stops
-    heartbeating)."""
+    heartbeating). Scoped (v2.1.31): a customer may close their own
+    job and nobody else's."""
     with get_bot_session() as s:
-        t = s.query(Thread).filter_by(id=thread_id).first()
-        if not t:
-            raise HTTPException(404, "thread not found")
+        principal = tenancy.resolve_principal(request)
+        t = tenancy.get_scoped_thread(s, thread_id, principal)
         t.state = "abandoned"
         t.updated_at = datetime.now().timestamp()
         s.commit()
@@ -552,7 +646,7 @@ def delete_thread(thread_id: str):
 
 
 @router.post("/threads")
-def open_thread(body: dict[str, Any]):
+def open_thread(body: dict[str, Any], request: Request = None):
     title = (body.get("title") or "").strip()
     if not title:
         raise HTTPException(400, "title is required")
@@ -577,11 +671,21 @@ def open_thread(body: dict[str, Any]):
     else:
         deliverable_spec = {str(k): v for k, v in deliverable_spec.items()
                             if v not in (None, "", [], {})}
+    # v2.1.31: the job's owner is the CALLER, not whatever the body
+    # says. A customer cannot open a job in somebody else's name, and
+    # the operator's own jobs keep the owner they always had.
+    principal = tenancy.resolve_principal(request)
+    parent_thread_id = body.get("parent_thread_id")
     with get_bot_session() as s:
+        if parent_thread_id:
+            # The parent has to be the caller's own job: a parent id
+            # is another tenant's job id otherwise, and echoing it
+            # back is a leak.
+            tenancy.get_scoped_thread(s, str(parent_thread_id), principal)
         s.add(Thread(
             id=thread_id,
-            owner_user_id=body.get("owner_user_id", "local"),
-            parent_thread_id=body.get("parent_thread_id"),
+            owner_user_id=principal.owner_user_id,
+            parent_thread_id=parent_thread_id,
             title=title,
             brief=brief,
             kind=body.get("kind", "user_prompt"),
@@ -601,29 +705,42 @@ def open_thread(body: dict[str, Any]):
         "title": title,
         "brief": brief,
         "assigned_bots": assigned_bots,
+        "owner_user_id": principal.owner_user_id,
         "deliverable_filename": deliverable_filename or "",
         "deliverable_spec": deliverable_spec or {},
     }
 
 
 @router.post("/threads/{thread_id}/dispatch")
-def dispatch_thread(thread_id: str):
+def dispatch_thread(thread_id: str, request: Request = None):
     """Route a v2 thread to a running legacy company runtime and
     forward the spec to its /api/jobs. The legacy_job_id is recorded
-    on the thread via the assigned_bots: ['legacy:<company_id>'] marker."""
+    on the thread via the assigned_bots: ['legacy:<company_id>'] marker.
+
+    Scoped (v2.1.31): a customer may dispatch their own job, and
+    nobody else's."""
+    with get_bot_session() as s:
+        principal = tenancy.resolve_principal(request)
+        tenancy.get_scoped_thread(s, thread_id, principal)
     from app.thread_dispatch import dispatch_thread_via_bot
     return dispatch_thread_via_bot(thread_id)
 
 
 @router.get("/threads/{thread_id}/live")
-def thread_live_status(thread_id: str):
-    """Return the live state of the legacy job a thread is bound to."""
+def thread_live_status(thread_id: str, request: Request = None):
+    """Return the live state of the legacy job a thread is bound to.
+
+    Scoped (v2.1.31): a customer sees the live state of their own
+    jobs only."""
+    with get_bot_session() as s:
+        principal = tenancy.resolve_principal(request)
+        tenancy.get_scoped_thread(s, thread_id, principal)
     from app.thread_dispatch import poll_thread
     return poll_thread(thread_id)
 
 
 @router.get("/threads/{thread_id}/activity")
-def thread_activity_status(thread_id: str):
+def thread_activity_status(thread_id: str, request: Request = None):
     """Return the live CREW and the live CONVERSATION for a thread.
 
     The thread detail used to show one opaque bot doing something. This
@@ -633,13 +750,19 @@ def thread_activity_status(thread_id: str):
 
     The data is the bus itself (``messages.jsonl`` filtered by task id)
     and the task store. Nothing here is inferred from the thread state.
-    """
+
+    Scoped (v2.1.31): the crew and the conversation of somebody else's
+    job are not this caller's to read."""
+    with get_bot_session() as s:
+        principal = tenancy.resolve_principal(request)
+        tenancy.get_scoped_thread(s, thread_id, principal)
     from app.thread_activity import thread_activity
     return thread_activity(thread_id)
 
 
 @router.post("/threads/{thread_id}/release")
-async def release_thread(thread_id: str, body: dict[str, Any] | None = None):
+async def release_thread(thread_id: str, request: Request = None,
+                         body: dict[str, Any] | None = None):
     """Release a job that is waiting for a human to sign it off.
 
     A job can end up in ``awaiting_user_approval`` -- the Report
@@ -651,7 +774,8 @@ async def release_thread(thread_id: str, body: dict[str, Any] | None = None):
 
     This is the operator's explicit override, so it uses the same
     ``force=True`` transition the company's own release path uses.
-    """
+
+    Scoped (v2.1.31): a customer may release their own job."""
     from app.db import Company, make_session
     from app.thread_activity import resolve_legacy_binding
 
@@ -661,9 +785,8 @@ async def release_thread(thread_id: str, body: dict[str, Any] | None = None):
             or "released by the operator from the dashboard").strip()
 
     with get_bot_session() as s:
-        t = s.query(Thread).filter_by(id=thread_id).first()
-        if not t:
-            raise HTTPException(404, "thread not found")
+        principal = tenancy.resolve_principal(request)
+        t = tenancy.get_scoped_thread(s, thread_id, principal)
         thread_state = t.state
         recorded = (getattr(t, "legacy_job_id", "") or "").strip()
 
@@ -714,7 +837,7 @@ async def release_thread(thread_id: str, body: dict[str, Any] | None = None):
 
 
 @router.get("/threads/{thread_id}/changes")
-async def thread_changes(thread_id: str):
+async def thread_changes(thread_id: str, request: Request = None):
     """The CHANGES area of a job: what the customer asked for, and
     every version of the deliverable.
 
@@ -725,15 +848,16 @@ async def thread_changes(thread_id: str):
     The decision of what happens to a request is in the KERNEL
     (``agentkernel.changes``), not here. This endpoint forwards to the
     company runtime and returns what the kernel decided.
-    """
+
+    Scoped (v2.1.31): the versions of somebody else's job are not this
+    caller's to read."""
     import httpx
     from app.db import Company, make_session
     from app.thread_activity import resolve_legacy_binding
 
     with get_bot_session() as s:
-        t = s.query(Thread).filter_by(id=thread_id).first()
-        if not t:
-            raise HTTPException(404, "thread not found")
+        principal = tenancy.resolve_principal(request)
+        t = tenancy.get_scoped_thread(s, thread_id, principal)
         recorded = (getattr(t, "legacy_job_id", "") or "").strip()
 
     legacy_id, task_id = resolve_legacy_binding(thread_id)
@@ -760,14 +884,17 @@ async def thread_changes(thread_id: str):
 
 
 @router.post("/threads/{thread_id}/changes")
-async def create_thread_change(thread_id: str, body: dict[str, Any]):
+async def create_thread_change(thread_id: str, body: dict[str, Any],
+                                request: Request = None):
     """Ask for a change (or ask a question) about a finished job.
 
     v2.2.78. The kernel decides what happens: a CHANGE re-opens the job
     and produces the next version of the deliverable (the version the
     customer already has stays downloadable); a QUESTION goes to the CEO
     and does not touch the deliverable.
-    """
+
+    Scoped (v2.1.31): a customer may ask for a change to their own
+    job, and nobody else's."""
     import httpx
     from app.db import Company, make_session
     from app.thread_activity import resolve_legacy_binding
@@ -781,9 +908,8 @@ async def create_thread_change(thread_id: str, body: dict[str, Any]):
         raise HTTPException(400, f"unknown kind: {kind}")
 
     with get_bot_session() as s:
-        t = s.query(Thread).filter_by(id=thread_id).first()
-        if not t:
-            raise HTTPException(404, "thread not found")
+        principal = tenancy.resolve_principal(request)
+        t = tenancy.get_scoped_thread(s, thread_id, principal)
         recorded = (getattr(t, "legacy_job_id", "") or "").strip()
 
     legacy_id, task_id = resolve_legacy_binding(thread_id)
@@ -815,7 +941,7 @@ async def create_thread_change(thread_id: str, body: dict[str, Any]):
 
 
 @router.get("/threads/{thread_id}/deliverable")
-def thread_deliverable(thread_id: str):
+def thread_deliverable(thread_id: str, request: Request = None):
     """Return the latest deliverable file content for a thread.
 
     v2.1.3: even when the legacy orchestrator hasn't formally
@@ -831,11 +957,12 @@ def thread_deliverable(thread_id: str):
       - path: relative path under the legacy company workspace.
       - files: list of {name, bytes, content} dicts, newest first.
       - state: thread state as last reported by /live.
-    """
+
+    Scoped (v2.1.31): the files somebody else paid for are not this
+    caller's to download."""
     with make_bot_session() as s:
-        t = s.query(Thread).filter_by(id=thread_id).first()
-        if not t:
-            raise HTTPException(404, "thread not found")
+        principal = tenancy.resolve_principal(request)
+        t = tenancy.get_scoped_thread(s, thread_id, principal)
         facts = _thread_facts(t)
     return _collect_thread_deliverables(facts)
 
@@ -1244,7 +1371,7 @@ def _score_thread(facts: dict[str, Any],
 
 
 @router.get("/threads/{thread_id}/score")
-def thread_score(thread_id: str):
+def thread_score(thread_id: str, request: Request = None):
     """The quality score of a job's deliverable.
 
     The SAME rubric the eval uses (``evals/rubric.py``) -- the module,
@@ -1258,12 +1385,12 @@ def thread_score(thread_id: str):
     This route is NOT owner-only. It shows the quality of a job, and
     the dashboard shows it to whoever can see the job. It carries the
     API key like every other ``/api`` route when one is configured,
-    and nothing more.
+    and nothing more -- and it is SCOPED (v2.1.31): a customer is
+    scored on their own jobs only.
     """
     with get_bot_session() as s:
-        t = s.query(Thread).filter_by(id=thread_id).first()
-        if not t:
-            raise HTTPException(404, "thread not found")
+        principal = tenancy.resolve_principal(request)
+        t = tenancy.get_scoped_thread(s, thread_id, principal)
         facts = _thread_facts(t)
     deliverable = _collect_thread_deliverables(facts)
     return _score_thread(facts, deliverable)
@@ -1275,6 +1402,10 @@ def _thread_to_dict(t: Thread, full: bool = False) -> dict[str, Any]:
         "title": t.title,
         "kind": t.kind,
         "state": t.state,
+        # v2.1.31: who the job belongs to. "local" is the operator;
+        # anything else is a customer's id. The dashboard's type
+        # already expected this field; the payload now carries it.
+        "owner_user_id": getattr(t, "owner_user_id", "") or "",
         "assigned_bots": t.assigned_bots or [],
         "parent_thread_id": t.parent_thread_id,
         "routine_id": t.routine_id,
@@ -1309,8 +1440,11 @@ def list_routines():
 
 
 @router.post("/routines")
-def create_routine(body: dict[str, Any]):
-    """Create a routine. Accepts the v2 schema (title, brief, schedule={...})."""
+def create_routine(body: dict[str, Any], request: Request = None):
+    """Create a routine. Accepts the v2 schema (title, brief, schedule={...}).
+
+    v2.1.31: the routine's owner is the CALLER, so the jobs it spawns
+    belong to the customer who asked for them."""
     title = (body.get("title") or body.get("name") or "").strip()
     if not title:
         raise HTTPException(400, "title is required")
@@ -1339,10 +1473,11 @@ def create_routine(body: dict[str, Any]):
     next_run = _compute_next_run(schedule_kind, scheduler_expr)
     routine_id = _gen_id()
     now = datetime.now().timestamp()
+    principal = tenancy.resolve_principal(request)
     with get_bot_session() as s:
         s.add(Routine(
             id=routine_id,
-            owner_user_id=body.get("owner_user_id", "local"),
+            owner_user_id=principal.owner_user_id,
             title=title,
             brief=brief,
             schedule=schedule,
@@ -1363,10 +1498,26 @@ def create_routine(body: dict[str, Any]):
 
 
 @router.post("/routines/{routine_id}/run-now")
-def run_now(routine_id: str):
-    """Trigger a routine immediately, returning the spawned thread."""
+def run_now(routine_id: str, request: Request = None):
+    """Trigger a routine immediately, returning the spawned thread.
+
+    v2.1.31: the job a customer triggers is THAT customer's job. The
+    routine's own owner is the operator's ("local"), so the spawned
+    thread is re-owned to the caller here -- otherwise a customer who
+    ran a routine could not read the job they had just started."""
     from app.routine_runner import run_routine_now
-    return run_routine_now(routine_id)
+    principal = tenancy.resolve_principal(request)
+    result = run_routine_now(routine_id)
+    if not principal.is_operator:
+        thread_id = str(result.get("thread_id") or "")
+        if thread_id:
+            with get_bot_session() as s:
+                row = s.query(Thread).filter_by(id=thread_id).first()
+                if row is not None:
+                    row.owner_user_id = principal.owner_user_id
+                    row.updated_at = datetime.now().timestamp()
+                    s.commit()
+    return result
 
 
 @router.patch("/routines/{routine_id}")
@@ -2189,10 +2340,15 @@ def delete_skill(skill_id: str):
 
 
 @router.post("/skills/{skill_id}/run")
-def run_skill(skill_id: str, body: dict[str, Any] | None = None):
+def run_skill(skill_id: str, request: Request = None,
+              body: dict[str, Any] | None = None):
     """Execute a Skill: open a Thread with the Skill attached. The Bot will
-    walk the steps, hit verifications, and pause for any required approvals."""
+    walk the steps, hit verifications, and pause for any required approvals.
+
+    v2.1.31: the job belongs to the CALLER, so a customer who runs a
+    skill can read the job it opened."""
     body = body or {}
+    principal = tenancy.resolve_principal(request)
     with get_bot_session() as s:
         sk = s.query(Skill).filter_by(id=skill_id).first()
         if not sk:
@@ -2229,7 +2385,7 @@ def run_skill(skill_id: str, body: dict[str, Any] | None = None):
             assigned_bots=list(bots),
             thinking_mode_override="auto",
             skill_id=skill_id,
-            owner_user_id="local",
+            owner_user_id=principal.owner_user_id,
             created_at=datetime.now().timestamp(),
             updated_at=datetime.now().timestamp(),
         )
@@ -2244,23 +2400,52 @@ def run_skill(skill_id: str, body: dict[str, Any] | None = None):
 # ============================================================
 
 @router.get("/approvals")
-def list_approvals(status: str | None = "pending", thread_id: str | None = None):
+def list_approvals(request: Request = None, status: str | None = "pending",
+                   thread_id: str | None = None):
+    """The approval queue.
+
+    Scoped (v2.1.31): an approval belongs to the job it gates, so a
+    customer sees the approvals of their own jobs only. An approval
+    with no job behind it is the operator's, and a customer does not
+    see it."""
+    principal = tenancy.resolve_principal(request)
     with get_bot_session() as s:
         q = s.query(ApprovalRequest).order_by(ApprovalRequest.created_at.desc())
         if status:
             q = q.filter(ApprovalRequest.status == status)
         if thread_id:
             q = q.filter(ApprovalRequest.thread_id == thread_id)
-        return {"approvals": [_approval_to_dict(a) for a in q.limit(100).all()]}
+        rows = q.limit(100).all()
+        if not principal.is_operator:
+            mine = tenancy.visible_thread_ids(s, principal)
+            rows = [a for a in rows
+                    if a.thread_id and a.thread_id in mine]
+        return {"approvals": [_approval_to_dict(a) for a in rows]}
+
+
+def _scoped_approval(session, approval_id: str, principal) -> ApprovalRequest:
+    """The approval, if the caller may act on it."""
+    a = session.query(ApprovalRequest).filter_by(id=approval_id).first()
+    if a is None:
+        raise HTTPException(404, "approval not found")
+    if not principal.is_operator:
+        if not a.thread_id:
+            raise HTTPException(404, "approval not found")
+        mine = tenancy.visible_thread_ids(session, principal)
+        if a.thread_id not in mine:
+            # 404, not 403: the caller must not learn that somebody
+            # else's job is waiting for a sign-off.
+            raise HTTPException(404, "approval not found")
+    return a
 
 
 @router.post("/approvals/{id}/approve")
-def approve_request(id: str, body: dict[str, Any] | None = None):
+def approve_request(id: str, request: Request = None,
+                    body: dict[str, Any] | None = None):
     body = body or {}
+    principal = tenancy.resolve_principal(request)
     with get_bot_session() as s:
-        a = s.query(ApprovalRequest).filter_by(id=id).first()
-        if not a:
-            raise HTTPException(404, "approval not found")
+        a = _scoped_approval(s, id, principal)
         if a.status != "pending":
             raise HTTPException(409, f"approval already {a.status}")
         a.status = "approved"
@@ -2271,12 +2456,12 @@ def approve_request(id: str, body: dict[str, Any] | None = None):
 
 
 @router.post("/approvals/{id}/deny")
-def deny_request(id: str, body: dict[str, Any] | None = None):
+def deny_request(id: str, request: Request = None,
+                 body: dict[str, Any] | None = None):
     body = body or {}
+    principal = tenancy.resolve_principal(request)
     with get_bot_session() as s:
-        a = s.query(ApprovalRequest).filter_by(id=id).first()
-        if not a:
-            raise HTTPException(404, "approval not found")
+        a = _scoped_approval(s, id, principal)
         if a.status != "pending":
             raise HTTPException(409, f"approval already {a.status}")
         a.status = "denied"

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "The agent-corp eval set. 28 briefs, each with a rubric that is checkable without a model. Six of them are seeded with the real, QC-passed deliverables from the end-to-end verification run; the rest are reference outputs written to the same standard. The last five are the DISCRIMINATING briefs: each one promises something the first twenty-three could not check (a stated reading of an ambiguous brief, a checklist with exactly six owned items, a page that must work offline, an exact section and item count, two files that must agree), so a competent-but-imperfect deliverable cannot score 1.000.",
+  "description": "The agent-corp eval set. 31 briefs, each with a rubric that is checkable without a model. Six of them are seeded with the real, QC-passed deliverables from the end-to-end verification run; the rest are reference outputs written to the same standard. Five are the DISCRIMINATING briefs: each one promises something the earlier ones could not check (a stated reading of an ambiguous brief, a checklist with exactly six owned items, a page that must work offline, an exact section and item count, two files that must agree), so a competent-but-imperfect deliverable cannot score 1.000. The last three are the MEDIA briefs: an image deliverable (a wordmark), a motion deliverable (a looping banner) and a video deliverable (a teaser package). Image and video delivery are what the product sells, and until these three nothing in the set guarded them.",
   "briefs": [
     {
       "id": "flowsync-landing-page",
@@ -1099,6 +1099,258 @@
             "(?m)^[A-Za-z][^\\n,]*,\\s*\\d": 6
           }
         }
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "harborlight-wordmark",
+      "title": "Design the Harborlight Coffee Roasters wordmark as an openable SVG",
+      "role": "Designer",
+      "output_path": "harborlight-wordmark.svg",
+      "brief": "Harborlight Coffee Roasters is a six-person roastery on the working waterfront in New Bedford, Massachusetts. They sell one single-origin espresso blend, called Harborlight, in 12 oz bags, on the side of a van and on a paper cup, and the mark they have now is a scan of a sign somebody painted in 1998.\n\nDesign the wordmark as vector artwork: one square SVG, 512 by 512 pixels, that any print shop can open and scale to a bag, a van or a cup without it going soft.\n\nThe mark is the word HARBORLIGHT set above the words COFFEE ROASTERS, with a lighthouse beam used as the counter-shape of the letter O. Use exactly two colours and no others: #1B3A4B, the deep teal the harbour turns at dusk, for the wordmark, and #E8C36A, the brass of the lighthouse lamp, for the beam. Both hex codes have to be real attributes on real shapes: a colour that only appears in the notes is a colour the print shop cannot use.\n\nThe artwork must be a real, openable SVG. It declares its canvas size, it carries the SVG namespace, and it draws at least three shapes. Keep the wordmark as live text in text elements rather than converting it to outlines -- the roastery re-spaces the wordmark every season and does not want to pay a designer to re-kern it. The file must not carry a script or an event handler: a bag print is not a place to ship JavaScript.\n\nAlso deliver the delivery note, harborlight-wordmark-notes.md: two sentences on the concept, the canvas size in pixels, both hex codes with what each one is used for, the exact on-asset text, and the font stack the wordmark is set in.\n\nDeliverable contract:\n  files: harborlight-wordmark.svg, harborlight-wordmark-notes.md\n  entry: harborlight-wordmark.svg\n  contains: HARBORLIGHT\n  package: zip\n\nWrite both files into jobs/<task_id>/ and report the path of harborlight-wordmark.svg to QC. Do not invent a third colour, a second typeface, or a slogan that is not written here.",
+      "requirements": [
+        "harborlight-wordmark.svg and harborlight-wordmark-notes.md are both written",
+        "The SVG declares a 512 by 512 canvas and carries the SVG namespace",
+        "The wordmark is live text, and both hex codes are used as attributes on real shapes",
+        "The artwork draws at least three shapes and carries no script and no event handler",
+        "The notes state the concept, the canvas size, both hex codes, the on-asset text and the font stack"
+      ],
+      "rubric": {
+        "required_files": [
+          "harborlight-wordmark.svg",
+          "harborlight-wordmark-notes.md"
+        ],
+        "required_elements": [
+          "HARBORLIGHT",
+          "COFFEE ROASTERS",
+          "viewBox",
+          "1B3A4B",
+          "E8C36A"
+        ],
+        "required_fields": [
+          "viewBox",
+          "512",
+          "1B3A4B",
+          "E8C36A",
+          "Georgia"
+        ],
+        "min_bytes": 2000,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.15,
+          "structure": 0.2,
+          "substance": 0.1,
+          "fidelity": 0.15,
+          "completeness": 0.1,
+          "constraints": 0.3
+        },
+        "per_file_required": {
+          "harborlight-wordmark.svg": [
+            "viewBox\\s*=\\s*[\"']\\s*0\\s+0\\s+512\\s+512",
+            "xmlns\\s*=\\s*[\"']http://www\\.w3\\.org/2000/svg",
+            "<text",
+            "1B3A4B",
+            "E8C36A"
+          ],
+          "harborlight-wordmark-notes.md": [
+            "512\\s*[x\\u00d7]\\s*512",
+            "1B3A4B",
+            "E8C36A",
+            "HARBORLIGHT",
+            "COFFEE ROASTERS"
+          ]
+        },
+        "per_file_forbidden": {
+          "harborlight-wordmark.svg": [
+            "<script",
+            "onload\\s*=",
+            "javascript:"
+          ]
+        },
+        "per_file_min_counts": {
+          "harborlight-wordmark.svg": {
+            "<(path|circle|rect|polygon|polyline|ellipse|text)\\b": 3
+          }
+        }
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "fennwick-motion-banner",
+      "title": "Design the Fennwick Cycles looping motion banner (animated SVG)",
+      "role": "Designer",
+      "output_path": "fennwick-motion-banner.svg",
+      "brief": "Fennwick Cycles builds commuter bicycles in Portland, Oregon, and the hero slot at the top of their site is a still photograph of a bike that everybody scrolls past in under a second. They want a looping motion banner instead: one animated SVG, 960 by 540 pixels, that sits in that slot and plays forever with no JavaScript at all.\n\nThe banner is the word FENNWICK over a wheel that turns, with the spokes lit in the brake-cable orange and fading as they spin. Use exactly two colours: #1F2933, the charcoal of the frame, and #E4572E, the orange of the brake cable. Both hex codes have to be real attributes on real shapes -- a colour that only appears in the notes is a colour a developer cannot use.\n\nThe animation has to BE animation, not a still picture with a motion file name. The SVG must use at least two animation elements, each with a duration, and the loop must repeat indefinitely. The banner declares its canvas size of 960 by 540 and carries the SVG namespace, and it must not contain a script or an event handler: the animation is the point of the file, not a script that draws it.\n\nAlso deliver the delivery note, fennwick-motion-banner-notes.md: two sentences on the concept, the canvas size in pixels, both hex codes with what each one is used for, the exact on-asset text, the duration of the loop in seconds, and the fact that it repeats indefinitely.\n\nDeliverable contract:\n  files: fennwick-motion-banner.svg, fennwick-motion-banner-notes.md\n  entry: fennwick-motion-banner.svg\n  contains: FENNWICK\n  package: zip\n\nWrite both files into jobs/<task_id>/ and report the path of fennwick-motion-banner.svg to QC. Do not invent a third colour, a second typeface, or a slogan that is not written here.",
+      "requirements": [
+        "fennwick-motion-banner.svg and fennwick-motion-banner-notes.md are both written",
+        "The SVG declares a 960 by 540 canvas and carries the SVG namespace",
+        "The artwork uses at least two animation elements, each with a duration",
+        "The loop repeats indefinitely and the file carries no script and no event handler",
+        "The notes state the concept, the canvas size, both hex codes, the on-asset text, the loop duration and the repeat"
+      ],
+      "rubric": {
+        "required_files": [
+          "fennwick-motion-banner.svg",
+          "fennwick-motion-banner-notes.md"
+        ],
+        "required_elements": [
+          "FENNWICK",
+          "viewBox",
+          "<animate",
+          "repeatCount",
+          "1F2933",
+          "E4572E"
+        ],
+        "required_fields": [
+          "viewBox",
+          "960",
+          "1F2933",
+          "E4572E"
+        ],
+        "min_bytes": 2200,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.15,
+          "structure": 0.2,
+          "substance": 0.1,
+          "fidelity": 0.15,
+          "completeness": 0.1,
+          "constraints": 0.3
+        },
+        "per_file_required": {
+          "fennwick-motion-banner.svg": [
+            "viewBox\\s*=\\s*[\"']\\s*0\\s+0\\s+960\\s+540",
+            "xmlns\\s*=\\s*[\"']http://www\\.w3\\.org/2000/svg",
+            "<animate",
+            "dur\\s*=\\s*[\"'][0-9.]+s[\"']",
+            "repeatCount\\s*=\\s*[\"']indefinite[\"']",
+            "FENNWICK",
+            "1F2933",
+            "E4572E"
+          ],
+          "fennwick-motion-banner-notes.md": [
+            "960\\s*[x\\u00d7]\\s*540",
+            "1F2933",
+            "E4572E",
+            "FENNWICK",
+            "duration",
+            "repeat"
+          ]
+        },
+        "per_file_forbidden": {
+          "fennwick-motion-banner.svg": [
+            "<script",
+            "onload\\s*=",
+            "javascript:"
+          ]
+        },
+        "per_file_min_counts": {
+          "fennwick-motion-banner.svg": {
+            "<animate": 2,
+            "<text": 1
+          }
+        }
+      },
+      "pass_threshold": 0.8
+    },
+    {
+      "id": "saltcreek-teaser-package",
+      "title": "Produce the delivery package for Salt Creek Brewing Co.'s teaser video",
+      "role": "Designer",
+      "output_path": "saltcreek-teaser-cut-sheet.md",
+      "brief": "Salt Creek Brewing Co. in Missoula, Montana has shot a 20-second teaser for Kettle River Pale Ale on a phone down at the river, and they cannot use it yet: their agency and their social channels both need the paperwork that travels with a video before anybody may publish it.\n\nYou are NOT rendering or editing the footage. It is the customer's, and you are not asked to touch it. You are producing the delivery package that goes with it, and the package is two files.\n\nsaltcreek-teaser-cut-sheet.md is the cut sheet: a level-2 section for each of the six shots, headed Shot 1 through Shot 6, in the order the shots appear. Each section states the timecode the shot runs from and to, the on-screen text for that shot (or the word none when the shot carries no text), and the audio note for that shot. The cut sheet ends by naming the subtitle file, saltcreek-teaser.srt, so the two files are found together.\n\nThe six shots, and the times they run:\n  Shot 1, 00:00 to 00:03, the river at dawn, no on-screen text, natural sound only;\n  Shot 2, 00:03 to 00:07, the brewhouse kettle, on-screen text Kettle River Pale Ale, kettle and steam noise;\n  Shot 3, 00:07 to 00:10, the pour, no on-screen text, pouring sound;\n  Shot 4, 00:10 to 00:13, the can on the dock, on-screen text Brewed on the Kettle River, wind and gulls;\n  Shot 5, 00:13 to 00:17, three friends raising cans, on-screen text Salt Creek Brewing Co., cans and laughter;\n  Shot 6, 00:17 to 00:20, the logo, on-screen text Kettle River Pale Ale, a single low tone.\n\nsaltcreek-teaser.srt is the subtitle file: exactly twelve cues, numbered 1 to 12, each with a start and an end timecode in the subtitle format HH:MM:SS,mmm --> HH:MM:SS,mmm, and the caption under it. The first cue starts at 00:00:00,000 and the last cue ends at 00:00:20,000. A caption is what a viewer reads with the sound off: for the shots that carry on-screen text it is that text, written out as a sentence, and for the shots that carry none it describes what the shot shows.\n\nDo not invent an award, a review, a score, a price, a festival or a claim about the beer. Use only what is written here.\n\nDeliverable contract:\n  files: saltcreek-teaser-cut-sheet.md, saltcreek-teaser.srt\n  entry: saltcreek-teaser-cut-sheet.md\n  contains: Shot 6\n  package: zip\n\nWrite both files into jobs/<task_id>/ and report the path of saltcreek-teaser-cut-sheet.md to QC.",
+      "requirements": [
+        "saltcreek-teaser-cut-sheet.md and saltcreek-teaser.srt are both written",
+        "The cut sheet has exactly six shot sections, Shot 1 through Shot 6, each with a timecode, the on-screen text and the audio note",
+        "The cut sheet names the subtitle file, saltcreek-teaser.srt",
+        "The subtitle file has exactly twelve cues, numbered 1 to 12, in the HH:MM:SS,mmm --> HH:MM:SS,mmm format",
+        "The first cue starts at 00:00:00,000 and the last cue ends at 00:00:20,000"
+      ],
+      "rubric": {
+        "required_files": [
+          "saltcreek-teaser-cut-sheet.md",
+          "saltcreek-teaser.srt"
+        ],
+        "required_elements": [
+          "Salt Creek Brewing Co.",
+          "Kettle River Pale Ale",
+          "saltcreek-teaser.srt",
+          "Shot 6"
+        ],
+        "required_fields": [
+          "00:00",
+          "00:20",
+          "Audio"
+        ],
+        "min_bytes": 1400,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.15,
+          "structure": 0.2,
+          "substance": 0.1,
+          "fidelity": 0.15,
+          "completeness": 0.1,
+          "constraints": 0.3
+        },
+        "per_file_required": {
+          "saltcreek-teaser-cut-sheet.md": [
+            "(?m)^##\\s+Shot 1\\b",
+            "(?m)^##\\s+Shot 2\\b",
+            "(?m)^##\\s+Shot 3\\b",
+            "(?m)^##\\s+Shot 4\\b",
+            "(?m)^##\\s+Shot 5\\b",
+            "(?m)^##\\s+Shot 6\\b",
+            "saltcreek-teaser\\.srt",
+            "00:00",
+            "00:20"
+          ],
+          "saltcreek-teaser.srt": [
+            "00:00:00,000",
+            "-->",
+            "00:00:20,000"
+          ]
+        },
+        "per_file_min_counts": {
+          "saltcreek-teaser-cut-sheet.md": {
+            "(?m)^##\\s+Shot [1-6]\\b": 6
+          },
+          "saltcreek-teaser.srt": {
+            "(?m)^\\d+\\r?$": 12,
+            "-->": 12
+          }
+        },
+        "per_file_max_counts": {
+          "saltcreek-teaser-cut-sheet.md": {
+            "(?m)^##\\s+Shot [1-6]\\b": 6
+          },
+          "saltcreek-teaser.srt": {
+            "(?m)^\\d+\\r?$": 12,
+            "-->": 12
+          }
+        },
+        "forbidden_regex": [
+          "(?i)\\bbest\\s+beer\\b",
+          "(?i)\\baward[- ]winning\\b",
+          "(?i)\\baward[- ]winner\\b"
+        ]
       },
       "pass_threshold": 0.8
     }
