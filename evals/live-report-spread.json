@@ -3,11 +3,11 @@
   "engine": "company",
   "provider": "",
   "model": "",
-  "briefs_run": 3,
+  "briefs_run": 5,
   "tokens": null,
   "summary": {
-    "briefs": 3,
-    "scored": 3,
+    "briefs": 5,
+    "scored": 5,
     "errored": 0,
     "error_ids": [],
     "passed": 0,
@@ -18,7 +18,7 @@
     "spread": 0.0,
     "stdev": 0.0,
     "histogram": [
-      3,
+      5,
       0,
       0,
       0,
@@ -30,6 +30,8 @@
       0
     ],
     "scores": [
+      0.0,
+      0.0,
       0.0,
       0.0,
       0.0
@@ -52,12 +54,12 @@
       "threshold": 0.8,
       "passed": false,
       "issues": [
-        "the job did not ship (state: cancelled)"
+        "the job did not ship (state: failed)"
       ],
       "words": 0,
-      "state": "cancelled",
-      "thread_id": "c0d5853e2431",
-      "task_id": "9a4273f9-e986-4d02-ba87-1e48a567a805",
+      "state": "failed",
+      "thread_id": "10aed5bd4968",
+      "task_id": "1271bca2-7c83-43ae-a89a-95cf7d003fef",
       "timed_out": false,
       "attached": false,
       "meta": {}
@@ -78,12 +80,12 @@
       "threshold": 0.8,
       "passed": false,
       "issues": [
-        "the job did not ship (state: cancelled)"
+        "the job did not ship (state: failed)"
       ],
       "words": 0,
-      "state": "cancelled",
-      "thread_id": "33cb75fa3650",
-      "task_id": "8493a496-112d-43f4-80ff-fca74807badc",
+      "state": "failed",
+      "thread_id": "dbab9bad1876",
+      "task_id": "ea232cec-d731-47e5-b3ff-14ca87964b62",
       "timed_out": false,
       "attached": false,
       "meta": {}
@@ -104,12 +106,64 @@
       "threshold": 0.8,
       "passed": false,
       "issues": [
-        "the job did not ship (state: cancelled)"
+        "the job did not ship (state: failed)"
       ],
       "words": 0,
-      "state": "cancelled",
-      "thread_id": "dce6c64945ab",
-      "task_id": "34419f6b-0c6a-405f-bf5b-a72cc00da67d",
+      "state": "failed",
+      "thread_id": "5d7319dbc8ba",
+      "task_id": "e28520d5-89d3-4141-92bd-75c2790a144f",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "cobalt-launch-plan",
+      "title": "Write the launch plan for Cobalt Cloud's new pricing page",
+      "role": "Marketer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: failed)"
+      ],
+      "words": 0,
+      "state": "failed",
+      "thread_id": "91e585b399e1",
+      "task_id": "56919e2e-461a-4e21-92fa-5b27bbf4f96e",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "bar-sol-menu-pack",
+      "title": "Write Bar Sol's menu and the till's price list (the two must agree)",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: failed)"
+      ],
+      "words": 0,
+      "state": "failed",
+      "thread_id": "978f1fca856b",
+      "task_id": "b23c6f5e-8114-47ee-ac5c-afbb13cbb0e0",
       "timed_out": false,
       "attached": false,
       "meta": {}
