@@ -176,6 +176,33 @@ def _publish_answer(context: dict[str, str], text: str, model: str) -> None:
                                 context["role"], "", kind="end", model=model)
 
 
+def _tool_name(raw: Any) -> str:
+    """The tool name, with the provider's decoration removed.
+
+    v2.2.134. A provider -- or a model imitating one -- may return the
+    tool name in the LEGACY OpenAI spelling, ``functions.update_task``.
+    The kernel matches the name against the tool set EXACTLY, so the
+    decorated name matched nothing and the call was refused::
+
+        tool functions.update_task blocked for role Writer: not in
+        available set
+
+    The model had asked for the right tool, with the right arguments,
+    and the kernel said no because of a prefix.
+
+    So the name is normalized ONCE, here, wherever a provider hands one
+    over. The names this platform's tools carry are plain identifiers,
+    so stripping a known namespace is safe; an unknown namespace is
+    left alone (a tool called ``my.tool`` keeps its name).
+    """
+    name = str(raw or "").strip()
+    for prefix in ("functions.", "tools.", "function:"):
+        if name.startswith(prefix):
+            name = name[len(prefix):].strip()
+            break
+    return name
+
+
 class ModelClient(Protocol):
     async def call(
         self,
@@ -589,7 +616,8 @@ class RealModelClient:
                     args = json.loads(tc.function.arguments or "{}")
                 except Exception:
                     args = {}
-                tool_calls.append(ToolCall(name=tc.function.name, arguments=args))
+                tool_calls.append(ToolCall(name=_tool_name(tc.function.name),
+                                      arguments=args))
         return ModelResponse(
             text=choice.message.content or "",
             tool_calls=tool_calls,
@@ -628,7 +656,8 @@ class RealModelClient:
             if block.type == "text":
                 text_parts.append(block.text)
             elif block.type == "tool_use":
-                tool_calls.append(ToolCall(name=block.name, arguments=block.input or {}))
+                tool_calls.append(ToolCall(name=_tool_name(block.name),
+                                      arguments=block.input or {}))
         return ModelResponse(
             text="\n".join(text_parts),
             tool_calls=tool_calls,
@@ -822,7 +851,8 @@ class RealModelClient:
                         args = json.loads(tc.function.arguments or "{}")
                     except Exception:
                         args = {}
-                    tool_calls.append(ToolCall(name=tc.function.name, arguments=args))
+                    tool_calls.append(ToolCall(name=_tool_name(tc.function.name),
+                                      arguments=args))
             return ModelResponse(
                 text=text,
                 tool_calls=tool_calls,
@@ -896,7 +926,7 @@ class RealModelClient:
             except Exception:
                 args = {}
             tool_calls.append(ToolCall(
-                name=tc.get("function", {}).get("name", ""),
+                name=_tool_name(tc.get("function", {}).get("name", "")),
                 arguments=args,
             ))
         usage = raw.get("usage") or {}
@@ -932,7 +962,8 @@ class RealModelClient:
                     args = json.loads(tc.function.arguments or "{}")
                 except Exception:
                     args = {}
-                tool_calls.append(ToolCall(name=tc.function.name, arguments=args))
+                tool_calls.append(ToolCall(name=_tool_name(tc.function.name),
+                                      arguments=args))
         return ModelResponse(
             text=choice.message.content or "",
             tool_calls=tool_calls,
@@ -1233,7 +1264,7 @@ class RealModelClient:
                 arguments = json.loads(call.get("arguments") or "{}")
             except Exception:  # noqa: BLE001
                 arguments = {}
-            calls.append(ToolCall(name=call.get("name", ""),
+            calls.append(ToolCall(name=_tool_name(call.get("name", "")),
                                   arguments=arguments))
         return ModelResponse(
             text=text,

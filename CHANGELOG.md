@@ -146,6 +146,47 @@ come back to, a call you can see.**
 job that could neither finish nor fail. That is what an instrument is
 for.
 
+## v2.2.134 -- 2026-10-24
+
+**A tool name with the provider's PREFIX is still the tool.**
+
+- Found on the deployed product, in the live Kestrel job. The model
+  asked for the right tool, with the right arguments, and the kernel
+  refused it:
+  `tool functions.send_message blocked for role Writer: not in
+  available set`.
+- `functions.update_task` is the **legacy OpenAI spelling**. Some
+  providers hand the name over that way, and a model imitating one
+  does it too. The kernel matched the name against the tool set
+  **exactly**, so the decorated name matched nothing and the call was
+  refused. In the live job **every** tool call from that Writer was
+  refused -- five `functions.send_message` and two
+  `functions.update_task` -- so the piece could not progress.
+- The name is now normalized **once**, wherever a provider hands one
+  over (`model_client._tool_name`), and the agent matches the TOOL, not
+  the spelling. A known namespace (`functions.`, `tools.`,
+  `function:`) is stripped; an unknown one is left alone, because a
+  tool called `my.tool` keeps its name.
+- `agentkernel/tests/test_v2134_tool_name_prefix.py`: 3 tests, **2 fail
+  on the old code**, and the captured log reproduces the live refusal
+  exactly.
+
+**And the rest of the v2.2.133 delivery, measured on the product.**
+
+- The old stalled Kestrel job (task `c07df582`) is **delivered**. Its
+  piece passed, and the file CHANGED: the QC-rejected 1368 bytes
+  (sha256 `0c9012bd…`) were replaced by 2438 bytes
+  (sha256 `3f526b9b…`), and the QC's specific complaint -- that the
+  proposal "blends the two readings instead of choosing one" -- was
+  fixed.
+- The v2.2.133 correction fired **live**, on the new build: `piece not
+  done: Writer answered with prose on piece 1a3d0001 -- correcting it
+  (correction 1/2)`. The kernel caught a worker that produced nothing
+  and said so, in the model's own context, while the model was still
+  in the turn.
+- The eval set is a benchmark: 36 briefs, **36/36 satisfiable**, **36/36
+  able to fail**, **0 floor checks**, broken-score spread 0.275.
+
 ## v2.2.127 -- 2026-10-23
 
 - **The kernel runs where the kernel runs.** Pillow was needed where

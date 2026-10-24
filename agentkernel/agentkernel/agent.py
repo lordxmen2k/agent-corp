@@ -3767,7 +3767,20 @@ class Agent:
         )
         available = self._available_tools()
         available_names = {t.name for t in available}
-        if tc.name not in available_names:
+        # v2.2.134: the tool name, with the provider's decoration removed.
+        #
+        # A provider may hand the name over in the legacy OpenAI
+        # spelling, ``functions.update_task``. The match below is
+        # EXACT, so the decorated name matched nothing and the call was
+        # refused -- the model had asked for the right tool, with the
+        # right arguments, and the kernel said no because of a prefix.
+        #
+        # The model client normalizes this too; doing it here as well
+        # means the rule holds for a tool call that arrives from
+        # anywhere, not only from a provider.
+        from .model_client import _tool_name as _norm_tool_name
+        _tool_name = _norm_tool_name(tc.name)
+        if _tool_name not in available_names:
             # Per-role policy: the model tried to call a tool it doesn't
             # have. Return a clear error so the model can correct itself.
             allow = ROLE_TOOL_ALLOWLIST.get(self.config.role, set())
@@ -3787,7 +3800,7 @@ class Agent:
             log.warning("tool %s blocked for role %s: not in available set", tc.name, self.config.role)
             return {"error": msg}
         for t in available:
-            if t.name == tc.name:
+            if t.name == _tool_name:
                 try:
                     # v2.2.133: every tool call gets a TRACE span, so the
                     # operator can see what the agent did and not only

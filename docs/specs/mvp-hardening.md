@@ -6189,3 +6189,97 @@ a demo and a product: the spread ran against the **deployed** product,
 it stalled, and the stall was a real defect in the kernel — a job that
 could neither finish nor fail. The instrument found it. That is what an
 instrument is for.
+### 10.137 A tool name with the provider's PREFIX is still the tool (v2.2.134)
+
+Found on the deployed product, in the live Kestrel job, and it is the
+kind of defect that only a live run finds.
+
+The log said:
+
+```
+tool functions.send_message blocked for role Writer: not in available set
+```
+
+The model had asked for the right tool, with the right arguments, and
+the kernel said no.
+
+`functions.update_task` is the **legacy OpenAI spelling**. Some
+providers hand the tool name over that way, and a model imitating one
+does it too. The kernel matched the name against the tool set
+**exactly**, so the decorated name matched nothing:
+
+```python
+if tc.name not in available_names:
+    return {"error": ...}          # refused
+```
+
+In the live job that was not one unlucky call. **Every** tool call
+from that Writer was refused -- five `functions.send_message` and two
+`functions.update_task` -- so the piece could not progress at all, and
+the job sat there looking like a model that had stopped working.
+
+**The fix** is one normalizer, applied wherever a provider hands a
+name over (`model_client._tool_name`), and one change in the agent's
+dispatch, which now matches the **TOOL** and not the spelling:
+
+```python
+_tool_name = _norm_tool_name(tc.name)
+if _tool_name not in available_names:
+    ...refused...
+for t in available:
+    if t.name == _tool_name:
+        ...
+```
+
+A **known** namespace is stripped (`functions.`, `tools.`,
+`function:`) and an unknown one is left alone, because a tool called
+`my.tool` keeps its name. The model client normalizes it too, so the
+rule holds for a tool call that arrives from anywhere and not only
+from a provider.
+
+`agentkernel/tests/test_v2134_tool_name_prefix.py` (3 tests) drives a
+real `Agent` with a model that calls `functions.write_file`:
+
+| test | old code | new code |
+| --- | --- | --- |
+| the legacy prefix is removed | **FAIL** | pass |
+| the kernel accepts a decorated tool call | **FAIL** | pass |
+| an unknown namespace is left alone | pass | pass |
+
+The captured log on the old code reproduces the live refusal exactly:
+`tool functions.write_file blocked for role Copywriter: not in
+available set`.
+
+The general rule: **a provider's decoration is not part of the
+contract.** The kernel matches a tool by its identity, and the
+provider's spelling is noise between the model and the kernel. A
+refusal that is caused by a prefix is a refusal the customer pays for
+in a lost revision round.
+
+### 11.8 What the instrument found, and what it cost (v2.2.133 - v2.2.134)
+
+The spread ran against the **deployed** product. It stalled, and the
+stall was a kernel bug -- a job that could neither finish nor fail --
+so the instrument did what an instrument is for.
+
+The measurement that matters is not the score. It is this:
+
+* the job that stalled was **stalled by a turn that produced nothing**:
+  the Worker replied with prose at iteration zero, the turn ended, the
+  piece stayed `running`, and the kernel -- which already KNEW -- said
+  nothing;
+* the same job, after the fix, is **delivered**, and the file CHANGED:
+  1368 bytes (sha256 `0c9012bd…`, rejected) became 2438 bytes
+  (sha256 `3f526b9b…`, passed), with the QC's own complaint -- that
+  the proposal "blends the two readings instead of choosing one" --
+  fixed in the file;
+* the correction fired **live**: `piece not done: Writer answered with
+  prose on piece 1a3d0001 -- correcting it (correction 1/2)`;
+* and the NEXT live defect was a tool name with the provider's prefix
+  (§10.137), which had been refusing the Writer's entire tool surface.
+
+Two defects, both found by running the product, neither visible from
+the tests. That is the argument for an instrument, and it is also the
+argument for running the spread against the DEPLOYED product and not
+against a host.
+
