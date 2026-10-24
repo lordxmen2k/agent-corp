@@ -164,16 +164,16 @@ def _read_file_tool():
     raise RuntimeError("the kernel has no read_file tool")
 
 
-def _ctx():
+def _ctx(role: str = "CFO", task_id: str | None = None):
     from agentkernel.tools import ToolContext
     return ToolContext(
-        role="CFO",
+        role=role,
         company_id=COMPANY_ID,
         bus=_StubBus(),
         tasks=None,
         state={},
         meter=None,
-        current_task_id=None,
+        current_task_id=task_id,
     )
 
 
@@ -470,12 +470,10 @@ async def main():
     else:
         try:
             # The context's task must BE the task the path names: the
-            # kernel answers differently for YOUR OWN deliverable.
-            own_ctx = _ctx()
-            try:
-                own_ctx.current_task_id = "probe-not-a-real-task"
-            except Exception:  # noqa: BLE001
-                pass
+            # kernel answers differently for YOUR OWN deliverable -- and
+            # only for a role that OWNS a deliverable (v2.2.140).
+            own_ctx = _ctx(role="Writer",
+                           task_id="probe-not-a-real-task")
             not_written = await read_file.fn({"path": own_job}, own_ctx)
         except Exception as exc:  # noqa: BLE001
             not_written = {"error": "read_file raised: %r" % (exc,)}
@@ -485,10 +483,31 @@ async def main():
         _check(
             "an unwritten deliverable says so",
             ok,
-            "read_file(%r) -> %s" % (
+            "read_file(%r) as the WRITER -> %s" % (
                 own_job,
                 ("not_written_yet, and the note names write_file"
                  if ok else "%r" % (not_written,))),
+        )
+
+        # ---- [10] the REVIEWER is never told to write the file it judges --
+        # v2.2.140. The reviewer reads the file it is judging; it does not
+        # own that file, and telling it "you have not written it yet" would
+        # be an invitation to write the work it is supposed to judge.
+        try:
+            reviewer_ctx = _ctx(role="QC", task_id="probe-not-a-real-task")
+            reviewer = await read_file.fn({"path": own_job}, reviewer_ctx)
+        except Exception as exc:  # noqa: BLE001
+            reviewer = {"error": "read_file raised: %r" % (exc,)}
+        reviewer_ok = (isinstance(reviewer, dict)
+                       and not reviewer.get("not_written_yet")
+                       and "write_file" not in str(reviewer.get("note") or ""))
+        _check(
+            "the reviewer is never told to write",
+            reviewer_ok,
+            "read_file(%r) as the QC -> %s" % (
+                own_job,
+                ("the honest answer, no 'write it'" if reviewer_ok
+                 else "%r" % (reviewer,))),
         )
 
     # ---- [10] the DEPLOYED image has the failed-plan rescue --------------

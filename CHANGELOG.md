@@ -418,6 +418,18 @@ is supposed to judge. A self-review is not a review.
   checks fail on v2.2.139.
 - The story and the rule: [10.144].
 
+**And the company now runs on MiniMax only.** The OpenAI key is
+depleted: the Writer's chain (`[gpt-4o, MiniMax-M3]`) answered 1,835
+calls and then every call was a 429, and the spread was measuring the
+result of that. So the OpenAI key is out of `config/secrets.env`, out of
+the container's environment, and out of every bot chain; the Writer's
+chain is now the house chain (`MiniMax-M3.1-Flash` -> `MiniMax-M3` ->
+`MiniMax-M3-priority` -> `MiniMax-M2.7`), the same as the other nine
+bots. The product cannot spend a depleted key on a retry loop that does
+not know it is depleted. The owner's backup of the key is untouched.
+The live proof grows an eleventh check: "the reviewer is never told to
+write" -- the v2.2.140 rule, proven in the deployed container.
+
 ## v2.2.136 -- 2026-10-24
 
 **A RESCUE THAT REPEATS FOR EVER IS NOT A RESCUE.**
