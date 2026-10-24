@@ -10,15 +10,14 @@
     "scored": 5,
     "errored": 0,
     "error_ids": [],
-    "passed": 0,
-    "pass_rate": 0.0,
-    "mean": 0.0,
-    "minimum": 0.0,
-    "maximum": 0.0,
-    "spread": 0.0,
-    "stdev": 0.0,
+    "passed": 4,
+    "pass_rate": 0.8,
+    "mean": 0.98774,
+    "minimum": 0.9387,
+    "maximum": 1.0,
+    "spread": 0.0613,
+    "stdev": 0.02452,
     "histogram": [
-      5,
       0,
       0,
       0,
@@ -27,14 +26,15 @@
       0,
       0,
       0,
-      0
+      0,
+      5
     ],
     "scores": [
-      0.0,
-      0.0,
-      0.0,
-      0.0,
-      0.0
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      0.9387
     ]
   },
   "results": [
@@ -43,23 +43,37 @@
       "title": "Write the scope proposal for Kestrel Analytics' new web page",
       "role": "Integrator",
       "scores": {
-        "contract": 0.0,
-        "structure": 0.0,
-        "substance": 0.0,
-        "fidelity": 0.0,
-        "completeness": 0.0,
-        "constraints": 0.0
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
       },
-      "total": 0.0,
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
       "threshold": 0.8,
-      "passed": false,
-      "issues": [
-        "the job did not ship (state: failed)"
-      ],
-      "words": 0,
-      "state": "failed",
-      "thread_id": "10aed5bd4968",
-      "task_id": "1271bca2-7c83-43ae-a89a-95cf7d003fef",
+      "passed": true,
+      "issues": [],
+      "words": 999,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "a490cb5deb98",
+      "task_id": "d30a6278-8983-417e-9d28-8a609a7e4d25",
       "timed_out": false,
       "attached": false,
       "meta": {}
@@ -69,23 +83,37 @@
       "title": "Write the v1 to v2 migration pack for Northgate Freight",
       "role": "Engineer",
       "scores": {
-        "contract": 0.0,
-        "structure": 0.0,
-        "substance": 0.0,
-        "fidelity": 0.0,
-        "completeness": 0.0,
-        "constraints": 0.0
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
       },
-      "total": 0.0,
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
       "threshold": 0.8,
-      "passed": false,
-      "issues": [
-        "the job did not ship (state: failed)"
-      ],
-      "words": 0,
-      "state": "failed",
-      "thread_id": "dbab9bad1876",
-      "task_id": "ea232cec-d731-47e5-b3ff-14ca87964b62",
+      "passed": true,
+      "issues": [],
+      "words": 1713,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "6d281e76bd44",
+      "task_id": "22f12602-7de5-4165-b2c8-a694e86ef8d8",
       "timed_out": false,
       "attached": false,
       "meta": {}
@@ -95,23 +123,37 @@
       "title": "Build the Dusk Market poster page (works offline from a USB stick)",
       "role": "Programmer",
       "scores": {
-        "contract": 0.0,
-        "structure": 0.0,
-        "substance": 0.0,
-        "fidelity": 0.0,
-        "completeness": 0.0,
-        "constraints": 0.0
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
       },
-      "total": 0.0,
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
       "threshold": 0.8,
-      "passed": false,
-      "issues": [
-        "the job did not ship (state: failed)"
-      ],
-      "words": 0,
-      "state": "failed",
-      "thread_id": "5d7319dbc8ba",
-      "task_id": "e28520d5-89d3-4141-92bd-75c2790a144f",
+      "passed": true,
+      "issues": [],
+      "words": 612,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "3dac3d083c9f",
+      "task_id": "cc96ba68-d5ba-423c-8c02-9e5bb7d5f53d",
       "timed_out": false,
       "attached": false,
       "meta": {}
@@ -121,23 +163,37 @@
       "title": "Write the launch plan for Cobalt Cloud's new pricing page",
       "role": "Marketer",
       "scores": {
-        "contract": 0.0,
-        "structure": 0.0,
-        "substance": 0.0,
-        "fidelity": 0.0,
-        "completeness": 0.0,
-        "constraints": 0.0
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
       },
-      "total": 0.0,
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
       "threshold": 0.8,
-      "passed": false,
-      "issues": [
-        "the job did not ship (state: failed)"
-      ],
-      "words": 0,
-      "state": "failed",
-      "thread_id": "91e585b399e1",
-      "task_id": "56919e2e-461a-4e21-92fa-5b27bbf4f96e",
+      "passed": true,
+      "issues": [],
+      "words": 1200,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "6c96fbf77203",
+      "task_id": "b50a3dab-b65f-479f-b89a-fe84a37cd8ab",
       "timed_out": false,
       "attached": false,
       "meta": {}
@@ -147,23 +203,43 @@
       "title": "Write Bar Sol's menu and the till's price list (the two must agree)",
       "role": "Copywriter",
       "scores": {
-        "contract": 0.0,
-        "structure": 0.0,
-        "substance": 0.0,
-        "fidelity": 0.0,
-        "completeness": 0.0,
-        "constraints": 0.0
+        "contract": 1.0,
+        "structure": 0.8571428571428571,
+        "substance": 0.7816666666666666,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
       },
-      "total": 0.0,
+      "gates": {
+        "contract": true,
+        "structure": false,
+        "substance": false,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [
+        "structure",
+        "substance"
+      ],
+      "total": 0.9387,
       "threshold": 0.8,
       "passed": false,
       "issues": [
-        "the job did not ship (state: failed)"
+        "missing section(s): Bar Sol",
+        "469 bytes, the brief asked for at least 600"
       ],
-      "words": 0,
-      "state": "failed",
-      "thread_id": "978f1fca856b",
-      "task_id": "b23c6f5e-8114-47ee-ac5c-afbb13cbb0e0",
+      "words": 80,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "851efcf2ef82",
+      "task_id": "06b1bca8-6444-4cbe-83b3-c1c8bfdfd05d",
       "timed_out": false,
       "attached": false,
       "meta": {}
