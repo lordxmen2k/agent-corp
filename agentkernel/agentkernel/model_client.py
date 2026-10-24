@@ -13,13 +13,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Protocol
+from typing import Any, AsyncIterator, Awaitable, Callable, Protocol
 
 from . import tracing
 from .meter import Usage
+
+log = logging.getLogger("agentkernel.model_client")
 
 
 @dataclass
@@ -203,6 +207,364 @@ def _tool_name(raw: Any) -> str:
     return name
 
 
+# ---------- v2.2.141: the kernel owns the retry policy ----------
+#
+# The provider SDKs retry by themselves. The OpenAI SDK's default is
+# ``max_retries=2`` (Anthropic's is the same), and the kernel retries
+# too, on ``AGENT_CALL_RETRIES``. So ONE kernel attempt could put
+# THREE requests on the wire, and four attempts could put TWELVE of
+# them there.
+#
+# The live proof that this matters: the OpenAI key depleted mid-job.
+# The writer chain went on calling ``api.openai.com`` long after the
+# key was dead, because nothing in the kernel could tell "the key is
+# dead" from "the network hiccuped". Every one of those requests cost
+# the customer money and could not have succeeded -- the provider had
+# already said no, and the kernel kept asking.
+#
+# So the SDKs get ``max_retries=0`` (the kernel decides), and a refusal
+# that names the CREDENTIAL is not transient and is never retried.
+
+#: HTTP statuses that mean the credential itself was refused.
+DEAD_KEY_STATUS = frozenset({401, 403})
+
+#: Error codes providers use for "this account cannot pay".
+QUOTA_ERROR_CODES = frozenset({
+    "insufficient_quota",
+    "billing_hard_limit_reached",
+    "billing_not_active",
+    "credit_exhausted",
+    "payment_required",
+})
+
+#: The same thing, in prose, for providers that send no code. These are
+#: deliberately about PAYMENT, not about volume: "quota exceeded" is
+#: left out on purpose, because a rate limit is worth retrying and a
+#: payment failure is not.
+QUOTA_PHRASES = (
+    "insufficient_quota",
+    "insufficient quota",
+    "insufficient credit",
+    "insufficient balance",
+    "balance is insufficient",
+    "exceeded your current quota",
+    "your account has insufficient credits",
+    "billing",
+    "payment required",
+    "credit balance is too low",
+    "out of credits",
+    "no credits",
+    "account is not active",
+)
+
+#: The key itself was rejected.
+INVALID_KEY_PHRASES = (
+    "invalid_api_key",
+    "invalid api key",
+    "incorrect api key",
+    "unauthorized",
+    "authentication",
+    "permission denied",
+    "permissiondenied",
+)
+
+#: Shapes that mean "try again in a moment". Used when the provider
+#: sent no status code at all, which is the case for a few SDK errors
+#: and for the hand-rolled urllib path.
+TRANSIENT_PHRASES = (
+    "rate limit",
+    "rate_limit",
+    "too many requests",
+    "overloaded",
+    "service unavailable",
+    "server error",
+    "try again later",
+    "temporarily unavailable",
+)
+
+#: Anything that looks like a credential, so it never reaches a log or
+#: an operator-visible message. A provider's error body sometimes
+#: echoes the key it rejected.
+_KEY_LIKE = re.compile(
+    r"(sk-[A-Za-z0-9_\-]{6,}|Bearer\s+[A-Za-z0-9_\-\.]{6,}|[A-Za-z0-9_\-]{32,})")
+
+
+def redact_secrets(text: str) -> str:
+    """Blank out anything that looks like a credential."""
+    return _KEY_LIKE.sub("[redacted]", str(text or ""))
+
+
+def _status_of(exc: BaseException) -> int | None:
+    """The HTTP status the provider answered with, if it sent one."""
+    for attr in ("status_code", "status", "http_status"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            return value
+    match = re.search(
+        r"(?:error code|status(?:_code)?|http)\s*:?\s*(\d{3})",
+        str(exc), re.IGNORECASE)
+    if match:
+        return int(match.group(1))
+    # Last resort: a bare 4xx/5xx in the message. The kernel used to
+    # spot these with a substring test, so a provider that answered
+    # with a bare number is still read the same way.
+    match = re.search(r"\b([45]\d{2})\b", str(exc))
+    if match:
+        return int(match.group(1))
+    return None
+
+
+def _code_of(exc: BaseException) -> str:
+    """The provider's own error code, lower-cased, if it sent one."""
+    for attr in ("code", "error_code", "type"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, str) and value:
+            return value.lower()
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict):
+            for key in ("code", "type"):
+                value = error.get(key)
+                if isinstance(value, str) and value:
+                    return value.lower()
+    return ""
+
+
+#: Class names the HTTP stack uses for a transport failure. The
+#: substring rule below catches "connection" and "timeout" anywhere in
+#: the class name; these are the ones that carry neither.
+_CONNECTION_CLASS_NAMES = frozenset({
+    "connecterror",
+    "proxyerror",
+    "remoteprotocolerror",
+    "networkerror",
+})
+
+
+#: Message shapes that mean the request never reached the provider.
+_TRANSPORT_PHRASES = (
+    "no address associated with hostname",
+    "name or service not known",
+    "connection reset",
+    "connection aborted",
+    "broken pipe",
+    "temporarily unavailable",
+    "timed out",
+    "timeout",
+)
+
+
+def is_connection_failure(exc: BaseException) -> bool:
+    """True when the failure's TYPE says the network broke.
+
+    v2.2.42. The OpenAI SDK raises APIConnectionError for a DNS
+    failure, a refused connection, a dropped socket and a timeout.
+    Every one of them is worth retrying, and the kernel used to give
+    up on the first one -- so a DNS blip in the container silently
+    killed a turn, and with it the job.
+
+    Classify by TYPE, walking the MRO, so a wrapped or subclassed
+    connection error is still recognised.
+
+    v2.2.141. The rule now lives here, beside the rest of the
+    provider-error classification, so there is ONE answer to "what
+    does this error mean" and the agent loop and the model client
+    cannot disagree.
+    """
+    for klass in type(exc).__mro__:
+        name = klass.__name__.lower()
+        if "connection" in name or "timeout" in name:
+            return True
+        if name in _CONNECTION_CLASS_NAMES:
+            return True
+    return False
+
+
+def _transport_shaped(exc: BaseException) -> bool:
+    """True when the MESSAGE says the request never reached the provider.
+
+    The container's DNS failure was a plain ``Exception`` with no type
+    of its own, so the string forms have to catch it.
+    """
+    text = str(exc).lower()
+    if "connection" in text:
+        return True
+    return any(phrase in text for phrase in _TRANSPORT_PHRASES)
+
+
+def classify_provider_error(exc: BaseException) -> str:
+    """Classify a provider failure: "dead_key", "transient" or "permanent".
+
+    v2.2.141. The ONE place that decides what a provider error means.
+    Before this, the decision was a list of substrings in the agent
+    loop, and it had no way to say "the credential is dead" -- so a
+    dead key looked like a hiccup and was retried until the cap.
+
+    * ``dead_key`` -- the CREDENTIAL was refused: 401/403, out of
+      quota, out of credit. A retry cannot succeed. It can only cost
+      the customer money.
+    * ``transient`` -- the request may still work: a timeout, a
+      dropped socket, 408/409/429, a 5xx. Worth retrying.
+    * ``permanent`` -- the request itself is wrong (a 400, an unknown
+      model). Retrying it repeats the mistake.
+    """
+    status = _status_of(exc)
+    blob = " ".join([
+        str(exc).lower(),
+        _code_of(exc),
+        type(exc).__name__.lower(),
+    ])
+
+    if status in DEAD_KEY_STATUS:
+        return "dead_key"
+    if any(code in blob for code in QUOTA_ERROR_CODES):
+        return "dead_key"
+    if any(phrase in blob for phrase in QUOTA_PHRASES):
+        return "dead_key"
+    if any(phrase in blob for phrase in INVALID_KEY_PHRASES):
+        return "dead_key"
+    if status is not None:
+        if status in (408, 409, 429) or status >= 500:
+            return "transient"
+        return "permanent"
+    if any(phrase in blob for phrase in TRANSIENT_PHRASES):
+        return "transient"
+    if is_connection_failure(exc) or _transport_shaped(exc):
+        return "transient"
+    return "permanent"
+
+
+class ProviderKeyDead(Exception):
+    """The provider refused the request because the API KEY is dead.
+
+    v2.2.141. Not a blip and not a malformed request: the credential
+    itself was rejected -- 401/403, out of quota, out of credit. A
+    retry against one of these cannot succeed; it can only spend the
+    customer's money. So the kernel stops, says so, and lets the chain
+    move on to a provider that can still answer.
+    """
+
+    def __init__(self, provider: str, model: str = "", detail: str = "",
+                 status: int | None = None) -> None:
+        self.provider = provider
+        self.model = model
+        self.detail = redact_secrets(detail)
+        self.status = status
+        super().__init__(self.describe())
+
+    def describe(self) -> str:
+        """One line an operator can act on."""
+        bits = [f"the {self.provider} API key was refused"]
+        if self.model:
+            bits.append(f"(model {self.model})")
+        if self.status:
+            bits.append(f"HTTP {self.status}")
+        out = " ".join(bits)
+        if self.detail:
+            out += f": {self.detail}"
+        return out
+
+
+class DeadProviderRegistry:
+    """The providers whose key has been refused, so we stop calling them.
+
+    v2.2.141. Process-wide on purpose: the company runs many agents in
+    ONE process, and a dead key is a fact about the CREDENTIAL, not
+    about the agent that happened to hit it first. If only that agent
+    remembered, the next agent would walk straight into the same wall.
+
+    The block has a COOLDOWN, not a lifetime: an operator who fixes
+    the key does not have to restart the company to get it back. After
+    the cooldown one probe is allowed through; if it fails the same
+    way, the cooldown starts again.
+    """
+
+    def __init__(self) -> None:
+        self._episodes: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def cooldown() -> float:
+        """How long a refused provider stays blocked, in seconds."""
+        try:
+            return max(0.0, float(os.environ.get("AGENT_DEAD_KEY_COOLDOWN", "300")))
+        except (TypeError, ValueError):
+            return 300.0
+
+    def mark(self, provider: str, model: str, detail: str,
+             status: int | None = None) -> dict[str, Any]:
+        """Record that the provider's key was refused.
+
+        The episode is kept for the life of the process: the operator is
+        told ONCE per provider. A second agent that walks into the same
+        wall must not page the owner again -- and a key that is still
+        dead five minutes later must not start a second page either.
+        """
+        now = time.time()
+        existing = self._episodes.get(provider)
+        if existing is not None:
+            existing["last_detail"] = redact_secrets(detail)
+            existing["hits"] = int(existing.get("hits", 1)) + 1
+            existing["until"] = now + self.cooldown()
+            return existing
+        episode = {
+            "provider": provider,
+            "model": model,
+            "detail": redact_secrets(detail),
+            "status": status,
+            "at": now,
+            "until": now + self.cooldown(),
+            "reported": False,
+            "hits": 1,
+        }
+        self._episodes[provider] = episode
+        return episode
+
+    def blocked(self, provider: str) -> dict[str, Any] | None:
+        """The episode blocking this provider, if it is still blocked."""
+        episode = self._episodes.get(provider)
+        if not episode:
+            return None
+        if time.time() >= float(episode.get("until") or 0):
+            # The cooldown is over: let ONE probe through. If it fails
+            # the same way, mark() starts a new episode.
+            return None
+        return episode
+
+    def unreported(self) -> list[dict[str, Any]]:
+        """The episodes the operator has not been told about yet."""
+        return [ep for ep in self._episodes.values() if not ep.get("reported")]
+
+    def claim_report(self, provider: str) -> bool:
+        """Claim the right to report this episode. True if it was ours.
+
+        v2.2.141. The report happens once per episode. Whoever gets
+        here first reports; everybody else is told it is already
+        reported.
+        """
+        episode = self._episodes.get(provider)
+        if not episode:
+            return False
+        if episode.get("reported"):
+            return False
+        episode["reported"] = True
+        return True
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """Every episode, for the operator's counter dump."""
+        return [dict(ep) for ep in self._episodes.values()]
+
+    def clear(self) -> None:
+        """Forget every episode. Used by the tests and by an operator."""
+        self._episodes.clear()
+
+
+#: One registry for the whole process.
+DEAD_PROVIDERS = DeadProviderRegistry()
+
+
 class ModelClient(Protocol):
     async def call(
         self,
@@ -217,6 +579,7 @@ class ModelClient(Protocol):
         role: str = "",
         task_id: str = "",
         company_id: str = "",
+        on_provider_dead: Callable[[ProviderKeyDead], Awaitable[None]] | None = None,
     ) -> ModelResponse: ...
 
 
@@ -273,6 +636,7 @@ class MockModelClient:
         thinking_mode: str = "auto",
         model_chain: list[dict[str, Any]] | None = None,
         role: str | None = None,
+        on_provider_dead: Callable[[ProviderKeyDead], Awaitable[None]] | None = None,
         **kwargs: Any,
     ) -> ModelResponse:
         # v2.2.4: the agent now passes thinking_mode / model_chain / role.
@@ -494,6 +858,7 @@ class RealModelClient:
         role: str = "",
         task_id: str = "",
         company_id: str = "",
+        on_provider_dead: Callable[[ProviderKeyDead], Awaitable[None]] | None = None,
     ) -> ModelResponse:
         """Call a model, with optional fallback to a model chain on failure.
 
@@ -511,6 +876,13 @@ class RealModelClient:
         int|None}. When the primary ``model`` fails with a transient or
         HTTP error, the chain is tried in order. The chain's ``prefer`` field
         overrides the top-level ``thinking_mode`` for that entry.
+
+        v2.2.141. ``on_provider_dead`` is called ONCE per outage when a
+        provider refuses the CREDENTIAL itself (401/403, out of quota,
+        out of credit). The kernel then stops calling that provider
+        instead of retrying it, and the operator is told. A dead key is
+        not a hiccup: a retry cannot succeed, it can only spend the
+        customer's money.
         """
         provider = self._classify(model)
         chain = list(model_chain or [])
@@ -525,12 +897,36 @@ class RealModelClient:
         # the primary raised a 500 and the fallback had no key, the
         # primary's failure is still the one worth retrying.
         last_exc: Exception | None = None
+        # v2.2.141. The refusal that names the CREDENTIAL. It is kept
+        # separately so a chain that was SKIPPED (the provider is known
+        # to be dead) still reaches the caller: skipping is not an
+        # answer, and the kernel has to hear why.
+        dead_exc: ProviderKeyDead | None = None
+        # v2.2.141. Somebody may have found the dead key on a call
+        # site that had no reporter (a capability tool, say). Say it
+        # here, so the operator always hears about it.
+        await self._report_dead_providers(on_provider_dead)
         context = tracing.resolve_context(company_id=company_id,
                                            task_id=task_id, role=role)
         for attempt, entry in enumerate([{"model_id": model, "prefer": thinking_mode}] + chain):
             m_id = entry.get("model_id") or model
             m_think = entry.get("prefer") or thinking_mode
             prov = self._classify(m_id)
+            # v2.2.141. Do NOT put a request on the wire for a provider
+            # whose key we already know is dead. The chain moves on.
+            blocked = DEAD_PROVIDERS.blocked(prov)
+            if blocked is not None:
+                log.warning(
+                    "skipping %s: %s (blocked for another %.0fs)",
+                    m_id, blocked.get("detail") or "the key was refused",
+                    float(blocked.get("until") or 0) - time.time(),
+                )
+                dead_exc = ProviderKeyDead(
+                    prov, m_id,
+                    detail=str(blocked.get("detail") or ""),
+                    status=blocked.get("status"),
+                )
+                continue
             # Every provider call is a SPAN: what ran, on which model, for
             # how long, with how many tokens, and whether it failed.
             with tracing.model_span(m_id, role=role, task_id=task_id,
@@ -551,6 +947,16 @@ class RealModelClient:
                     else:
                         raise RuntimeError(f"Unknown provider for model {m_id!r}")
                 except Exception as e:
+                    # v2.2.141. A refusal that names the CREDENTIAL is
+                    # not a blip. Say so, block the provider, and let the
+                    # chain move on -- instead of spending the customer's
+                    # money on a key that has already said no.
+                    if classify_provider_error(e) == "dead_key":
+                        detail = redact_secrets(str(e))
+                        DEAD_PROVIDERS.mark(prov, m_id, detail, _status_of(e))
+                        e = ProviderKeyDead(prov, m_id, detail=detail,
+                                             status=_status_of(e))
+                        await self._report_dead_providers(on_provider_dead)
                     # Don't swallow — surface via ModelResponse, but remember we tried.
                     resp = ModelResponse(
                         text=f"model call exception: {e}",
@@ -589,11 +995,49 @@ class RealModelClient:
         # key, the primary's failure is the one worth retrying.
         if last_exc is not None:
             raise last_exc
+        # v2.2.141. The chain had nothing to work with because a
+        # provider was SKIPPED -- its key is dead. That has to reach the
+        # caller as a refusal, not as a generic "chain exhausted": the
+        # kernel needs to know not to retry.
+        if dead_exc is not None:
+            raise dead_exc
         return last_err_resp or ModelResponse(
             text=f"model chain exhausted for {model}",
             finish_reason="error",
             model=model,
         )
+
+    async def _report_dead_providers(
+        self,
+        on_provider_dead: Callable[[ProviderKeyDead], Awaitable[None]] | None,
+    ) -> None:
+        """Hand the operator a provider whose key is not usable.
+
+        v2.2.141. The report happens ONCE per outage. The model client
+        knows WHEN; the reporter decides whether this is the first
+        time it has been said -- so the client does NOT claim the
+        report itself, it hands the episode over and lets the reporter
+        claim it. Without this, a dead key would page the operator
+        once per agent, per job, per turn -- which is its own kind of
+        flood.
+        """
+        if on_provider_dead is None:
+            return
+        for episode in DEAD_PROVIDERS.unreported():
+            provider = str(episode.get("provider") or "")
+            dead = ProviderKeyDead(
+                provider,
+                str(episode.get("model") or ""),
+                detail=str(episode.get("detail") or ""),
+                status=episode.get("status"),
+            )
+            try:
+                result = on_provider_dead(dead)
+                if hasattr(result, "__await__"):
+                    await result
+            except Exception:  # noqa: BLE001
+                log.exception("could not report the dead %s API key",
+                              provider or "provider")
 
     # ---- per-provider adapters ----
 
@@ -605,7 +1049,11 @@ class RealModelClient:
             from openai import AsyncOpenAI
         except ImportError:
             return self._unauthorized("openai (SDK not installed)", model)
-        client = AsyncOpenAI(api_key=key)
+        # v2.2.141. max_retries=0: the KERNEL owns the retry policy.
+        # The SDK's own default is 2, so one kernel attempt could put
+        # three requests on the wire -- against a key that had already
+        # said no. The kernel can read the error; the SDK cannot.
+        client = AsyncOpenAI(api_key=key, max_retries=0)
         kwargs = self._openai_kwargs(model, messages, tools, temperature, max_tokens)
         r = await client.chat.completions.create(**kwargs)
         choice = r.choices[0]
@@ -637,7 +1085,8 @@ class RealModelClient:
             from anthropic import AsyncAnthropic
         except ImportError:
             return self._unauthorized("anthropic (SDK not installed)", model)
-        client = AsyncAnthropic(api_key=key)
+        # v2.2.141. max_retries=0: the kernel owns the retry policy.
+        client = AsyncAnthropic(api_key=key, max_retries=0)
         sys = next((m["content"] for m in messages if m.get("role") == "system"), "")
         rest = [m for m in messages if m.get("role") != "system"]
         kwargs: dict[str, Any] = {
@@ -821,7 +1270,8 @@ class RealModelClient:
         # the SDK is not installed in this environment.
         try:
             from openai import AsyncOpenAI
-            client = AsyncOpenAI(api_key=key, base_url=base_url)
+            # v2.2.141. max_retries=0: the kernel owns the retry policy.
+            client = AsyncOpenAI(api_key=key, base_url=base_url, max_retries=0)
             use_sdk = True
         except ImportError:
             use_sdk = False
@@ -951,7 +1401,8 @@ class RealModelClient:
             from openai import AsyncOpenAI
         except ImportError:
             return self._unauthorized("custom (SDK not installed)", model)
-        client = AsyncOpenAI(api_key=key, base_url=base_url)
+        # v2.2.141. max_retries=0: the kernel owns the retry policy.
+        client = AsyncOpenAI(api_key=key, base_url=base_url, max_retries=0)
         kwargs = self._custom_kwargs(model, messages, tools, temperature, max_tokens)
         r = await client.chat.completions.create(**kwargs)
         choice = r.choices[0]
@@ -1110,8 +1561,10 @@ class RealModelClient:
                 yield chunk
             return
 
-        client = (AsyncOpenAI(api_key=key, base_url=base_url) if base_url
-                  else AsyncOpenAI(api_key=key))
+        # v2.2.141. max_retries=0: the kernel owns the retry policy.
+        client = (AsyncOpenAI(api_key=key, base_url=base_url, max_retries=0)
+                  if base_url
+                  else AsyncOpenAI(api_key=key, max_retries=0))
         stream = await client.chat.completions.create(**kwargs, stream=True)
         in_tok = 0
         out_tok = 0
@@ -1188,7 +1641,8 @@ class RealModelClient:
             from anthropic import AsyncAnthropic
         except ImportError:
             raise _CannotStream("the anthropic SDK is not installed")
-        client = AsyncAnthropic(api_key=key)
+        # v2.2.141. max_retries=0: the kernel owns the retry policy.
+        client = AsyncAnthropic(api_key=key, max_retries=0)
         system = next((m["content"] for m in messages
                        if m.get("role") == "system"), "")
         rest = [m for m in messages if m.get("role") != "system"]

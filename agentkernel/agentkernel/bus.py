@@ -370,6 +370,12 @@ DELIVERABLE_RISK_COUNTERS = frozenset({
     # The turn used its whole model-time budget: the work may be
     # unfinished, and the kernel has already told the owner.
     "model_time_budget_exhausted",
+    # v2.2.141: the provider REFUSED the credential (401/403, out of
+    # quota, out of credit). The kernel stopped calling it instead of
+    # retrying, so nothing was produced -- and only a human can fix
+    # the key. Same shape as "stall_recovery_gave_up": no progress, no
+    # deliverable, and the kernel has already told the owner.
+    "provider_dead_key",
 })
 
 
@@ -3063,6 +3069,12 @@ class MessageBus:
             # with the default plan; this counts the plans that did not go
             # through.
             "submit_plan_failed": 0,          # a submit_plan call returned an error
+            # v2.2.141: a provider refused the API KEY (401/403, out of
+            # quota, out of credit). The kernel stopped calling that
+            # provider instead of retrying it -- a retry against a dead
+            # key cannot succeed, it can only spend the customer's money.
+            # This counts the outages.
+            "provider_dead_key": 0,          # a provider refused the credential
             "budget_auto_extend": 0,          # the kernel granted the role extra budget
             "premature_delivery_blocked": 0,  # a model tried to deliver before the QC ruled
             "v3_phase_recovery": 0,           # the kernel recovered a role stuck in the wrong phase

@@ -391,6 +391,60 @@ loop while the job was dying of an exception.**
   fail on v2.2.138.
 - The story, the rule and the measurement: [10.143], [11.13].
 
+## v2.2.141 -- 2026-10-24
+
+**THE KERNEL OWNS THE RETRY POLICY, AND A DEAD KEY IS FLAGGED, NOT FORCED.**
+
+The OpenAI key depleted mid-job: the Writer's chain (`[gpt-4o,
+MiniMax-M3]`) answered 1,835 gpt-4o calls and then every call was a 429,
+and the spread was measuring the result of a dead credential. v2.2.140
+removed that key from the company. This version is the other half of
+that story: **the kernel would not have spent the money in the first
+place.**
+
+Two defects, and they are different things.
+
+- **The retry policy was not the kernel's.** The provider SDKs retry by
+  themselves -- the OpenAI SDK's default is `max_retries=2`, Anthropic's
+  is the same -- and the kernel *also* retries, on `AGENT_CALL_RETRIES`
+  (default 4). One kernel attempt could put three requests on the wire;
+  four attempts could put twelve, all against a credential the provider
+  had already refused. The SDK cannot read the error. Only the kernel
+  can. Every SDK client is now built with `max_retries=0`.
+- **A refusal of the CREDENTIAL was indistinguishable from a blip.** The
+  transient test was a list of substrings in the agent loop (`"429"`,
+  `"500"`, `"rate"`, ...). It had no way to say "the key is dead", so a
+  401, a 403 and an out-of-quota 429 were retried until the cap.
+- **One classifier.** `model_client.classify_provider_error(exc)` returns
+  `"dead_key"`, `"transient"` or `"permanent"`, from the HTTP status, the
+  provider's own error code and the message. The list lives in ONE place
+  now, so the model client and the agent loop cannot disagree about what
+  a provider error means.
+- **A dead key is never retried.** The turn ends, the owner is told, and
+  the money stops.
+- **The provider is blocked, not the model.** A key belongs to a
+  provider, and one provider's models share it, so the whole provider is
+  BLOCKED for a cooldown (`AGENT_DEAD_KEY_COOLDOWN`, default 300 s): the
+  next job puts NO request on the wire at all, and the chain moves on to
+  the next entry. After the cooldown one probe is allowed through, so a
+  fixed key recovers without restarting the company.
+- **One outage, one page.** The bus counter `provider_dead_key` and one
+  `PING_USER` to the owner, naming the provider and the fix. The report
+  is claimed from the registry, so it happens once per outage -- not once
+  per agent, per job, per turn. `redact_secrets()` blanks anything that
+  looks like a credential out of the error body before it reaches a log
+  or an operator.
+- **The company now runs on MiniMax only, so a false reading would
+  block everything.** That is why a plain rate limit is still transient
+  and is still retried, and the cooldown bounds the damage if the
+  reading is ever wrong.
+- `agentkernel/tests/test_v2141_dead_key.py` -- **30 checks, 27 of them
+  fail on v2.2.140.** The fault is injected at the HTTP transport, so
+  the real SDK, the real model client and the real agent loop all run.
+  The SDK's own retry is deliberately left ON in that file: if a request
+  reaches the wire twice, the test fails.
+- The story, the rule and the measurement: [10.145], [11.14].
+
 ## v2.2.140 -- 2026-10-24
 
 **ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT.**

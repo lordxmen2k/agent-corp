@@ -177,6 +177,95 @@ def _ctx(role: str = "CFO", task_id: str | None = None):
     )
 
 
+async def _probe_dead_key() -> dict:
+    """Exercise the DEPLOYED kernel with a deliberately broken key.
+
+    v2.2.141. The transport is patched, so the count of requests is
+    exact and no real provider is involved. What is being measured is
+    the DEPLOYED code: does one dead-key refusal cost ONE request, and
+    is the provider blocked afterwards?
+
+    This runs in its own process (the script is exec'd into the
+    container), so the registry it clears and the fake key it sets
+    cannot reach the running company.
+    """
+    import importlib
+    from unittest import mock
+
+    from agentkernel import model_client as mc
+
+    found = None
+    for name in ("httpx2", "httpx"):
+        try:
+            mod = importlib.import_module(name)
+        except ImportError:
+            continue
+        cls = getattr(mod, "AsyncHTTPTransport", None)
+        if cls is not None:
+            found = (mod, cls)
+            break
+    if found is None:
+        return {"error": "no HTTP transport to patch"}
+    mod, cls = found
+
+    calls: list[str] = []
+
+    async def handler(self, request, _mod=mod):
+        calls.append(str(request.url))
+        await request.aread()
+        return _mod.Response(
+            429,
+            json={"error": {
+                "message": "You exceeded your current quota.",
+                "type": "insufficient_quota",
+                "code": "insufficient_quota",
+            }},
+            request=request,
+        )
+
+    saved = {k: os.environ.get(k)
+             for k in ("MINIMAX_API_KEY", "MINIMAX_BASE_URL")}
+    os.environ["MINIMAX_API_KEY"] = "proof-key-not-real"
+    os.environ["MINIMAX_BASE_URL"] = "https://proof.invalid/v1"
+    mc.DEAD_PROVIDERS.clear()
+    try:
+        with mock.patch.object(cls, "handle_async_request", handler):
+            client = mc.RealModelClient()
+            raised = None
+            classified = None
+            try:
+                await client.call(
+                    model="MiniMax-M3",
+                    messages=[{"role": "user", "content": "hi"}],
+                )
+            except Exception as exc:  # noqa: BLE001
+                raised = exc
+                classified = mc.classify_provider_error(exc)
+            first = len(calls)
+            # The SECOND call must not put a request on the wire at all.
+            try:
+                await client.call(
+                    model="MiniMax-M3",
+                    messages=[{"role": "user", "content": "hi"}],
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return {
+                "requests_first_call": first,
+                "requests_second_call": len(calls) - first,
+                "classified": classified,
+                "raised": type(raised).__name__ if raised else None,
+                "blocked_after": mc.DEAD_PROVIDERS.blocked("minimax") is not None,
+            }
+    finally:
+        mc.DEAD_PROVIDERS.clear()
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 async def main():
     print("v2.2.137 live proof -- ONE data root")
     print("company: %s   AGENT_CORP_DATA=%s"
@@ -535,6 +624,51 @@ async def main():
     except Exception as exc:  # noqa: BLE001
         _check("the failed-plan rescue is deployed", False,
                "could not inspect the kernel: %r" % (exc,))
+
+    # ---- [11] a dead key is FLAGGED, and the kernel does not force it ----
+    # v2.2.141. The OpenAI key depleted mid-job and the kernel went on
+    # calling the provider: the SDK retried behind the kernel's back
+    # (max_retries=2) and the kernel retried on top of that, so ONE
+    # agent turn could put TWELVE requests on the wire against a
+    # credential the provider had already refused.
+    #
+    # Here the DEPLOYED code is exercised with a deliberately broken
+    # key and a patched transport, so the count of requests is exact.
+    try:
+        probe = await _probe_dead_key()
+    except Exception as exc:  # noqa: BLE001
+        probe = {"error": repr(exc)}
+    try:
+        import inspect
+
+        from agentkernel import model_client as _mc_mod
+
+        mc_src = inspect.getsource(_mc_mod)
+        sdk_sites = mc_src.count("AsyncOpenAI(") + mc_src.count("AsyncAnthropic(")
+        owned = mc_src.count("max_retries=0")
+        every_site_owned = sdk_sites > 0 and owned >= sdk_sites
+    except Exception as exc:  # noqa: BLE001
+        every_site_owned = False
+        probe = dict(probe)
+        probe["source_error"] = repr(exc)
+    ok = (probe.get("requests_first_call") == 1
+          and probe.get("requests_second_call") == 0
+          and probe.get("classified") == "dead_key"
+          and bool(probe.get("blocked_after"))
+          and every_site_owned)
+    _check(
+        "a dead key is flagged, not forced",
+        ok,
+        "one refusal cost %s request(s) (was 12: the SDK retried twice and "
+        "the kernel retried four times), the second call cost %s, it is "
+        "classified %r, the provider is blocked afterwards=%s, every SDK "
+        "client is built with max_retries=0=%s"
+        % (probe.get("requests_first_call"),
+           probe.get("requests_second_call"),
+           probe.get("classified"),
+           probe.get("blocked_after"),
+           every_site_owned),
+    )
 
     print("")
     if _failures:

@@ -119,6 +119,9 @@ class TestCrutchCounters(unittest.TestCase):
             "absolute_read_refused",
             # v2.2.139
             "submit_plan_failed",
+            # v2.2.141: a provider refused the API KEY. The kernel
+            # stopped calling it instead of retrying.
+            "provider_dead_key",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

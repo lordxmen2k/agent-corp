@@ -20,7 +20,17 @@ from .bus import MessageBus
 from .prompts import ROLE_TOOL_ALLOWLIST
 from .message import Message, MessageKind, OWNER
 from .meter import Meter, Usage
-from .model_client import ModelClient, ModelResponse, MockModelClient, RealModelClient, ToolCall
+from .model_client import (
+    DEAD_PROVIDERS,
+    ModelClient,
+    ModelResponse,
+    MockModelClient,
+    ProviderKeyDead,
+    RealModelClient,
+    ToolCall,
+    classify_provider_error,
+    is_connection_failure,
+)
 from .prompts import build_system_prompt
 from .state import StateStore
 from .task_store import TaskStore
@@ -316,12 +326,14 @@ def _is_connection_error(e: Exception) -> bool:
 
     Classify by TYPE, walking the MRO, so a wrapped or subclassed
     connection error is still recognised.
+
+    v2.2.141. The rule itself now lives in the model client, beside
+    the rest of the provider-error classification, so there is ONE
+    answer to "what does this error mean" and the agent loop and the
+    model client cannot disagree. This stays as the name the rest of
+    the kernel (and its tests) already use.
     """
-    for klass in type(e).__mro__:
-        name = klass.__name__.lower()
-        if "connection" in name or "timeout" in name:
-            return True
-    return False
+    return is_connection_failure(e)
 
 
 async def _sleep_against_budget(seconds: float, turn_budget: float,
@@ -1330,6 +1342,12 @@ class Agent:
                             # looking at.
                             task_id=self.current_task_id,
                             company_id=self.config.company_id,
+                            # v2.2.141. When a provider refuses the
+                            # CREDENTIAL, the kernel is told at once --
+                            # so it can stop calling that provider and
+                            # tell the operator, instead of spending
+                            # the customer's money on retries.
+                            on_provider_dead=self._flag_dead_provider,
                         ),
                         timeout=attempt_timeout,
                     )
@@ -1351,38 +1369,31 @@ class Agent:
                 except Exception as e:
                     model_time_spent += time.monotonic() - _call_started
                     last_err = e
-                    # Retry on 429/5xx; surface other errors immediately
-                    msg = str(e)
-                    # v2.2.42: a CONNECTION failure is the most transient
-                    # thing there is, and the kernel was giving up on the
-                    # first one.
+                    # v2.2.141. A DEAD KEY is not a blip.
                     #
-                    # The live run: the container's DNS failed twice while
-                    # the tico-logo brief was working ("No address
-                    # associated with hostname", "Connection error"). The
-                    # kernel classified neither as transient -- it only
-                    # knew the strings "429", "500", "rate" and "timeout"
-                    # -- so the turn gave up on the spot, the subtask
-                    # produced no file, and the job sat for 60 minutes
-                    # until the eval runner gave up on it. A blip in the
-                    # network must not cost a job.
+                    # The live proof: the OpenAI key depleted mid-job
+                    # and the kernel kept calling the provider, because
+                    # nothing here could tell "the credential is dead"
+                    # from "the network hiccuped". Every retry was
+                    # money spent on a key the provider had already
+                    # refused.
                     #
-                    # Classify by TYPE where the SDK gives us one (it
-                    # raises APIConnectionError for DNS failures, refused
-                    # connections, dropped sockets and timeouts) and keep
-                    # the string forms for the errors that have no type
-                    # of their own.
-                    transient = ("429" in msg or "500" in msg or "502" in msg or "503" in msg or "504" in msg
-                                or "rate" in msg.lower() or "timeout" in msg.lower()
-                                or "timed out" in msg.lower()
-                                or "connection" in msg.lower()
-                                or "no address associated with hostname" in msg.lower()
-                                or "name or service not known" in msg.lower()
-                                or "connection reset" in msg.lower()
-                                or "connection aborted" in msg.lower()
-                                or "broken pipe" in msg.lower()
-                                or "temporarily unavailable" in msg.lower()
-                                or _is_connection_error(e))
+                    # So: a refusal that names the CREDENTIAL stops the
+                    # turn. It is not retried, and it is flagged.
+                    if (isinstance(e, ProviderKeyDead)
+                            or classify_provider_error(e) == "dead_key"):
+                        self._set_state("waiting", f"provider key refused: {e}")
+                        await self._flag_dead_provider(e)
+                        return _ActResult(new_messages=[], task_complete=False)
+                    # Retry on 429/5xx; surface other errors immediately.
+                    #
+                    # v2.2.141. The classification lives in ONE place
+                    # now -- ``model_client.classify_provider_error`` --
+                    # so the model client and the agent loop cannot
+                    # disagree about what a provider error means.
+                    # (It used to be a list of substrings here, and it
+                    # had no way to say "the key is dead".)
+                    transient = classify_provider_error(e) == "transient"
                     if transient and attempt < max_retries - 1:
                         log.warning("model call transient error (attempt %d/%d): %s", attempt+1, max_retries, e)
                         model_time_spent += await _sleep_against_budget(
@@ -4042,6 +4053,45 @@ class Agent:
             body={"reason": reason, "suggested_action": suggested},
             company_id=self.config.company_id,
         ))
+
+    async def _flag_dead_provider(self, dead: Any) -> None:
+        """Tell the operator that a provider's API key is not usable.
+
+        v2.2.141. The rule: if an API key is not working, FLAG it and
+        stop forcing requests. A retry against a refused credential
+        cannot succeed; it can only spend the customer's money, so the
+        kernel stops calling that provider and says so once.
+
+        The flag is claimed from the process-wide registry, so the
+        report happens ONCE per outage: the first agent to walk into
+        the wall says so, and the rest of the company does not repeat
+        it.
+        """
+        provider = str(getattr(dead, "provider", "") or "provider")
+        if not DEAD_PROVIDERS.claim_report(provider):
+            # Somebody already told the operator about this outage.
+            return
+        detail = str(getattr(dead, "detail", "") or "the credential was rejected")
+        env_var = f"{provider.upper()}_API_KEY"
+        try:
+            self.bus.crutch_counters["provider_dead_key"] = (
+                self.bus.crutch_counters.get("provider_dead_key", 0) + 1)
+        except Exception:  # noqa: BLE001
+            log.exception("could not record the dead provider key")
+        log.error("provider key refused: %s", dead)
+        try:
+            await self._ping_user(
+                f"{provider} API key is not usable",
+                (f"The {provider} provider refused the request: {detail}. "
+                 "The kernel stopped calling it instead of retrying, so no "
+                 "further money is spent against it. Fix the credential "
+                 f"({env_var}, or the company settings) and the provider "
+                 "will be used again."),
+            )
+        except Exception:  # noqa: BLE001
+            # The flag must never break the turn it is reporting on.
+            log.exception("could not notify the owner of the dead %s key",
+                          provider)
 
 
 @dataclass

@@ -6844,6 +6844,79 @@ The general rule, which now has nine instances behind it:
   and
 * **one list, in one place** -- even a list of nine role names.
 
+### 10.145 THE KERNEL OWNS THE RETRY POLICY, AND A DEAD KEY IS FLAGGED, NOT FORCED (v2.2.141)
+
+Found live, on the deployed product, during the final eval spread. The
+OpenAI key depleted mid-job: the Writer's chain (`[gpt-4o, MiniMax-M3]`)
+answered **1,835 gpt-4o calls** and then every call came back a 429.
+
+**The retry policy was not the kernel's.** The provider SDKs retry by
+themselves -- the OpenAI SDK's default is `max_retries=2`, Anthropic's is
+the same -- and the kernel *also* retries, on `AGENT_CALL_RETRIES`
+(default 4). One kernel attempt could put **three** requests on the
+wire; four attempts could put **twelve** there, all against a credential
+already refused. The SDK cannot read the error: only the kernel can.
+
+**A refusal of the CREDENTIAL was indistinguishable from a blip.** The
+kernel's transient test was a list of substrings in the agent loop
+(`"429"`, `"500"`, `"rate"`, `"timeout"`, `"connection"`, ...). It had no
+way to say "the key is dead", so a 401, a 403 and an over-quota 429 were
+just another thing to retry until the cap.
+
+* every SDK client is now built with `max_retries=0` -- openai, anthropic,
+  minimax, custom, both streaming paths. The kernel owns the retry policy;
+* ONE classifier, `model_client.classify_provider_error(exc)`, answers
+  `"dead_key"`, `"transient"` or `"permanent"` from the status, the
+  provider's error code and the message: 401/403, `insufficient_quota`,
+  `billing_hard_limit_reached`, `credit_exhausted` or `payment_required`
+  is a dead key; a rate limit, a 5xx or a timeout is transient; a 400 or
+  an unknown model is permanent. **One list, in one place** -- the same
+  rule as §10.144: the agent loop's ad-hoc substring list is deleted, so
+  the model client and the agent loop cannot disagree about what a
+  provider error means;
+* a `dead_key` is NEVER retried -- the turn ends, the owner is told, and
+  the money stops;
+* the dead provider is BLOCKED process-wide for a cooldown
+  (`AGENT_DEAD_KEY_COOLDOWN`, default 300 s): a blocked provider is
+  skipped with **no request on the wire at all**, the chain moves on, and
+  after the cooldown one probe is allowed through;
+* the report is claimed from the registry, so it happens **once per
+  outage** -- not once per agent, per job, per turn: the bus counter
+  `provider_dead_key`, one `PING_USER` to the OWNER naming the provider
+  and the fix, with `redact_secrets()` blanking the credential out of the
+  provider's error body.
+
+**The sharp edge, stated plainly.** The company now runs on ONE
+provider (MiniMax), so a false "dead key" reading on a busy minute would
+block the whole company, and a chain of MiniMax models cannot fall
+through to each other. A plain rate limit is still transient and still
+retried, and the cooldown bounds the damage.
+
+#### Measured
+
+`agentkernel/tests/test_v2141_dead_key.py` -- **30 checks, 27 of them
+failing on the pre-fix tree (v2.2.140)**. The fault is injected at the
+HTTP transport, so the real SDK, the real model client and the real
+agent loop all run; the SDK's own retry is left ON there, because if a
+request reaches the wire twice, the test fails.
+
+The three that pass on both trees are honest: a 401 already cost one
+request (what changed is that it is now FLAGGED and BLOCKED), the chain
+already fell through, and a 500 was already retried.
+
+The general rule, which now has ten instances behind it:
+
+* **only the kernel can read the error, so only the kernel owns the
+  retry policy** -- a library that retries on your behalf hides the reason;
+* **a refusal of the CREDENTIAL is not a blip** -- 401, 403 and
+  out-of-quota are permanent; retrying them only spends the money;
+* **if an API key is not working, flag it and stop forcing requests** --
+  a counter, and one message naming the provider and the fix;
+* **a key belongs to a PROVIDER, not to a model** -- one provider's
+  models share one key, so a dead key takes the whole provider down;
+* **one outage, one page, and a block needs a way out** -- the cooldown
+  means a fixed key recovers without restarting the company.
+
 ### 11.9 The instrument found an infinite loop (v2.2.135 - v2.2.136)
 
 Two versions, two defects, and the same instrument: the spread, run
@@ -7083,3 +7156,43 @@ The general rule, which now has eight instances behind it:
   defects of this spread were invisible to every rubric, because a
   rubric scores a deliverable and these bugs were about the jobs that
   never got one.
+
+### 11.14 The measurement: a dead key that cost 1,835 calls (v2.2.141)
+
+The fourth defect of the spread was not found by the score either. It
+was found by reading a chain.
+
+The Writer's chain was `[gpt-4o, MiniMax-M3]`. The log showed **1,835
+gpt-4o calls**, and then every call a 429 -- and the spread's rubric was
+scoring the result of a credential the provider had already refused. The
+number that matters is not 1,835. It is the one after it: every one of
+those failures was retried, because nothing in the kernel could tell
+"the key is dead" from "the network hiccuped", and the SDK was retrying
+underneath as well -- so one kernel attempt could put three requests on
+the wire and four attempts could put twelve.
+
+The measurement that closes it is
+`agentkernel/tests/test_v2141_dead_key.py`: **30 checks, 27 of which fail
+on v2.2.140.** The fault is injected at the HTTP transport, so the real
+SDK, the real model client and the real agent loop all run, and the
+SDK's own retry is left ON -- if a request reaches the wire twice, the
+test fails. That is the whole point of the version: the kernel now owns
+the retry policy.
+
+The instrument here is a **request counter**, not a rubric. It counts
+what went out on the wire, and it is the only kind of instrument that can
+see this class of defect -- a spread scores a deliverable, and a
+deliverable produced by a dead key still scores. The three checks that
+pass on both trees are the honest ones: a 401 already cost one request,
+the chain already fell through to a healthy provider, and a 500 was
+already retried. What the new checks add is the part that was missing --
+the key is FLAGGED, the provider is BLOCKED, the next job puts **no
+request on the wire at all**, and the owner is told **once per outage**.
+
+The general rule, which now has nine instances behind it:
+
+* **the instrument only finds what it is pointed at** -- this one was
+  pointed at the wire, and the wire is where the money went; and
+* **a score can be high while the product is burning money** -- the
+  spread measured the result of a dead key, and a rubric has no counter
+  for the requests that should never have been made.
