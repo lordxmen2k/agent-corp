@@ -491,6 +491,32 @@ async def main():
                  if ok else "%r" % (not_written,))),
         )
 
+    # ---- [10] the DEPLOYED image has the failed-plan rescue --------------
+    # v2.2.139. A planner whose submit_plan FAILED used to leave the job
+    # with no pieces and no deliverable, for ever. The rescue is in the
+    # kernel's source, so the image is what has to be checked.
+    try:
+        import inspect
+
+        from agentkernel import agent as _agent_mod
+        from agentkernel import bus as _bus_mod
+
+        agent_src = inspect.getsource(_agent_mod)
+        has_rescue = "plan_failed" in agent_src and "_submit_plan_failed" in agent_src
+        counter_registered = ("submit_plan_failed"
+                              in _bus_mod.MessageBus.__init__.__doc__ or
+                              "submit_plan_failed" in inspect.getsource(_bus_mod))
+        _check(
+            "the failed-plan rescue is deployed",
+            has_rescue and counter_registered,
+            "the kernel in this image remembers a failed submit_plan=%s, "
+            "and the counter is registered=%s"
+            % (has_rescue, counter_registered),
+        )
+    except Exception as exc:  # noqa: BLE001
+        _check("the failed-plan rescue is deployed", False,
+               "could not inspect the kernel: %r" % (exc,))
+
     print("")
     if _failures:
         print("FAIL: %d of %d checks failed:" % (len(_failures), _checks))

@@ -117,6 +117,8 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.90
             "absolute_path_refused",
             "absolute_read_refused",
+            # v2.2.139
+            "submit_plan_failed",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

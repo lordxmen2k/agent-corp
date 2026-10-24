@@ -1085,6 +1085,10 @@ class Agent:
         # reply, plan again, send reply, ...".
         self._turn_stopped = False
         self._turn_stop_reason: str | None = None
+        # v2.2.139: did a submit_plan in THIS turn fail? A plan that did
+        # not go through is not a plan, and the job must not be orphaned
+        # by it.
+        self._submit_plan_failed = False
         # v2.2.27: the consecutive-error counter is PER TURN.
         #
         # It was only ever cleared when a tool call SUCCEEDED, so an
@@ -2026,6 +2030,30 @@ class Agent:
                         self.bus.crutch_counters["turn_stopped_forced"] += 1
                         self._turn_stopped = True
                         self._turn_stop_reason = "submit_plan succeeded"
+                    # v2.2.139. A submit_plan that FAILED has not planned.
+                    #
+                    # Live, on the deployed product: the COO called
+                    # submit_plan three times with no subtasks, every call
+                    # errored, the stuck detector ended the turn -- and
+                    # NOTHING re-planned the job. It sat with no pieces
+                    # and no deliverable for ever, and the auto-deliver
+                    # watchdog logged "no subtasks and no workspace files;
+                    # skipping" every fifteen seconds until the job was
+                    # killed by the eval timeout.
+                    #
+                    # So the kernel now REMEMBERS that the plan did not
+                    # go through, and the force-progress gate treats it
+                    # as a stuck planner: the job gets its default plan
+                    # instead of an orphan.
+                    if (tc.name == "submit_plan"
+                            and isinstance(out, dict)
+                            and out.get("error")):
+                        self._submit_plan_failed = True
+                        try:
+                            self.bus.crutch_counters["submit_plan_failed"] = (
+                                self.bus.crutch_counters.get("submit_plan_failed", 0) + 1)
+                        except Exception:  # noqa: BLE001
+                            pass
                     # v3.8: idempotent tool returns MUST end the turn.
                     # If submit_plan / create_subtask returned
                     # `already_submitted` or `already_exists`, the model
@@ -2370,12 +2398,29 @@ class Agent:
         # not fire. This is the same rule the settled check already
         # applies to the turn -- the gate just did not know about it.
         settled_piece = self._current_subtask_settled()
+        # v2.2.139. THE PLAN DID NOT GO THROUGH.
+        #
+        # The gate above answers "has this agent been going round in
+        # circles?". That is not the only way a job dies. A planner whose
+        # submit_plan FAILED has also left the job with no pieces -- and
+        # that one does not need six iterations to notice: the tool told
+        # us, in the same turn.
+        #
+        # Live, on the deployed product: the COO's submit_plan failed
+        # three times ("requires non-empty 'subtasks' list"), the turn
+        # ended, and nothing re-planned the job. It sat with no pieces
+        # and no deliverable until the eval killed it.
+        plan_failed = bool(getattr(self, "_submit_plan_failed", False))
         gate_ready = (
-            self.current_task_id is not None
-            and self._model_iters_on_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
-            and not progress_made
-            and not handed_on_disk
-            and not settled_piece
+            (self.current_task_id is not None
+             and self._model_iters_on_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
+             and not progress_made
+             and not handed_on_disk
+             and not settled_piece)
+            or (plan_failed
+                and self.current_task_id is not None
+                and not handed_on_disk
+                and not settled_piece)
         )
         # v2.2.136. THE JOB GETS A BUDGET OF RESCUES.
         #
@@ -2425,6 +2470,11 @@ class Agent:
                 "force-progress: %s on task %s iterated %d times with no real "
                 "work — taking over on the agent's behalf",
                 role, self.current_task_id[:8], iters_on_this_task,
+            ) if not plan_failed else log.warning(
+                "force-progress: %s on task %s -- the PLAN DID NOT GO THROUGH "
+                "(submit_plan failed), so the kernel is planning the job "
+                "itself; taking over on the agent's behalf",
+                role, self.current_task_id[:8],
             )
             self.bus.crutch_counters["force_progress_takeover"] = \
                 self.bus.crutch_counters.get("force_progress_takeover", 0) + 1
@@ -2437,7 +2487,46 @@ class Agent:
             except Exception:  # noqa: BLE001
                 log.exception("could not record the takeover of task %s",
                               str(self.current_task_id or "")[:8])
-            if role == "CEO":
+            if plan_failed and role in ("CEO", "COO"):
+                # v2.2.139. THE PLAN DID NOT GO THROUGH, so the kernel
+                # submits the job's DEFAULT plan -- the same one the COO
+                # rescue has always used (one piece, the role the spec
+                # names, the file the brief DECLARED).
+                #
+                # The alternative is an orphan: no pieces, no deliverable,
+                # no plan, and a watchdog that correctly refuses to ship
+                # anything. The job does not die here.
+                #
+                # The plan is not fabricated content -- it is the kernel
+                # dispatching the work to a role with the declared output
+                # path. The work is still written by a worker, and still
+                # judged by the QC.
+                assigned_role = (assigned if assigned in {
+                    "Copywriter", "Designer", "Engineer", "Marketer",
+                    "Writer", "Researcher", "Integrator"} else "Writer")
+                declared_path = declared_output_path(spec_dict, self.current_task_id)
+                declared_name = (declared_path.rsplit("/", 1)[-1]
+                                 if declared_path else "deliverable.md")
+                default_plan = [{
+                    "title": (t.title if t else "Execute task")[:120],
+                    "assigned_to": assigned_role,
+                    "spec": {"brief": brief,
+                             "output_path": (declared_path
+                                             or f"jobs/{self.current_task_id}/deliverable.md"),
+                             "requirements": [f"{declared_name} produced"]}}]
+                out = await self._execute_tool(
+                    ToolCall(name="submit_plan",
+                             arguments={"task_id": self.current_task_id,
+                                        "subtasks": default_plan}),
+                    event,
+                )
+                task_complete = True
+                self._set_state(
+                    "waiting",
+                    "force-progress: the plan did not go through, so the "
+                    "kernel submitted the default plan",
+                )
+            elif role == "CEO":
                 # CEO should delegate. Force-fan-out to Sales+CFO + auto-
                 # delegate to COO if Sales returns green.
                 audience = spec_dict.get("audience", "Skeptical SMB owner")

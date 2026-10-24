@@ -3058,6 +3058,11 @@ class MessageBus:
             # takeovers per job, and this counts the jobs that hit it --
             # the kernel ran out of rescues and stopped taking over.
             "force_progress_cap_reached": 0,   # the kernel hit the job's takeover cap and stopped taking over
+            # v2.2.139: a planner called submit_plan and it FAILED, so the
+            # job was left with no pieces. The kernel now rescues that job
+            # with the default plan; this counts the plans that did not go
+            # through.
+            "submit_plan_failed": 0,          # a submit_plan call returned an error
             "budget_auto_extend": 0,          # the kernel granted the role extra budget
             "premature_delivery_blocked": 0,  # a model tried to deliver before the QC ruled
             "v3_phase_recovery": 0,           # the kernel recovered a role stuck in the wrong phase

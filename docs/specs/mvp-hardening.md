@@ -6733,6 +6733,73 @@ The general rule, which now has seven instances behind it:
   stuck-on-errors guard did what it was built to do, and the agent it
   stopped was not stuck; it was being misinformed.
 
+### 10.143 A PLAN THAT DID NOT GO THROUGH MUST NOT LEAVE THE JOB ORPHANED (v2.2.139)
+
+Found live, on the deployed product, during the final eval spread. The
+Kestrel job (`c0646a8d`) died with no pieces and no deliverable, and
+the auto-deliver watchdog logged, every fifteen seconds, for the rest
+of the job's life:
+
+```
+auto-deliver: task c0646a8d (Write the scope proposal for K) --
+no subtasks and no workspace files; skipping
+```
+
+The watchdog was right: there was nothing to ship. The job was dead.
+
+From the log, the cause:
+
+```
+stuck detection: COO called the same tool 3x in a row: submit_plan
+tool_call submit_plan -> {"error": "submit_plan requires non-empty 'subtasks' list"}
+```
+
+The CEO had delegated "plan and dispatch this job" to the COO. The COO
+called `submit_plan` three times with no subtasks in it; every call
+errored; the stuck detector ended the turn -- correctly, the model was
+looping on a failing tool -- and then **nothing re-planned the job**.
+
+Why the kernel did not notice: the force-progress gate answers "has
+this agent been going round in circles?", and it counts ITERATIONS. The
+planner had two. The gate needs six. So the gate never fired, and the
+job was orphaned by a tool error -- a thing the kernel was told about
+explicitly, in the same turn.
+
+That is the shape of the bug: **the gate watches for a loop, and this
+was not a loop.** It was one failed call with a clear error, and the
+thing that went wrong afterwards was the absence of a plan.
+
+So the kernel now remembers that a `submit_plan` FAILED, and the gate
+treats a failed plan as what it is -- a stuck planner:
+
+* `submit_plan` returning an error sets a per-turn flag and counts
+  `submit_plan_failed` (a REGISTERED counter -- the v2.2.54 lesson:
+  an unregistered counter is dropped on every restart, and the house
+  test that checks that caught it again);
+* the gate fires on that flag without waiting for six iterations, and
+  the kernel submits the job's DEFAULT plan: one piece, the role the
+  spec names, the file the brief DECLARED;
+* the rescue is charged to the JOB, so the job's takeover budget still
+  bounds it -- one rescue, not one per turn.
+
+The default plan is not fabricated content. It is the kernel
+dispatching the work to a role, with the declared output path. The work
+is still written by a worker and still judged by the QC; the plan is
+just no longer at the mercy of a model that forgot to fill in a list.
+
+The general rule, which now has eight instances behind it:
+
+* **a job with no plan is not a slow job -- it is a dead job**, and a
+  watchdog that correctly refuses to ship anything will keep refusing
+  for ever;
+* **an error the kernel was told about is a signal, and a signal that
+  says "the thing did not happen" must trigger the rescue** -- the
+  gate was watching for a loop while the job was dying of an
+  exception; and
+* **the rescue needs a budget** -- the same rule as §11.9. The budget
+  lives on the JOB, because the agent is recreated every turn and the
+  task is not.
+
 ### 11.9 The instrument found an infinite loop (v2.2.135 - v2.2.136)
 
 Two versions, two defects, and the same instrument: the spread, run
@@ -6935,3 +7002,40 @@ The general rule, which now has seven instances behind it:
   about the wrong thing** -- v2.2.137 made the miss truthful, and the
   truthful miss revealed that there were two different misses wearing
   the same shape.
+
+### 11.13 The measurement: a job with no plan is a DEAD job (v2.2.139)
+
+The third defect of the spread was found the same way as the other
+two: by reading what the product DID, not what it scored.
+
+The Kestrel job `c0646a8d` was silent for 241 seconds and then for
+the rest of its life. The watchdog said why, every fifteen seconds:
+
+```
+auto-deliver: task c0646a8d (...) -- no subtasks and no workspace
+files; skipping
+```
+
+No pieces, no deliverable, no plan. The job could neither finish nor
+fail, and the eval's 2400-second timeout was the only thing that ended
+it.
+
+The log said why, too: the COO called `submit_plan` three times with
+no subtasks, every call errored with "requires non-empty 'subtasks'
+list", and the stuck detector ended the turn.
+
+The measurement that turned a dead job into a defect was three
+numbers, all of them countable from the product's own log: **zero
+subtasks, zero files, and a plan that was asked for three times and
+never succeeded.**
+
+The general rule, which now has eight instances behind it:
+
+* **a watchdog that keeps saying "nothing to ship" is a measurement of
+  the product's state, not of the product's health** -- "no subtasks
+  and no workspace files" was the kernel reporting, correctly, that the
+  job had died; and
+* **the log is the instrument, the score is not** -- three of the
+  defects of this spread were invisible to every rubric, because a
+  rubric scores a deliverable and these bugs were about the jobs that
+  never got one.

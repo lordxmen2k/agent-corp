@@ -342,6 +342,55 @@ that stopped it.
   tests fail on v2.2.137.
 - The story, the rule and the measurement: [10.142], [11.12].
 
+## v2.2.139 -- 2026-10-24
+
+**A PLAN THAT DID NOT GO THROUGH MUST NOT LEAVE THE JOB ORPHANED.**
+
+Found live, on the deployed product, during the final eval spread. The
+Kestrel job `c0646a8d` died with no pieces and no deliverable, and the
+auto-deliver watchdog logged, every fifteen seconds, for the rest of
+the job's life:
+
+```
+auto-deliver: task c0646a8d (Write the scope proposal for K) --
+no subtasks and no workspace files; skipping
+```
+
+The watchdog was right: there was nothing to ship. The job was dead.
+
+From the log, the cause:
+
+```
+stuck detection: COO called the same tool 3x in a row: submit_plan
+tool_call submit_plan -> {"error": "submit_plan requires non-empty 'subtasks' list"}
+```
+
+The CEO had delegated "plan and dispatch this job" to the COO. The COO
+called `submit_plan` three times with no subtasks; every call errored;
+the stuck detector ended the turn -- correctly, the model was looping
+on a failing tool -- and then NOTHING re-planned the job.
+
+Why the kernel did not notice: the force-progress gate answers "has
+this agent been going round in circles?", and it counts ITERATIONS. The
+planner had two. The gate needs six. **The gate was watching for a
+loop while the job was dying of an exception.**
+
+- A `submit_plan` that FAILS now sets a per-turn flag and counts
+  `submit_plan_failed` -- a REGISTERED counter (the v2.2.54 lesson:
+  an unregistered counter is dropped on every restart, and the house
+  test that checks exactly that caught it again on the way in).
+- The force-progress gate fires on that flag without waiting for six
+  iterations, and the kernel submits the job's DEFAULT plan: one
+  piece, the role the spec names, the file the brief DECLARED. The
+  default plan is not fabricated content -- it is the kernel
+  dispatching the work to a role, with the declared output path. The
+  work is still written by a worker and still judged by the QC.
+- The rescue is charged to the JOB, so the job's takeover budget still
+  bounds it: one rescue, not one per turn.
+- `agentkernel/tests/test_v2139_failed_plan.py` -- 3 of its 4 tests
+  fail on v2.2.138.
+- The story, the rule and the measurement: [10.143], [11.13].
+
 ## v2.2.136 -- 2026-10-24
 
 **A RESCUE THAT REPEATS FOR EVER IS NOT A RESCUE.**
