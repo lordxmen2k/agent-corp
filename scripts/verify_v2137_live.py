@@ -796,7 +796,7 @@ async def main():
     # REFUSED, must NOT create the deliverable, and the refusal must
     # name the file the worker still owes.
     try:
-        probe = _probe_out_of_set_write()
+        probe = await _probe_out_of_set_write()
     except Exception as exc:  # noqa: BLE001
         probe = {"error": repr(exc)}
     ok = (probe.get("refused") is True
