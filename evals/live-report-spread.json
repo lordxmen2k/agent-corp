@@ -3,20 +3,20 @@
   "engine": "company",
   "provider": "",
   "model": "",
-  "briefs_run": 1,
+  "briefs_run": 2,
   "tokens": null,
   "summary": {
-    "briefs": 1,
-    "scored": 1,
+    "briefs": 2,
+    "scored": 2,
     "errored": 0,
     "error_ids": [],
-    "passed": 0,
-    "pass_rate": 0.0,
-    "mean": 0.0,
+    "passed": 1,
+    "pass_rate": 0.5,
+    "mean": 0.5,
     "minimum": 0.0,
-    "maximum": 0.0,
-    "spread": 0.0,
-    "stdev": 0.0,
+    "maximum": 1.0,
+    "spread": 1.0,
+    "stdev": 0.5,
     "histogram": [
       1,
       0,
@@ -27,9 +27,10 @@
       0,
       0,
       0,
-      0
+      1
     ],
     "scores": [
+      1.0,
       0.0
     ]
   },
@@ -38,6 +39,46 @@
       "id": "kestrel-scope-proposal",
       "title": "Write the scope proposal for Kestrel Analytics' new web page",
       "role": "Integrator",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1111,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "ef668cbeb469",
+      "task_id": "103516b3-be6d-416c-ab6e-266d5876e1cd",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "northgate-migration-pack",
+      "title": "Write the v1 to v2 migration pack for Northgate Freight",
+      "role": "Engineer",
       "scores": {
         "contract": 0.0,
         "structure": 0.0,
@@ -54,8 +95,8 @@
       ],
       "words": 0,
       "state": "working:delivered",
-      "thread_id": "0a7d72716973",
-      "task_id": "375d9a54-e8f1-4f50-8265-e1cf950b619f",
+      "thread_id": "ba762788ffa2",
+      "task_id": "d4a748c3-95d7-487f-b6e3-f5dc3d7f18ce",
       "timed_out": true,
       "attached": false,
       "meta": {}

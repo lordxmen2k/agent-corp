@@ -445,6 +445,109 @@ Two defects, and they are different things.
   reaches the wire twice, the test fails.
 - The story, the rule and the measurement: [10.145], [11.14].
 
+## v2.2.142 -- 2026-10-24
+
+**A SET HAS NO SINGLE FILE FOR AN OUT-OF-SET WRITE TO LAND ON.**
+
+The Northgate Freight job scored 0.000 in the spread -- "the job did
+not ship before the 2400s timeout". The score says nothing; the
+message log says everything: **169 refusals in twelve minutes**, seven
+scratch filenames, and a job that escalated to the owner and shipped
+nothing. The deliverable was a SET of two files, and the roles asked
+each other for copies and notes.
+
+- **The redirect was written for ONE file and kept working for a set of
+  N.** v2.2.58 says that anything outside the declared set "still lands
+  on the pinned path". With a set there is no single file for it to
+  land on -- the worker's content for a scratch file landed on the
+  migration guide's bytes -- and then the set-incomplete guard refused
+  the write, naming a DIFFERENT action than the one the worker asked
+  for. The worker could not converge.
+- **The redirect could corrupt the deliverable.** When the deliverable
+  was not on disk yet, the scratch CONTENT became the deliverable, and
+  the missing-file check then said the guide was done. When the set was
+  complete and a later turn wrote a scratch file, it OVERWROTE the
+  finished deliverable. Both are now regression tests.
+- **A SET deliverable never redirects an out-of-set write onto a
+  declared file.** The v2.2.13 redirect stays for a SINGLE-file
+  deliverable, where a guessed name really is the same file.
+- **The out-of-set write is REFUSED, and the refusal names the action
+  the worker asked for**: what happened to the file (NOT written, and
+  NOT changed if it was there), what the deliverable actually is (its
+  declared files), and the ONE file the worker still owes -- from the
+  same ONE builder the bus uses. When the set is complete, the action
+  is "hand it over".
+- **The job folder IS the deliverable.** The archive the customer
+  downloads is built from it, so every file in it ships; a file that is
+  not one of the deliverable's own files has no business being there.
+- **Only a file that IS on disk is called "already on disk"** -- a
+  refusal must not contain two false claims.
+- **The Copywriter gets `read_file`.** It was the only worker role
+  without one, and the company's own "Writer" bot serves that role --
+  the SAME bot has `read_file` when it acts as "Writer". The capability
+  was lost by the ROLE NAME, not by the bot. Live cost: the Copywriter
+  could not read the deliverable it was asked to produce, so it asked a
+  colleague to paste the files into a message, and the paste came back
+  cut off mid-sentence.
+- `agentkernel/tests/test_v2142_out_of_set_write.py` -- **13 checks, 6
+  of them fail on v2.2.141**, including both corruption witnesses. The
+  old cases are proved on both trees: each declared file of a set is
+  still written at its own path, and a single-file deliverable still
+  takes the redirect.
+- The story, the rule and the measurement: [10.146], [11.15].
+
+## v2.2.143 -- 2026-10-24
+
+**A PAYMENT REFUSAL IS A DEAD KEY, IN THE PROVIDER'S OWN WORDS.**
+
+Found live on the deployed product while the final spread was running.
+The MiniMax account answered HTTP 402 with `{"error": {"type":
+"insufficient_balance_error", "message": "The Token Plan usage limit
+has been reached. To avoid interruption, please upgrade your plan or
+buy credits and turn on auto consumption. (2067)"}}`.
+
+v2.2.141 reads a refusal of the CREDENTIAL as a dead key -- 401, 403,
+out of quota -- so the owner is paged once per outage and the provider
+is blocked. The classifier did not hear this one:
+
+- **402 was not in `DEAD_KEY_STATUS`** (401 and 403 only), so the
+  status fell through to the "not retryable" rule;
+- **the provider's code is `insufficient_balance_error`** -- the
+  underscore form -- and the list held `insufficient balance`, with a
+  space;
+- **its sentence was in no list at all**.
+
+So the answer was **"permanent"**. The turn ended -- right, an
+exhausted account must not be hammered -- but the provider was **not
+blocked** and the owner was **not told**, so every job after it made
+the same doomed call and nobody knew why. Meanwhile the network path
+to `api.minimax.io` was degraded (a 21-second handshake), so each
+attempt left a half-open connection behind: 780+ sockets in SYN_SENT,
+3000+ bound sockets in Docker's backend, and the host out of socket
+buffer space (`WinError 10055`) -- which is what made the CI fail with
+fourteen unrelated failures and a hang.
+
+- **402 joins 401 and 403 in `DEAD_KEY_STATUS`** -- Payment Required
+  says the same thing: this credential cannot pay.
+- **The provider's own code and sentences join the lists** --
+  `insufficient_balance`, "token plan usage limit", "upgrade your
+  plan", "buy credits", "auto consumption".
+- **Every one of those is about PAYMENT.** A rate limit says "requests
+  per min" and stays **transient**, because the company runs on ONE
+  provider and a false dead-key reading would block the whole company.
+- `agentkernel/tests/test_v2143_payment_refusal.py` -- **13 checks, 8
+  of them fail on v2.2.142**: the provider's wording, the status
+  alone, the code alone, the message alone, the owner not being told,
+  the outage not being counted, the owner told twice, and the second
+  job putting another request on the wire for an account with no
+  balance. The five that pass on both trees are the old cases (a rate
+  limit is still transient and still retried, a 500 is still
+  transient, a 400 is still permanent, an exhausted quota is still a
+  dead key) plus "one request", which passed before too -- what the
+  old tree did NOT do was stop the next job from calling, page the
+  owner, or count the outage.
+- The story, the rule and the measurement: [10.147].
+
 ## v2.2.140 -- 2026-10-24
 
 **ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT.**

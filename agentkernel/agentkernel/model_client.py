@@ -226,7 +226,20 @@ def _tool_name(raw: Any) -> str:
 # that names the CREDENTIAL is not transient and is never retried.
 
 #: HTTP statuses that mean the credential itself was refused.
-DEAD_KEY_STATUS = frozenset({401, 403})
+#:
+#: v2.2.143. 402 (Payment Required) joined 401 and 403, because it says
+#: the same thing: this account cannot pay, so the request cannot
+#: succeed and must not be forced. The live proof is MiniMax's own
+#: answer when the Token Plan limit is reached -- HTTP 402 with
+#: ``{"error": {"type": "insufficient_balance_error", "message": "The
+#: Token Plan usage limit has been reached. ... please upgrade your plan
+#: or buy credits and turn on auto consumption."}}``.
+#:
+#: Before this, that answer was read as "permanent": the turn ended (so
+#: it was not retried) but the provider was NOT blocked and the owner
+#: was NOT told -- so every job after it made the same doomed call and
+#: nobody knew why.
+DEAD_KEY_STATUS = frozenset({401, 402, 403})
 
 #: Error codes providers use for "this account cannot pay".
 QUOTA_ERROR_CODES = frozenset({
@@ -235,6 +248,11 @@ QUOTA_ERROR_CODES = frozenset({
     "billing_not_active",
     "credit_exhausted",
     "payment_required",
+    # v2.2.143: MiniMax's own code for an exhausted Token Plan. The
+    # underscore form matters: the phrase list below has the spaced
+    # form, and this is the one the provider actually sends.
+    "insufficient_balance",
+    "insufficient_balance_error",
 })
 
 #: The same thing, in prose, for providers that send no code. These are
@@ -255,6 +273,16 @@ QUOTA_PHRASES = (
     "out of credits",
     "no credits",
     "account is not active",
+    # v2.2.143: the wording MiniMax uses when the Token Plan runs out.
+    # Every one of these is about PAYMENT. None of them is about a
+    # rate limit -- a rate limit says "requests per min", and that is
+    # still transient, because the company runs on ONE provider and a
+    # false dead-key reading would block the whole company.
+    "insufficient_balance",
+    "token plan usage limit",
+    "upgrade your plan",
+    "buy credits",
+    "auto consumption",
 )
 
 #: The key itself was rejected.

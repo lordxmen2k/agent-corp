@@ -149,9 +149,23 @@ class TestTheModelSeesItsToolResult(unittest.TestCase):
             "asked again with the same context it already had, so it "
             "never learns what its tool returned.")
         blob = json.dumps(tool_msgs)
-        self.assertIn("read_file", blob,
-                      "the tool result does not mention the tool that was "
-                      "called")
+        # v2.2.142: this used to assert that the tool result mentions
+        # "read_file" -- which was true only while the Copywriter was
+        # NOT allowed to read, because the result was then the
+        # allowlist's refusal. The Copywriter can read now, so the
+        # result is the honest answer ("file not found: ... you have
+        # not written it yet").
+        #
+        # The POINT of the test is not which words the result contains:
+        # it is that the model is given the RESULT at all. So the
+        # assertion is the result itself -- the file the model asked
+        # about, and what happened to it.
+        self.assertIn(
+            "probe.txt", blob,
+            "the tool result does not carry the RESULT of the read: the "
+            "model is asked again without learning what happened to the "
+            "file it asked for",
+        )
 
     def test_the_second_call_is_longer_than_the_first(self) -> None:
         """The model was asked AGAIN with more information, not the same."""

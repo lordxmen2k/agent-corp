@@ -266,6 +266,121 @@ async def _probe_dead_key() -> dict:
                 os.environ[k] = v
 
 
+async def _probe_out_of_set_write() -> dict:
+    """Exercise the DEPLOYED kernel's write path with a SET deliverable.
+
+    v2.2.142. A scratch file must NOT land on the deliverable -- with a
+    SET there is no single file for it to land on -- and the refusal
+    must name the file the worker still owes.
+
+    The data root is pointed at a scratch directory for the duration,
+    so the live company is not touched.
+    """
+    import shutil
+    import tempfile
+
+    from agentkernel.bus import MessageBus
+    from agentkernel.task_store import Subtask, Task, TaskStore
+    from agentkernel.tools import ToolContext, _write_file
+
+    tmp = tempfile.mkdtemp(prefix="v2142-proof-")
+    root = Path(tmp)
+    saved = os.environ.get("AGENT_CORP_DATA")
+    os.environ["AGENT_CORP_DATA"] = str(root)
+    bus = None
+    try:
+        bus = MessageBus(root / "messages.jsonl")
+        store = TaskStore(root / "tasks.json")
+        task = Task.new("proof pack", spec={}, created_by="OWNER")
+        store.save(task)
+        sub = Subtask.new(
+            parent_id=task.id, assigned_to="Writer",
+            title="write the pack", final=True,
+            spec={
+                "output_path": f"jobs/{task.id}/migration-guide.md",
+                "deliverable_spec": {
+                    "required_files": ["migration-guide.md",
+                                       "cutover-checklist.md"],
+                    "entry": "migration-guide.md",
+                },
+            },
+        )
+        store.save_subtask(sub)
+        ctx = ToolContext(
+            role="Writer", company_id=COMPANY_ID, bus=bus, tasks=store,
+            state={}, meter=None, current_task_id=task.id,
+            current_subtask_id=sub.id, turn_written_paths=set(),
+            turn_draft_attempts={}, turn_draft_rejected=set(),
+        )
+        out = await _write_file.fn(
+            {"path": f"jobs/{task.id}/probe.txt", "content": "scratch\n"}, ctx)
+        job_dir = (root / "companies" / COMPANY_ID / "workspace" / "jobs"
+                   / task.id)
+        note = str((out or {}).get("error") or (out or {}).get("note") or "")
+        return {
+            "refused": "error" in (out or {}),
+            "deliverable_created": (job_dir / "migration-guide.md").exists(),
+            "names_the_missing_file": ("migration-guide.md" in note
+                                       and "cutover-checklist.md" in note),
+            "counter": (getattr(bus, "crutch_counters", {}) or {}).get(
+                "out_of_set_write_refused"),
+            "note": note[:200],
+        }
+    finally:
+        try:
+            if bus is not None:
+                bus.close()
+        except Exception:  # noqa: BLE001
+            pass
+        if saved is None:
+            os.environ.pop("AGENT_CORP_DATA", None)
+        else:
+            os.environ["AGENT_CORP_DATA"] = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _probe_payment_refusal() -> dict:
+    """Ask the DEPLOYED classifier what it makes of a payment refusal.
+
+    v2.2.143. The body below is what MiniMax actually sent when the
+    Token Plan ran out, and the classifier did not hear it: 402 was not
+    in the dead-key statuses, the code was the underscore form, and the
+    sentence was in no list.
+    """
+    import httpx
+    from openai import APIStatusError
+
+    from agentkernel.model_client import classify_provider_error
+
+    body = {
+        "type": "error",
+        "error": {
+            "type": "insufficient_balance_error",
+            "message": ("The Token Plan usage limit has been reached. To "
+                        "avoid interruption, please upgrade your plan or buy "
+                        "credits and turn on auto consumption. (2067)"),
+            "http_code": "402",
+        },
+        "request_id": "072bce983d168e703177240eae2eb91d",
+    }
+
+    def _exc(code: int, payload: dict) -> BaseException:
+        request = httpx.Request("POST",
+                                "https://api.minimax.io/v1/chat/completions")
+        response = httpx.Response(code, request=request, json=payload)
+        return APIStatusError("Error code: %d - %s" % (code, json.dumps(payload)),
+                              response=response, body=payload)
+
+    rate_limit = _exc(429, {
+        "error": {"message": ("Rate limit reached for MiniMax-M3 in requests "
+                              "per min. Limit: 1000, Used: 1000."),
+                  "type": "requests", "code": "rate_limit_exceeded"}})
+    return {
+        "classified": classify_provider_error(_exc(402, body)),
+        "rate_limit": classify_provider_error(rate_limit),
+    }
+
+
 async def main():
     print("v2.2.137 live proof -- ONE data root")
     print("company: %s   AGENT_CORP_DATA=%s"
@@ -668,6 +783,54 @@ async def main():
            probe.get("classified"),
            probe.get("blocked_after"),
            every_site_owned),
+    )
+
+    # ---- [12] an out-of-set write is REFUSED, not redirected ----------------
+    # v2.2.142. The Northgate Freight job (d4a748c3) had a SET of two
+    # files, and the roles wrote scratch files into it: every one was
+    # REDIRECTED onto the pinned deliverable and then refused, and the
+    # refusal named a different action than the worker asked for. 169
+    # refusals in twelve minutes, and the job shipped nothing.
+    #
+    # The DEPLOYED kernel is exercised here: a scratch write must be
+    # REFUSED, must NOT create the deliverable, and the refusal must
+    # name the file the worker still owes.
+    try:
+        probe = _probe_out_of_set_write()
+    except Exception as exc:  # noqa: BLE001
+        probe = {"error": repr(exc)}
+    ok = (probe.get("refused") is True
+          and probe.get("deliverable_created") is False
+          and probe.get("names_the_missing_file") is True
+          and probe.get("counter") == 1)
+    _check(
+        "an out-of-set write is refused",
+        ok,
+        "refused=%s, the deliverable was created=%s, the refusal names the "
+        "file the worker still owes=%s, the counter=%s"
+        % (probe.get("refused"),
+           probe.get("deliverable_created"),
+           probe.get("names_the_missing_file"),
+           probe.get("counter")),
+    )
+
+    # ---- [13] a PAYMENT refusal is a dead key --------------------------------
+    # v2.2.143. The provider's own answer when the Token Plan runs out
+    # is HTTP 402 with "insufficient_balance_error". v2.2.141 read that
+    # as "permanent": the turn ended, but the provider was not blocked
+    # and the owner was not told -- so every job after it made the same
+    # doomed call.
+    try:
+        probe = _probe_payment_refusal()
+    except Exception as exc:  # noqa: BLE001
+        probe = {"error": repr(exc)}
+    ok = (probe.get("classified") == "dead_key"
+          and probe.get("rate_limit") == "transient")
+    _check(
+        "a payment refusal is a dead key",
+        ok,
+        "the provider's own 402 is classified %r, and a rate limit is still "
+        "%r" % (probe.get("classified"), probe.get("rate_limit")),
     )
 
     print("")

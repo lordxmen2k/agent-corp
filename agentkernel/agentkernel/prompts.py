@@ -270,7 +270,27 @@ ROLE_TOOL_ALLOWLIST: dict[str, set[str]] = {
     # call. A tool that CANNOT exist is different: it is a lie.
     "Designer": {"write_file", "update_task", "send_message", "read_file",
                  "image_generate", "video_generate", "tts_generate"},
-    "Copywriter": {"write_file", "update_task", "send_message"},
+    # v2.2.142: the Copywriter gets `read_file`.
+    #
+    # It was the ONLY worker role without one -- Designer, Integrator,
+    # Report Writer, Reconciler, Categorizer, Programmer, Writer,
+    # Researcher, Engineer and Marketer all had it. And a worker that
+    # cannot read a file cannot check what it wrote, cannot answer a
+    # question about it, and cannot see the brief's own inputs.
+    #
+    # The live job (Northgate Freight, task d4a748c3): the Copywriter
+    # wrote into a two-file deliverable and then could not read it
+    # back, so it asked a colleague to paste the files into a message
+    # -- and the paste came back cut off mid-sentence. What it got was
+    # the front half of each file and none of the back half, and the
+    # job spent the next twelve minutes in a loop of refused writes
+    # before it escalated to the owner.
+    #
+    # The company's own "Writer" bot serves this role (both are the
+    # writing department), and the SAME bot has `read_file` when it
+    # acts as "Writer". The capability was lost by the ROLE NAME, not
+    # by the bot.
+    "Copywriter": {"write_file", "update_task", "send_message", "read_file"},
     "Integrator": {"write_file", "read_file", "update_task", "send_message"},
     # v2.2.43: these three had NO entry, and a role with no entry gets
     # EVERY tool ("unknown role: give it everything"). A worker that

@@ -3040,6 +3040,15 @@ class MessageBus:
             # at the call site -- an unregistered counter is dropped by
             # the loader and its count resets on every restart.
             "redraft_while_set_incomplete": 0,
+            # v2.2.142: the worker wrote a file that is NOT one of the
+            # deliverable's files. It is an INTERVENTION (the kernel
+            # refused a write the model wanted) and NOT a
+            # deliverable-risk event: the refusal IS the rescue.
+            # It counts separately from the re-draft refusal because
+            # they are different mistakes -- a re-draft is the worker
+            # rewriting a file it has, an out-of-set write is the worker
+            # writing a file the deliverable does not contain.
+            "out_of_set_write_refused": 0,
             "backward_phase_blocked": 0,     # model tried to drag a task back down the phase ladder
             "phase_write_refused": 0,        # a model tried to set a kernel-owned phase
             "stall_recovery_gave_up": 0,     # the watchdog gave up on a job with no progress

@@ -6917,6 +6917,100 @@ The general rule, which now has ten instances behind it:
 * **one outage, one page, and a block needs a way out** -- the cooldown
   means a fixed key recovers without restarting the company.
 
+### 10.146 A SET HAS NO SINGLE FILE FOR AN OUT-OF-SET WRITE TO LAND ON (v2.2.142)
+
+Found live, on the deployed product, during the final eval spread. The
+Northgate Freight job (`d4a748c3`, thread `ba762788ffa2`) had a SET
+deliverable: a migration guide and a cutover checklist. The roles asked
+each other for copies and notes, and the Writer wrote them --
+`probe.txt`, `tmp/probe-writer-d4a748c3.md`, `notes/scratch-test.md`,
+`write-probe.md`, `.probe.md`, `tmp/writer-scratch-A.txt`,
+`drafts/cutover-checklist.draft.md`. None of them is one of the
+deliverable's files.
+
+**What the kernel did with them.** v2.2.58 says that when the brief
+declares a set, "anything OUTSIDE the set still lands on the pinned
+path". With a SET there is no single file for it to land on -- the pin
+is the ENTRY of the set, and the worker's content for a scratch file
+landed on the migration guide's bytes. The v2.2.103 guard then refused
+the write, because the pinned file was on disk and the set was still
+unfinished. So the write was redirected onto the deliverable and then
+refused, and the refusal named a **DIFFERENT action** than the one the
+worker asked for: "write the missing deliverable file". The worker
+wrote it, wrote a scratch file, was refused again, and the turn ended
+on "the same action was refused twice". **169 refusals in twelve
+minutes**, then a Sales escalation to the OWNER, and the job timed out
+with nothing shipped.
+
+**The redirect was not merely confusing -- it could corrupt.** In the
+live job the guard happened to catch the write, so the failure was a
+loop rather than a bad file. But the corruption was one guard away, and
+the test proves it was there:
+
+* when the deliverable was **not on disk yet**, the scratch CONTENT
+  became the deliverable -- and the missing-file check then reported
+  the guide as done;
+* when the set was **complete** and a later turn wrote a scratch file,
+  the redirect overwrote the finished deliverable. (The body in the
+  test passes the role card's checks on purpose: a body that fails
+  them is refused by keep-the-best (v2.2.32) and would hide the
+  defect.)
+
+So the fix is in the kernel, not in the prompt:
+
+* **a SET deliverable never redirects an out-of-set write onto a
+  declared file.** The v2.2.13 redirect stays for a SINGLE-file
+  deliverable, where a guessed name really is the same file;
+* **the out-of-set write is REFUSED**, with its own refusal
+  (`out_of_set_write`), and the refusal says three things: what
+  happened to the file (**NOT written** -- and NOT changed, if it was
+  there), what the deliverable actually is (its declared files), and
+  the ONE file the worker still owes. That last part is the SAME
+  builder the bus uses (`_one_thing_to_do`), so the two cannot drift;
+  when the set is already complete the action is "hand it over";
+* **the reason is the job folder**: the archive the customer downloads
+  is built from it, so every file in it ships. A file that is not one
+  of the deliverable's own files has no business being there -- and a
+  refusal that explains THAT is worth more than a refusal that only
+  says no;
+* **only a file that IS on disk is called "already on disk"** -- a
+  refusal must not contain two false claims, and the two in one
+  message cancel each other;
+* **the Copywriter gets `read_file`.** It was the only worker role
+  without one, and the company's own "Writer" bot serves that role --
+  the SAME bot has `read_file` when it acts as "Writer". The capability
+  was lost by the ROLE NAME, not by the bot. The live cost: the
+  Copywriter could not read the deliverable it was asked to produce, so
+  it asked a colleague to paste the files into a message -- and the
+  paste came back cut off mid-sentence, after which the roles debated
+  an 18-item checklist against the brief's "exactly six items".
+
+#### Measured
+
+`agentkernel/tests/test_v2142_out_of_set_write.py` -- **13 checks, 6 of
+them failing on the pre-fix tree (v2.2.141)**. The two that matter most
+are the corruption witnesses: the scratch write that CREATES the
+deliverable, and the scratch write that OVERWRITES a finished one.
+
+The old cases are proved on both trees, because a fix that widens a
+feature has to prove the old case still works: each declared file of a
+set is still written at its own path, and a single-file deliverable
+still takes the redirect.
+
+The general rule, which now has eleven instances behind it:
+
+* **a SET has no single file for an out-of-set write to land on** -- the
+  redirect rule was written for ONE file and silently kept working for
+  a set of N, where it can only land on the wrong one;
+* **the job folder IS the deliverable** -- every file in it ships, so
+  "it is not one of the deliverable's files" is a reason to refuse, not
+  a technicality;
+* **a refusal must name the action the worker asked for** -- a refusal
+  that names a different action is a loop being bought, and 169 of them
+  cost a job its deliverable;
+* **a worker role must not lose a capability the SAME BOT has under
+  another role name.**
+
 ### 11.9 The instrument found an infinite loop (v2.2.135 - v2.2.136)
 
 Two versions, two defects, and the same instrument: the spread, run
@@ -7196,3 +7290,154 @@ The general rule, which now has nine instances behind it:
 * **a score can be high while the product is burning money** -- the
   spread measured the result of a dead key, and a rubric has no counter
   for the requests that should never have been made.
+
+### 11.15 The measurement: 169 refusals in twelve minutes (v2.2.142)
+
+The fifth defect of the spread was found the way the first one was: by
+reading what the product DID, in the job's own message log, and not by
+reading its score. The Northgate brief scored **0.000** -- "the job
+did not ship before the 2400s timeout" -- and that fact alone says
+nothing. What says everything is the log.
+
+Between 10:46 and 10:58 container time the log holds **169
+`redraft_while_set_incomplete` refusals** and eight
+`turn ended after stop reason: the same action was refused twice
+(write_file jobs/d4a748c3-.../migration-guide.md) (Writer)` events.
+Then a Sales escalation to the OWNER, and the timeout.
+
+The refused writes were `probe.txt`, `tmp/probe-writer-d4a748c3.md`,
+`notes/scratch-test.md`, `write-probe.md`, `.probe.md`,
+`tmp/writer-scratch-A.txt` and `drafts/cutover-checklist.draft.md` --
+seven scratch files, not one of them a file the deliverable contains.
+So the job was not failing to write a document. It was failing to
+write a scratch file, 169 times, and the kernel kept telling it to
+write the migration guide instead.
+
+The instrument here is the **refusal log**, and it is the third kind
+this spread has needed: a rubric scores a deliverable (and there was
+no deliverable to score), a request counter sees the wire (and this
+defect never put a request on it), and only the refusal log sees the
+conversation between the model and the kernel. The number that matters
+is not the 169 -- it is the **seven filenames**. A refusal loop with
+one filename in it is a worker and the kernel disagreeing about the
+contract. A refusal loop with seven DIFFERENT filenames in it is a
+worker and the kernel disagreeing about where a file may go.
+
+The measurement that closes it is
+`agentkernel/tests/test_v2142_out_of_set_write.py`: **13 checks, 6 of
+which fail on v2.2.141** -- including the two corruption witnesses (a
+scratch write that CREATES the deliverable, and one that OVERWRITES a
+finished deliverable), which is how the redirect turned out to be worse
+than the live job showed.
+
+The general rule, which now has ten instances behind it:
+
+* **a refusal log is a map of the disagreement** -- the repeated action
+  is the kernel's answer and the varied filenames are the worker's
+  question, and the fix belongs to whichever one is wrong; and
+* **a job that escalates to the owner is a kernel that refused to be
+  wrong in public** -- the escalation was the product behaving
+  correctly at the end of a loop it should never have entered.
+
+### 10.147 A PAYMENT REFUSAL IS A DEAD KEY, IN THE PROVIDER'S OWN WORDS (v2.2.143)
+
+Found live, on the deployed product, on 2026-10-24, while the final
+spread was running. The MiniMax account answered:
+
+```json
+HTTP 402
+{"type": "error",
+ "error": {"type": "insufficient_balance_error",
+           "message": "The Token Plan usage limit has been reached. To avoid
+                       interruption, please upgrade your plan or buy credits
+                       and turn on auto consumption. (2067)",
+           "http_code": "402"},
+ "request_id": "072bce983d168e703177240eae2eb91d"}
+```
+
+v2.2.141 taught the kernel to read a refusal of the CREDENTIAL as a
+dead key: 401, 403, out of quota, out of credit. Flag it once, block
+the provider, tell the owner, and stop. This provider says the same
+thing in its own words, and the classifier **did not hear it**:
+
+* **402 was not in `DEAD_KEY_STATUS`** -- it was 401 and 403 only, so
+  the status fell through to the "not a retryable status" rule and
+  came out as *permanent*;
+* **the provider's code is `insufficient_balance_error`** -- the
+  underscore form -- and the list held `insufficient balance`, with a
+  SPACE, so the code did not match it either;
+* **its sentence was in no list at all**: "the Token Plan usage limit
+  has been reached ... upgrade your plan or buy credits ... turn on
+  auto consumption".
+
+**What "permanent" cost.** The turn ended, and that part was right: an
+exhausted account must not be hammered, so nothing was retried. But
+"permanent" is not "dead key": the provider was **not blocked**, and
+the owner was **not told**. So every job after it made the same doomed
+call, and nobody knew why.
+
+And it got worse than a queue of failed jobs. At the same moment the
+network path to `api.minimax.io` was degraded -- the handshake took
+21 seconds, and most connects timed out -- so every attempt left a
+half-open connection behind: **780+ sockets in SYN_SENT** from the
+container, 3000+ bound sockets in Docker's backend, and the HOST out
+of socket buffer space (`WinError 10055`), which is what made the CI
+fail with fourteen unrelated failures and a hang. One exhausted
+account, and the machine it ran on stopped being able to run its own
+tests.
+
+The fix is one list, in one place:
+
+* **402 joins 401 and 403 in `DEAD_KEY_STATUS`** -- Payment Required
+  says the same thing as Unauthorized: this credential cannot pay, so
+  the request cannot succeed and must not be forced;
+* **the provider's own code joins `QUOTA_ERROR_CODES`** --
+  `insufficient_balance` (the underscore form, which is the one the
+  provider sends);
+* **the provider's own sentences join `QUOTA_PHRASES`** -- "token plan
+  usage limit", "upgrade your plan", "buy credits", "auto
+  consumption".
+
+Every one of those is about PAYMENT. None of them is about volume. A
+rate limit says "requests per min", and that stays **transient**,
+because the company runs on ONE provider and a false dead-key reading
+would block the whole company -- the standing rule from v2.2.141, and
+the reason the payment words are added one by one and never by
+category.
+
+#### Measured
+
+`agentkernel/tests/test_v2143_payment_refusal.py` -- **13 checks, 8 of
+them failing on the pre-fix tree (v2.2.142)**. The eight are the ones
+that matter: the provider's own wording, the status alone, the code
+alone, the message alone, the owner not being told, the outage not
+being counted, the owner being told more than once, and the second
+job putting another request on the wire for an account that has no
+balance.
+
+The five that pass on both trees are honest, and two of them are the
+point:
+
+* **the old cases** -- a rate limit is still transient and still
+  retried, a 500 is still transient, a 400 is still permanent, and an
+  exhausted quota is still a dead key;
+* **"one request" passed on the old tree too**, because *permanent*
+  also ends a turn without a retry. What the old tree did NOT do was
+  stop the NEXT job from calling, page the owner, or count the
+  outage -- and those are the four checks that failed.
+
+The general rule, which now has twelve instances behind it:
+
+* **the classifier must speak the provider's language** -- a list of
+  error codes written from memory is a list of the codes you EXPECT,
+  and the provider's actual wording is the ground truth. The only
+  place that wording appears is the live answer, which is why the
+  classifier has to be read against it and not against its author's
+  imagination;
+* **"permanent" and "dead key" are different answers** -- one says
+  "do not try that again", the other says "do not try that again, and
+  TELL SOMEONE". A credential that cannot pay is the second kind, and
+  reading it as the first kind is how a company runs itself into the
+  ground without a word to anyone.
+
+

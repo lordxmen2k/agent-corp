@@ -61,6 +61,10 @@ class TestCrutchCounters(unittest.TestCase):
             # It is an intervention, not a statistic, and not a
             # deliverable-risk event: the refusal IS the rescue.
             "redraft_while_set_incomplete",
+            # v2.2.142: the worker wrote a file that is NOT one of the
+            # deliverable's files. Also an intervention, not a
+            # deliverable-risk event: the refusal IS the rescue.
+            "out_of_set_write_refused",
             # v2.2.12
             "backward_phase_blocked",
             # v2.2.41

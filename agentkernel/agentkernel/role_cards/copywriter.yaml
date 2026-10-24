@@ -27,11 +27,13 @@ deterministic_checks:
   file_exists: true
   min_words: 10
   no_banned_phrases: [TODO, FIXME, placeholder, TBD, xxx, lorem ipsum]
-tools: [send_message, update_task, write_file]
+tools: [send_message, update_task, write_file, read_file]
 approval: none
 thinking: false
 guidance: |
   - Write for the persona in the brand's voice.
   - Match any format or length the spec names.
   - One file, one shot — do not iterate.
+  - You may READ a file to check what you wrote or what the brief gave
+    you. Reading is not iterating: write the file once.
 examples: []

@@ -3655,6 +3655,35 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     # says, and tells the model where it wrote.
     pinned = _pinned_output_path(ctx)
     rewritten_to = None
+    # v2.2.142: a write that is NOT one of the deliverable's own files.
+    #
+    # The live job (Northgate Freight, task d4a748c3) is what this is
+    # for. The deliverable was a SET of two files -- a migration guide
+    # and a cutover checklist. The roles asked each other for copies
+    # and notes, and the Writer wrote them: "probe.txt",
+    # "tmp/probe-writer-d4a748c3.md", "notes/scratch-test.md",
+    # "drafts/cutover-checklist.draft.md".
+    #
+    # Every one of those writes was REDIRECTED onto the pinned
+    # deliverable, and then REFUSED by the v2.2.103 guard (the pinned
+    # file is on disk, and the set was still incomplete). The refusal
+    # named a DIFFERENT action -- "write the missing deliverable file"
+    # -- so the worker wrote it, wrote a scratch file, was refused
+    # again, and the turn ended on "the same action was refused
+    # twice". 169 refusals in twelve minutes, and the job escalated
+    # to the owner.
+    #
+    # Two things were wrong. The REDIRECT put the worker's content for
+    # one file on another file's bytes -- with a SET there is no single
+    # file for it to land on. And the refusal asked for something
+    # other than what the worker was asked to do.
+    #
+    # So: a SET has no single file to land on, and an out-of-set write
+    # is NOT redirected. It is refused, plainly, with the ONE file the
+    # worker still owes named -- which is the same answer the worker
+    # needs anyway. A SINGLE-file deliverable keeps the v2.2.13
+    # redirect: there, a guessed name really is the same file.
+    out_of_set = False
     if pinned and _norm_rel(path) != _norm_rel(pinned):
         # v2.2.58: a deliverable that is a SET has a SET of pins.
         #
@@ -3666,13 +3695,14 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         # turn". The second and third file could not be written at all.
         #
         # So when the brief declares a set, the pin is the set: each
-        # declared file may be written at its own path, and anything
-        # OUTSIDE the set still lands on the pinned path, exactly as
-        # before.
+        # declared file may be written at its own path.
         allowed = _declared_set_paths(ctx, pinned)
         if not (allowed and _norm_rel(path) in allowed):
-            rewritten_to = path
-            path = pinned
+            if allowed:
+                out_of_set = True
+            else:
+                rewritten_to = path
+                path = pinned
     # v2.2.44: a job's folder belongs to that job.
     #
     # The last guard. Even with the pin fixed and the context fixed, a
@@ -3745,6 +3775,74 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
                 "note": note,
                 "message": note,
             }
+    # v2.2.142: a write that is NOT one of the deliverable's files.
+    #
+    # This job's folder IS the deliverable: the archive the customer
+    # downloads is built from it, so every file in it ships. A file that
+    # is not one of the deliverable's own files has no business being
+    # there -- and with a SET there is no single file for it to land on
+    # (the v2.2.13 redirect needs exactly ONE file).
+    #
+    # Before this, such a write was REDIRECTED onto the pinned file.
+    # The live job (Northgate Freight, task d4a748c3) is what that
+    # cost. The deliverable was a SET of two files, and the roles asked
+    # each other for copies and notes, so the Writer wrote "probe.txt",
+    # "tmp/probe-writer-d4a748c3.md", "notes/scratch-test.md",
+    # "drafts/cutover-checklist.draft.md" -- and every one of them was
+    # redirected onto the pinned deliverable, and then REFUSED by the
+    # set-incomplete guard, whose note named a DIFFERENT action ("write
+    # the missing deliverable file") than the one the worker asked for.
+    # The worker could not converge: 169 refusals in twelve minutes,
+    # then the job escalated to the owner and shipped nothing.
+    #
+    # So the write is REFUSED, and the refusal says three things: what
+    # happened to the file (NOT written), what the deliverable actually
+    # is, and the ONE file the worker still owes. A refusal that names
+    # an action the worker can take is information; one that names a
+    # different action is a loop being bought.
+    if out_of_set:
+        try:
+            ctx.bus.crutch_counters["out_of_set_write_refused"] = (
+                ctx.bus.crutch_counters.get("out_of_set_write_refused", 0) + 1
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        _set = _current_declared_set(ctx) or {}
+        _names = [str(n) for n in (_set.get("names") or []) if str(n or "").strip()]
+        # ONE action, from the ONE builder. It is "" when the set is
+        # already complete -- and then the action is to hand it over.
+        _action = _one_thing_to_do(dict(_set))
+        if not _action:
+            _action = (
+                f"This deliverable is complete ({', '.join(_names)}). "
+                f"Hand it over to the QC."
+                if _names else "Hand the deliverable over to the QC."
+            )
+        _p = base / path
+        try:
+            _exists = _p.is_file()
+        except OSError:
+            _exists = False
+        note = (
+            f"{path} is not one of this deliverable's files"
+            + (f" (the deliverable is: {', '.join(_names)})" if _names else "")
+            + ". It was NOT written"
+            + (" and NOT changed." if _exists else ".")
+            + " This job's folder IS the deliverable -- every file in it "
+              "ships to the customer -- so only the deliverable's own "
+              "files go there. "
+            + _action
+        )
+        return {
+            "error": note,
+            "path": str(_p),
+            "refused": "out_of_set_write",
+            "out_of_set": True,
+            "missing_files": list(_set.get("missing") or []),
+            "missing_paths": list(_set.get("missing_paths") or []),
+            "note": note,
+            "message": note,
+        }
     p = base / path
     p.parent.mkdir(parents=True, exist_ok=True)
     # ---- v2.2.32: keep the best draft ----
@@ -3970,8 +4068,13 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         # -- and says exactly what to do with it. It is the SAME string
         # the bus's ask produces (ONE builder), so the two cannot drift.
         _state = dict(_set or {})
-        _state["on_disk_paths"] = list(
-            _state.get("on_disk_paths") or []) + [str(path)]
+        # v2.2.142: only a file that IS on disk is "already on disk".
+        # The guard fires on a file that exists, so this is always true
+        # here -- but the check is kept, because a path that is not on
+        # disk must never be described as if it were.
+        if p.is_file():
+            _state["on_disk_paths"] = list(
+                _state.get("on_disk_paths") or []) + [str(path)]
         note = _one_thing_to_do(_state)
         if not note:
             # The set says what is missing, so this cannot happen --
