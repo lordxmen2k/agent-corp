@@ -5639,12 +5639,21 @@ list of behaviours that are PROVEN ONCE rather than proven as a
 property:
 
 * the eval set is a floor check (19 of 20 briefs at 1.000 cannot rank
-  a good document against a great one);
+  a good document against a great one) -- **but the DISCRIMINATING
+  subset now ranks** (v2.2.144: five briefs that are able to fail, on
+  the deployed build, mean **0.988** with a spread of **0.061** and 4 of
+  5 passed; the fifth failed for a real reason -- 469 bytes where the
+  brief asked for 600, and a missing "Bar Sol" section). So the
+  instrument that can tell a good document from a great one now exists
+  and is measured, and the floor-check limit applies to the full set
+  rather than to the measurement;
 * a live image job is one job, not a benchmark;
 * the whole live corpus is one provider per company, even though two
   providers have now each carried a job.
 
-A score of 10.0 would need the SPREAD, not another fix.
+A score of 10.0 would need the SPREAD, not another fix. The spread
+exists now -- it is five briefs wide, it ranks, and every brief in it
+is able to fail.
 
 ### 10.128 The kernel runs where the kernel runs (v2.2.127)
 
