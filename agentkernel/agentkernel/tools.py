@@ -6197,9 +6197,23 @@ def _resolve_workspace_file(company_id: str, rel_path: str,
     return None
 
 
+#: The roles that OWN a deliverable -- the ones that WRITE files.
+#:
+#: v2.2.140. One list, in one place. The kernel uses it to decide who
+#: may be told "you have not written it yet" (a worker owns its file;
+#: the reviewer does NOT own the file it is judging, and telling IT to
+#: write the file would be an invitation to write the work it is
+#: supposed to judge).
+DELIVERABLE_OWNING_ROLES = frozenset({
+    "Copywriter", "Designer", "Engineer", "Marketer", "Writer",
+    "Researcher", "Integrator", "Programmer",
+})
+
+
 def _file_not_found(root: "Path", rel: str, asked: Any,
                     looked_in: list[str], task_id: str = "",
-                    reads: int = 1) -> dict[str, Any]:
+                    reads: int = 1,
+                    role: str = "") -> dict[str, Any]:
     """One honest correction for a file that is not there.
 
     v2.2.137. Found live, on the deployed product. The CFO called
@@ -6244,6 +6258,13 @@ def _file_not_found(root: "Path", rel: str, asked: Any,
         from . import paths as job_paths
         job_rel = job_paths.job_rel_dir(task_id)
     own_job = bool(job_rel) and (rel == job_rel or rel.startswith(job_rel + "/"))
+    # v2.2.140. Only a role that OWNS a deliverable may be told to write
+    # it. The reviewer reads the file it judges; if it were told "you
+    # have not written it yet", it would be invited to write the work it
+    # is supposed to judge -- and the judgement would become a
+    # self-review.
+    if role and role not in DELIVERABLE_OWNING_ROLES:
+        own_job = False
     reads = max(1, int(reads or 1))
     if own_job:
         # The worker is trying to READ the deliverable it was told to
@@ -6411,7 +6432,8 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         return _file_not_found(
             root, rel, path, looked_in,
             task_id=str(getattr(ctx, "current_task_id", "") or ""),
-            reads=ctx._read_counts.get(key, 1))
+            reads=ctx._read_counts.get(key, 1),
+            role=str(getattr(ctx, "role", "") or ""))
     content = p.read_text(encoding="utf-8")
     if ctx._read_counts[key] > 1:
         # v2.2.14: the hint names the NEXT action for the role. A

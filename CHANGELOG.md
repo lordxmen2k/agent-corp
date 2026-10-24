@@ -391,6 +391,33 @@ loop while the job was dying of an exception.**
   fail on v2.2.138.
 - The story, the rule and the measurement: [10.143], [11.13].
 
+## v2.2.140 -- 2026-10-24
+
+**ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT.**
+
+A scoping correction to v2.2.138, caught by reading that section again
+with the reviewer's eyes open.
+
+v2.2.138 taught the kernel to say "you have not written it yet -- WRITE
+it" when a worker reads the deliverable it was told to write. Right for
+a worker. WRONG for the reviewer: the reviewer reads the file it is
+judging, it does not own that file, and telling it "you have not
+written it yet, write it" is an invitation to write the very work it
+is supposed to judge. A self-review is not a review.
+
+- The answer is ROLE-SCOPED. A role that owns a deliverable gets the
+  v2.2.138 answer; every other role -- the reviewer, the CEO, the CFO,
+  the COO, Sales -- gets the v2.2.137 answer unchanged (what is really
+  there, and where the workspace root is).
+- The list of roles that own a deliverable now lives in ONE place,
+  `tools.DELIVERABLE_OWNING_ROLES`, because the hand-over needs it and
+  the reader needs it. Two copies of a list is how the data root went
+  wrong in the first place (v2.2.137): the second copy is the one that
+  goes stale. `agent.py::_DELIVERABLE_ROLES` now IS that list.
+- `agentkernel/tests/test_v2140_only_the_owner_writes.py` -- 8 of its 10
+  checks fail on v2.2.139.
+- The story and the rule: [10.144].
+
 ## v2.2.136 -- 2026-10-24
 
 **A RESCUE THAT REPEATS FOR EVER IS NOT A RESCUE.**

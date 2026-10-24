@@ -29,6 +29,7 @@ from .tools import (
     BUILTIN_TOOLS, Tool, ToolContext, capability_tools_for,
     declared_output_path, to_openai_tool_schema,
 )
+from . import tools as tools_mod
 from . import task_flow
 # The ONE resolver for "where does this company live". The kernel used
 # to keep a second, hard-coded copy of the data root in this file, and
@@ -3142,10 +3143,12 @@ class Agent:
     # v3.9: the roles that OWN a deliverable. A role that owns none has
     # nothing to hand over -- the reviewer judges FILES, and these roles
     # do not produce files.
-    _DELIVERABLE_ROLES = frozenset({
-        "Copywriter", "Designer", "Engineer", "Marketer", "Writer",
-        "Researcher", "Integrator", "Programmer",
-    })
+    #
+    # v2.2.140: the list itself lives in tools.py -- ONE list, in ONE
+    # place. The reader needs it too: only a role that owns a file may
+    # be told "you have not written it yet", because the reviewer does
+    # not own the file it is judging.
+    _DELIVERABLE_ROLES = tools_mod.DELIVERABLE_OWNING_ROLES
 
     # v2.2.126: how many times a worker may REPLACE its declared
     # deliverable before the kernel stops it and hands over what is on

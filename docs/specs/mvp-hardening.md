@@ -6800,6 +6800,50 @@ The general rule, which now has eight instances behind it:
   lives on the JOB, because the agent is recreated every turn and the
   task is not.
 
+### 10.144 ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT (v2.2.140)
+
+A scoping correction to §10.142, caught by reading that section again
+with the reviewer's eyes open.
+
+v2.2.138 taught the kernel to say **"you have not written it yet --
+WRITE it"** when a worker reads the deliverable it was told to write.
+The answer is right for a worker. It is WRONG for the reviewer.
+
+The reviewer reads the file it is judging. It does not own that file.
+Telling it "you have not written it yet, write it" is an invitation to
+write the very work it is supposed to judge -- and a self-review is not
+a review. The reader is the one role in the company that must never be
+told to produce the artifact it is measuring.
+
+So the answer is ROLE-SCOPED:
+
+* a role that OWNS a deliverable gets the v2.2.138 answer;
+* every other role -- the reviewer, the CEO, the CFO, the COO, Sales --
+  gets the v2.2.137 answer unchanged: what is really there, and where
+  the workspace root is.
+
+And the list of roles that own a deliverable now lives in ONE place,
+`tools.DELIVERABLE_OWNING_ROLES`, because the hand-over needs it and
+the reader needs it. Two copies of a list of roles is how the data root
+went wrong in the first place (§10.140): the second copy is the one
+that goes stale.
+
+#### Measured
+
+`agentkernel/tests/test_v2140_only_the_owner_writes.py` -- the owner is
+told to write; the reviewer, the CEO, the CFO, the COO and Sales are
+not; and the hand-over's list and the reader's list are the SAME
+object, so they cannot drift apart. 8 of its 10 checks fail on
+v2.2.139.
+
+The general rule, which now has nine instances behind it:
+
+* **an instruction is addressed to a ROLE, and the same instruction can
+  be right for one role and dangerous for another** -- "write it" is
+  guidance for the worker and an invitation to cheat for the reviewer;
+  and
+* **one list, in one place** -- even a list of nine role names.
+
 ### 11.9 The instrument found an infinite loop (v2.2.135 - v2.2.136)
 
 Two versions, two defects, and the same instrument: the spread, run
