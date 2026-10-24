@@ -100,6 +100,48 @@ export interface ThreadActivity {
   matched: number;
   truncated: boolean;
   note?: string;
+  /** The text an agent is writing right now, and who is writing it. */
+  stream?: ActivityStream | null;
+}
+
+/** The text an agent is writing right now. */
+export interface ActivityStream {
+  role: string;
+  text: string;
+  model: string;
+  at: number;
+  /** True while the answer is still being written. */
+  partial: boolean;
+}
+
+/** One traced call: a model call, or a tool call. */
+export interface TraceSpan {
+  id: string;
+  /** "model_call" | "tool_call" | "turn" */
+  kind: string;
+  role: string;
+  task_id: string;
+  company_id: string;
+  model: string;
+  /** The tool's name, for a tool call. */
+  name: string;
+  input_tokens: number;
+  output_tokens: number;
+  started_at: number;
+  duration_ms: number;
+  failed: boolean;
+  error: string;
+  attributes?: Record<string, any>;
+}
+
+export interface ThreadTrace {
+  thread_id: string;
+  legacy_company_id: string;
+  legacy_task_id: string;
+  /** Oldest first. */
+  spans: TraceSpan[];
+  /** The spans whose job is not known yet. */
+  unattributed_spans?: TraceSpan[];
 }
 
 export interface ThreadPage {
@@ -636,6 +678,8 @@ export const api = {
   dispatchThread: (id: string) => http<{ legacy_job_id: string; thread_id: string }>(`/api/v2/threads/${id}/dispatch`, { method: "POST" }),
   threadLive: (id: string) => http<any>(`/api/v2/threads/${id}/live`),
   threadActivity: (id: string) => http<ThreadActivity>(`/api/v2/threads/${id}/activity`),
+  // The trace of a job: one span per model call, one per tool call.
+  threadTrace: (id: string) => http<ThreadTrace>(`/api/v2/threads/${id}/trace`),
   releaseThread: (id: string, body?: { state?: string; note?: string }) =>
     http<{ thread_id: string; from: string; to: string; released: boolean }>(
       `/api/v2/threads/${id}/release`,

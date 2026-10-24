@@ -530,7 +530,11 @@ def build_report(results: list[dict[str, Any]],
         else:
             mark = "FAIL"
         brief_id = str(result.get("id") or "")
-        lines.append(f"  {brief_id:<34}{total:.3f}/{max_score:.3f}  {mark}  "
+        # The id column is wide enough for the longest brief id in the set,
+        # and always leaves a space before the score: a long id that runs
+        # into the number makes the row unparseable, and an unparseable
+        # row is a brief that has dropped out of the report.
+        lines.append(f"  {brief_id:<36}{total:.3f}/{max_score:.3f}  {mark}  "
                      f"thr {threshold:.3f}")
         dims = "  ".join(
             f"{d} {float(scores.get(d, 0.0)):.2f}" for d in rubric.DIMENSIONS)

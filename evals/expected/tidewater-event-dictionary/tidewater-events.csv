@@ -1,0 +1,13 @@
+event_id,occurred_at,user_id,event_type,value
+evt-0001,2026-03-02T08:14:11Z,u-1041,page_view,3
+evt-0002,2026-03-02T08:14:29Z,u-1041,search,2
+evt-0003,2026-03-02T09:02:44Z,u-2287,page_view,1
+evt-0004,2026-03-02T09:41:07Z,u-3310,booking_started,1
+evt-0005,2026-03-02T10:03:52Z,u-3310,booking_completed,4
+evt-0006,2026-03-02T11:27:18Z,u-1041,search,5
+evt-0007,2026-03-02T12:55:03Z,u-5590,page_view,2
+evt-0008,2026-03-02T13:18:40Z,u-2287,booking_started,1
+evt-0009,2026-03-02T14:07:26Z,u-6621,page_view,1
+evt-0010,2026-03-02T15:44:12Z,u-6621,search,3
+evt-0011,2026-03-02T17:12:59Z,u-3310,booking_completed,2
+evt-0012,2026-03-02T19:38:05Z,u-5590,booking_started,1

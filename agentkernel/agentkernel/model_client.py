@@ -16,8 +16,9 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, AsyncIterator, Protocol
 
+from . import tracing
 from .meter import Usage
 
 
@@ -46,6 +47,135 @@ class ModelResponse:
         return bool(self.tool_calls)
 
 
+@dataclass
+class StreamChunk:
+    """One piece of a streamed answer.
+
+    A chunk carries the text that arrived, and the last chunk of an
+    answer is the one with ``done`` set. A provider that cannot stream
+    answers with ONE chunk that holds the whole text -- never an error.
+    """
+
+    text: str = ""
+    done: bool = False
+    model: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    error: str = ""
+    #: The tool calls this chunk carried, in the provider's shape.
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+
+
+class _CannotStream(Exception):
+    """The provider cannot stream this answer.
+
+    It is NOT an error the caller has to handle: the stream degrades to
+    a single final chunk.
+    """
+
+
+def _get(obj: Any, key: str, default: Any = None) -> Any:
+    """A field of a chunk, whether the chunk is a dict or an object."""
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _chunk_text(chunk: Any) -> str:
+    """The text of one streamed chunk.
+
+    The OpenAI chat/completions shape carries the text in
+    ``choices[0].delta.content``. MiniMax's chatcompletion_v2 carries it
+    in the same place for a streamed answer, but its ANSWER shape (and
+    some of its streamed frames) carry ``choices[0].message.content``
+    instead. Both are read here, so the two shapes do not have to be
+    told apart by the caller.
+    """
+    choices = _get(chunk, "choices") or []
+    if not choices:
+        return str(_get(chunk, "content") or "")
+    first = choices[0]
+    delta = _get(first, "delta")
+    if delta is not None:
+        text = _get(delta, "content")
+        if text:
+            return str(text)
+    message = _get(first, "message")
+    if message is not None:
+        text = _get(message, "content")
+        if text:
+            return str(text)
+    text = _get(first, "text")
+    if text:
+        return str(text)
+    return ""
+
+
+def _chunk_usage(chunk: Any) -> tuple[int, int]:
+    """The token counts of one streamed chunk, if it carries any."""
+    usage = _get(chunk, "usage")
+    if usage is None:
+        return (0, 0)
+    return (
+        int(_get(usage, "prompt_tokens") or _get(usage, "input_tokens") or 0),
+        int(_get(usage, "completion_tokens") or _get(usage, "output_tokens") or 0),
+    )
+
+
+def _chunk_tool_calls(chunk: Any) -> list[dict[str, Any]]:
+    """The tool calls a streamed chunk carries, in the provider's shape."""
+    choices = _get(chunk, "choices") or []
+    if not choices:
+        return []
+    delta = _get(choices[0], "delta")
+    if delta is None:
+        message = _get(choices[0], "message")
+        if message is None:
+            return []
+        delta = message
+    calls = _get(delta, "tool_calls") or []
+    out: list[dict[str, Any]] = []
+    for call in calls:
+        function = _get(call, "function") or {}
+        out.append({
+            "index": int(_get(call, "index") or 0),
+            "name": str(_get(function, "name") or ""),
+            "arguments": str(_get(function, "arguments") or ""),
+        })
+    return out
+
+
+def _sse_payloads(lines: list[str]) -> list[dict[str, Any]]:
+    """The JSON payloads of an SSE stream, in order."""
+    out: list[dict[str, Any]] = []
+    for line in lines:
+        line = line.strip()
+        if not line or not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if not data or data == "[DONE]":
+            continue
+        try:
+            payload = json.loads(data)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(payload, dict):
+            out.append(payload)
+    return out
+
+
+def _publish_answer(context: dict[str, str], text: str, model: str) -> None:
+    """Put a finished answer on the live text channel."""
+    if not context.get("company_id") or not text:
+        return
+    tracing.append_stream_event(context["company_id"], context["task_id"],
+                                context["role"], "", kind="start", model=model)
+    tracing.append_stream_event(context["company_id"], context["task_id"],
+                                context["role"], text, kind="delta", model=model)
+    tracing.append_stream_event(context["company_id"], context["task_id"],
+                                context["role"], "", kind="end", model=model)
+
+
 class ModelClient(Protocol):
     async def call(
         self,
@@ -54,6 +184,12 @@ class ModelClient(Protocol):
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
         max_tokens: int = 16000,
+        *,
+        thinking_mode: str = "auto",
+        model_chain: list[dict[str, Any]] | None = None,
+        role: str = "",
+        task_id: str = "",
+        company_id: str = "",
     ) -> ModelResponse: ...
 
 
@@ -192,6 +328,31 @@ class MockModelClient:
             finish_reason="stop",
         )
 
+    async def stream(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        temperature: float = 1.0,
+        max_tokens: int = 16000,
+        **kwargs: Any,
+    ) -> AsyncIterator[StreamChunk]:
+        """The mocked answer, as ONE chunk.
+
+        The mock has no provider, so it cannot stream: the answer
+        arrives as the single final chunk, exactly like a provider that
+        cannot stream.
+        """
+        resp = await self.call(model, messages, tools, temperature,
+                                max_tokens, **kwargs)
+        yield StreamChunk(
+            text=resp.text,
+            done=True,
+            model=resp.model or model,
+            input_tokens=resp.usage.input_tokens,
+            output_tokens=resp.usage.output_tokens,
+        )
+
 
 # ---------- Real ----------
 
@@ -304,8 +465,15 @@ class RealModelClient:
         thinking_mode: str = "auto",
         model_chain: list[dict[str, Any]] | None = None,
         role: str = "",
+        task_id: str = "",
+        company_id: str = "",
     ) -> ModelResponse:
         """Call a model, with optional fallback to a model chain on failure.
+
+        ``task_id`` and ``company_id`` say which job the call belongs to.
+        They do NOT change the answer: they say where the call's TRACE
+        belongs, so the dashboard can show which model did what, for which
+        job, at what cost.
 
         ``thinking_mode`` is "auto" | "always" | "off". It is honored by the
         MiniMax adapter today; other providers currently ignore it (they each
@@ -330,35 +498,54 @@ class RealModelClient:
         # the primary raised a 500 and the fallback had no key, the
         # primary's failure is still the one worth retrying.
         last_exc: Exception | None = None
-        for entry in [{"model_id": model, "prefer": thinking_mode}] + chain:
+        context = tracing.resolve_context(company_id=company_id,
+                                           task_id=task_id, role=role)
+        for attempt, entry in enumerate([{"model_id": model, "prefer": thinking_mode}] + chain):
             m_id = entry.get("model_id") or model
             m_think = entry.get("prefer") or thinking_mode
             prov = self._classify(m_id)
-            try:
-                if prov == "openai":
-                    resp = await self._call_openai(m_id, messages, tools, temperature, max_tokens)
-                elif prov == "anthropic":
-                    resp = await self._call_anthropic(m_id, messages, tools, temperature, max_tokens)
-                elif prov == "google":
-                    resp = await self._call_google(m_id, messages, tools, temperature, max_tokens)
-                elif prov == "minimax":
-                    resp = await self._call_minimax(m_id, messages, tools, temperature, max_tokens, thinking_mode=m_think, role=role)
-                elif prov == "custom":
-                    resp = await self._call_custom(m_id, messages, tools, temperature, max_tokens)
+            # Every provider call is a SPAN: what ran, on which model, for
+            # how long, with how many tokens, and whether it failed.
+            with tracing.model_span(m_id, role=role, task_id=task_id,
+                                    company_id=company_id,
+                                    attributes={"provider": prov,
+                                                "attempt": attempt}) as span:
+                try:
+                    if prov == "openai":
+                        resp = await self._call_openai(m_id, messages, tools, temperature, max_tokens)
+                    elif prov == "anthropic":
+                        resp = await self._call_anthropic(m_id, messages, tools, temperature, max_tokens)
+                    elif prov == "google":
+                        resp = await self._call_google(m_id, messages, tools, temperature, max_tokens)
+                    elif prov == "minimax":
+                        resp = await self._call_minimax(m_id, messages, tools, temperature, max_tokens, thinking_mode=m_think, role=role)
+                    elif prov == "custom":
+                        resp = await self._call_custom(m_id, messages, tools, temperature, max_tokens)
+                    else:
+                        raise RuntimeError(f"Unknown provider for model {m_id!r}")
+                except Exception as e:
+                    # Don't swallow — surface via ModelResponse, but remember we tried.
+                    resp = ModelResponse(
+                        text=f"model call exception: {e}",
+                        finish_reason="error",
+                        model=m_id,
+                    )
+                    last_exc = e
+                    span.failed = True
+                    span.error = f"{type(e).__name__}: {e}"
                 else:
-                    raise RuntimeError(f"Unknown provider for model {m_id!r}")
-            except Exception as e:
-                # Don't swallow — surface via ModelResponse, but remember we tried.
-                resp = ModelResponse(
-                    text=f"model call exception: {e}",
-                    finish_reason="error",
-                    model=m_id,
-                )
-                last_exc = e
+                    span.input_tokens = resp.usage.input_tokens
+                    span.output_tokens = resp.usage.output_tokens
+                    if resp.finish_reason in ("error", "missing_key"):
+                        span.failed = True
+                        span.error = resp.text[:500]
             # If the response is a hard failure, try the next chain entry.
             if resp.finish_reason in ("error", "missing_key"):
                 last_err_resp = resp
                 continue
+            # The answer landed: put it on the live text channel, so the
+            # dashboard can show what this agent just said.
+            _publish_answer(context, resp.text, resp.model or m_id)
             return resp
         # All chain entries failed.
         #
@@ -392,14 +579,7 @@ class RealModelClient:
         except ImportError:
             return self._unauthorized("openai (SDK not installed)", model)
         client = AsyncOpenAI(api_key=key)
-        kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        if tools:
-            kwargs["tools"] = tools
+        kwargs = self._openai_kwargs(model, messages, tools, temperature, max_tokens)
         r = await client.chat.completions.create(**kwargs)
         choice = r.choices[0]
         tool_calls: list[ToolCall] = []
@@ -488,52 +668,42 @@ class RealModelClient:
         # HTTP fallback not implemented in v0; surface clean error
         return self._unauthorized("google (no SDK)", model)
 
-    async def _call_minimax(self, model, messages, tools, temperature, max_tokens, *, thinking_mode: str = "auto", role: str = "") -> ModelResponse:
-        """MiniMax uses an OpenAI-compatible API at https://api.minimax.io/v1.
+    # ---- the request bodies ----
+    #
+    # The streaming path must send the SAME request as the non-streaming
+    # one, or the two answers are not comparable and "streaming does not
+    # change the answer" is not a thing that can be true. The bodies
+    # live here and both paths use them.
 
-        We use the OpenAI SDK with the MiniMax base URL so we get retries,
-        streaming, and tool-call parsing for free.
+    def _openai_kwargs(self, model, messages, tools, temperature,
+                       max_tokens) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            kwargs["tools"] = tools
+        return kwargs
 
-        Per MiniMax vendor docs (Oct 2026):
-          - temperature: 1.0 (API rejects 0.0)
-          - top_p: 0.95
-          - thinking: {type: "adaptive"|"enabled"|"disabled"} controls the
-            reasoning pass. Adaptive lets the model decide; enabled forces
-            it on; disabled forces it off. Per the vendor, models that don't
-            support thinking (M2.x) should NOT receive the field — sending
-            extra_body to those returns 400.
-          - reasoning_split: True puts thinking into a separate
-            reasoning_details field that the agent loop MUST preserve
-            across turns so the reasoning chain stays intact
-          - max_tokens: leave headroom for thinking + tool call output
-            (vendor recommends 16k+ for agentic flows)
+    def _custom_kwargs(self, model, messages, tools, temperature,
+                       max_tokens) -> dict[str, Any]:
+        # model arrives as "custom:<user_model_id>"; strip prefix
+        actual_model = model.split(":", 1)[1] if ":" in model else model
+        kwargs: dict[str, Any] = {
+            "model": actual_model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            kwargs["tools"] = tools
+        return kwargs
 
-        ``thinking_mode`` mapping:
-          - "always" → enabled (forces reasoning on every call)
-          - "off"    → disabled (cheap classifier-style calls)
-          - "auto"   → adaptive (default; recommended for agentic flows)
-        """
-        key = self._key("minimax")
-        if not key:
-            return self._unauthorized("minimax", model)
-        base_url = os.environ.get("MINIMAX_BASE_URL", "https://api.minimax.io/v1")
-
-        # Decide whether this model supports thinking and whether we want
-        # to enable it. Models without reasoning_supported (e.g. M2.x)
-        # MUST NOT receive the extra_body — the vendor returns 400.
-        supports_thinking = self._model_supports_reasoning(model)
-        want_thinking = self._resolve_thinking_mode(thinking_mode, model)
-
-        # Try the openai SDK first; fall back to a urllib-based path if
-        # the SDK is not installed in this environment.
-        try:
-            from openai import AsyncOpenAI
-            client = AsyncOpenAI(api_key=key, base_url=base_url)
-            use_sdk = True
-        except ImportError:
-            use_sdk = False
-            client = None  # type: ignore[assignment]
-
+    def _minimax_kwargs(self, model, messages, tools, temperature,
+                         max_tokens, *, thinking_mode: str = "auto",
+                         role: str = "") -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -541,6 +711,11 @@ class RealModelClient:
             "top_p": 0.95,
             "max_tokens": max_tokens,
         }
+        # Decide whether this model supports thinking and whether we want
+        # to enable it. Models without reasoning_supported (e.g. M2.x)
+        # MUST NOT receive the extra_body — the vendor returns 400.
+        supports_thinking = self._model_supports_reasoning(model)
+        want_thinking = self._resolve_thinking_mode(thinking_mode, model)
         # v2.1.11: MiniMax-M3-priority model id implies a priority
         # service tier that bumps the API RPM. Without this the
         # standard tier is rate-limited and 6 sequential orchestrator
@@ -581,6 +756,51 @@ class RealModelClient:
             }
         if tools:
             kwargs["tools"] = tools
+        return kwargs
+
+    async def _call_minimax(self, model, messages, tools, temperature, max_tokens, *, thinking_mode: str = "auto", role: str = "") -> ModelResponse:
+        """MiniMax uses an OpenAI-compatible API at https://api.minimax.io/v1.
+
+        We use the OpenAI SDK with the MiniMax base URL so we get retries,
+        streaming, and tool-call parsing for free.
+
+        Per MiniMax vendor docs (Oct 2026):
+          - temperature: 1.0 (API rejects 0.0)
+          - top_p: 0.95
+          - thinking: {type: "adaptive"|"enabled"|"disabled"} controls the
+            reasoning pass. Adaptive lets the model decide; enabled forces
+            it on; disabled forces it off. Per the vendor, models that don't
+            support thinking (M2.x) should NOT receive the field — sending
+            extra_body to those returns 400.
+          - reasoning_split: True puts thinking into a separate
+            reasoning_details field that the agent loop MUST preserve
+            across turns so the reasoning chain stays intact
+          - max_tokens: leave headroom for thinking + tool call output
+            (vendor recommends 16k+ for agentic flows)
+
+        ``thinking_mode`` mapping:
+          - "always" → enabled (forces reasoning on every call)
+          - "off"    → disabled (cheap classifier-style calls)
+          - "auto"   → adaptive (default; recommended for agentic flows)
+        """
+        key = self._key("minimax")
+        if not key:
+            return self._unauthorized("minimax", model)
+        base_url = os.environ.get("MINIMAX_BASE_URL", "https://api.minimax.io/v1")
+
+        # Try the openai SDK first; fall back to a urllib-based path if
+        # the SDK is not installed in this environment.
+        try:
+            from openai import AsyncOpenAI
+            client = AsyncOpenAI(api_key=key, base_url=base_url)
+            use_sdk = True
+        except ImportError:
+            use_sdk = False
+            client = None  # type: ignore[assignment]
+
+        kwargs = self._minimax_kwargs(model, messages, tools, temperature,
+                                       max_tokens, thinking_mode=thinking_mode,
+                                       role=role)
 
         if use_sdk:
             r = await client.chat.completions.create(**kwargs)
@@ -701,17 +921,8 @@ class RealModelClient:
             from openai import AsyncOpenAI
         except ImportError:
             return self._unauthorized("custom (SDK not installed)", model)
-        # model arrives as "custom:<user_model_id>"; strip prefix
-        actual_model = model.split(":", 1)[1] if ":" in model else model
         client = AsyncOpenAI(api_key=key, base_url=base_url)
-        kwargs: dict[str, Any] = {
-            "model": actual_model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        if tools:
-            kwargs["tools"] = tools
+        kwargs = self._custom_kwargs(model, messages, tools, temperature, max_tokens)
         r = await client.chat.completions.create(**kwargs)
         choice = r.choices[0]
         tool_calls: list[ToolCall] = []
@@ -731,6 +942,305 @@ class RealModelClient:
             ),
             model=model,
             finish_reason=choice.finish_reason or "",
+        )
+
+    # ---- streaming ----
+
+    async def stream(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        temperature: float = 1.0,
+        max_tokens: int = 16000,
+        *,
+        thinking_mode: str = "auto",
+        model_chain: list[dict[str, Any]] | None = None,
+        role: str = "",
+        task_id: str = "",
+        company_id: str = "",
+    ) -> AsyncIterator[StreamChunk]:
+        """The answer, as it is written.
+
+        The chunks carry the text as it arrives, so the dashboard can
+        watch an agent write. The LAST chunk has ``done`` set.
+
+        A provider that cannot stream is NOT an error: the stream
+        degrades to ONE chunk that holds the whole answer, exactly the
+        text the non-streaming call would have returned.
+        """
+        context = tracing.resolve_context(company_id=company_id,
+                                           task_id=task_id, role=role)
+        provider = self._classify(model)
+        answered = False
+        started = False
+        try:
+            async for chunk in self._stream_provider(
+                    provider, model, messages, tools, temperature, max_tokens,
+                    thinking_mode=thinking_mode, role=role):
+                if not started:
+                    tracing.append_stream_event(
+                        context["company_id"], context["task_id"],
+                        context["role"], "", kind="start",
+                        model=chunk.model or model)
+                    started = True
+                if chunk.text:
+                    tracing.append_stream_event(
+                        context["company_id"], context["task_id"],
+                        context["role"], chunk.text, kind="delta",
+                        model=chunk.model or model)
+                answered = True
+                yield chunk
+        except Exception as exc:  # noqa: BLE001
+            if answered:
+                # The provider stopped mid-answer. Say so; do not start
+                # the answer again -- the half-answer is the truth.
+                yield StreamChunk(text="", done=True, model=model,
+                                  error=f"{type(exc).__name__}: {exc}")
+                return
+            # The provider cannot stream: the answer still arrives, as
+            # ONE final chunk.
+            resp = await self.call(
+                model, messages, tools, temperature, max_tokens,
+                thinking_mode=thinking_mode, model_chain=model_chain,
+                role=role, task_id=context["task_id"],
+                company_id=context["company_id"])
+            yield StreamChunk(
+                text=resp.text,
+                done=True,
+                model=resp.model or model,
+                input_tokens=resp.usage.input_tokens,
+                output_tokens=resp.usage.output_tokens,
+                error=resp.text if resp.finish_reason in ("error", "missing_key") else "",
+            )
+        finally:
+            if started:
+                tracing.append_stream_event(
+                    context["company_id"], context["task_id"],
+                    context["role"], "", kind="end", model=model)
+
+    async def _stream_provider(self, provider, model, messages, tools,
+                               temperature, max_tokens, *,
+                               thinking_mode: str = "auto",
+                               role: str = "") -> AsyncIterator[StreamChunk]:
+        """The provider's own stream, or a refusal to stream."""
+        if provider in ("openai", "minimax", "custom"):
+            async for chunk in self._stream_openai_compat(
+                    provider, model, messages, tools, temperature, max_tokens,
+                    thinking_mode=thinking_mode, role=role):
+                yield chunk
+            return
+        if provider == "anthropic":
+            async for chunk in self._stream_anthropic(
+                    model, messages, tools, temperature, max_tokens):
+                yield chunk
+            return
+        # Google (and anything else) has no streaming path here.
+        raise _CannotStream(f"{provider} cannot stream")
+
+    async def _stream_openai_compat(self, provider, model, messages, tools,
+                                    temperature, max_tokens, *,
+                                    thinking_mode: str = "auto",
+                                    role: str = "") -> AsyncIterator[StreamChunk]:
+        """The OpenAI-compatible stream: OpenAI, MiniMax and custom.
+
+        The SAME request the non-streaming call sends, plus
+        ``stream=True``. The chunk shapes differ between the providers,
+        so the text is read out of them by ``_chunk_text``, which knows
+        both the OpenAI ``delta.content`` shape and MiniMax's
+        ``message.content`` shape.
+        """
+        key = self._key(provider)
+        if not key:
+            raise _CannotStream(f"{provider} has no key")
+        if provider == "minimax":
+            kwargs = self._minimax_kwargs(model, messages, tools, temperature,
+                                           max_tokens,
+                                           thinking_mode=thinking_mode,
+                                           role=role)
+            base_url = os.environ.get("MINIMAX_BASE_URL",
+                                      "https://api.minimax.io/v1")
+        elif provider == "custom":
+            kwargs = self._custom_kwargs(model, messages, tools, temperature,
+                                          max_tokens)
+            base_url = os.environ.get("CUSTOM_BASE_URL", "")
+            if not base_url:
+                raise _CannotStream("custom has no base URL")
+        else:
+            kwargs = self._openai_kwargs(model, messages, tools, temperature,
+                                          max_tokens)
+            base_url = None
+
+        try:
+            from openai import AsyncOpenAI
+        except ImportError:
+            async for chunk in self._stream_openai_compat_urllib(
+                    base_url, key, kwargs, model):
+                yield chunk
+            return
+
+        client = (AsyncOpenAI(api_key=key, base_url=base_url) if base_url
+                  else AsyncOpenAI(api_key=key))
+        stream = await client.chat.completions.create(**kwargs, stream=True)
+        in_tok = 0
+        out_tok = 0
+        async for raw in stream:
+            text = _chunk_text(raw)
+            chunk_in, chunk_out = _chunk_usage(raw)
+            if chunk_in or chunk_out:
+                in_tok, out_tok = chunk_in, chunk_out
+            chunk_model = str(_get(raw, "model") or model)
+            yield StreamChunk(text=text, done=False, model=chunk_model,
+                              input_tokens=in_tok, output_tokens=out_tok,
+                              tool_calls=_chunk_tool_calls(raw))
+        yield StreamChunk(text="", done=True, model=model,
+                          input_tokens=in_tok, output_tokens=out_tok)
+
+    async def _stream_openai_compat_urllib(self, base_url, key, kwargs,
+                                            model) -> AsyncIterator[StreamChunk]:
+        """The SSE path, for an environment without the OpenAI SDK."""
+        import urllib.request
+
+        url = f"{str(base_url or '').rstrip('/')}/chat/completions"
+        body = json.dumps(kwargs, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            url, method="POST", data=body,
+            headers={"Authorization": f"Bearer {key}",
+                     "Content-Type": "application/json"},
+        )
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[Any] = asyncio.Queue()
+
+        def _pump() -> None:
+            try:
+                with urllib.request.urlopen(request, timeout=120) as resp:
+                    for raw in resp:
+                        loop.call_soon_threadsafe(
+                            queue.put_nowait,
+                            raw.decode("utf-8", errors="replace"),
+                        )
+            except Exception as exc:  # noqa: BLE001
+                loop.call_soon_threadsafe(queue.put_nowait, exc)
+            else:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        pump = asyncio.to_thread(_pump)
+        in_tok = 0
+        out_tok = 0
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                if isinstance(item, Exception):
+                    raise item
+                for payload in _sse_payloads([str(item)]):
+                    text = _chunk_text(payload)
+                    chunk_in, chunk_out = _chunk_usage(payload)
+                    if chunk_in or chunk_out:
+                        in_tok, out_tok = chunk_in, chunk_out
+                    yield StreamChunk(text=text, done=False, model=model,
+                                      input_tokens=in_tok,
+                                      output_tokens=out_tok)
+            yield StreamChunk(text="", done=True, model=model,
+                              input_tokens=in_tok, output_tokens=out_tok)
+        finally:
+            await pump
+
+    async def _stream_anthropic(self, model, messages, tools, temperature,
+                                 max_tokens) -> AsyncIterator[StreamChunk]:
+        """Anthropic's stream, which carries the text as its own events."""
+        key = self._key("anthropic")
+        if not key:
+            raise _CannotStream("anthropic has no key")
+        try:
+            from anthropic import AsyncAnthropic
+        except ImportError:
+            raise _CannotStream("the anthropic SDK is not installed")
+        client = AsyncAnthropic(api_key=key)
+        system = next((m["content"] for m in messages
+                       if m.get("role") == "system"), "")
+        rest = [m for m in messages if m.get("role") != "system"]
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": rest,
+            "system": system,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            kwargs["tools"] = tools
+        async with client.messages.stream(**kwargs) as stream:
+            async for text in stream.text_stream:
+                yield StreamChunk(text=str(text or ""), done=False, model=model)
+        yield StreamChunk(text="", done=True, model=model)
+
+    async def call_streaming(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        temperature: float = 1.0,
+        max_tokens: int = 16000,
+        *,
+        thinking_mode: str = "auto",
+        model_chain: list[dict[str, Any]] | None = None,
+        role: str = "",
+        task_id: str = "",
+        company_id: str = "",
+    ) -> ModelResponse:
+        """The answer, assembled from the stream.
+
+        The same answer the non-streaming call returns -- that is the
+        invariant -- except that the text was published as it was
+        written. A provider that cannot stream degrades to the ordinary
+        call, so this never fails where the ordinary call succeeds.
+        """
+        parts: list[str] = []
+        tool_calls: dict[int, dict[str, Any]] = {}
+        model_used = model
+        in_tok = 0
+        out_tok = 0
+        error = ""
+        async for chunk in self.stream(
+                model, messages, tools, temperature, max_tokens,
+                thinking_mode=thinking_mode, model_chain=model_chain,
+                role=role, task_id=task_id, company_id=company_id):
+            parts.append(chunk.text)
+            if chunk.model:
+                model_used = chunk.model
+            if chunk.input_tokens:
+                in_tok = chunk.input_tokens
+            if chunk.output_tokens:
+                out_tok = chunk.output_tokens
+            if chunk.error:
+                error = chunk.error
+            for call in chunk.tool_calls:
+                index = int(call.get("index") or 0)
+                slot = tool_calls.setdefault(index, {"name": "", "arguments": ""})
+                if call.get("name"):
+                    slot["name"] = str(call["name"])
+                slot["arguments"] += str(call.get("arguments") or "")
+        text = "".join(parts)
+        # The same cleanup the non-streaming MiniMax path does, so the
+        # two answers are the same answer.
+        if "</think>" in text:
+            text = text.split("</think>", 1)[1].lstrip()
+        calls: list[ToolCall] = []
+        for index in sorted(tool_calls):
+            call = tool_calls[index]
+            try:
+                arguments = json.loads(call.get("arguments") or "{}")
+            except Exception:  # noqa: BLE001
+                arguments = {}
+            calls.append(ToolCall(name=call.get("name", ""),
+                                  arguments=arguments))
+        return ModelResponse(
+            text=text,
+            tool_calls=calls,
+            usage=Usage(input_tokens=in_tok, output_tokens=out_tok),
+            model=model_used,
+            finish_reason="error" if error else "stop",
         )
 
     # ---- image generation ----

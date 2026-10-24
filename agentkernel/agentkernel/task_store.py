@@ -15,9 +15,68 @@ class TaskStore:
         self._cache: dict[str, Task] = {}
         self._subtasks: dict[str, Subtask] = {}
         self._subtasks_path = self.path.parent / "subtasks.json"
+        self._stamp = self._file_stamp()
         self._load()
         self._load_subtasks()
         self._reconcile_leaked_subtasks()
+
+    # ---- another writer ----
+    #
+    # The control plane's REWIND writes the restored job straight to
+    # disk -- that is what makes the restore atomic.  A runtime that
+    # still holds the OLD state in memory would overwrite it on its
+    # next save (it writes the WHOLE file), and the rewind would be
+    # silently undone.  So the store checks the file before it writes,
+    # and adopts the other writer's work.
+    #
+    # What it does NOT do is let the disk overwrite the memory: this
+    # store is the single writer, and the disk is routinely STALE
+    # (the watchdog reads a snapshot, the agent moves on).  Only a
+    # record that is NEWER (by updated_at) wins, and only for a record
+    # this store already knows about.
+
+    def _file_stamp(self) -> tuple[int, int]:
+        """(mtime, size) of tasks.json. Cheap "did somebody else write it?"."""
+        try:
+            st = self.path.stat()
+        except OSError:
+            return (0, 0)
+        return (st.st_mtime_ns, st.st_size)
+
+    def _disk_records(self) -> list[dict[str, Any]]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        records = data.get("tasks") if isinstance(data, dict) else None
+        return [r for r in (records or []) if isinstance(r, dict)]
+
+    def _disk_subtask_records(self) -> list[dict[str, Any]]:
+        try:
+            data = json.loads(self._subtasks_path.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        records = data.get("subtasks") if isinstance(data, dict) else None
+        return [r for r in (records or []) if isinstance(r, dict)]
+
+    def _merge_other_writers(self) -> None:
+        """Adopt a write another process made to a job we know."""
+        stamp = self._file_stamp()
+        if stamp == self._stamp:
+            return
+        for rec in self._disk_records():
+            known = self._cache.get(rec.get("id", ""))
+            if known is None:
+                continue
+            if float(rec.get("updated_at") or 0.0) > float(known.updated_at or 0.0):
+                self._cache[known.id] = self.deserialize(rec)
+        for rec in self._disk_subtask_records():
+            known = self._subtasks.get(rec.get("id", ""))
+            if known is None:
+                continue
+            if float(rec.get("updated_at") or 0.0) > float(known.updated_at or 0.0):
+                self._subtasks[known.id] = Subtask.from_dict(rec)
+        self._stamp = stamp
 
     def _reconcile_leaked_subtasks(self) -> None:
         """Close subtasks that were left open by an OLDER kernel.
@@ -53,32 +112,62 @@ class TaskStore:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             for d in data.get("tasks", []):
-                t = Task(
-                    id=d["id"],
-                    title=d["title"],
-                    spec=d["spec"],
-                    state=TaskState(d["state"]),
-                    created_at=d["created_at"],
-                    updated_at=d["updated_at"],
-                    created_by=d["created_by"],
-                    assigned_to=d.get("assigned_to"),
-                    parent_id=d.get("parent_id"),
-                    artifacts=d.get("artifacts", []),
-                    cost_virtual=d.get("cost_virtual", 0.0),
-                    cost_real=d.get("cost_real", 0.0),
-                    revisions=d.get("revisions", 0),
-                    notes=d.get("notes", []),
-                    history=d.get("history", []),
-                    deadline_at=d.get("deadline_at", 0.0),
-                    # v2.2.130: the job's paid-render count. A task
-                    # written before this field existed carries none,
-                    # and 0 is the honest answer for a job that has
-                    # bought nothing.
-                    render_count=d.get("render_count", 0),
-                )
+                t = self.deserialize(d)
                 self._cache[t.id] = t
         except Exception:
             self._cache = {}
+
+    def reload(self) -> None:
+        """Re-read tasks.json + subtasks.json from disk.
+
+        The rewind writes the restored state straight to disk -- that is
+        what makes the restore atomic -- so the store's in-memory cache
+        has to be dropped and rebuilt from the file that is NOW on disk.
+        The leaked-subtask reconcile is deliberately NOT run here: the
+        restore put back exactly the subtasks the checkpoint held, and
+        the next save() enforces the invariant again.
+        """
+        self._cache = {}
+        self._subtasks = {}
+        self._load()
+        self._load_subtasks()
+        self._stamp = self._file_stamp()
+
+    def serialize(self, t: Task) -> dict[str, Any]:
+        """The on-disk shape of a task.
+
+        Public so the rewind can snapshot a job with the SAME shape the
+        store writes -- one definition, so a checkpoint and a save can
+        never drift apart.
+        """
+        return self._serialize(t)
+
+    @staticmethod
+    def deserialize(d: dict[str, Any]) -> Task:
+        """Rebuild a task from its on-disk shape."""
+        data = dict(d)
+        return Task(
+            id=data["id"],
+            title=data["title"],
+            spec=data.get("spec", {}),
+            state=TaskState(data["state"]),
+            created_at=data.get("created_at", 0.0),
+            updated_at=data.get("updated_at", 0.0),
+            created_by=data.get("created_by", "OWNER"),
+            assigned_to=data.get("assigned_to"),
+            parent_id=data.get("parent_id"),
+            artifacts=data.get("artifacts", []),
+            cost_virtual=data.get("cost_virtual", 0.0),
+            cost_real=data.get("cost_real", 0.0),
+            revisions=data.get("revisions", 0),
+            notes=data.get("notes", []),
+            history=data.get("history", []),
+            deadline_at=data.get("deadline_at", 0.0),
+            # v2.2.130: the job's paid-render count. A task written
+            # before this field existed carries none, and 0 is the
+            # honest answer for a job that has bought nothing.
+            render_count=data.get("render_count", 0),
+        )
 
     def _load_subtasks(self) -> None:
         if not self._subtasks_path.exists():
@@ -124,9 +213,17 @@ class TaskStore:
         return list(self._cache.values())
 
     def save(self, t: Task) -> None:
-        self._cache[t.id] = t
-        self._close_open_subtasks(t)
+        self._merge_other_writers()
+        known = self._cache.get(t.id)
+        # A record another process wrote AFTER we read it (the control
+        # plane's rewind) is newer, so it stands. Ours is based on a
+        # state that no longer exists.
+        if known is None or float(t.updated_at or 0.0) >= float(known.updated_at or 0.0):
+            self._cache[t.id] = t
+        effective = self._cache.get(t.id) or t
+        self._close_open_subtasks(effective)
         self._save()
+        self._stamp = self._file_stamp()
 
     # ---- v2.2.130: the JOB's paid-render count ----
     #
@@ -226,7 +323,10 @@ class TaskStore:
         return self._subtasks.get(subtask_id)
 
     def save_subtask(self, s: Subtask) -> None:
-        self._subtasks[s.id] = s
+        self._merge_other_writers()
+        known = self._subtasks.get(s.id)
+        if known is None or float(s.updated_at or 0.0) >= float(known.updated_at or 0.0):
+            self._subtasks[s.id] = s
         self._save_subtasks()
 
     def all_finals_passed(self, parent_id: str) -> bool:

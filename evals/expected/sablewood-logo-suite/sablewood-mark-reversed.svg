@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="swr-title swr-desc">
+  <title id="swr-title">Sablewood Furniture workshop mark, reversed</title>
+  <desc id="swr-desc">The same table edge, leaf and wordmark as the primary mark, with the inks swapped so the mark reads as oak on deep green.</desc>
+  <rect x="0" y="0" width="512" height="512" fill="#2E4636"/>
+  <g fill="none" stroke="#C8A165" stroke-width="10" stroke-linecap="round">
+    <path d="M96 300 A160 160 0 0 1 416 300"/>
+    <path d="M96 300 L96 340"/>
+    <path d="M416 300 L416 340"/>
+  </g>
+  <g fill="#C8A165">
+    <path d="M256 96 C296 140 300 188 256 228 C212 188 216 140 256 96 Z"/>
+    <path d="M256 132 L256 214" fill="none" stroke="#2E4636" stroke-width="6" stroke-linecap="round"/>
+  </g>
+  <circle cx="256" cy="262" r="9" fill="#C8A165"/>
+  <text x="256" y="404" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="52" letter-spacing="6" fill="#C8A165">SABLEWOOD</text>
+  <rect x="188" y="428" width="136" height="2" fill="#C8A165"/>
+  <text x="256" y="456" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="17" letter-spacing="5" fill="#C8A165">WORKSHOP FURNITURE</text>
+</svg>

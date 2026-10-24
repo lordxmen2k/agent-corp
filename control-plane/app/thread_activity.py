@@ -83,6 +83,197 @@ def _resolve_legacy_file(legacy_id: str, name: str) -> str:
     return candidates[-1]
 
 
+def _legacy_dirs(legacy_id: str) -> list[str]:
+    """Every folder a legacy company's files may live in.
+
+    A company's volume is mounted in more than one way (``_resolve_legacy_file``
+    knows the layouts), so a reader looks in all of them: a trace written
+    under one layout must still be found under another.
+    """
+    base = os.environ.get("AGENT_CORP_DATA", "/data")
+    return [
+        f"{base}/{legacy_id}",
+        f"{base}/companies/{legacy_id}",
+        f"{base}/companies/companies/{legacy_id}",
+    ]
+
+
+def attributed_spans(legacy_id: str, task_id: str) -> list[dict[str, Any]]:
+    """The trace of one job: one span per model call, one per tool call.
+
+    Oldest first, so the reader can watch the job being worked. The
+    spans are the ones the kernel wrote; nothing here is inferred.
+    """
+    if not legacy_id:
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for base in _legacy_dirs(legacy_id):
+        if not task_id:
+            continue
+        directory = os.path.join(base, "traces", task_id)
+        if not os.path.isdir(directory):
+            continue
+        for name in sorted(os.listdir(directory)):
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(directory, name), encoding="utf-8") as f:
+                    span = json.load(f)
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(span, dict):
+                continue
+            span_id = str(span.get("id") or "")
+            if span_id and span_id in seen:
+                continue
+            if span_id:
+                seen.add(span_id)
+            out.append(span)
+    out.sort(key=lambda s: (float(s.get("started_at") or 0.0),
+                             str(s.get("id") or "")))
+    return out
+
+
+def unattributed_spans(legacy_id: str) -> list[dict[str, Any]]:
+    """The spans of a company whose job is not known yet.
+
+    They are facts, but they are not attached to a job, so they are
+    labelled rather than passed off as part of one.
+    """
+    if not legacy_id:
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for base in _legacy_dirs(legacy_id):
+        directory = os.path.join(base, "traces", "_unattributed")
+        if not os.path.isdir(directory):
+            continue
+        for name in sorted(os.listdir(directory)):
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(directory, name), encoding="utf-8") as f:
+                    span = json.load(f)
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(span, dict):
+                continue
+            span_id = str(span.get("id") or "")
+            if span_id and span_id in seen:
+                continue
+            if span_id:
+                seen.add(span_id)
+            out.append(span)
+    out.sort(key=lambda s: (float(s.get("started_at") or 0.0),
+                             str(s.get("id") or "")))
+    return out
+
+
+def find_span(span_id: str, thread_ids: list[str]) -> dict[str, Any] | None:
+    """One span, if it belongs to a job the caller may see.
+
+    The search runs over the caller's OWN jobs, so a span that belongs
+    to somebody else's job is simply not found.
+    """
+    if not span_id or not thread_ids:
+        return None
+    companies: list[str] = []
+    for thread_id in thread_ids:
+        legacy_id, _task_id = resolve_legacy_binding(thread_id)
+        if legacy_id and legacy_id not in companies:
+            companies.append(legacy_id)
+    for legacy_id in companies:
+        for base in _legacy_dirs(legacy_id):
+            traces = os.path.join(base, "traces")
+            if not os.path.isdir(traces):
+                continue
+            for task_dir in sorted(os.listdir(traces)):
+                candidate = os.path.join(traces, task_dir, f"{span_id}.json")
+                if not os.path.isfile(candidate):
+                    continue
+                try:
+                    with open(candidate, encoding="utf-8") as f:
+                        span = json.load(f)
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if isinstance(span, dict):
+                    return span
+    return None
+
+
+def read_stream(legacy_id: str, task_id: str) -> dict[str, Any] | None:
+    """The text being written right now, and who is writing it.
+
+    The kernel writes the streamed text to its own channel, one JSON
+    line per event. A channel that belongs to another job is not read.
+    """
+    if not legacy_id or not task_id:
+        return None
+    for base in _legacy_dirs(legacy_id):
+        path = os.path.join(base, "streams", f"{task_id}.jsonl")
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "rb") as f:
+                size = os.path.getsize(path)
+                if size > 512 * 1024:
+                    f.seek(size - 512 * 1024)
+                    f.readline()
+                chunk = f.read()
+        except OSError:
+            continue
+        lines = chunk.decode("utf-8", errors="replace").splitlines()
+        events: list[dict[str, Any]] = []
+        for line in lines[-4000:]:
+            try:
+                event = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+        if not events:
+            continue
+        # The last start begins the answer being written right now.
+        start = 0
+        for index, event in enumerate(events):
+            if event.get("kind") == "start":
+                start = index
+        current = events[start:]
+        role = ""
+        model = ""
+        text_parts: list[str] = []
+        at = 0.0
+        partial = True
+        for event in current:
+            kind = str(event.get("kind") or "")
+            if kind == "start":
+                role = str(event.get("role") or role)
+                model = str(event.get("model") or model)
+                text_parts = []
+                at = float(event.get("at") or 0.0)
+                partial = True
+                continue
+            if kind == "end":
+                partial = False
+                at = float(event.get("at") or at)
+                continue
+            text_parts.append(str(event.get("text") or ""))
+            if not role:
+                role = str(event.get("role") or "")
+            if not model:
+                model = str(event.get("model") or "")
+            at = float(event.get("at") or at)
+        return {
+            "role": role,
+            "text": "".join(text_parts),
+            "model": model,
+            "at": at,
+            "partial": partial,
+        }
+    return None
+
+
 def _read_tail_lines(path: str | os.PathLike[str], max_lines: int = TAIL_LINES,
                      max_bytes: int = TAIL_BYTES) -> list[str]:
     """The last ``max_lines`` lines of a possibly huge file, without
@@ -258,6 +449,7 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
             "task_state": None, "thread_state": thread_state,
             "agents": [], "messages": [], "subtasks": [],
             "scanned": 0, "matched": 0, "truncated": False,
+            "stream": None,
             "note": "no legacy job dispatched yet",
         }
 
@@ -377,4 +569,6 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
         "agents": agents, "messages": messages, "subtasks": subtasks,
         "scanned": len(lines), "matched": len(messages),
         "truncated": len(lines) >= TAIL_LINES,
+        # The text being written right now, and who is writing it.
+        "stream": read_stream(legacy_id, task_id),
     }

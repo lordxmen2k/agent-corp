@@ -11,7 +11,7 @@ this file is the index.
 The version number counts **deliveries** (v2.2.100): a change that
 ships nothing new is a fix, not a version.
 
-## Unreleased
+## v2.2.129 -- v2.2.132 -- 2026-10-23
 
 **The control plane's data is backed up, and the backup proves itself.**
 
@@ -54,6 +54,97 @@ ships nothing new is a fix, not a version.
 - The docs this repository never had: `README`-adjacent
   `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md` and
   `docs/runbook.md`.
+
+## v2.2.133 -- 2026-10-24
+
+**A worker that answers with prose has NOT done its piece.**
+
+- The live spread stalled on the Kestrel scope proposal (task
+  `c07df582`) and the job could neither finish nor fail. The Writer
+  picked the assignment up, the model replied with TEXT at iteration
+  **zero**, the turn ended, the piece stayed `running`, and nothing
+  happened for forty minutes.
+- The kernel already knew: the piece was running, it had no
+  deliverable path, the worker called no `write_file`, and there was no
+  file on disk. It said nothing. And the force-progress gate could not
+  catch it -- that gate needs six iterations, and this turn ended at
+  zero.
+- Now it says so, in this order: the model is corrected **inside its
+  own turn** (capped at two corrections -- a correction the model
+  ignores twice is a loop); the piece is **re-dispatched** with a fresh
+  assignment (capped at two, counted **on the piece**, because the piece
+  is what is being asked again and the agent is recreated per turn); and
+  when that cap is reached the piece is **FAILED** with a reason and the
+  COO is told that a new plan is needed. A failed piece is a piece the
+  COO re-plans; a piece that is `running` for ever is a job that never
+  finishes.
+- `agentkernel/tests/test_v2133_piece_owes_work.py`: 7 tests, **3 fail
+  on the old code**, on the assertions and not on an import.
+
+**A dependency edge follows a revision.**
+
+- When the QC rejected a piece, the replacement had a **new id** and the
+  dependent still pointed at the old one -- so the dependent waited for
+  ever and the job could not ship. The mirror case was worse: a
+  dependent that had already integrated the rejected copy stayed
+  `passed`, and the job shipped an artifact nobody had reviewed.
+- The edge is now redirected onto the replacement, and the stale
+  dependents are invalidated back to `BLOCKED`, transitively. The stale
+  set is computed from the **original** graph, before the redirect.
+- `agentkernel/tests/test_v2133_dependents_follow_the_revision.py`: 6
+  tests.
+
+**Four substrate primitives: a question you can answer, a job you can
+come back to, a call you can see.**
+
+- **Typed interrupts** (`agentkernel/interrupts.py`). A job stops at a
+  named point and asks a **typed** question -- a string, a number, a
+  boolean or a choice. The answer is validated against the declared
+  type, recorded durably *before* it is handed back to the agent that
+  asked, and the job carries the marker, so "is this job waiting on a
+  human, and on what?" has one answer that survives a restart. The
+  first real raise point is the **revision cap**: when the QC has sent
+  a piece back three times the job needs a *decision*, and a decision
+  has options -- retry with the QC's notes, ship it as it is, cut the
+  scope, or cancel the job.
+- **Rewindable checkpoints** (`agentkernel/rewind.py`). A job can be
+  put back to a named moment and re-run with new input. The present
+  state is checkpointed first, so nothing is destroyed silently; a
+  rewind goes backwards; a live job is not rewound; and the restore is
+  atomic -- the files are staged, a journal is written, and they are
+  renamed in, so a crash leaves the job wholly old or wholly new. The
+  kernel checkpoints at the two moments worth having: **when the QC
+  rules** and **when the job ships**.
+- **Per-call tracing and token streaming** (`agentkernel/tracing.py`).
+  One span per model call and one per tool call: the model, the
+  duration, the token counts and the error -- and deliberately **not**
+  the prompt and **not** the answer, because a trace that carries the
+  customer's words is a trace that leaks them. The live view shows the
+  text arriving instead of a spinner.
+- The operator's side of all three is the control plane
+  (`/api/v2/threads/{id}/interrupts`, `/checkpoints`, `/rewind`,
+  `/trace`, `/stream`), and every one of them is **scoped**: another
+  customer's job is a **404, never a 403**.
+
+**The eval set is a BENCHMARK, not a floor check.**
+
+- `evals/briefs.json` now carries **36 briefs, and every one of them
+  can fail**. Each brief ships with its own reference deliverable and
+  its own *defect* -- the realistic mistake a competent-but-imperfect
+  deliverable makes -- and `scripts/eval_benchmark.py` scores both.
+- The measurement: **36/36 satisfiable** (the reference is full marks),
+  **36/36 able to fail** (the defect does not pass), **0 floor
+  checks**, and the broken-score spread is **0.275** (min 0.675, max
+  0.950).
+- That is the difference the old 20-brief set could not express: 19 of
+  20 briefs scored 1.000, which says a deliverable is not terrible and
+  nothing else. It cannot tell a good deliverable from a great one, and
+  it cannot validate a quality predictor.
+
+**The instrument found a real defect.** The spread ran against the
+**deployed** product, it stalled, and the stall was a kernel bug -- a
+job that could neither finish nor fail. That is what an instrument is
+for.
 
 ## v2.2.127 -- 2026-10-23
 

@@ -951,6 +951,54 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
                 ))
             except Exception:  # noqa: BLE001
                 pass
+            # v2.2.133: a TYPED question for the human, not only a ping.
+            #
+            # The revision cap is the point where the kernel gives up on
+            # a piece that will not converge. That is a point where the
+            # job needs a DECISION -- and a decision has options, a type
+            # and an answer channel. The ping carried the situation; the
+            # interrupt carries the QUESTION, and the job says it is
+            # waiting for that question until a human answers it.
+            #
+            # So the customer can answer "retry with the QC's notes" or
+            # "ship it as it is" or "cut the scope", and the answer goes
+            # back into the job through ONE typed channel instead of a
+            # free-text ping that nobody can act on.
+            try:
+                from . import interrupts as _interrupts
+                _i = _interrupts.raise_interrupt(
+                    task_id=sub.parent_id,
+                    key="qc_fix_direction",
+                    question=(
+                        f"The QC rejected \"{sub.title}\" {sub.revision_count} "
+                        f"times and the piece is not converging. What should "
+                        f"happen next? The QC's last notes: "
+                        f"{str(notes or sub.last_notes or '')[:400]}"),
+                    type=_interrupts.TYPE_CHOICE,
+                    choices=[
+                        "retry_with_the_qc_notes",
+                        "ship_it_as_it_is",
+                        "cut_the_scope",
+                        "cancel_the_job",
+                    ],
+                    point="qc_rejected",
+                    by="QC",
+                    context={
+                        "subtask_id": sub.id,
+                        "title": sub.title,
+                        "assigned_to": sub.assigned_to,
+                        "revision_count": sub.revision_count,
+                        "qc_notes": str(notes or sub.last_notes or "")[:2000],
+                        "deliverable_path": sub.deliverable_path,
+                    },
+                    company_id=ctx.company_id,
+                    tasks=ctx.tasks,
+                )
+                await _interrupts.publish_interrupt(
+                    ctx.bus, _i, ctx.company_id)
+            except Exception:  # noqa: BLE001
+                log.exception("could not raise the interrupt for subtask %s",
+                              sub.id[:8])
     sub.last_verdict = verdict
     sub.last_notes = notes
     if deliverable_path:
@@ -958,6 +1006,21 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
     if content_hash:
         sub.qc_content_hash = content_hash
     ctx.tasks.save_subtask(sub)
+    # v2.2.133: CHECKPOINT THE MOMENT THE QC RULES.
+    #
+    # A verdict is a moment worth being able to come back to: it is the
+    # point where the job's shape changed and the piece was either
+    # accepted or sent back. Taking the checkpoint here means a rewind
+    # can put the job back on the desk of a reviewer, instead of back
+    # to a half-finished plan.
+    try:
+        from .rewind import take_checkpoint
+        take_checkpoint(ctx.tasks, sub.parent_id, label="qc_verdict",
+                        reason=f"QC ruled {verdict}",
+                        company_id=ctx.company_id)
+    except Exception:  # noqa: BLE001
+        log.exception("could not checkpoint the QC verdict of %s",
+                      str(sub.parent_id)[:8])
     if verdict == "pass":
         await _release_dependents(sub, ctx)
         # Check all_final_passed: if every final subtask is passed,
@@ -2465,6 +2528,19 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # moment the job ships -- not the ones that were there when the QC
     # was called.
     if new_state == TaskState.DELIVERED:
+        # v2.2.133: CHECKPOINT THE MOMENT THE JOB SHIPS.
+        #
+        # "Shipped" is the state a customer would want back. The
+        # checkpoint is taken BEFORE the package is rebuilt, so it holds
+        # the job exactly as it was the instant it went out.
+        try:
+            from .rewind import take_checkpoint
+            take_checkpoint(ctx.tasks, task_id, label="shipped",
+                            reason="the job was delivered",
+                            company_id=ctx.company_id)
+        except Exception:  # noqa: BLE001
+            log.exception("could not checkpoint the shipped job %s",
+                          str(task_id)[:8])
         _ship_package(ctx, task_id)
     # broadcast (dashboard-only, not all agents — task state changes are
     # coordination-relevant, not inbox-flood)
@@ -3125,6 +3201,29 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
 
     if revision_targets:
         from .task import SubtaskState as _SS
+        # v2.2.132. THE REPLACEMENT OF A PIECE IS KNOWN HERE, so the
+        # DEPENDENTS can be told about it.
+        #
+        # The deadlock this closes. A piece B may depend on a piece A.
+        # ``Subtask.is_ready`` says B is ready when every dependency is
+        # PASSED. When the QC rejects A, A is superseded by a NEW piece
+        # A' -- a different id -- and A becomes SUPERSEDED, which is
+        # terminal and is NOT PASSED. So B waits for A forever: A can
+        # never pass again, and A' is not A. ``_release_dependents``
+        # looks for siblings whose ``depends_on`` names the piece that
+        # just passed, so when A' passes it does not find B. B stays
+        # BLOCKED for ever and the job can never ship.
+        #
+        # In a graph runtime this is the conditional edge: the edge B
+        # -> A has to FOLLOW the revision. Here the edge is a field, so
+        # the edge is REDIRECTED.
+        replacement_for: dict[str, str] = {}
+        for sub, item in created:
+            spec = item.get("spec") or {}
+            rev_of = str(spec.get("revision_of") or "")
+            if rev_of:
+                replacement_for[rev_of] = sub.id
+
         for old in ctx.tasks.all_subtasks(parent_id=task_id):
             if old.id not in revision_targets:
                 continue
@@ -3141,6 +3240,10 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             ctx.tasks.save_subtask(old)
             log.info("submit_plan: superseded subtask %s (replaced by a revision)",
                      old.id[:8])
+
+        if replacement_for:
+            _redirect_dependents_after_revision(
+                ctx, task_id, replacement_for)
 
     # Phase 2.5 was: translate `depends_on_titles` to ids. v2.2.56
     # moved that translation ABOVE, into the single resolution pass, so
@@ -6371,6 +6474,142 @@ def _run_deterministic_checks(
     # "good" means. One implementation, two callers.
     failures.extend(drafts.check_text(content, checks, path=deliverable_path))
     return failures
+
+
+def _redirect_dependents_after_revision(
+        ctx: Any, task_id: str,
+        replacement_for: dict[str, str]) -> list[str]:
+    """Point the dependents of a revised piece at the REVISION.
+
+    v2.2.132. ``replacement_for`` maps the id of a superseded piece to
+    the id of the piece that replaces it.
+
+    Two things happen, and they are the two halves of one rule:
+
+    1. **The edge is redirected.** A piece whose ``depends_on`` names
+       the superseded piece now names the REPLACEMENT. Without this the
+       dependent waits for a piece that can never pass again, and the
+       job can never ship.
+
+    2. **A stale dependent is invalidated.** A piece that had already
+       PASSED -- it integrated the copy the QC rejected -- is reset to
+       BLOCKED, so it waits for the new copy and runs again. Its old
+       output was built on content that no longer exists; shipping it
+       would ship something nobody reviewed.
+
+    The invalidation is TRANSITIVE: if C depends on B and B depends on
+    A, then a revision of A invalidates B and C.
+
+    What it does NOT do:
+
+    * It does not touch a piece that is already SUPERSEDED or FAILED.
+      Those are dead branches; the kernel leaves them alone.
+    * It does not re-dispatch anything. The piece goes to BLOCKED and
+      the normal ``_release_dependents`` path releases it when the
+      replacement passes. One path releases a dependent, not two.
+    * It does not touch a DELIVERED job. A delivered job is final
+      unless the CUSTOMER asks for a change, and that is an explicit
+      versioned reopening through the changes contract, not a side
+      effect of a plan.
+
+    Returns the ids of the pieces that were reset.
+    """
+    from .task import SubtaskState as _SS
+    try:
+        siblings = ctx.tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the pieces of %s", str(task_id)[:8])
+        return []
+    if not siblings:
+        return []
+
+    # A delivered job is final. The customer's change request is the
+    # only thing that reopens it.
+    try:
+        parent = ctx.tasks.get(task_id)
+        if parent is not None:
+            from .task import TaskState
+            st = getattr(parent, "state", None)
+            if isinstance(st, str):
+                st = TaskState(st)
+            if st in TaskState.terminal():
+                return []
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the task %s", str(task_id)[:8])
+        return []
+
+    by_id = {s.id: s for s in siblings}
+
+    # 1. FIND the stale pieces, from the ORIGINAL graph.
+    #    This has to happen BEFORE the edges are redirected: after the
+    #    redirect a dependent names the REPLACEMENT, so the superseded
+    #    piece is no longer in its deps and the piece looks fresh when
+    #    it is not.
+    #
+    #    Stale means: the piece (transitively) depends on a superseded
+    #    piece. Whether it must be RESET is decided later, from its
+    #    own state.
+    superseded = set(replacement_for.keys())
+    stale: set[str] = set()
+    frontier = set(superseded)
+    changed = True
+    while changed:
+        changed = False
+        for s in siblings:
+            if s.id in stale or s.id in frontier:
+                continue
+            if any(d in frontier for d in (s.depends_on or [])):
+                stale.add(s.id)
+                frontier.add(s.id)
+                changed = True
+
+    # 2. REDIRECT the edges.
+    for s in siblings:
+        deps = list(s.depends_on or [])
+        if not deps:
+            continue
+        new_deps = [replacement_for.get(d, d) for d in deps]
+        if new_deps != deps:
+            s.depends_on = new_deps
+            try:
+                ctx.tasks.save_subtask(s)
+            except Exception:  # noqa: BLE001
+                log.exception("could not save the redirected deps of %s",
+                              s.id[:8])
+            log.info(
+                "revision: piece %s now depends on the revision of %s",
+                s.id[:8], ",".join(d[:8] for d in deps
+                                   if d in replacement_for))
+
+    # 3. INVALIDATE the stale pieces that already produced something on
+    #    top of the content that has just been replaced.
+    reset: list[str] = []
+    for sid in sorted(stale):
+        s = by_id.get(sid)
+        if s is None:
+            continue
+        if s.state not in (_SS.PASSED, _SS.IN_QC):
+            # BLOCKED pieces are already waiting; the redirect is enough.
+            continue
+        was = s.state.value
+        # force=True: PASSED is terminal, and this is the ONE case where
+        # the kernel deliberately reopens a passed piece -- because the
+        # content it was built on has been replaced.
+        moved = s.transition(_SS.BLOCKED, by="kernel", force=True,
+                             note=("its input was revised; it must run "
+                                   "again against the new version"))
+        if not moved:
+            continue
+        s.updated_at = time.time()
+        try:
+            ctx.tasks.save_subtask(s)
+        except Exception:  # noqa: BLE001
+            log.exception("could not save the reset piece %s", s.id[:8])
+        reset.append(s.id)
+        log.info("revision: piece %s (%s) was PASSED on content that has "
+                 "been revised; it is reset so it runs again",
+                 s.id[:8], was)
+    return reset
 
 
 async def _release_dependents(passed_subtask, ctx) -> None:

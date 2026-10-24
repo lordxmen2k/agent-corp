@@ -429,6 +429,21 @@ app.include_router(v2_api.router)
 from app import v2132_ops
 app.include_router(v2132_ops.router)
 
+# v2.2.133: the TRACE of a job -- one span per model call, one per tool
+# call -- and the live text of the agent that is writing right now.
+from app import v2132_trace
+app.include_router(v2132_trace.router)
+
+# v2.2.133: the typed interrupts -- a job that stops at a named point
+# and waits for a human to answer, and the route that answers it.
+from app import v2132_interrupt
+app.include_router(v2132_interrupt.router)
+
+# v2.2.133: the REWIND -- a job's checkpoints, and the route that puts
+# the job back to one of them and runs it again.
+from app import v2132_rewind
+app.include_router(v2132_rewind.router)
+
 # Run the v0.8.x → v2.0 one-shot migration on import. Idempotent.
 migrate_to_v2.run()
 

@@ -36,6 +36,24 @@ pass, however good the rest of it is.
 
 This module is import-safe and dependency-free: CI runs it with no API
 key and no network.
+
+Two rules this module keeps, both of them about not guessing
+--------------------------------------------------------------------
+
+**A binary file is not text.** A raster image read as UTF-8 comes back as a
+run of replacement characters. Scoring that as prose would let a bitmap
+satisfy a requirement it never met, so a binary file contributes NOTHING
+to the content checks (``is_binary``). The rubric cannot judge an image's
+pixels and it says so by finding nothing in the file. Vector artwork
+(SVG), subtitle files (SRT), CSV and markdown are text, and the rubric
+judges those properly.
+
+**A brief has to be able to fail.** Every brief in the set carries a
+``defect`` -- the realistic mistake a competent-but-imperfect deliverable
+makes. ``apply_defect`` applies it to the reference deliverable so the
+scorer can be shown to REJECT it. A brief whose reference is full marks
+and whose defect still passes is a floor check, and
+``scripts/eval_benchmark.py`` says so by name.
 """
 from __future__ import annotations
 
@@ -147,6 +165,51 @@ def expected_files(brief: dict[str, Any]) -> dict[str, str] | None:
     return out
 
 
+def reference_deliverable(brief: dict[str, Any]) -> dict[str, str]:
+    """The reference deliverable as a {name: content} mapping.
+
+    A set brief's reference is a folder; a document brief's is one file.
+    The benchmark needs both in the same shape, so this is the ONE
+    reader for "what the reference deliverable actually is".
+    """
+    files = expected_files(brief)
+    if files is not None:
+        return files
+    name = Path(str(brief.get("output_path") or "deliverable.md")).name
+    path = EXPECTED_DIR / f"{brief['id']}.md"
+    return {name: (path.read_text(encoding="utf-8", errors="replace")
+                   if path.exists() else "")}
+
+
+def is_binary(text: str) -> bool:
+    """Is this content text at all?
+
+    A raster image read as UTF-8 with ``errors="replace"`` comes back as
+    a run of replacement characters, and a rubric that scored that as
+    prose would let a PNG satisfy a requirement it never met -- the
+    opposite of what a benchmark is for.
+
+    So a binary file contributes NOTHING to the content checks. The
+    rubric cannot judge an image's pixels; it says so by finding
+    nothing in the file, and it never guesses. Vector artwork (SVG),
+    subtitle files (SRT), CSV and markdown are text, and the rubric
+    judges those properly.
+    """
+    if not text:
+        return False
+    if "\x00" in text:
+        return True
+    bad = text.count("\ufffd")
+    return bad > 0 and bad * 20 >= len(text)
+
+
+def _text_only(files: dict[str, str] | None) -> dict[str, str]:
+    """The files whose content is text. A binary file contributes nothing."""
+    if not files:
+        return {}
+    return {name: body for name, body in files.items() if not is_binary(body)}
+
+
 # ---- scoring ------------------------------------------------------------
 
 def _weights(brief: dict[str, Any]) -> dict[str, float]:
@@ -168,10 +231,14 @@ def _package_content(files: dict[str, str] | None) -> str:
     v2.2.55. A landing page is not a document, so the checks that ask
     "does it mention pricing" have to look at the WHOLE deliverable: the
     price table may be in the HTML and the copy in the script.
+
+    Binary files (a raster image) contribute nothing: they are not
+    text and the rubric does not read pixels.
     """
-    if not files:
+    text_files = _text_only(files)
+    if not text_files:
         return ""
-    return "\n".join(files.values())
+    return "\n".join(text_files.values())
 
 
 def _contract_score(brief: dict[str, Any], path: str | None,
@@ -293,9 +360,14 @@ def _constraint_files(brief: dict[str, Any], content: str,
 
     A set deliverable has the mapping it was given. A document brief
     has one file: the one the brief asked for.
+
+    A binary file is not in the map: the rubric cannot check a raster
+    image's bytes, and a constraint that names one fails rather than
+    passing on a guess.
     """
     if files:
-        return {str(name).lstrip("./"): body for name, body in files.items()}
+        return {str(name).lstrip("./"): body
+                for name, body in _text_only(files).items()}
     name = Path(str(brief.get("output_path") or "deliverable.md")).name
     return {name: content or ""}
 
@@ -370,6 +442,123 @@ def _constraints_score(brief: dict[str, Any], content: str,
     # of a correct one. That is exactly the floor check this dimension
     # exists to end.
     return 0.0, "; ".join(failures[:6])
+
+
+# ---- the defect: what a good answer gets wrong -------------------------
+#
+# A brief that its own reference deliverable passes is SATISFIABLE. That
+# is half of a benchmark. The other half is that the brief can FAIL: a
+# competent-but-imperfect deliverable -- the one a customer actually
+# receives -- has to score below the bar.
+#
+# So every brief carries a DEFECT: the realistic mistake, named. It is
+# data, not code, because a defect that lived in the scorer would be the
+# scorer's opinion rather than the brief's contract. The ops self-test
+# already proved three briefs could fail by hand; this makes the whole
+# set say the same thing, and the benchmark script reads it.
+#
+DEFECT_OPS = ("replace", "delete", "delete_lines", "replace_lines",
+              "delete_section")
+
+
+def defect_for(brief: dict[str, Any]) -> dict[str, Any]:
+    """The defect model of a brief, or an empty dict."""
+    defect = brief.get("defect") or {}
+    return defect if isinstance(defect, dict) else {}
+
+
+def _defect_target(brief: dict[str, Any], files: dict[str, str]) -> str:
+    """The file the defect lands in: the named one, else the entry point."""
+    named = str(defect_for(brief).get("file") or "").strip()
+    if named:
+        return named
+    entry = Path(str(brief.get("output_path") or "")).name
+    if entry in files:
+        return entry
+    return next(iter(files), "")
+
+
+def _delete_section(body: str, heading: str) -> tuple[str, bool]:
+    """Remove a whole section: its heading and its body, up to the next
+    heading of the same or a higher level."""
+    lines = body.splitlines(keepends=True)
+    start = -1
+    level = 0
+    for i, line in enumerate(lines):
+        m = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if m and heading.lower() in m.group(2).lower():
+            start = i
+            level = len(m.group(1))
+            break
+    if start < 0:
+        return body, False
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        m = re.match(r"^(#{1,6})\s+", lines[j])
+        if m and len(m.group(1)) <= level:
+            end = j
+            break
+    return "".join(lines[:start] + lines[end:]), True
+
+
+def apply_defect(brief: dict[str, Any],
+                 files: dict[str, str] | None) -> tuple[dict[str, str], str]:
+    """The broken version of a deliverable, and what was done to it.
+
+    Returns ``(files, note)``. The note is the defect's own summary when
+    the defect applied, and an explanation when it could not -- a brief
+    whose defect does not match its reference is a broken brief, and the
+    benchmark reports it rather than scoring it.
+    """
+    defect = defect_for(brief)
+    out = dict(files or {})
+    if not defect:
+        return out, "no defect model"
+    target = _defect_target(brief, out)
+    if target not in out:
+        return out, f"the defect names {target!r}, which is not in the deliverable"
+    body = out[target]
+    op = str(defect.get("op") or "replace")
+
+    if op == "replace":
+        find = str(defect.get("find") or "")
+        if not find or find not in body:
+            return out, f"the defect could not be applied: {find!r} is not in {target}"
+        out[target] = body.replace(find, str(defect.get("replace") or ""), 1)
+    elif op == "delete":
+        find = str(defect.get("find") or "")
+        if not find or find not in body:
+            return out, f"the defect could not be applied: {find!r} is not in {target}"
+        out[target] = body.replace(find, "", 1)
+    elif op in ("delete_lines", "replace_lines"):
+        pattern = str(defect.get("pattern") or "")
+        count = int(defect.get("count") or 1)
+        lines = body.splitlines(keepends=True)
+        done = 0
+        for i, line in enumerate(lines):
+            if done >= count or not re.search(pattern, line):
+                continue
+            if op == "delete_lines":
+                lines[i] = ""
+            else:
+                lines[i] = re.sub(pattern, str(defect.get("replacement") or ""),
+                                  line, count=1)
+            done += 1
+        if not done:
+            return out, (f"the defect could not be applied: no line in "
+                         f"{target} matches {pattern!r}")
+        out[target] = "".join(lines)
+    elif op == "delete_section":
+        heading = str(defect.get("heading") or "")
+        new_body, ok = _delete_section(body, heading)
+        if not ok:
+            return out, (f"the defect could not be applied: {target} has no "
+                         f"section headed {heading!r}")
+        out[target] = new_body
+    else:
+        return out, f"unknown defect op: {op!r}"
+
+    return out, str(defect.get("summary") or op)
 
 
 # ---- what the brief actually asked for ---------------------------------

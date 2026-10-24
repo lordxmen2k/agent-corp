@@ -303,6 +303,16 @@ STATISTIC_COUNTERS = frozenset({
     # the quality budget a measure of the kernel's own gate, which is
     # exactly the mistake v2.2.54 fixed.
     "revision_handoff_refused",
+    # v2.2.133: the kernel told the worker, inside its own turn, that
+    # the piece was not done -- the model had answered with prose
+    # instead of writing the file. The kernel caught it BEFORE the
+    # piece could be stranded, so the job was never at risk: this is
+    # the same shape as "revision_handoff_refused".
+    "piece_correction_given",
+    # v2.2.133: the kernel re-dispatched a piece the worker kept
+    # leaving unfinished. It re-asked the worker -- the kernel doing
+    # its job, not the job being at risk.
+    "piece_redispatched",
 })
 
 
@@ -338,6 +348,11 @@ DELIVERABLE_RISK_COUNTERS = frozenset({
     "revision_cap_escalation",
     # The stall watchdog gave up: no progress, no deliverable.
     "stall_recovery_gave_up",
+    # v2.2.133: a piece was FAILED because the worker never produced
+    # the deliverable. The kernel tried (it corrected the model and it
+    # re-dispatched the piece) and the job was STILL in trouble: this
+    # is exactly the shape the risk counter is for.
+    "piece_failed_no_work",
     # The model reported a deliverable path that did not exist, so the
     # artifact may not be where the kernel thinks it is.
     "deliverable_path_corrected",
@@ -2979,6 +2994,16 @@ class MessageBus:
             # STATISTIC_COUNTERS): the kernel caught it before the
             # reviewer did, so the job was never at risk.
             "revision_handoff_refused": 0,
+            # v2.2.133: a worker answered with prose and produced no
+            # file. The kernel corrected it in-turn ("piece_correction_
+            # given"), re-dispatched the piece ("piece_redispatched"),
+            # and -- when the cap was reached -- failed the piece
+            # ("piece_failed_no_work"). All three are REGISTERED here:
+            # an unregistered counter is dropped by the loader and its
+            # count resets on every restart.
+            "piece_correction_given": 0,
+            "piece_redispatched": 0,
+            "piece_failed_no_work": 0,
             "role_turn_end_on_send": 0,      # turn ended after the role sent its contribution
             # v2.2.76: ONE counter for the ONE behaviour "the kernel said
             # stop and wait". It covers the open BARRIER and the

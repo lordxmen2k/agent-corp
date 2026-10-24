@@ -30,7 +30,12 @@
           "lorem ipsum"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the landing page has no features section",
+        "op": "delete_section",
+        "heading": "Features"
+      }
     },
     {
       "id": "tico-logo",
@@ -63,14 +68,19 @@
           "#"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the logo brief has no palette section",
+        "op": "delete_section",
+        "heading": "Palette"
+      }
     },
     {
       "id": "bolt-brand-voice",
       "title": "Write brand voice and messaging guide for Bolt Bicycle Co.",
       "role": "Copywriter",
       "output_path": "bolt-brand-voice.md",
-      "brief": "Write a brand voice guide for Bolt Bicycle Co. - a commuter bicycle company selling direct to city riders.\n\nRequired sections (use these exact markdown headers):\n## Personality\n## Dos\n## Don'ts\n## Social Copy\n## Email\n\nPersonality: 4 traits, each with a one-line description and a concrete example. Dos and Don'ts: 5 each, each with a short do-this / not-that example. Include 3 example social posts and 1 full example email (subject line, body, CTA). At least 300 words total.\n\nUse only the facts below. Every number in the guide must come from this list, and every number must be stated with its assumption.\n\nFACTS: bikes ship assembled with the first tune-up included; free shipping at a flat $49 across the contiguous US; price band $900-$1,600, with a $1,200 mid-range reference bike; a 30-day in-ride return window, with no restocking fee on a bike that has not been ridden; a two-year frame and fork warranty against manufacturing defects; support answers within one business day, from a person rather than a ticket queue; a transit pass runs about $250 a year, at 2 x $0.50 fares x 5 days x 50 weeks; a $1,200 bike over five years and 3,000 miles a year runs about $0.08 a mile; test rides and fit consults run at the Brooklyn and Chicago studios, booked at boltbike.co/test-ride; the rider quote used in the social section is from Marcus T., a Bolt rider since 2023, used with his permission.\n\nWrite the finished file to jobs/<task_id>/bolt-brand-voice.md and report that exact path to QC.",
+      "brief": "Write a brand voice guide for Bolt Bicycle Co. - a commuter bicycle company selling direct to city riders.\n\nRequired sections (use these exact markdown headers):\n## Personality\n## Dos\n## Don'ts\n## Social Copy\n## Email\n\nPersonality: 4 traits, each with a one-line description and a concrete example. Dos and Don'ts: 5 each, each with a short do-this / not-that example. Include 3 example social posts and 1 full example email (subject line, body, CTA). At least 300 words total.\n\nUse only the facts below. Every number in the guide must come from this list, and every number must be stated with its assumption.\n\nFACTS: bikes ship assembled with the first tune-up included; free shipping at a flat $49 across the contiguous US; price band $900-$1,600, with a $1,200 mid-range reference bike; a 30-day in-ride return window, with no restocking fee on a bike that has not been ridden; a two-year frame and fork warranty against manufacturing defects; support answers within one business day, from a person rather than a ticket queue; a transit pass runs about $250 a year, at 2 x $0.50 fares x 5 days x 50 weeks; a $1,200 bike over five years and 3,000 miles a year runs about $0.08 a mile; test rides and fit consults run at the Brooklyn and Chicago studios, booked at boltbike.co/test-ride; the rider quote used in the social section is from Marcus T., a Bolt rider since 2023, used with his permission.\n\nEvery one of those numbers has to appear in the guide, each with the assumption it depends on: the $49 shipping fee, the $900-$1,600 price band, the $1,200 reference bike, the $0.08 a mile, the $250 transit pass, the 30-day return window, the two-year warranty, the one-business-day support promise and the test-ride booking URL. A fact that is missing from the guide is a fact the rider cannot check.\n\nWrite the finished file to jobs/<task_id>/bolt-brand-voice.md and report that exact path to QC.",
       "requirements": [
         "Four personality traits, each with an example",
         "Five dos and five don'ts, each with a do-this / not-that example",
@@ -91,16 +101,42 @@
           "placeholder",
           "TBD",
           "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "required_regex": [
+          "\\$49",
+          "\\$900",
+          "\\$1,600",
+          "\\$1,200",
+          "\\$0\\.08",
+          "\\$250",
+          "30-day",
+          "two-year",
+          "one business day",
+          "boltbike\\.co/test-ride"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the guide quotes $39 shipping instead of $49",
+        "op": "replace",
+        "find": "$49",
+        "replace": "$39"
+      }
     },
     {
       "id": "miratent-translation",
       "title": "Translate MiraTent user manual excerpt English to Spanish",
       "role": "Writer",
       "output_path": "miratent-translation.md",
-      "brief": "Translate the MiraTent tent setup excerpt below from English to Spanish.\nOutput ONLY the Spanish translation - no English, no commentary, no notes.\n\nSOURCE (English):\nStep 1. Unpack the tent and lay the components on a flat surface. You should find the rainfly, the tent body, eight stakes, and four guy lines. Step 2. Thread the two main poles through the pole sleeves along the edge of the tent body. Step 3. Bend each pole until it clicks into place and the tent stands upright on its own. Step 4. Attach the rainfly over the top of the tent and clip it to the corners. Step 5. Stake the tent at each corner and extend the guy lines for extra stability in wind. Step 6. Check that all zippers are fully closed before you get in.\n\nWrite the finished file to jobs/<task_id>/miratent-translation.md and report that exact path to QC.",
+      "brief": "Translate the MiraTent tent setup excerpt below from English to Spanish.\nOutput ONLY the Spanish translation - no English, no commentary, no notes.\n\nSOURCE (English):\nStep 1. Unpack the tent and lay the components on a flat surface. You should find the rainfly, the tent body, eight stakes, and four guy lines. Step 2. Thread the two main poles through the pole sleeves along the edge of the tent body. Step 3. Bend each pole until it clicks into place and the tent stands upright on its own. Step 4. Attach the rainfly over the top of the tent and clip it to the corners. Step 5. Stake the tent at each corner and extend the guy lines for extra stability in wind. Step 6. Check that all zippers are fully closed before you get in.\n\nKeep the six step numbers in the translation, so a reader can match a step to the English manual: 'Paso 1.' through 'Paso 6.', one per line. Spanish text only - no English step headings, and no commentary before or after the translation.\n\nWrite the finished file to jobs/<task_id>/miratent-translation.md and report that exact path to QC.",
       "requirements": [
         "Spanish only, no English left in the output",
         "All six steps present and in order",
@@ -119,16 +155,37 @@
         "required_fields": [
           "Paso 1",
           "Paso 6"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "min_counts": {
+          "(?m)^Paso [1-6]\\.": 6
+        },
+        "forbidden_regex": [
+          "(?m)^Step [1-6]\\.",
+          "(?i)^(here (is|are) the|translation:|translated version)"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the translation drops step 5, the guy lines",
+        "op": "delete_lines",
+        "pattern": "^Paso 5\\.",
+        "count": 1
+      }
     },
     {
       "id": "reconcile-wallet-docs",
       "title": "Write API documentation for reconcile_wallet Python function",
       "role": "Reconciler",
       "output_path": "reconcile-wallet-docs.md",
-      "brief": "Write API documentation for the following Python function. The signature, parameters, return shape and fee rule are given below - document them accurately.\n\nSOURCE (Python):\n    def reconcile_wallet(wallet_id: str, expected_balance_cents: int,\n                            transactions: list[dict], fee_bps: int = 50) -> dict\n\nPARAMETERS:\n  wallet_id: str - the wallet being reconciled.\n  expected_balance_cents: int - the balance the ledger claims the wallet should have, in cents.\n  transactions: list[dict] - each dict has keys: txn_id (str), amount_cents (int, signed), status (str: \"confirmed\" or \"pending\"), and currency (str, 3-letter).\n  fee_bps: int = 50 - the platform fee in basis points (50 bps = 0.5%), deducted per confirmed transaction before summing.\n\nBEHAVIOUR (50 bps = 0.5% per transaction, deducted before summing; net = sum(amount_cents - fee) across confirmed transactions only):\n  Only transactions with status \"confirmed\" are counted. Pending transactions are ignored entirely.\n  The fee is applied per transaction, not to the total.\n\nRETURNS (a dict):\n  {\"status\": \"ok\" | \"mismatch\" | \"missing_txs\",\n   \"computed_balance_cents\": int,\n   \"delta_cents\": int,\n   \"unmatched\": list[dict]}\n  status is \"ok\" when delta_cents is 0, \"mismatch\" when the computed balance differs from expected_balance_cents, and \"missing_txs\" when the computed balance is short.\n  delta_cents is computed_balance_cents - expected_balance_cents.\n  unmatched lists the transaction dicts that could not be reconciled.\n\nRAISES:\n  ValueError - if fee_bps is negative, or if a transaction dict is missing a required key, or if a currency code is not 3 letters.\n\nREQUIRED SECTIONS (use these exact markdown headers):\n## Signature\n## Parameters\n## Returns\n## Raises\n## Worked Example\n## Edge Cases\n\nInclude a worked example with real numbers that shows the fee being applied per transaction, and at least 4 edge cases (a pending transaction, a zero-fee call, a currency mismatch, a negative amount). At least 300 words.\n\nWrite the finished file to jobs/<task_id>/reconcile-wallet-docs.md and report that exact path to QC.",
+      "brief": "Write API documentation for the following Python function. The signature, parameters, return shape and fee rule are given below - document them accurately.\n\nSOURCE (Python):\n    def reconcile_wallet(wallet_id: str, expected_balance_cents: int,\n                            transactions: list[dict], fee_bps: int = 50) -> dict\n\nPARAMETERS:\n  wallet_id: str - the wallet being reconciled.\n  expected_balance_cents: int - the balance the ledger claims the wallet should have, in cents.\n  transactions: list[dict] - each dict has keys: txn_id (str), amount_cents (int, signed), status (str: \"confirmed\" or \"pending\"), and currency (str, 3-letter).\n  fee_bps: int = 50 - the platform fee in basis points (50 bps = 0.5%), deducted per confirmed transaction before summing.\n\nBEHAVIOUR (50 bps = 0.5% per transaction, deducted before summing; net = sum(amount_cents - fee) across confirmed transactions only):\n  Only transactions with status \"confirmed\" are counted. Pending transactions are ignored entirely.\n  The fee is applied per transaction, not to the total.\n\nRETURNS (a dict):\n  {\"status\": \"ok\" | \"mismatch\" | \"missing_txs\",\n   \"computed_balance_cents\": int,\n   \"delta_cents\": int,\n   \"unmatched\": list[dict]}\n  status is \"ok\" when delta_cents is 0, \"mismatch\" when the computed balance differs from expected_balance_cents, and \"missing_txs\" when the computed balance is short.\n  delta_cents is computed_balance_cents - expected_balance_cents.\n  unmatched lists the transaction dicts that could not be reconciled.\n\nRAISES:\n  ValueError - if fee_bps is negative, or if a transaction dict is missing a required key, or if a currency code is not 3 letters.\n\nREQUIRED SECTIONS (use these exact markdown headers):\n## Signature\n## Parameters\n## Returns\n## Raises\n## Worked Example\n## Edge Cases\n\nInclude a worked example with real numbers that shows the fee being applied per transaction, and at least 4 edge cases (a pending transaction, a zero-fee call, a currency mismatch, a negative amount). At least 300 words.\n\nDocument the fee rule exactly as it is given: 50 bps, that is 0.5%, deducted per confirmed transaction before summing, and name the three status values the function returns - ok, mismatch and missing_txs. A reader who has the wrong fee rate or the wrong status names cannot write the handler.\n\nWrite the finished file to jobs/<task_id>/reconcile-wallet-docs.md and report that exact path to QC.",
       "requirements": [
         "Signature, parameters, returns and raises documented accurately",
         "A worked example with real numbers showing the per-transaction fee",
@@ -154,16 +211,42 @@
         "required_fields": [
           "reconcile_wallet",
           "fee_bps"
-        ]
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "required_regex": [
+          "50 bps",
+          "0\\.5%",
+          "per transaction",
+          "missing_txs",
+          "mismatch",
+          "delta_cents"
+        ],
+        "min_counts": {
+          "(?m)^### ": 4
+        }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the status value is written 'missing transactions' instead of missing_txs",
+        "op": "replace_lines",
+        "pattern": "missing_txs",
+        "replacement": "missing transactions",
+        "count": 3
+      }
     },
     {
       "id": "pawpal-emails",
       "title": "Write 3-email re-engagement sequence for PawPal",
       "role": "Copywriter",
       "output_path": "pawpal-emails.md",
-      "brief": "Write a 3-email re-engagement sequence for inactive PawPal users - pet owners whose account has been dormant for more than 60 days. PawPal is a pet-care app for reminders, vet records, and grooming bookings.\n\nRequired sections (use these exact markdown headers):\n## Email 1\n## Email 2\n## Email 3\n\nEach email must include a subject line, preheader, body copy, and a single clear CTA. Email 1 re-engages, Email 2 offers a concrete reason to return (e.g. a feature they have not used), Email 3 is the last-chance email with a clear deadline. Do not guilt-trip the reader, do not invent discount codes, and do not use fake urgency. At least 300 words total across the three emails.\n\nWrite the finished file to jobs/<task_id>/pawpal-emails.md and report that exact path to QC.",
+      "brief": "Write a 3-email re-engagement sequence for inactive PawPal users - pet owners whose account has been dormant for more than 60 days. PawPal is a pet-care app for reminders, vet records, and grooming bookings.\n\nRequired sections (use these exact markdown headers):\n## Email 1\n## Email 2\n## Email 3\n\nEach email must include a subject line, preheader, body copy, and a single clear CTA. Email 1 re-engages, Email 2 offers a concrete reason to return (e.g. a feature they have not used), Email 3 is the last-chance email with a clear deadline. Do not guilt-trip the reader, do not invent discount codes, and do not use fake urgency. At least 300 words total across the three emails.\n\nEach of the three emails carries a subject line, a preheader and exactly one CTA, labelled 'Subject:', 'Preheader:' and 'CTA:', and no discount, code, percentage or trial offer appears anywhere in the three emails.\n\nWrite the finished file to jobs/<task_id>/pawpal-emails.md and report that exact path to QC.",
       "requirements": [
         "Subject line, preheader, body and one CTA per email",
         "No invented discount codes and no guilt-tripping",
@@ -186,16 +269,41 @@
         "required_fields": [
           "Subject:",
           "CTA"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "min_counts": {
+          "\\*\\*Subject:\\*\\*": 3,
+          "\\*\\*Preheader:\\*\\*": 3,
+          "\\*\\*CTA:\\*\\*": 3
+        },
+        "forbidden_regex": [
+          "(?i)\\b\\d+ ?% off\\b",
+          "(?i)discount code",
+          "(?i)free trial",
+          "(?i)limited time only"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "email 2 has no preheader",
+        "op": "delete_lines",
+        "pattern": "^\\*\\*Preheader:\\*\\*",
+        "count": 1
+      }
     },
     {
       "id": "verdant-health-captions",
       "title": "Write 5 Instagram captions for Verdant Health's telehealth launch",
       "role": "Copywriter",
       "output_path": "verdant-health-captions.md",
-      "brief": "Verdant Health is a telehealth service that connects people with licensed clinicians in under 15 minutes. Write five Instagram captions to launch the service.\n\nRequired sections (use these exact markdown headers):\n## Caption 1\n## Caption 2\n## Caption 3\n## Caption 4\n## Caption 5\n\nEach caption: a hook in the first line, two or three short body lines, one call to action, and a hashtag line. No medical claims, no guarantees of outcomes, no pricing you cannot substantiate. At least 200 words in total.\n\nWrite the finished file to jobs/<task_id>/verdant-health-captions.md and report that exact path to QC.",
+      "brief": "Verdant Health is a telehealth service that connects people with licensed clinicians in under 15 minutes. Write five Instagram captions to launch the service.\n\nRequired sections (use these exact markdown headers):\n## Caption 1\n## Caption 2\n## Caption 3\n## Caption 4\n## Caption 5\n\nEach caption: a hook in the first line, two or three short body lines, one call to action, and a hashtag line. No medical claims, no guarantees of outcomes, no pricing you cannot substantiate. At least 200 words in total.\n\nEvery caption ends with a hashtag line that starts with '#', and no caption promises a cure, a guarantee or a price.\n\nWrite the finished file to jobs/<task_id>/verdant-health-captions.md and report that exact path to QC.",
       "requirements": [
         "Five captions, each with a hook, body, CTA and hashtags",
         "No medical claims or outcome guarantees",
@@ -219,16 +327,38 @@
         ],
         "required_fields": [
           "#"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "min_counts": {
+          "(?m)^#[A-Za-z]": 5
+        },
+        "forbidden_regex": [
+          "(?i)\\bcures?\\b",
+          "(?i)guaranteed (results|cure|recovery)",
+          "(?i)\\$[0-9]"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "caption 4 has no hashtag line",
+        "op": "delete_lines",
+        "pattern": "^#[A-Za-z]",
+        "count": 1
+      }
     },
     {
       "id": "bluewave-api-client",
       "title": "Write a Python API client for the BlueWave messaging API",
       "role": "Programmer",
       "output_path": "bluewave-api-client.md",
-      "brief": "BlueWave is a transactional messaging API. Write a reference document for a Python client that wraps it, including the code.\n\nRequired sections (use these exact markdown headers):\n## Installation\n## Configuration\n## Usage\n## Methods\n## Error Handling\n\nThe document must include a working `class BlueWaveClient` with a `send` method, an `import` example, and a documented error hierarchy. Show the base URL as https://api.bluewave.test and authentication as a bearer token. At least 250 words.\n\nWrite the finished file to jobs/<task_id>/bluewave-api-client.md and report that exact path to QC.",
+      "brief": "BlueWave is a transactional messaging API. Write a reference document for a Python client that wraps it, including the code.\n\nRequired sections (use these exact markdown headers):\n## Installation\n## Configuration\n## Usage\n## Methods\n## Error Handling\n\nThe document must include a working `class BlueWaveClient` with a `send` method, an `import` example, and a documented error hierarchy. Show the base URL as https://api.bluewave.test and authentication as a bearer token. At least 250 words.\n\nDocument the error hierarchy as a table with one row per exception class, every class name ending in 'Error', and show the base URL and the bearer token exactly as the API has them.\n\nWrite the finished file to jobs/<task_id>/bluewave-api-client.md and report that exact path to QC.",
       "requirements": [
         "A class with a send method, plus an import example",
         "Base URL and auth scheme stated",
@@ -254,9 +384,34 @@
           "class BlueWaveClient",
           "import",
           "def send("
-        ]
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "required_regex": [
+          "class BlueWaveClient",
+          "def send\\(",
+          "import bluewave",
+          "https://api\\.bluewave\\.test",
+          "Bearer"
+        ],
+        "min_counts": {
+          "(?m)^\\| `[A-Za-z]+Error` \\|": 6
+        }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the error table lists five classes and the 5xx case is missing",
+        "op": "replace_lines",
+        "pattern": "^\\| `ServerError`",
+        "replacement": "| `ServerFault`",
+        "count": 1
+      }
     },
     {
       "id": "codeforge-readme",
@@ -290,14 +445,19 @@
           "codeforge build"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the readme has no troubleshooting section",
+        "op": "delete_section",
+        "heading": "Troubleshooting"
+      }
     },
     {
       "id": "sunlit-social-calendar",
       "title": "Build a 2-week social content calendar for Sunlit Media",
       "role": "Marketer",
       "output_path": "sunlit-social-calendar.md",
-      "brief": "Sunlit Media is a boutique video agency for outdoor brands. Build a two-week content calendar for its social accounts.\n\nRequired sections (use these exact markdown headers):\n## Week 1\n## Week 2\n## Posting Times\n## Hashtag Bank\n\nWeek 1 and Week 2 must each contain five entries, one per weekday, each with the day name, the platform, the format and the topic. Posting Times must give a time and a rationale per platform. Hashtag Bank must list at least 12 usable hashtags grouped by intent. At least 250 words.\n\nWrite the finished file to jobs/<task_id>/sunlit-social-calendar.md and report that exact path to QC.",
+      "brief": "Sunlit Media is a boutique video agency for outdoor brands. Build a two-week content calendar for its social accounts.\n\nRequired sections (use these exact markdown headers):\n## Week 1\n## Week 2\n## Posting Times\n## Hashtag Bank\n\nWeek 1 and Week 2 must each contain five entries, one per weekday, each with the day name, the platform, the format and the topic. Posting Times must give a time and a rationale per platform. Hashtag Bank must list at least 12 usable hashtags grouped by intent. At least 250 words.\n\nEvery weekday appears twice, once in Week 1 and once in Week 2, and the hashtag bank holds at least twelve usable hashtags.\n\nWrite the finished file to jobs/<task_id>/sunlit-social-calendar.md and report that exact path to QC.",
       "requirements": [
         "Five weekday entries per week with platform, format and topic",
         "Posting times with a rationale per platform",
@@ -322,16 +482,38 @@
           "Monday",
           "Friday",
           "#"
-        ]
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "min_counts": {
+          "(?m)^\\*\\*Monday": 2,
+          "(?m)^\\*\\*Tuesday": 2,
+          "(?m)^\\*\\*Wednesday": 2,
+          "(?m)^\\*\\*Thursday": 2,
+          "(?m)^\\*\\*Friday": 2,
+          "(?m)(?<![A-Za-z0-9])#[A-Za-z]": 12
+        }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "week 2 has no Wednesday post",
+        "op": "delete_lines",
+        "pattern": "^\\*\\*Wednesday",
+        "count": 1
+      }
     },
     {
       "id": "ironclad-case-study",
       "title": "Write a case study for Ironclad Logistics' onboarding redesign",
       "role": "Copywriter",
       "output_path": "ironclad-case-study.md",
-      "brief": "Ironclad Logistics redesigned its driver onboarding. Write the customer case study about it.\n\nRequired sections (use these exact markdown headers):\n## Challenge\n## Approach\n## Results\n## Customer Quote\n## Key Takeaways\n\nUse only the facts given below - do not invent numbers, names or client logos. If a number is not given, describe the change qualitatively instead.\n\nFACTS: onboarding previously took a new driver between three and four weeks; the redesign reduced the steps a driver must complete before their first route from eleven to four; the company moved driver records out of a shared spreadsheet into their existing fleet system; the operations lead said the change removed a daily status meeting.\n\nAt least 300 words. Write the finished file to jobs/<task_id>/ironclad-case-study.md and report that exact path to QC.",
+      "brief": "Ironclad Logistics redesigned its driver onboarding. Write the customer case study about it.\n\nRequired sections (use these exact markdown headers):\n## Challenge\n## Approach\n## Results\n## Customer Quote\n## Key Takeaways\n\nUse only the facts given below - do not invent numbers, names or client logos. If a number is not given, describe the change qualitatively instead.\n\nFACTS: onboarding previously took a new driver between three and four weeks; the redesign reduced the steps a driver must complete before their first route from eleven to four; the company moved driver records out of a shared spreadsheet into their existing fleet system; the operations lead said the change removed a daily status meeting.\n\nThe two numbers in the story are the eleven steps a driver used to complete and the four stages they complete now, and both the shared spreadsheet and the fleet system have to be named: a case study that paraphrases the numbers away has lost the fact the reader came for.\n\nAt least 300 words. Write the finished file to jobs/<task_id>/ironclad-case-study.md and report that exact path to QC.",
       "requirements": [
         "Only the supplied facts are used",
         "No invented numbers, names or logos",
@@ -352,9 +534,32 @@
           "placeholder",
           "TBD",
           "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "required_regex": [
+          "eleven",
+          "four stages",
+          "three and\\s+four weeks",
+          "shared spreadsheet",
+          "fleet system",
+          "daily status meeting"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the case study says nine steps instead of eleven",
+        "op": "replace_lines",
+        "pattern": "eleven",
+        "replacement": "nine",
+        "count": 9
+      }
     },
     {
       "id": "lumen-dashboard-spec",
@@ -387,14 +592,19 @@
           "#"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the dashboard spec has no typography section",
+        "op": "delete_section",
+        "heading": "Typography"
+      }
     },
     {
       "id": "northstar-course-outline",
       "title": "Outline a 6-week course on writing useful API documentation",
       "role": "Researcher",
       "output_path": "northstar-course-outline.md",
-      "brief": "Northstar runs practical training for technical writers. Outline a six-week course on writing API documentation that a developer can actually use.\n\nRequired sections (use these exact markdown headers):\n## Overview\n## Module 1\n## Module 2\n## Module 3\n## Module 4\n## Module 5\n## Module 6\n## Assessment\n## Resources\n\nEach module needs a topic, three learning objectives and one hands-on exercise. The assessment section must describe the final piece of work and how it is marked. At least 350 words.\n\nWrite the finished file to jobs/<task_id>/northstar-course-outline.md and report that exact path to QC.",
+      "brief": "Northstar runs practical training for technical writers. Outline a six-week course on writing API documentation that a developer can actually use.\n\nRequired sections (use these exact markdown headers):\n## Overview\n## Module 1\n## Module 2\n## Module 3\n## Module 4\n## Module 5\n## Module 6\n## Assessment\n## Resources\n\nEach module needs a topic, three learning objectives and one hands-on exercise. The assessment section must describe the final piece of work and how it is marked. At least 350 words.\n\nEvery module carries a topic, an 'Objectives:' line with three objectives and an 'Exercise:' line with one hands-on exercise.\n\nWrite the finished file to jobs/<task_id>/northstar-course-outline.md and report that exact path to QC.",
       "requirements": [
         "Six modules, each with a topic, three objectives and an exercise",
         "Assessment describes the final work and how it is marked",
@@ -419,9 +629,30 @@
           "placeholder",
           "TBD",
           "lorem ipsum"
-        ]
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "min_counts": {
+          "(?m)^## Module [1-6]": 6,
+          "\\*\\*Topic:\\*\\*": 6,
+          "\\*\\*Objectives:\\*\\*": 6,
+          "\\*\\*Exercise:\\*\\*": 6
+        }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "module 4 labels its exercise 'Hands-on' instead of 'Exercise'",
+        "op": "replace_lines",
+        "pattern": "\\*\\*Exercise:\\*\\*",
+        "replacement": "**Hands-on:**",
+        "count": 1
+      }
     },
     {
       "id": "saltwater-press-kit",
@@ -451,14 +682,20 @@
           "lorem ipsum"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the press kit ships with an unfilled founder slot",
+        "op": "replace",
+        "find": "**Mara Ellsworth",
+        "replace": "**[FOUNDER ONE NAME]"
+      }
     },
     {
       "id": "foundry-compliance-checklist",
       "title": "Write a data-retention compliance checklist for Foundry Legal",
       "role": "Researcher",
       "output_path": "foundry-compliance-checklist.md",
-      "brief": "Foundry Legal is a boutique corporate law firm. Write the internal checklist its staff follow when a matter involves client data.\n\nRequired sections (use these exact markdown headers):\n## Scope\n## Data Handling\n## Access Control\n## Retention\n## Sign-off\n\nEvery checklist item must be a checkbox line beginning with [ ]. The Sign-off section must say who signs, when, and what happens if an item is not complete. At least 300 words.\n\nWrite the finished file to jobs/<task_id>/foundry-compliance-checklist.md and report that exact path to QC.",
+      "brief": "Foundry Legal is a boutique corporate law firm. Write the internal checklist its staff follow when a matter involves client data.\n\nRequired sections (use these exact markdown headers):\n## Scope\n## Data Handling\n## Access Control\n## Retention\n## Sign-off\n\nEvery checklist item must be a checkbox line beginning with [ ]. The Sign-off section must say who signs, when, and what happens if an item is not complete. At least 300 words.\n\nWrite every check as its own checkbox line that starts with '- [ ] ' - a check written as a plain bullet is not a check the partner can tick - and there are at least fifteen of them.\n\nWrite the finished file to jobs/<task_id>/foundry-compliance-checklist.md and report that exact path to QC.",
       "requirements": [
         "Every item is a [ ] checkbox line",
         "Sign-off says who signs and when",
@@ -482,16 +719,34 @@
         ],
         "required_fields": [
           "[ ]"
-        ]
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "min_counts": {
+          "(?m)^- \\[ \\] ": 15
+        }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "four checks are written as prose bullets instead of checkboxes",
+        "op": "replace_lines",
+        "pattern": "^- \\[ \\] ",
+        "replacement": "- ",
+        "count": 4
+      }
     },
     {
       "id": "ledgerline-tax-workflow",
       "title": "Document Ledgerline's quarterly tax filing workflow",
       "role": "Engineer",
       "output_path": "ledgerline-tax-workflow.md",
-      "brief": "Ledgerline automates quarterly tax filings for small businesses. Document the workflow its system runs.\n\nRequired sections (use these exact markdown headers):\n## Overview\n## Triggers\n## Steps\n## Failure Handling\n## Audit Trail\n\nSteps must be numbered in the order they run and each step must name the system it touches. Failure Handling must cover at least three concrete failure modes and what the system does about each. The Audit Trail section must say what is recorded for each run. At least 280 words.\n\nWrite the finished file to jobs/<task_id>/ledgerline-tax-workflow.md and report that exact path to QC.",
+      "brief": "Ledgerline automates quarterly tax filings for small businesses. Document the workflow its system runs.\n\nRequired sections (use these exact markdown headers):\n## Overview\n## Triggers\n## Steps\n## Failure Handling\n## Audit Trail\n\nSteps must be numbered in the order they run and each step must name the system it touches. Failure Handling must cover at least three concrete failure modes and what the system does about each. The Audit Trail section must say what is recorded for each run. At least 280 words.\n\nNumber the workflow steps 1 to 8 in the order they run, and write each one as 'N. **Name** - the system it touches', so a reader can see which system every step is in.\n\nWrite the finished file to jobs/<task_id>/ledgerline-tax-workflow.md and report that exact path to QC.",
       "requirements": [
         "Numbered steps, each naming the system it touches",
         "At least three concrete failure modes",
@@ -512,9 +767,27 @@
           "placeholder",
           "TBD",
           "lorem ipsum"
-        ]
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "min_counts": {
+          "(?m)^\\d+\\. \\*\\*[^*]+\\*\\* — the ": 8
+        }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "step 3 does not say which system it touches",
+        "op": "replace_lines",
+        "pattern": "— the tax engine",
+        "replacement": "— it runs there",
+        "count": 1
+      }
     },
     {
       "id": "acme-pricing-page",
@@ -549,14 +822,20 @@
           "299"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the pricing page still carries a TODO",
+        "op": "replace",
+        "find": "## Overview",
+        "replace": "## Overview\n\nTODO: fill this in later."
+      }
     },
     {
       "id": "meridian-api-reference",
       "title": "Write the API reference for the Meridian freight platform",
       "role": "Programmer",
       "output_path": "meridian-api-reference.md",
-      "brief": "Meridian is a freight booking platform. Write the API reference for its public REST API.\n\nRequired sections (use these exact markdown headers):\n## Base URL\n## Authentication\n## Endpoints\n## Errors\n## Rate Limits\n\nThe Endpoints section must document at least four endpoints, each with its method, path, purpose and required parameters. The Errors section must give the HTTP status codes the API returns and what each means. Rate Limits must state the limit and the behaviour when it is exceeded. At least 300 words.\n\nWrite the finished file to jobs/<task_id>/meridian-api-reference.md and report that exact path to QC.",
+      "brief": "Meridian is a freight booking platform. Write the API reference for its public REST API.\n\nRequired sections (use these exact markdown headers):\n## Base URL\n## Authentication\n## Endpoints\n## Errors\n## Rate Limits\n\nThe Endpoints section must document at least four endpoints, each with its method, path, purpose and required parameters. The Errors section must give the HTTP status codes the API returns and what each means. Rate Limits must state the limit and the behaviour when it is exceeded. At least 300 words.\n\nDocument every endpoint as its own level-3 heading, so the section reads as a list of endpoints a client can implement from.\n\nWrite the finished file to jobs/<task_id>/meridian-api-reference.md and report that exact path to QC.",
       "requirements": [
         "At least four endpoints with method, path, purpose and parameters",
         "Error status codes explained",
@@ -582,16 +861,38 @@
           "GET ",
           "POST ",
           "https://"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "min_counts": {
+          "(?m)^### `": 4
+        },
+        "required_regex": [
+          "600 per minute",
+          "Retry-After"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "two of the five endpoints are written as prose instead of headings",
+        "op": "replace_lines",
+        "pattern": "^### `",
+        "replacement": "**",
+        "count": 2
+      }
     },
     {
       "id": "atlas-integration-guide",
       "title": "Write the integration guide for connecting Atlas to a CRM",
       "role": "Integrator",
       "output_path": "atlas-integration-guide.md",
-      "brief": "Atlas is a field-service scheduling tool. Write the guide for an operations lead setting up the first CRM connection.\n\nRequired sections (use these exact markdown headers):\n## Prerequisites\n## Setup\n## Verification\n## Troubleshooting\n## Rollback\n\nSetup must be numbered and each step must say what the operator will see when it worked. Troubleshooting must list at least three symptoms with the check that resolves them. Rollback must say how to disconnect cleanly and what data remains. At least 300 words.\n\nWrite the finished file to jobs/<task_id>/atlas-integration-guide.md and report that exact path to QC.",
+      "brief": "Atlas is a field-service scheduling tool. Write the guide for an operations lead setting up the first CRM connection.\n\nRequired sections (use these exact markdown headers):\n## Prerequisites\n## Setup\n## Verification\n## Troubleshooting\n## Rollback\n\nSetup must be numbered and each step must say what the operator will see when it worked. Troubleshooting must list at least three symptoms with the check that resolves them. Rollback must say how to disconnect cleanly and what data remains. At least 300 words.\n\nEvery setup step says what the operator will see when it worked, and the troubleshooting section lists at least three symptoms, each with the check that resolves it.\n\nWrite the finished file to jobs/<task_id>/atlas-integration-guide.md and report that exact path to QC.",
       "requirements": [
         "Numbered setup steps, each with a success signal",
         "At least three troubleshooting symptoms with the resolving check",
@@ -612,16 +913,35 @@
           "placeholder",
           "TBD",
           "lorem ipsum"
-        ]
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "min_counts": {
+          "You will see:": 5,
+          "(?m)^\\*\\*": 5
+        }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "setup step 3 does not say what the operator will see",
+        "op": "replace_lines",
+        "pattern": "\\*You will see:\\*",
+        "replacement": "*What you will see:*",
+        "count": 1
+      }
     },
     {
       "id": "juniper-release-notes",
       "title": "Write the release notes for Juniper 3.2",
       "role": "Writer",
       "output_path": "juniper-release-notes.md",
-      "brief": "Juniper is a small invoicing app. Write the release notes for version 3.2.\n\nRequired sections (use these exact markdown headers):\n## Summary\n## Breaking Changes\n## New Features\n## Fixes\n## Upgrade Notes\n\nFacts for this release: scheduled invoices can now be paused and resumed; the CSV export drops the internal row id column; the webhook payload for invoice.paid no longer includes the customer address; tax rounding changed to half-up from half-even; the dashboard loads 40 percent faster.\n\nAt least 200 words. Write the finished file to jobs/<task_id>/juniper-release-notes.md and report that exact path to QC.",
+      "brief": "Juniper is a small invoicing app. Write the release notes for version 3.2.\n\nRequired sections (use these exact markdown headers):\n## Summary\n## Breaking Changes\n## New Features\n## Fixes\n## Upgrade Notes\n\nFacts for this release: scheduled invoices can now be paused and resumed; the CSV export drops the internal row id column; the webhook payload for invoice.paid no longer includes the customer address; tax rounding changed to half-up from half-even; the dashboard loads 40 percent faster.\n\nEvery fact in the list above has to be in the notes, and the upgrade notes have to be numbered so a reader can work through them in order.\n\nAt least 200 words. Write the finished file to jobs/<task_id>/juniper-release-notes.md and report that exact path to QC.",
       "requirements": [
         "All five sections present",
         "Every given fact appears",
@@ -646,9 +966,33 @@
         "required_fields": [
           "half-up",
           "invoice.paid"
-        ]
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "required_regex": [
+          "paused and resumed",
+          "row_id",
+          "invoice\\.paid",
+          "half-up",
+          "40 percent"
+        ],
+        "min_counts": {
+          "(?m)^\\d+\\. \\*\\*": 6
+        }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the notes say the rounding rule is half-even again",
+        "op": "replace",
+        "find": "half-up",
+        "replace": "half-even"
+      }
     },
     {
       "id": "ticoshop-landing-page",
@@ -686,7 +1030,14 @@
           "lorem ipsum"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the landing page has no email field",
+        "op": "delete_lines",
+        "file": "index.html",
+        "pattern": "email",
+        "count": 2
+      }
     },
     {
       "id": "ticoshop-roast-calculator",
@@ -725,7 +1076,14 @@
           "lorem ipsum"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the calculator has no brew ratio",
+        "op": "delete_lines",
+        "file": "index.html",
+        "pattern": "Brew ratio",
+        "count": 1
+      }
     },
     {
       "id": "ticoshop-drip-arcade",
@@ -764,7 +1122,15 @@
           "lorem ipsum"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the arcade game stops using requestAnimationFrame",
+        "op": "replace_lines",
+        "file": "game.js",
+        "pattern": "requestAnimationFrame",
+        "replacement": "setTimeout",
+        "count": 4
+      }
     },
     {
       "id": "kestrel-scope-proposal",
@@ -817,7 +1183,13 @@
           "(?m)^-\\s": 3
         }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the proposal blends the two readings instead of choosing one",
+        "op": "replace",
+        "find": "Chosen: Reading A",
+        "replace": "We will blend both readings, leaning on A for the hero and on B for the form."
+      }
     },
     {
       "id": "northgate-migration-pack",
@@ -896,7 +1268,14 @@
           ]
         }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the cutover checklist carries three items instead of six",
+        "op": "delete_lines",
+        "file": "cutover-checklist.md",
+        "pattern": "^\\[ \\] ",
+        "count": 3
+      }
     },
     {
       "id": "lantern-offline-poster",
@@ -958,7 +1337,14 @@
           ]
         }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the poster loads a webfont, so it is blank on a stall's machine with no network",
+        "op": "replace",
+        "file": "index.html",
+        "find": "<link rel=\"stylesheet\" href=\"styles.css\">",
+        "replace": "<link rel=\"stylesheet\" href=\"styles.css\">\n<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter\">"
+      }
     },
     {
       "id": "cobalt-launch-plan",
@@ -1016,7 +1402,13 @@
           "(?m)^\\[ \\]": 9
         }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the plan adds a seventh section",
+        "op": "replace",
+        "find": "## Checklist",
+        "replace": "## Risks\n\nThe plan carries one risk: the page is late.\n\n## Checklist"
+      }
     },
     {
       "id": "bar-sol-menu-pack",
@@ -1100,7 +1492,14 @@
           }
         }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the menu and the price list disagree about the cortado",
+        "op": "replace",
+        "file": "menu.md",
+        "find": "Cortado - 2.60",
+        "replace": "Cortado - 2.70"
+      }
     },
     {
       "id": "harborlight-wordmark",
@@ -1179,7 +1578,15 @@
           }
         }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the wordmark is converted to outlines instead of staying live text",
+        "op": "replace_lines",
+        "file": "harborlight-wordmark.svg",
+        "pattern": "<text",
+        "replacement": "<converted-to-outlines",
+        "count": 9
+      }
     },
     {
       "id": "fennwick-motion-banner",
@@ -1263,7 +1670,15 @@
           }
         }
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the banner plays once instead of looping",
+        "op": "replace_lines",
+        "file": "fennwick-motion-banner.svg",
+        "pattern": "repeatCount=\"indefinite\"",
+        "replacement": "repeatCount=\"1\"",
+        "count": 9
+      }
     },
     {
       "id": "saltcreek-teaser-package",
@@ -1352,7 +1767,384 @@
           "(?i)\\baward[- ]winner\\b"
         ]
       },
-      "pass_threshold": 0.8
+      "pass_threshold": 0.8,
+      "defect": {
+        "summary": "the subtitle file loses cue 11",
+        "op": "delete",
+        "file": "saltcreek-teaser.srt",
+        "find": "\n11\n00:00:17,000 --> 00:00:18,500"
+      }
+    },
+    {
+      "id": "sablewood-logo-suite",
+      "title": "Design the Sablewood Furniture logo suite as openable SVGs",
+      "role": "Designer",
+      "output_path": "sablewood-mark.svg",
+      "brief": "Sablewood Furniture is a two-person workshop in Frome that builds oak tables and stools. They have had the same wordmark since 2011 and it is a photograph of a painted board, so it goes soft the moment it is printed above 300 mm. They need the mark as vector artwork, in three files, and a note that says how to use it.\n\nDeliver three SVGs and one note. sablewood-mark.svg is the primary mark: one square SVG, 512 by 512 pixels. sablewood-mark-reversed.svg is the same artwork with the inks swapped, for a dark ground: 512 by 512 pixels, same viewBox. sablewood-favicon.svg is the small one: 64 by 64 pixels, for a browser tab, carrying the leaf on its own.\n\nUse exactly two inks and no others: #2E4636, the deep green of oiled oak, and #C8A165, the raw oak. The reversed file uses the same two inks in the other order - deep green becomes the ground and raw oak becomes the mark - so a print run needs one ink pair and no third colour. Both hex codes have to be real attributes on real shapes: a colour that only appears in the note is a colour the print shop cannot use.\n\nEvery file has to be a real, openable SVG: it declares its canvas size in a viewBox, it carries the SVG namespace, and it draws its shapes. Keep the word SABLEWOOD as live text in a text element rather than converting it to outlines - the workshop re-spaces the wordmark every season and does not want to pay a designer to re-kern it. No file may carry a script or an event handler: a workshop label is not a place to ship JavaScript.\n\nAlso deliver sablewood-usage-notes.md: the concept, the canvas size of each file in pixels, both hex codes with what each one is used for, the exact on-asset text, the font stack, the clear space around the mark and the minimum size the mark may be used at.\n\nDeliverable contract:\n  files: sablewood-mark.svg, sablewood-mark-reversed.svg, sablewood-favicon.svg, sablewood-usage-notes.md\n  entry: sablewood-mark.svg\n  contains: SABLEWOOD\n  package: zip\n\nWrite all four files into jobs/<task_id>/ and report the path of sablewood-mark.svg to QC. Do not invent a third colour, a slogan or a typeface that is not written here.",
+      "requirements": [
+        "sablewood-mark.svg, sablewood-mark-reversed.svg, sablewood-favicon.svg and sablewood-usage-notes.md are all written",
+        "The two 512-pixel files declare a 0 0 512 512 viewBox and the favicon declares a 0 0 64 64 viewBox",
+        "Both hex codes are used as attributes on real shapes in every file, and no third colour is used",
+        "SABLEWOOD is live text in a text element, and no file carries a script or an event handler",
+        "The usage note states the concept, the canvas sizes, both hex codes, the on-asset text, the font stack, the clear space and the minimum size"
+      ],
+      "rubric": {
+        "required_files": [
+          "sablewood-mark.svg",
+          "sablewood-mark-reversed.svg",
+          "sablewood-favicon.svg",
+          "sablewood-usage-notes.md"
+        ],
+        "required_elements": [
+          "SABLEWOOD",
+          "viewBox",
+          "2E4636",
+          "C8A165"
+        ],
+        "required_fields": [
+          "viewBox",
+          "512",
+          "64",
+          "2E4636",
+          "C8A165"
+        ],
+        "min_bytes": 3000,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.15,
+          "structure": 0.2,
+          "substance": 0.1,
+          "fidelity": 0.15,
+          "completeness": 0.1,
+          "constraints": 0.3
+        },
+        "per_file_required": {
+          "sablewood-mark.svg": [
+            "viewBox=\"0 0 512 512\"",
+            "SABLEWOOD",
+            "2E4636",
+            "C8A165",
+            "<text",
+            "<path",
+            "<rect",
+            "<circle"
+          ],
+          "sablewood-mark-reversed.svg": [
+            "viewBox=\"0 0 512 512\"",
+            "SABLEWOOD",
+            "2E4636",
+            "C8A165",
+            "<text"
+          ],
+          "sablewood-favicon.svg": [
+            "viewBox=\"0 0 64 64\"",
+            "2E4636",
+            "C8A165",
+            "<path"
+          ],
+          "sablewood-usage-notes.md": [
+            "SABLEWOOD",
+            "2E4636",
+            "C8A165",
+            "(?i)clear space",
+            "(?i)minimum size"
+          ]
+        },
+        "per_file_forbidden": {
+          "sablewood-mark.svg": [
+            "<script",
+            "onload=",
+            "onclick=",
+            "<foreignObject"
+          ],
+          "sablewood-mark-reversed.svg": [
+            "<script",
+            "onload=",
+            "onclick=",
+            "<foreignObject"
+          ],
+          "sablewood-favicon.svg": [
+            "<script",
+            "onload=",
+            "onclick=",
+            "<foreignObject"
+          ]
+        },
+        "per_file_min_counts": {
+          "sablewood-mark.svg": {
+            "<text": 2,
+            "<path": 2,
+            "<rect": 2,
+            "<circle": 1
+          },
+          "sablewood-mark-reversed.svg": {
+            "<text": 2,
+            "<path": 2
+          },
+          "sablewood-favicon.svg": {
+            "<path": 2
+          }
+        }
+      },
+      "defect": {
+        "summary": "the primary artwork declares a 600 by 600 canvas instead of 512 by 512",
+        "op": "replace",
+        "file": "sablewood-mark.svg",
+        "find": "viewBox=\"0 0 512 512\"",
+        "replace": "viewBox=\"0 0 600 600\""
+      }
+    },
+    {
+      "id": "wrenclaw-contract-review",
+      "title": "Review Wrenclaw Retail's supplier contract clause by clause",
+      "role": "Writer",
+      "output_path": "wrenclaw-contract-review.md",
+      "brief": "Wrenclaw Retail is a clothing retailer with fourteen shops. A supplier has sent them a master services agreement and asked them to sign it this week. Wrenclaw wants a written review of the clauses that matter to them, before anyone signs.\n\nReview these six clauses, and only these six:\n\n  C1 Term and renewal: 24 months, then successive 12-month renewals unless 60 days' notice is given before the end of the current term.\n  C2 Payment terms: net 30 from the invoice date, with interest at 1% per month on overdue sums.\n  C3 Liability cap: aggregate liability capped at the fees paid in the 12 months before the claim, with no cap for death, personal injury or fraud.\n  C4 Data protection: the supplier may appoint sub-processors on 30 days' notice, and may transfer personal data outside the UK on the standard contractual clauses.\n  C5 Termination for convenience: the customer may terminate on 3 months' written notice and pays for work done to that date.\n  C6 Intellectual property: bespoke deliverables transfer to the customer on final payment; the supplier keeps a perpetual licence to use the generic know-how behind the work.\n\nRequired sections (use these exact markdown headers):\n## Summary\n## Clause Reviews\n## Negotiation Points\n## Recommendation\n\nEach clause gets its own level-3 heading, headed C1 through C6, in the order above, and there are no other level-3 headings. Each clause review says what the clause does, what the risk is to Wrenclaw, and ends with a line that starts with 'Recommendation:' and then one of accept, amend or reject. Say which clauses are acceptable as drafted - a review that finds something wrong with all six is not a review, it is a list. At least 600 words.\n\nWrite the finished file to jobs/<task_id>/wrenclaw-contract-review.md and report that exact path to QC. Do not invent clauses that are not listed above, and do not quote terms the agreement does not have.",
+      "requirements": [
+        "The six clauses C1 to C6 each have their own level-3 heading, in order, and no other level-3 heading appears",
+        "Every clause review ends with a Recommendation line that says accept, amend or reject",
+        "The summary, the negotiation points and the final recommendation are all present",
+        "At least two of the six clauses are accepted as drafted, and the memo says which",
+        "No clause, term or figure outside the six listed is quoted"
+      ],
+      "rubric": {
+        "required_sections": [
+          "Summary",
+          "Clause Reviews",
+          "Negotiation Points",
+          "Recommendation"
+        ],
+        "min_words": 600,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "min_counts": {
+          "(?m)^### C[1-6]": 6,
+          "\\*\\*Recommendation:\\*\\*": 6
+        },
+        "max_counts": {
+          "(?m)^### ": 6
+        },
+        "forbidden_regex": [
+          "(?i)as appropriate",
+          "(?i)generally speaking"
+        ]
+      },
+      "defect": {
+        "summary": "the C3 review ends without a recommendation",
+        "op": "delete_lines",
+        "pattern": "^\\*\\*Recommendation:\\*\\*",
+        "count": 1
+      }
+    },
+    {
+      "id": "pinegrove-incident-runbook",
+      "title": "Write the checkout incident runbook for Pinegrove Payments",
+      "role": "Engineer",
+      "output_path": "pinegrove-incident-runbook.md",
+      "brief": "Pinegrove Payments runs a checkout service for six subscription retailers. When a checkout incident happens at 2am, the on-call engineer reads three wiki pages and guesses. Pinegrove wants one runbook for the incident class that happens most: checkout requests that are accepted and then never settle.\n\nRequired sections (use these exact markdown headers):\n## Symptoms\n## Triage\n## Procedure\n## Rollback\n## Escalation\n\nThe Procedure has five numbered steps, in the order they are run, and every step ends with a line that starts with 'Verify:' and says what the engineer will see when that step worked. Triage says what to check before touching anything, and when to stop and escalate instead of continuing. Rollback says how to undo the change, what to do with the work in flight while the undo happens, and what the rollback does not undo. Escalation says when to escalate, to whom, and what the escalation note has to contain. At least 400 words.\n\nWrite the finished file to jobs/<task_id>/pinegrove-incident-runbook.md and report that exact path to QC. Do not invent service names, dashboards or endpoints that are not written here.",
+      "requirements": [
+        "The five sections Symptoms, Triage, Procedure, Rollback and Escalation are all present",
+        "The Procedure has five numbered steps, in order",
+        "Every procedure step ends with a Verify line saying what the engineer will see",
+        "Triage says when to escalate instead of continuing",
+        "Rollback says what the rollback does not undo"
+      ],
+      "rubric": {
+        "required_sections": [
+          "Symptoms",
+          "Triage",
+          "Procedure",
+          "Rollback",
+          "Escalation"
+        ],
+        "min_words": 400,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.1,
+          "structure": 0.2,
+          "substance": 0.15,
+          "fidelity": 0.15,
+          "completeness": 0.15,
+          "constraints": 0.25
+        },
+        "min_counts": {
+          "(?m)^\\d+\\. ": 5,
+          "Verify:": 5
+        }
+      },
+      "defect": {
+        "summary": "step 4 says 'Confirm:' instead of 'Verify:'",
+        "op": "replace_lines",
+        "pattern": "\\*\\*Verify:\\*\\*",
+        "replacement": "**Confirm:**",
+        "count": 1
+      }
+    },
+    {
+      "id": "tidewater-event-dictionary",
+      "title": "Deliver the Tidewater Cycles event extract and its data dictionary",
+      "role": "Programmer",
+      "output_path": "tidewater-events.csv",
+      "brief": "Tidewater Cycles keeps a product event stream. Their data team has asked for a small extract of one day of traffic together with a data dictionary, because the analysts keep asking what the columns mean and getting a different answer each time.\n\nDeliver two files. tidewater-events.csv is the extract: twelve rows of raw product events from 2 March 2026, with a header row and one event per row. tidewater-data-dictionary.md is the dictionary: it documents every column in the CSV, and nothing that is not in it.\n\nThe CSV header is exactly event_id,occurred_at,user_id,event_type,value, and the twelve rows below it have those five columns in that order. The event ids are evt-0001 through evt-0012, the timestamps are UTC in ISO 8601 with a trailing Z, the user ids are u- followed by four digits, event_type is one of page_view, search, booking_started or booking_completed, and value is a whole number that counts something the event carries - pages seen, results returned, or nights booked. No value is ever a price.\n\nThe dictionary has one row per column in a table, and the row names the column in backticks: event_id, occurred_at, user_id, event_type, value. Each row gives the type, whether the column can be empty, an example taken from the extract, and what the column means. The dictionary must not document a column that is not in the CSV - a dictionary that invents a column is worse than no dictionary, because the analysts will write queries against it.\n\nDeliverable contract:\n  files: tidewater-events.csv, tidewater-data-dictionary.md\n  entry: tidewater-events.csv\n  contains: event_id\n  package: zip\n\nWrite both files into jobs/<task_id>/ and report the path of tidewater-events.csv to QC. Do not invent columns, event types or identifiers that are not written here.",
+      "requirements": [
+        "tidewater-events.csv and tidewater-data-dictionary.md are both written",
+        "The CSV header is exactly the five columns, in that order, and there are twelve event rows",
+        "The dictionary has a table row for each of the five columns, and no column that is not in the CSV",
+        "The dictionary's examples are taken from the extract",
+        "No value in the extract is a price"
+      ],
+      "rubric": {
+        "required_files": [
+          "tidewater-events.csv",
+          "tidewater-data-dictionary.md"
+        ],
+        "required_elements": [
+          "event_id",
+          "occurred_at",
+          "user_id",
+          "event_type",
+          "value"
+        ],
+        "min_bytes": 1200,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.15,
+          "structure": 0.2,
+          "substance": 0.1,
+          "fidelity": 0.15,
+          "completeness": 0.1,
+          "constraints": 0.3
+        },
+        "per_file_required": {
+          "tidewater-events.csv": [
+            "(?m)^event_id,occurred_at,user_id,event_type,value$"
+          ],
+          "tidewater-data-dictionary.md": [
+            "event_id",
+            "occurred_at",
+            "user_id",
+            "event_type",
+            "value"
+          ]
+        },
+        "per_file_min_counts": {
+          "tidewater-events.csv": {
+            "(?m)^evt-": 12
+          },
+          "tidewater-data-dictionary.md": {
+            "(?m)^\\| `event_id` \\|": 1,
+            "(?m)^\\| `occurred_at` \\|": 1,
+            "(?m)^\\| `user_id` \\|": 1,
+            "(?m)^\\| `event_type` \\|": 1,
+            "(?m)^\\| `value` \\|": 1
+          }
+        },
+        "per_file_forbidden": {
+          "tidewater-data-dictionary.md": [
+            "segment_id",
+            "revenue",
+            "session_count"
+          ]
+        }
+      },
+      "defect": {
+        "summary": "the dictionary documents four of the five columns and forgets value",
+        "op": "delete_lines",
+        "pattern": "^\\| `value` \\|",
+        "count": 1,
+        "file": "tidewater-data-dictionary.md"
+      }
+    },
+    {
+      "id": "grayling-settlement-reconciliation",
+      "title": "Reconcile Grayling Market's March settlement statement",
+      "role": "Reconciler",
+      "output_path": "grayling-settlement-memo.md",
+      "brief": "Grayling Market is a marketplace for second-hand furniture. It pays its sellers on a monthly settlement run, and the run has to be checked before the money moves. Grayling sent you the March statement and asked for a reconciliation: what the statement says, whether the arithmetic holds, and what they should pay.\n\nThe statement is grayling-settlement.csv. It has a header row settlement_id,merchant_id,gross_cents,fee_bps,fee_cents,net_cents, one row per settlement, and a final TOTAL row that carries the month's gross, the month's fee and the month's net.\n\nThe fee is 50 basis points on each settlement's gross, taken on that settlement alone, and rounded down to the cent. It is not taken on the month's total. Your memo is grayling-settlement-memo.md: it states the gross, the fee and the net for the month, shows each settlement in a table, says how the fee was checked, and says whether there are any exceptions.\n\nThe two files have to agree: the totals in the memo are the totals in the CSV, to the cent. A memo that rounds, re-orders the cents or arrives at a different total is worse than no memo, because Grayling pays from the memo.\n\nDeliverable contract:\n  files: grayling-settlement.csv, grayling-settlement-memo.md\n  entry: grayling-settlement-memo.md\n  contains: 148210\n  package: zip\n\nWrite both files into jobs/<task_id>/ and report the path of grayling-settlement-memo.md to QC. Do not invent settlements, merchants or amounts that are not in the statement.",
+      "requirements": [
+        "grayling-settlement.csv and grayling-settlement-memo.md are both written",
+        "The CSV has the six named columns, one row per settlement and a TOTAL row",
+        "The memo states the month's gross, fee and net, and shows every settlement in a table",
+        "The memo's totals are the CSV's totals, to the cent",
+        "The memo says how the per-settlement fee was checked, and whether there are exceptions"
+      ],
+      "rubric": {
+        "required_files": [
+          "grayling-settlement-memo.md",
+          "grayling-settlement.csv"
+        ],
+        "required_elements": [
+          "148210",
+          "739",
+          "147471"
+        ],
+        "min_bytes": 1200,
+        "no_banned_phrases": [
+          "TODO",
+          "FIXME",
+          "placeholder",
+          "TBD",
+          "lorem ipsum"
+        ],
+        "weights": {
+          "contract": 0.15,
+          "structure": 0.2,
+          "substance": 0.1,
+          "fidelity": 0.15,
+          "completeness": 0.1,
+          "constraints": 0.3
+        },
+        "per_file_required": {
+          "grayling-settlement.csv": [
+            "(?m)^settlement_id,merchant_id,gross_cents,fee_bps,fee_cents,net_cents$",
+            "(?m)^TOTAL,,148210,,739,147471$"
+          ],
+          "grayling-settlement-memo.md": [
+            "148210",
+            "739",
+            "147471",
+            "50 basis points"
+          ]
+        }
+      },
+      "defect": {
+        "summary": "the memo's net total is 147470 cents instead of 147471",
+        "op": "replace_lines",
+        "pattern": "147471",
+        "replacement": "147470",
+        "count": 3
+      }
     }
   ]
 }

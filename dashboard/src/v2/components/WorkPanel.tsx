@@ -11,9 +11,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, ActivityAgent, ActivityMessage, ThreadActivity } from "../lib/api";
 import { BotPortrait } from "../BotPortrait";
+import { StreamPanel, isWriting } from "./StreamPanel";
 
 /** How often to refresh while the job is still in flight. */
 const LIVE_POLL_MS = 4000;
+
+/**
+ * How often to refresh while an answer is being written. The text
+ * arrives in pieces, so a slow poll would make it look like nothing is
+ * happening.
+ */
+const WRITING_POLL_MS = 1000;
 
 /** States that mean nothing more is going to happen. */
 const FINISHED = ["done", "failed", "abandoned"];
@@ -126,9 +134,11 @@ export function WorkPanel({
     let timer: number | undefined;
 
     const load = async () => {
+      let activity: ThreadActivity | null = null;
       try {
         const a = await api.threadActivity(threadId);
         if (!alive.current) return;
+        activity = a;
         setData(a);
         setError("");
         onCrew?.((a.agents || []).length);
@@ -137,7 +147,10 @@ export function WorkPanel({
       }
       // Keep polling while the job is in flight; stop when it is done.
       if (alive.current && !FINISHED.includes(threadState)) {
-        timer = window.setTimeout(load, LIVE_POLL_MS);
+        // While an answer is being written, poll faster: the text
+        // arrives in pieces.
+        const delay = isWriting(activity?.stream) ? WRITING_POLL_MS : LIVE_POLL_MS;
+        timer = window.setTimeout(load, delay);
       }
     };
 
@@ -187,6 +200,8 @@ export function WorkPanel({
 
       {open && (
         <div className="border-t border-[var(--border)]">
+          <StreamPanel stream={data.stream} />
+
           {agents.length > 0 ? (
             <div className="flex overflow-x-auto px-4 py-3 gap-1">
               {agents.map((a) => (

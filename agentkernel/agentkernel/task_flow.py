@@ -367,3 +367,193 @@ def has_progress(tasks: Any, task_id: str | None) -> bool:
         except Exception:  # noqa: BLE001
             pass
     return False
+
+
+# ---- interrupts (v2.2.133) ---------------------------------------------
+#
+# An interrupt parks a job on a question for a HUMAN. It is NOT a rung
+# on the ladder: the ladder is forward only and records the FURTHEST
+# point the workflow reached, while an interrupt can be raised at any
+# point of a job -- including late ones. Parking a qc_review job on
+# awaiting_user_approval would slide it backwards and then forwards
+# again, and every watchdog that reads the ladder would see a job that
+# is neither running nor finished.
+#
+# So the waiting state is a FIELD on the task: ``task.spec["interrupt"]``.
+# The spec is the job's durable parameter bag (it survives a restart --
+# task_store persists it verbatim) and the one key the kernel owns in
+# there is ``interrupt``. The field says what the job is waiting for:
+#
+#   {"id", "key", "question", "type", "choices", "point",
+#    "raised_at", "status": "open"}
+#
+# and, once the human answered, the SAME field keeps the answer:
+#
+#   {"id", "key", "question", "type", "status": "answered",
+#    "answer", "answered_at", "answered_by"}
+#
+# so the operator can find what was decided after the fact. The
+# interrupt record itself lives in ``agentkernel.interrupts``; this
+# module owns the task, that module owns the record.
+#
+# Like every other bookkeeping call here, none of these raise: a failed
+# lookup must never take down the agent that raised the interrupt.
+
+INTERRUPT_SPEC_KEY = "interrupt"
+
+#: The status values the marker carries.
+INTERRUPT_OPEN = "open"
+INTERRUPT_ANSWERED = "answered"
+
+
+def _interrupt_marker(interrupt: Any) -> dict[str, Any]:
+    """The field the task carries while it waits on an interrupt."""
+    get = interrupt.get if isinstance(interrupt, dict) else lambda k, d=None: getattr(interrupt, k, d)
+    return {
+        "id": str(get("id", "") or ""),
+        "key": str(get("key", "") or ""),
+        "question": str(get("question", "") or ""),
+        "type": str(get("type", "") or "string"),
+        "choices": list(get("choices", []) or []),
+        "point": str(get("point", "") or ""),
+        "raised_at": float(get("raised_at", None) or get("created_at", 0.0) or 0.0),
+        "status": INTERRUPT_OPEN,
+    }
+
+
+def on_interrupt_raised(tasks: Any, task_id: str | None, interrupt: Any,
+                        by: str = "kernel") -> bool:
+    """The job is now waiting for a human to answer THIS question.
+
+    Writes the marker into the task's spec and persists the task, so
+    the pause survives a restart and the operator can find it after
+    the fact.
+    """
+    if not tasks or not task_id:
+        return False
+    try:
+        t = tasks.get(task_id)
+    except Exception:  # noqa: BLE001
+        log.exception("task-flow: task lookup failed for %s", str(task_id)[:8])
+        return False
+    if t is None:
+        return False
+    marker = _interrupt_marker(interrupt)
+    try:
+        spec = t.spec
+        if not isinstance(spec, dict):
+            spec = {}
+            t.spec = spec
+        spec[INTERRUPT_SPEC_KEY] = marker
+    except Exception:  # noqa: BLE001
+        log.exception("task-flow: could not mark %s as waiting", str(task_id)[:8])
+        return False
+    try:
+        tasks.save(t)
+    except Exception:  # noqa: BLE001
+        log.exception("task-flow: could not persist task %s", str(task_id)[:8])
+        return False
+    log.info("task-flow: task %s waits on interrupt %s (by %s)",
+             str(task_id)[:8], marker.get("id"), by)
+    return True
+
+
+def on_interrupt_answered(tasks: Any, task_id: str | None, interrupt_id: str,
+                          answer: Any = None, by: str = "operator") -> bool:
+    """The answer is in: the job is no longer waiting.
+
+    The marker stays on the task -- with the answer in it -- because
+    the operator has to be able to find out what the human decided,
+    long after the job shipped.
+    """
+    if not tasks or not task_id:
+        return False
+    try:
+        t = tasks.get(task_id)
+    except Exception:  # noqa: BLE001
+        log.exception("task-flow: task lookup failed for %s", str(task_id)[:8])
+        return False
+    if t is None:
+        return False
+    try:
+        spec = t.spec
+        if not isinstance(spec, dict):
+            return False
+        marker = spec.get(INTERRUPT_SPEC_KEY)
+        if not isinstance(marker, dict):
+            return False
+        if interrupt_id and str(marker.get("id", "")) != str(interrupt_id):
+            return False
+        marker["status"] = INTERRUPT_ANSWERED
+        marker["answer"] = answer
+        marker["answered_by"] = str(by or "operator")
+        spec[INTERRUPT_SPEC_KEY] = marker
+    except Exception:  # noqa: BLE001
+        log.exception("task-flow: could not record the answer on %s", str(task_id)[:8])
+        return False
+    try:
+        tasks.save(t)
+    except Exception:  # noqa: BLE001
+        log.exception("task-flow: could not persist task %s", str(task_id)[:8])
+        return False
+    log.info("task-flow: task %s got the answer to %s (by %s)",
+             str(task_id)[:8], interrupt_id, by)
+    return True
+
+
+def waiting_on(tasks: Any, task_id: str | None) -> dict[str, Any] | None:
+    """The interrupt this job is waiting on, or ``None``.
+
+    The marker is the job's own answer to "is this job waiting for a
+    human, and on what?".
+    """
+    if not tasks or not task_id:
+        return None
+    try:
+        t = tasks.get(task_id)
+    except Exception:  # noqa: BLE001
+        return None
+    if t is None:
+        return None
+    spec = getattr(t, "spec", None)
+    if not isinstance(spec, dict):
+        return None
+    marker = spec.get(INTERRUPT_SPEC_KEY)
+    if not isinstance(marker, dict):
+        return None
+    if marker.get("status") != INTERRUPT_OPEN:
+        return None
+    return dict(marker)
+
+
+def answered_on(tasks: Any, task_id: str | None) -> dict[str, Any] | None:
+    """The interrupt this job was PARKED on, with the answer -- or None.
+
+    v2.2.133. ``waiting_on`` answers "is this job STILL waiting?", so it
+    deliberately returns None once the human has answered. That is right
+    for the operator's list and wrong for the agent that has to CARRY
+    ON: the agent needs the answer, and the answer is still on the task
+    (the marker stays there, with the answer in it, so the operator can
+    find out what the human decided long after the job shipped).
+
+    So there are two readers with two questions:
+      ``waiting_on``  -- is it still waiting?   (the operator's list)
+      ``answered_on`` -- what did the human say? (the agent's resume)
+    """
+    if not tasks or not task_id:
+        return None
+    try:
+        t = tasks.get(task_id)
+    except Exception:  # noqa: BLE001
+        return None
+    if t is None:
+        return None
+    spec = getattr(t, "spec", None)
+    if not isinstance(spec, dict):
+        return None
+    marker = spec.get(INTERRUPT_SPEC_KEY)
+    if not isinstance(marker, dict):
+        return None
+    if marker.get("status") != INTERRUPT_ANSWERED:
+        return None
+    return dict(marker)

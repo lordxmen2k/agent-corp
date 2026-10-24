@@ -54,6 +54,25 @@ _MAX_EVENT_CHARS = 24000
 # tool cap (30) with the change made on disk and never handed over.
 _INLINE_READ_GUIDANCE_MAX = 2
 
+# v2.2.133: how many times, in ONE turn, the kernel may tell a worker
+# that its piece is not done because the model answered with prose.
+#
+# The correction is the same kind of thing as the inline-read guidance
+# above: one clear sentence, said once or twice, and then the kernel
+# stops saying it. A correction the model ignores twice is not
+# information; it is a loop.
+_PIECE_CORRECTION_MAX = 2
+
+# v2.2.133: how many times the kernel may RE-DISPATCH one piece that a
+# worker keeps leaving unfinished.
+#
+# This is a LOOP GUARD, not a spend cap: the thing being bounded is the
+# number of times the kernel asks the same worker to do the same piece.
+# It lives on the PIECE (the piece's own notes), because the piece is
+# the thing that is being asked again -- the agent is recreated per
+# turn, the piece is not.
+_PIECE_REDISPATCH_MAX = 2
+
 
 def _same_call(a, b) -> bool:
     """Do two tool-call entries describe the same call?"""
@@ -1088,6 +1107,10 @@ class Agent:
         # ``_INLINE_READ_GUIDANCE_MAX``): the third time the guard
         # fires on the inline path, the turn ENDS.
         self._inline_read_guidance = 0
+        # v2.2.133: how many times THIS TURN has already told the model
+        # that its piece is not done (it answered with prose instead of
+        # writing the file). Capped -- see ``_PIECE_CORRECTION_MAX``.
+        self._piece_correction = 0
         try:
             _body = getattr(event, "body", None)
             if isinstance(_body, dict):
@@ -1284,6 +1307,14 @@ class Agent:
                             thinking_mode=self.config.thinking_mode_override,
                             model_chain=self.config.model_chain or None,
                             role=self.config.role,
+                            # v2.2.133: the model span needs to know
+                            # WHICH JOB it belongs to. Without these
+                            # two the span lands in the
+                            # ``_unattributed`` folder -- labelled, but
+                            # not attached to the job a customer is
+                            # looking at.
+                            task_id=self.current_task_id,
+                            company_id=self.config.company_id,
                         ),
                         timeout=attempt_timeout,
                     )
@@ -2126,6 +2157,36 @@ class Agent:
                     log.warning("manual tool call failed: %s\n%s", e, traceback.format_exc())
                 continue
 
+            # v2.2.133: A WORKER THAT ANSWERS WITH PROSE HAS NOT DONE
+            # ITS PIECE.
+            #
+            # The "respond" action ends the turn -- for an
+            # orchestrator, that is correct: the CEO answered a question
+            # and the turn is over. For a WORKER, answering is not the
+            # job: the job is the FILE. Live symptom: the Kestrel scope
+            # proposal (task c07df582). The Writer picked the
+            # assignment up, the model replied with text at iteration
+            # 0, the turn ended, the piece stayed "running" and the job
+            # could neither finish nor fail.
+            #
+            # The force-progress gate below cannot catch it: it needs
+            # AGENT_FORCE_PROGRESS_AT (6) iterations, and this turn
+            # ended at iteration 0.
+            #
+            # So the kernel says so HERE, while the model is still in
+            # the turn and still has the assignment in its context. One
+            # sentence, at most twice, then the kernel stops saying it.
+            if (self.config.role in self._DELIVERABLE_ROLES
+                    and self.current_subtask_id
+                    and self._piece_correction < _PIECE_CORRECTION_MAX):
+                try:
+                    _piece = await self._piece_owes_work()
+                except Exception:  # noqa: BLE001
+                    _piece = None
+                if _piece is not None:
+                    if await self._correct_unfinished_piece(ctx, _piece):
+                        continue
+
             # default: a "respond" action ends the loop
             task_complete = True
             break
@@ -2453,6 +2514,40 @@ class Agent:
                 task_complete = True
                 self._set_state("waiting", "force-progress: COO submitted default plan")
 
+        # v2.2.133: THE TURN ENDED AND THE PIECE IS STILL OWING WORK.
+        #
+        # This runs LAST, after the hand-over gate (the file may be on
+        # disk) and after the force-progress gate (the kernel may have
+        # taken the work over). If either of them dealt with the piece,
+        # the piece no longer owes work and this is a no-op.
+        #
+        # What is left is the case the live spread found: the worker
+        # answered with prose, wrote nothing, and the piece stayed
+        # "running" for ever. The kernel re-dispatches the piece (a
+        # fresh assignment) up to a cap, and fails it when the cap is
+        # reached, so the job can move on instead of hanging.
+        if (self.config.role in self._DELIVERABLE_ROLES
+                and self.current_subtask_id):
+            try:
+                _piece = await self._piece_owes_work()
+            except Exception:  # noqa: BLE001
+                _piece = None
+            if _piece is not None:
+                try:
+                    _what = await self._redispatch_unfinished_piece(_piece, new_messages)
+                except Exception:  # noqa: BLE001
+                    log.exception("could not recover the unfinished piece %s",
+                                  str(self.current_subtask_id or "")[:8])
+                    _what = ""
+                if _what == "redispatched":
+                    task_complete = False
+                    self._set_state("waiting",
+                                    "piece not done: re-dispatched to the worker")
+                elif _what == "failed":
+                    task_complete = False
+                    self._set_state("waiting",
+                                    "piece failed with no work: the COO must re-plan")
+
         return _ActResult(
             new_messages=new_messages,
             task_complete=task_complete,
@@ -2565,6 +2660,272 @@ class Agent:
             # a new version.
             return ""
         return rejected
+
+    # ------------------------------------------------------------------
+    # v2.2.133: A WORKER THAT ANSWERS WITH PROSE HAS NOT DONE ITS PIECE
+    # ------------------------------------------------------------------
+    #
+    # Live symptom (the re-run spread, task c07df582, the Kestrel scope
+    # proposal). The COO dispatched the piece to the Writer. The Writer
+    # picked the assignment up, the model replied with TEXT -- "action:
+    # respond", at iteration 0 -- and the turn ended. The piece stayed
+    # ``running``, no file was written, and the job sat there for 40
+    # minutes until the stall watchdog's 40-minute threshold noticed it.
+    # The customer got nothing and the job could neither finish nor
+    # fail.
+    #
+    # The kernel already knows this the moment the turn ends: the piece
+    # is still RUNNING, the piece has no ``deliverable_path``, the
+    # worker called no ``write_file``, and there is no file on disk.
+    # A worker that produces nothing has not finished its piece, and
+    # the kernel has to say so instead of ending the turn in silence.
+    #
+    # Three steps, in this order:
+    #   1. CORRECT IN-TURN (capped): the model is still in the turn and
+    #      still has the assignment in its context, so the cheapest fix
+    #      is one sentence telling it what the next tool call must be.
+    #   2. RE-DISPATCH THE PIECE (capped): if the model keeps answering
+    #      with prose, the worker gets a FRESH assignment -- the same
+    #      recovery the stall watchdog uses for "the worker never
+    #      produced a file".
+    #   3. FAIL THE PIECE: when the re-dispatch cap is reached the piece
+    #      is failed with a reason and the job goes back to the COO for
+    #      a new plan. A failed piece is a job that can finish; a piece
+    #      that is RUNNING for ever is a job that never will.
+
+    async def _piece_owes_work(self) -> Any | None:
+        """The piece this worker still owes a file for, or None.
+
+        None means there is nothing to chase: the role owns no
+        deliverable, the piece is not this agent's, the piece is already
+        with the reviewer, the worker wrote something this turn, or the
+        file is already on disk (in which case the hand-over owns it).
+        """
+        if self.config.role not in self._DELIVERABLE_ROLES:
+            return None
+        if not self.current_task_id or not self.current_subtask_id:
+            return None
+        try:
+            from .task import SubtaskState
+            piece = self.tasks.get_subtask(self.current_subtask_id)
+        except Exception:  # noqa: BLE001
+            return None
+        if piece is None:
+            return None
+        try:
+            if piece.state != SubtaskState.RUNNING:
+                return None
+        except Exception:  # noqa: BLE001
+            return None
+        if str(getattr(piece, "deliverable_path", "") or ""):
+            # The piece already has its file. The hand-over owns it.
+            return None
+        for tc in self._recent_tool_calls:
+            name = tc[0] if isinstance(tc, (list, tuple)) else tc.get("name")
+            if name == "write_file":
+                return None
+        spec = getattr(piece, "spec", None)
+        spec = spec if isinstance(spec, dict) else {}
+        path = str(spec.get("output_path") or "")
+        if not path and self.current_task_id:
+            try:
+                t = self.tasks.get(self.current_task_id)
+                tspec = getattr(t, "spec", None)
+                if isinstance(tspec, dict):
+                    path = declared_output_path(tspec, self.current_task_id)
+            except Exception:  # noqa: BLE001
+                path = ""
+        if not path:
+            return None
+        try:
+            if await self._deliverable_already_on_disk(path):
+                # There IS a file. If it is the version the QC rejected,
+                # the hand-over gate owns it (and refuses it). If it is
+                # new, the hand-over owns it too. Either way this is not
+                # the "the worker did nothing" case.
+                return None
+        except Exception:  # noqa: BLE001
+            return None
+        return piece
+
+    def _piece_correction_text(self, piece: Any) -> str:
+        """The one sentence that tells the worker what it still owes."""
+        spec = getattr(piece, "spec", None)
+        spec = spec if isinstance(spec, dict) else {}
+        path = str(spec.get("output_path") or "")
+        if not path:
+            try:
+                t = self.tasks.get(self.current_task_id) if self.current_task_id else None
+                tspec = getattr(t, "spec", None)
+                if isinstance(tspec, dict):
+                    path = declared_output_path(tspec, self.current_task_id or "")
+            except Exception:  # noqa: BLE001
+                path = ""
+        return (
+            "Your piece is NOT done. You answered with text, but the "
+            "deliverable is the FILE, and there is no file on disk yet. "
+            f"Your next tool call must be write_file, writing to "
+            f"{path or 'the output_path in your spec'}. Then call "
+            "update_task(subtask_id, \"delivered\") and "
+            "send_message(to=\"QC\", kind=\"request\", "
+            "body={\"deliverable_path\": "
+            f"{path or 'that path'}}}). Do not reply with prose: the "
+            "customer receives the file, not the message."
+        )
+
+    async def _correct_unfinished_piece(self, ctx: list[dict[str, Any]],
+                                         piece: Any) -> bool:
+        """Tell the model, in its own context, that the piece is not done.
+
+        Returns True when the correction was delivered and the turn
+        should carry on.
+        """
+        text = self._piece_correction_text(piece)
+        try:
+            self._append_history(ctx, {
+                "role": "user",
+                "content": text,
+            })
+        except Exception:  # noqa: BLE001
+            log.exception("could not deliver the piece correction")
+            return False
+        self._piece_correction += 1
+        try:
+            self.bus.crutch_counters["piece_correction_given"] = (
+                self.bus.crutch_counters.get("piece_correction_given", 0) + 1)
+        except Exception:  # noqa: BLE001
+            pass
+        log.warning(
+            "piece not done: %s answered with prose on piece %s -- "
+            "correcting it (correction %d/%d)",
+            self.config.role, str(getattr(piece, "id", ""))[:8],
+            self._piece_correction, _PIECE_CORRECTION_MAX,
+        )
+        return True
+
+    def _piece_redispatch_count(self, piece: Any) -> int:
+        """How many times the kernel has already re-dispatched this piece.
+
+        The counter lives on the PIECE (in its notes), because the piece
+        is what is being asked again: the agent is recreated per turn,
+        the piece is not. A cap that resets each turn is not a cap.
+        """
+        notes = getattr(piece, "notes", None)
+        if not isinstance(notes, list):
+            return 0
+        return sum(1 for n in notes
+                   if isinstance(n, dict) and n.get("kind") == "piece_redispatch")
+
+    async def _redispatch_unfinished_piece(self, piece: Any,
+                                            new_messages: list[Any]) -> str:
+        """Re-dispatch a piece the worker keeps leaving unfinished.
+
+        Returns what the kernel did: ``"redispatched"``, ``"failed"`` or
+        ``""`` (nothing to do).
+        """
+        from .message import Message, MessageKind
+        from .task import SubtaskState
+
+        done = self._piece_redispatch_count(piece)
+        if done >= _PIECE_REDISPATCH_MAX:
+            # The piece has had its chances. Fail it so the job can move
+            # on: a failed piece is a piece the COO re-plans, and a job
+            # with a failed piece can still finish.
+            reason = (
+                f"the worker produced no deliverable after {done} "
+                f"re-dispatches (it answered with prose instead of "
+                f"writing the file)"
+            )
+            try:
+                piece.transition(SubtaskState.FAILED, by="harness", note=reason)
+                self.tasks.save_subtask(piece)
+            except Exception:  # noqa: BLE001
+                log.exception("could not fail the unfinished piece %s",
+                              str(getattr(piece, "id", ""))[:8])
+                return ""
+            try:
+                self.bus.crutch_counters["piece_failed_no_work"] = (
+                    self.bus.crutch_counters.get("piece_failed_no_work", 0) + 1)
+            except Exception:  # noqa: BLE001
+                pass
+            log.warning(
+                "piece failed with no work: %s gave up on piece %s -- "
+                "failing it so the COO can re-plan",
+                self.config.role, str(getattr(piece, "id", ""))[:8],
+            )
+            new_messages.append(Message.new(
+                from_role="HARNESS",
+                to_role="COO",
+                kind=MessageKind.REQUEST,
+                body={
+                    "text": (
+                        f"PIECE FAILED -- a new plan is needed for task "
+                        f"{self.current_task_id}. The piece "
+                        f"\"{getattr(piece, 'title', '')}\" was dispatched "
+                        f"to {getattr(piece, 'assigned_to', '')} and the "
+                        f"worker never wrote the file: {reason}. "
+                        "Re-plan it (a fresh piece, or a role that can "
+                        "serve it)."),
+                    "task_id": self.current_task_id,
+                    "subtask_id": str(getattr(piece, "id", "")),
+                    "failed_piece": True,
+                },
+                task_id=self.current_task_id,
+                company_id=self.config.company_id,
+            ))
+            return "failed"
+
+        # Re-dispatch: a FRESH assignment, the same way the plan's own
+        # dispatch sends one. The piece stays RUNNING (it is the piece
+        # that is being worked on), and the note records the attempt so
+        # the cap survives the turn.
+        try:
+            notes = getattr(piece, "notes", None)
+            if not isinstance(notes, list):
+                notes = []
+                piece.notes = notes
+            notes.append({
+                "kind": "piece_redispatch",
+                "at": time.time(),
+                "by": self.config.role,
+                "attempt": done + 1,
+            })
+            self.tasks.save_subtask(piece)
+        except Exception:  # noqa: BLE001
+            log.exception("could not record the re-dispatch of piece %s",
+                          str(getattr(piece, "id", ""))[:8])
+        try:
+            self.bus.crutch_counters["piece_redispatched"] = (
+                self.bus.crutch_counters.get("piece_redispatched", 0) + 1)
+        except Exception:  # noqa: BLE001
+            pass
+        log.warning(
+            "piece not done: %s produced nothing for piece %s -- "
+            "re-dispatching it (attempt %d/%d)",
+            self.config.role, str(getattr(piece, "id", ""))[:8],
+            done + 1, _PIECE_REDISPATCH_MAX,
+        )
+        spec = getattr(piece, "spec", None)
+        spec = spec if isinstance(spec, dict) else {}
+        new_messages.append(Message.new(
+            from_role="HARNESS",
+            to_role=str(getattr(piece, "assigned_to", "") or self.config.role),
+            kind=MessageKind.REQUEST,
+            body={
+                "subtask_id": str(getattr(piece, "id", "")),
+                "task_id": self.current_task_id,
+                "title": str(getattr(piece, "title", "")),
+                "spec": spec,
+                "redispatch": True,
+                "redispatch_note": (
+                    "You did not write the deliverable last time -- you "
+                    "answered with text. The deliverable is the FILE. "
+                    + self._piece_correction_text(piece)),
+            },
+            task_id=self.current_task_id,
+            company_id=self.config.company_id,
+        ))
+        return "redispatched"
 
     # v3.9: the roles that OWN a deliverable. A role that owns none has
     # nothing to hand over -- the reviewer judges FILES, and these roles
@@ -3288,6 +3649,37 @@ class Agent:
         vision = _vision_message(event)
         if vision:
             msgs.append(vision)
+        # v2.2.133: THE ANSWER TO THE QUESTION THE JOB WAS PARKED ON.
+        #
+        # The job's own marker is the ONE truth about this: it says
+        # whether the job is waiting on a human, and -- once the human
+        # answered -- what the answer was. The agent that wakes on the
+        # job reads the marker and the model is told the answer in the
+        # SAME turn it wakes on, so a typed answer is not a durable
+        # record nobody ever acts on.
+        #
+        # ``answered_on`` and not ``waiting_on``: waiting_on answers "is
+        # it STILL waiting?", so it returns None the moment the human
+        # answers -- and the agent needs the ANSWER.
+        #
+        # The control plane already wakes the CEO with the answer (that
+        # is the resume channel); this is the part the message cannot
+        # carry: the ANSWER, in the agent's own context.
+        try:
+            marker = task_flow.answered_on(self.tasks, self.current_task_id)
+        except Exception:  # noqa: BLE001
+            marker = None
+        if isinstance(marker, dict):
+            msgs.append({
+                "role": "user",
+                "content": (
+                    "THE HUMAN ANSWERED the question this job was parked on.\n"
+                    f"Question (key={marker.get('key')}, "
+                    f"point={marker.get('point')}): "
+                    f"{marker.get('question')}\n"
+                    f"ANSWER: {json.dumps(marker.get('answer'))}\n"
+                    "Carry on with THIS answer -- do not ask again."),
+            })
         return msgs
 
     def _available_tools(self) -> list[Tool]:
@@ -3397,7 +3789,18 @@ class Agent:
         for t in available:
             if t.name == tc.name:
                 try:
-                    return await t.fn(tc.arguments, ctx)
+                    # v2.2.133: every tool call gets a TRACE span, so the
+                    # operator can see what the agent did and not only
+                    # what it said. The tool's own error handling is
+                    # unchanged -- the exception still reaches the agent
+                    # and the span says the call failed.
+                    from . import tracing as _tracing
+                    return await _tracing.tool_call(
+                        t.name, t.fn, tc.arguments, ctx,
+                        role=self.config.role,
+                        task_id=self.current_task_id,
+                        company_id=self.config.company_id,
+                    )
                 except Exception as e:
                     log.warning("tool %s failed: %s\n%s", t.name, e, traceback.format_exc())
                     return {"error": str(e)}

@@ -83,6 +83,38 @@ def repo_side() -> dict:
         "set_briefs": len(set_briefs),
         "set_reference_dirs": set_refs,
         "baseline": _baseline_comparison(),
+        "benchmark": _benchmark_ability(),
+    }
+
+
+def _benchmark_ability() -> dict:
+    """v2.2.132: can every brief in the set FAIL?
+
+    An eval set where every reasonable answer scores 1.000 is a FLOOR
+    CHECK, not a BENCHMARK. ``scripts/eval_benchmark.py`` measures the
+    thing that decides which one this is: each brief's reference
+    deliverable has to be full marks (the brief is satisfiable) and each
+    brief's own defect -- the realistic mistake a competent answer makes
+    -- has to NOT pass (the brief can fail).
+    """
+    try:
+        sys.path.insert(0, str(REPO / "scripts"))
+        import eval_benchmark  # noqa: PLC0415
+
+        rows = eval_benchmark.evaluate()
+    except Exception as e:  # noqa: BLE001
+        return {"available": False, "error": str(e)[:200]}
+    can_fail = [r for r in rows if r["can_fail"]]
+    return {
+        "available": True,
+        "briefs": len(rows),
+        "can_fail": len(can_fail),
+        "floor_checks": [r["id"] for r in rows if not r["can_fail"]],
+        "reference_full_marks": sum(1 for r in rows if r["reference_passed"]),
+        "broken_spread": (
+            round(max(r["broken"] for r in rows if r["broken"] is not None)
+                  - min(r["broken"] for r in rows if r["broken"] is not None), 3)
+            if any(r["broken"] is not None for r in rows) else 0.0),
     }
 
 
@@ -193,13 +225,25 @@ def build_rows(live: dict, repo: dict) -> list[dict]:
         "MET (after v2.2.54)"))
 
     lr = repo.get("live_run", {})
+    bench = repo.get("benchmark", {})
+    if bench.get("available"):
+        ability = (
+            f"{bench.get('can_fail', 0)}/{bench.get('briefs', 0)} of those "
+            f"briefs CAN FAIL: each one ships a reference deliverable that "
+            f"scores {bench.get('reference_full_marks', 0)}/"
+            f"{bench.get('briefs', 0)} full marks and a realistic defect "
+            f"(a wrong number, a dropped step, a section written as prose) "
+            f"that does NOT pass -- a broken-score spread of "
+            f"{bench.get('broken_spread', 0)} across the set.")
+    else:
+        ability = "the benchmark check did not run."
     rows.append(row(
         "5. an eval set and a CI command",
         "there is no eval set and no CI; every change was verified by hand",
         f"{repo['briefs']} briefs + a rubric in evals/, "
         f"`python scripts/ci_run.py` runs the whole check suite; the live "
         f"run scored {lr.get('passed', '?')}/{lr.get('briefs', '?')} briefs "
-        f"at a mean of {lr.get('mean_total', '?')}.",
+        f"at a mean of {lr.get('mean_total', '?')}. {ability}",
         "MET"))
 
     # v2.2.61: property 6. The product has to do real freelance work,

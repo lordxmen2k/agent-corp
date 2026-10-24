@@ -498,6 +498,21 @@ async def _start_agents() -> None:
             s.agents[key] = agent
             s.agent_tasks[key] = asyncio.create_task(agent.run(), name=f"agent-{key}")
 
+    # v2.2.133: tell the REWIND module where this company's live agents
+    # are, so a checkpoint can carry their conversation histories.
+    #
+    # Without this a checkpoint would hold the job's tasks and nothing
+    # else: rewinding would put the plan back but leave every agent
+    # with the conversation it had already had, and the model would
+    # carry on from a state the operator cannot see.
+    try:
+        from agentkernel.rewind import register_agents
+        register_agents(COMPANY_ID, s.agents)
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger("company").exception(
+            "could not register the agents for the rewind checkpoints")
+
     # v2.2.14: replay the wake-ups that the restart swallowed.
     #
     # This MUST run after the agents exist. The bus delivers a message

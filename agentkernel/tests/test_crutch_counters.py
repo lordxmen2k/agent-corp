@@ -48,6 +48,12 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.129: the hand-over was refused because the file was
             # still the version the QC rejected.
             "revision_handoff_refused",
+            # v2.2.133: the worker answered with prose and produced no
+            # file. The kernel corrected it in-turn, re-dispatched the
+            # piece, and failed the piece when the cap was reached.
+            "piece_correction_given",
+            "piece_redispatched",
+            "piece_failed_no_work",
             "ceo_task_id_corrected",
             "duplicate_write_blocked",
             # v2.2.103: the kernel refused a re-draft of a file that was

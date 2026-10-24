@@ -5933,3 +5933,259 @@ lands, plus the two that are properties rather than features:
 A score of 10.0 needs the SPREAD to be a BENCHMARK: every brief in it
 must be able to FAIL. That is a property of the eval set, and it is the
 next thing to build.
+### 10.132 A worker that answers with PROSE has not done its piece (v2.2.133)
+
+This one was found by the instrument, not by reading the code: the
+re-run spread against the deployed product stalled on the Kestrel scope
+proposal (task `c07df582`), and the job could neither finish nor fail.
+
+What the kernel recorded:
+
+* the COO dispatched the piece to the Writer (subtask `e151e885`);
+* the Writer picked the assignment up — the bus logged
+  `agent Writer: switching current_task_id None -> c07df582`;
+* the model replied with TEXT. The transcript says `action: respond`, at
+  **iteration 0**;
+* the turn ended. The piece stayed `running`. No file was written. No
+  tool was called at all — the whole job was eleven tool calls, all of
+  them from the CEO.
+
+After that, nothing happened for forty minutes. The stall watchdog
+eventually noticed (its `running_stall_seconds` is 2400 — forty
+minutes), which is the kernel working exactly as designed and far too
+late for a customer who asked for a document.
+
+**The defect.** The kernel already knew, at the moment the turn ended,
+that the piece was still owing work:
+
+* the piece was `running`,
+* it had no `deliverable_path`,
+* the worker had called no `write_file`,
+* and there was no file on disk.
+
+It said nothing. And it could not use the force-progress gate, because
+that gate needs `AGENT_FORCE_PROGRESS_AT` (six) iterations and this turn
+ended at iteration **zero**.
+
+The deeper shape of the defect is the one v2.2.129 already named in a
+different place: *the model replied in prose instead of calling
+write_file, and the turn ended*. v2.2.129 fixed what happened next (the
+hand-over may not ship the rejected version); it did not fix the
+prose itself.
+
+**The fix** (`agentkernel/agentkernel/agent.py`), in three steps, in
+this order:
+
+1. **CORRECT IN-TURN** (`_correct_unfinished_piece`). The model is
+   still in the turn and still has the assignment in its context, so the
+   cheapest possible fix is one sentence naming the next tool call:
+   *write_file to the pinned path, then `update_task(subtask_id,
+   "delivered")`, then `send_message(to="QC", …)`.* The correction is
+   capped at `_PIECE_CORRECTION_MAX` (2) — a correction the model
+   ignores twice is not information, it is a loop.
+2. **RE-DISPATCH THE PIECE** (`_redispatch_unfinished_piece`). If the
+   model still answers with prose, the piece goes back to the worker as
+   a FRESH assignment — the same recovery the stall watchdog already
+   uses for "the worker never produced a file". The cap is
+   `_PIECE_REDISPATCH_MAX` (2) and it is counted **on the piece**
+   (in the piece's own notes), because the piece is what is being asked
+   again: the agent is recreated per turn, the piece is not. (v2.2.130's
+   rule: a cap that resets each turn is not a cap.)
+3. **FAIL THE PIECE.** When the re-dispatch cap is reached the piece is
+   failed with a reason, and the COO is told in a message that a new
+   plan is needed. A failed piece is a piece the COO re-plans; a piece
+   that is `running` for ever is a job that never finishes.
+
+**The measurements.** `agentkernel/tests/test_v2133_piece_owes_work.py`
+(7 tests) drives a real `Agent` with a model that always answers with
+prose:
+
+| test | old code | new code |
+| --- | --- | --- |
+| the model is told that its piece is not done | **FAIL** | pass |
+| the piece is re-dispatched when the turn ends with nothing | **FAIL** | pass |
+| the piece is failed when the re-dispatch cap is reached | **FAIL** | pass |
+| the correction is capped | pass | pass |
+| a worker that wrote the file is not chased | pass | pass |
+| a piece already with the QC is not chased | pass | pass |
+| prose first, then the write: the piece is done and not chased | pass | pass |
+
+Three fail on the old code (`ef96b83`), on the assertions, not on an
+import. The last three are the guards: the fix must not fire when
+there is nothing to fire at.
+
+**Three new counters**, registered in `STATISTIC_COUNTERS` and in the
+crutch-counters init dict (an unregistered counter is dropped by the
+loader and its count resets on every restart):
+
+* `piece_correction_given` — a statistic: the kernel caught it before
+  the piece could be stranded;
+* `piece_redispatched` — a statistic: the kernel re-asked the worker;
+* `piece_failed_no_work` — a **deliverable-risk** counter: the kernel
+  tried and the job was still in trouble, so a human should look.
+
+### 10.133 A dependency edge must FOLLOW a revision (v2.2.133)
+
+The deadlock, found while reading the live Kestrel job.
+
+`Subtask.is_ready` requires every dependency to be `PASSED`. When the
+QC rejects a piece, the piece is superseded by a NEW piece with a NEW
+id, and the old one becomes `SUPERSEDED` — a terminal state that is not
+`PASSED`. So a dependent `B` that waits on the rejected `A` waits for
+ever: `A` is not `PASSED`, and the replacement `A'` is a different
+record that `B`'s edge does not name.
+
+`_release_dependents` did not save it either: it looks for siblings
+whose `depends_on` names *the piece that just passed*, and when `A'`
+passed there was no sibling naming `A'`.
+
+The mirror image was worse: a dependent that had **already** passed —
+because it integrated the rejected copy — stayed `passed`, and the job
+shipped an artifact nobody had reviewed.
+
+**The fix** (`_redirect_dependents_after_revision`, `tools.py`):
+
+1. compute the **stale set from the ORIGINAL graph, before redirecting**
+   (the first attempt computed it after, found nothing, and looked like
+   a no-op);
+2. **redirect the dependency edges** onto the replacement;
+3. **invalidate** the stale `PASSED`/`IN_QC` pieces back to `BLOCKED`
+   with `force=True`, transitively — a dependent that integrated the
+   rejected copy must not stay passed.
+
+The guards: superseded and failed pieces are not touched, the normal
+`_release_dependents` path does the releasing (the redirect does not
+re-dispatch), and a delivered job is not reopened (only the customer's
+change request may do that).
+
+`agentkernel/tests/test_v2132_dependents_follow_the_revision.py` (6
+tests) covers the chain, the mirror case, the transitive case and the
+guards.
+
+### 10.134 A question a human must answer is a TYPED question (v2.2.133)
+
+Every human-in-the-loop path in the kernel so far was a **ping**: free
+text, pushed at the owner, and then the job carried on regardless. A
+ping is a notification, not a question — it cannot be answered, it
+cannot be validated, and it cannot be resumed from.
+
+`agentkernel/agentkernel/interrupts.py` makes the pause typed:
+
+* an **interrupt** has a key, a question, a **type** (`string`,
+  `number`, `boolean`, `choice`), the **choices** when it is a choice,
+  the **point** in the job where it was raised, and the context;
+* it is raised from the kernel (`raise_interrupt`) and published to the
+  human (`publish_interrupt`);
+* the answer is **validated against the declared type** before it is
+  accepted (`validate_answer`) — a choice that is not one of the
+  choices is refused, a number that is not a number is refused;
+* the answer is recorded **durably first** and only then handed back to
+  the agent that asked for it (`publish_answer` → `resume_text`), so a
+  crash between the two loses nothing.
+
+The job's own task spec carries the marker (`task_flow.on_interrupt_raised`
+/ `on_interrupt_answered` / `waiting_on`), so "is this job waiting on a
+human, and on what?" has **one** answer, and it survives a restart.
+
+**The first real raise point** is the revision cap: when the QC has
+rejected a piece three times and the kernel has given up, the job needs a
+**decision**, and a decision has options. The kernel now raises
+`qc_fix_direction` — a choice between *retry with the QC's notes*,
+*ship it as it is*, *cut the scope* and *cancel the job* — and the
+question carries the QC's notes. The old free-text ping still happens
+(it is the "somebody should know" signal); the interrupt is the
+"somebody should DECIDE" channel.
+
+The resume path is in the agent's own context: an agent that wakes on a
+job reads the marker and the model is told the answer in the same turn
+it wakes on, with *"Carry on with THIS answer — do not ask again."*
+
+The operator's side is `control-plane/app/v2132_interrupt.py`:
+`GET /api/v2/threads/{id}/interrupts` and
+`POST /api/v2/threads/{id}/interrupts/{interrupt_id}/answer`. Scoping
+is the house rule: somebody else's job is **404, never 403**.
+
+### 10.135 A job you cannot come back to is not a job you can fix (v2.2.133)
+
+The substrate could resume a job, but it could not **rewind** one: there
+was no checkpoint, so the only way back was to redo the work by hand.
+
+`agentkernel/agentkernel/rewind.py` adds that:
+
+* a **checkpoint** holds the task, its subtasks, the agents' kernel
+  state and their conversation histories, and the input the job was
+  running with;
+* checkpoints live in the company's own volume
+  (`<data>/companies/<company>/checkpoints/<task_id>/cp-NNNNNN.json`),
+  so the kernel and the control plane read the same files and a
+  checkpoint can never be mixed across tenants;
+* writes are temp-file + `os.replace`, and a restore is **atomic**: the
+  files are staged next to their targets, a journal is written, and then
+  they are renamed in — a crash leaves the job wholly old or wholly new
+  (`CheckpointStore.recover()` finishes a pending swap on the next
+  load);
+* **a rewind goes backwards**: the target may not be newer than the
+  job's current state (`not_a_rewind`, 409), with one exception — a
+  `pre_rewind` checkpoint, which by construction holds a state the job
+  *was* in, and is the promised way back;
+* **nothing is destroyed silently**: the present state is checkpointed
+  first, and the API returns that id;
+* **a live job is not rewound** (`job_is_live`, 409): the route retires
+  the runtime job and only then restores;
+* new input (`apply_input`) folds a new brief or a changed spec into the
+  restored job, and the runner re-runs with it.
+
+The kernel takes checkpoints at the two moments worth having: **when the
+QC rules** (`qc_verdict`) and **when the job ships** (`shipped`).
+
+The operator's side is `control-plane/app/v2132_rewind.py`:
+`GET /api/v2/threads/{id}/checkpoints` and
+`POST /api/v2/threads/{id}/rewind` with `{"checkpoint": "cp-000003",
+"input": "new brief", "rerun": true}`.
+
+### 10.136 A model call you cannot see is a model call you cannot trust (v2.2.133)
+
+The live view showed *activity* — who was awake, what they were doing —
+but not the **calls**. When the spread stalled, the only way to find out
+why was to read a 66 MB JSONL by hand and a 33 MB container log. That is
+not an instrument; it is archaeology.
+
+`agentkernel/agentkernel/tracing.py` records **one span per model call
+and one per tool call**: the model, the duration, the token counts, and
+the error — and deliberately **not** the prompt and **not** the answer,
+because a trace that carries the customer's words is a trace that leaks
+them.
+
+`control-plane/app/v2132_trace.py` serves the trace and the live text:
+`GET /api/v2/threads/{id}/trace` and `GET /api/v2/threads/{id}/stream`.
+The stream is **scoped per job** — another job's channel is not read
+(a test asserts it).
+
+The dashboard gets the same thing in the place the customer is already
+looking: a `StreamPanel` beside the work panel, so the operator sees
+the text arriving instead of a spinner.
+
+### 11.7 The substrate primitives, and what they bought (v2.2.133)
+
+The comparison with CrewAI and LangGraph asked for four substrate
+primitives this platform did not have. They are in now, and the honest
+account of what each one is worth:
+
+| primitive | before | now | what it is worth |
+| --- | --- | --- | --- |
+| **rewindable checkpoints** | resume only | a job can be put back to a named moment and re-run with new input | the difference between "redo it by hand" and "try it again" |
+| **typed interrupts** | a free-text ping | a named pause with a typed, validated answer and a resume channel | the difference between "somebody should know" and "somebody can decide" |
+| **token streaming** | activity | the text as it arrives | the customer sees the job working, not a spinner |
+| **per-call tracing** | archaeology | one span per call, no prompts, no answers | the spread's stall was found in a log; it is now found in a trace |
+| **graph reducers / conditional edges** | a dependency edge that could not follow a revision | an edge that redirects and invalidates its stale dependents | a job with a revision in the middle can still finish |
+
+And the kernel fixes that came out of the same batch:
+
+* **a worker that answers with prose has not done its piece** (§10.132);
+* **a dependency edge must follow a revision** (§10.133).
+
+The last one deserves the emphasis, because it is the difference between
+a demo and a product: the spread ran against the **deployed** product,
+it stalled, and the stall was a real defect in the kernel — a job that
+could neither finish nor fail. The instrument found it. That is what an
+instrument is for.

@@ -73,6 +73,17 @@ PAIRS: list[tuple[str, str]] = [
     ("agentkernel/agentkernel/state.py", f"{KERNEL}/state.py"),
     ("agentkernel/agentkernel/secrets_loader.py", f"{KERNEL}/secrets_loader.py"),
     ("agentkernel/agentkernel/triage.py", f"{KERNEL}/triage.py"),
+    # v2.2.133: the TYPED human interrupts. A module the kernel imports
+    # at run time and the image does not carry is an interrupt that
+    # cannot be raised in production -- the feature would pass every
+    # test on the host and never exist for a customer.
+    ("agentkernel/agentkernel/interrupts.py", f"{KERNEL}/interrupts.py"),
+    # v2.2.133: the REWINDABLE checkpoints and the per-call TRACING.
+    # Same rule as the interrupts: a module the kernel imports at run
+    # time and the image does not carry is a feature that exists only
+    # on the developer's machine.
+    ("agentkernel/agentkernel/rewind.py", f"{KERNEL}/rewind.py"),
+    ("agentkernel/agentkernel/tracing.py", f"{KERNEL}/tracing.py"),
     ("agentkernel/agentkernel/__init__.py", f"{KERNEL}/__init__.py"),
     # The role cards are DATA the kernel reads at import time. A card
     # that is edited on the host but not shipped means the live runtime
