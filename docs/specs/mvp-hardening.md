@@ -5831,3 +5831,105 @@ model that cannot see its own tool results is not looping -- it is
 blind*, so no loop guard will ever catch it. The loop guards looked
 fine, because there was no loop: there was a model being asked the same
 question 687 times and never being told the answer.
+
+
+### 11.6 The production gap list, and what it took to close it (v2.2.129 - v2.2.131)
+
+#### 11.6.1 The spread, before the fixes
+
+The eval spread finished at **5 briefs, mean 0.389, 1 passed**:
+
+| Brief | Score | What happened |
+|-------|-------|---------------|
+| northgate-migration-pack | 1.000 | shipped, all six criteria |
+| bar-sol-menu-pack | 0.944 | shipped; 490 bytes, the brief asked for 600 |
+| kestrel-scope-proposal | 0.000 | the revision shipped the QC-REJECTED bytes (section 10.129) |
+| cobalt-launch-plan | 0.000 | did not ship inside the 2400 s window |
+| lantern-offline-poster | 0.000 | the job failed |
+
+That is the instrument doing its job: it found a 0.00 on a brief that
+was 95% good and named the reason. And the 2400 s window is not a
+generous harness -- it is a real SLA, and two briefs missed it.
+
+#### 11.6.2 Why the job took 1000 minutes
+
+The wall-clock question was answered with measurements, not guesses:
+
+| Measure | Value |
+|---------|-------|
+| input tokens | **187,526,260** |
+| output tokens | 17,503,434 (a ratio of **10.7 : 1**) |
+| tool calls | 7,385 across 125 tasks |
+| `run_python` calls | **2,019** -- 691 in ONE job, of which **687 were DISTINCT scripts** |
+| "already written" refusals | **442** |
+| refused re-sends to Sales/CFO | **274** |
+| median gap between two tool calls in a task | 8.1 s |
+| 99th percentile gap | **550 s** |
+| longest job | **1,000 minutes** |
+
+The model is FAST: gpt-4o writes 700 words in 7.9 s. So the latency
+was not the model -- it was the kernel asking the model the same
+question hundreds of times and never being told the answer.
+
+**The root cause was that the model never saw its own tool results.**
+The agent kept two lists -- ``history`` (its memory) and ``ctx`` (what
+the model is called with) -- and after the first message of a turn they
+diverged: the assistant message and every tool result went into
+``history`` only. So the second model call in a turn was made with the
+**exact same messages** as the first. The model was blind inside its own
+turn: it could not see that its script had run, that its file had been
+written, that a message had been refused. Blind re-sampling looks like
+687 distinct scripts, not like a loop -- so no loop guard could ever
+catch it. Section 10.131 has the fix and the evidence.
+
+#### 11.6.3 The production gaps, closed
+
+Every item of the production gap list, except the CI-as-a-service
+decision (which is a HOUSE RULE, not a gap: CI here is the command
+``python scripts/ci_run.py``).
+
+| Gap | Closed by |
+|-----|-----------|
+| No customer identity | ``control-plane/app/tenancy.py``: a customer, its own credential, its own key. |
+| No tenant isolation | Every thread route is scoped. Another customer's job is a **404, not a 403** -- the caller must not learn that it exists. The ``cancel`` route was the one hole; it is closed and has its own test. |
+| Auth fails OPEN when no key is configured | Deliberate for the laptop install, and now DISCLOSED in ``SECURITY.md``. |
+| No spend enforcement | ``/api/spend-gate`` + ``/api/spend-gate/{id}/enforce``: the gate stops new work at the floor and retires the job already running. Credits were measured before; they are now a limit. |
+| No customer notification | A durable, at-least-once outbox with HMAC signing. A broken webhook cannot block a delivery. |
+| No cancel-a-job | ``POST /api/v2/threads/{id}/cancel`` -- terminal, and not resurrectable. |
+| No observability | ``GET /api/metrics`` (Prometheus text) and a deeper health surface. |
+| No backup of the control-plane volume | ``scripts/backup_volume.py`` + ``restore_volume.py``: atomic, and VERIFIED on write. The master key is in that volume -- lose it and every stored provider key becomes undecryptable. |
+| No TLS / public ingress | Optional TLS with the API key injected on the HTTPS block too; plain HTTP when no certificate is present; the bind address is configurable, and still loopback by default. |
+| No image or video brief in the eval set | Two image briefs and one video package, each with a reference deliverable that the real rubric scores. |
+| A cap that resets each turn | The counter that bounds the customer's money is on the TASK (section 10.130). |
+| A capability that reaches every role | ``roster.ROLE_CAPABILITIES``: the Designer keeps image, video and tts; the CEO, CFO, COO, QC and Sales get none (section 10.130). |
+| A revision that does not change anything | The hand-over may not ship the version the QC rejected (section 10.129). |
+| No CHANGELOG / CONTRIBUTING / SECURITY / CoC / runbook | All four documents and ``docs/runbook.md`` exist. |
+
+#### 11.6.4 What the score is now
+
+**The operational instrument is unchanged and still 8/8 MET = 9.5/10.**
+That number did not move, and that is the honest report: the eight
+properties measure the COMPANY, and this batch fixed the PRODUCT around
+it. The score was never going to see a customer identity or a TLS
+certificate.
+
+What changed is the thing the score could not see. Before this batch
+the spread measured **0.389** with a brief scoring **0.00** for a reason
+that was four kernel defects deep; and one job bought **24 paid renders**
+for one cover. The fixes are in, the tests fail on the old code, and
+the re-run spread against the DEPLOYED product is the number that
+matters now.
+
+**The remaining honest gaps** are the ones the spread will show when it
+lands, plus the two that are properties rather than features:
+
+* a multi-file deliverable still does not converge on the first pass
+  (limit 4 in 11.3);
+* the eval set is still a floor check for the document family -- 19 of
+  20 briefs at 1.000 cannot rank a good document against a great one
+  (limit 2 in 11.3);
+* the corpus is still one provider per company.
+
+A score of 10.0 needs the SPREAD to be a BENCHMARK: every brief in it
+must be able to FAIL. That is a property of the eval set, and it is the
+next thing to build.
