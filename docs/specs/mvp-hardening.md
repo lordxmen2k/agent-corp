@@ -7440,4 +7440,62 @@ The general rule, which now has twelve instances behind it:
   reading it as the first kind is how a company runs itself into the
   ground without a word to anyone.
 
+### 10.148 A JOB WHOSE CREDENTIAL IS REFUSED MUST END (v2.2.144)
+
+The same live incident, one layer down. v2.2.143 stopped the requests
+and started the flag -- but the JOB itself stayed in `submitted` for
+ever.
+
+The CEO auto-failed the REQUEST, which is a message to the owner. The
+TASK was never touched. So the job sat in `submitted`, and:
+
+* **the customer saw a job that never ended** -- the dashboard's
+  state was derived from the task, and the task never moved;
+* **the submitted-task wake-up watchdog re-asked every 90 seconds**,
+  so the job was being FORCED, over and over, long after the provider
+  had been blocked. "Stop forcing requests" is not only about the
+  wire;
+* **the eval waited the whole 2400 s timeout for every brief** --
+  five briefs, three and a third hours, for five zeros that were
+  already known.
+
+The fix is small and it is in the kernel: when the turn ends because
+the credential was refused, the kernel fails the JOB, with the reason
+in a NOTE -- and a note, not just a history entry, because the control
+plane reads the task's notes for the `failure_reason` it shows on the
+dashboard. A job that ends and says nothing is a job the customer
+cannot act on.
+
+The control plane already knew how to show it: `failed` is in its
+legacy-state map, so a failed task is a failed job on the dashboard and
+a TERMINAL state for the eval -- which is what makes the briefs end
+instead of waiting out the clock.
+
+**The trade-off, stated plainly.** The provider stays blocked for the
+cooldown (300 s), so a key that is FIXED inside that window needs the
+job re-dispatched; it does not resume on its own. That is the honest
+behaviour. A job that never ends and never delivers costs the customer
+more than one that ends with a reason they can act on.
+
+#### Measured
+
+`agentkernel/tests/test_v2144_dead_provider_ends_the_job.py` -- **8
+checks, 3 of them failing on the pre-fix tree (v2.2.143)**: the job
+fails, the job says why, and the death is counted. The five that pass
+on both trees are the old cases, and they are the ones that matter
+here: a rate limit does NOT end the job (it is worth retrying), a 500
+does not, a healthy call does not, and a job that already shipped is
+not failed again by a late refusal.
+
+The general rule, which now has thirteen instances behind it:
+
+* **a job that cannot ask the provider cannot produce a deliverable**
+  -- it is a dead job, and a dead job ends. Ending it is not giving up
+  on it: it is the customer being told the truth instead of watching
+  a spinner;
+* **the kernel must end the thing it owns** -- the request was
+  answered, the job was not, and the gap between those two is where
+  "open forever" lives.
+
+
 

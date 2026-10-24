@@ -65,6 +65,10 @@ class TestCrutchCounters(unittest.TestCase):
             # deliverable's files. Also an intervention, not a
             # deliverable-risk event: the refusal IS the rescue.
             "out_of_set_write_refused",
+            # v2.2.144: the job was failed because the provider refused the
+            # credential. An intervention, not a deliverable-risk event:
+            # the outage is already counted by "provider_dead_key".
+            "job_failed_dead_provider",
             # v2.2.12
             "backward_phase_blocked",
             # v2.2.41

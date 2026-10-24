@@ -3084,6 +3084,13 @@ class MessageBus:
             # key cannot succeed, it can only spend the customer's money.
             # This counts the outages.
             "provider_dead_key": 0,          # a provider refused the credential
+            # v2.2.144: the JOB was failed because the provider refused the
+            # credential -- the same event as "provider_dead_key" seen from
+            # the job's side. It is an INTERVENTION and NOT a
+            # deliverable-risk counter: charging it to the risk set would
+            # count one outage twice, and the dead key has already been
+            # counted there.
+            "job_failed_dead_provider": 0,  # a job died on a refused credential
             "budget_auto_extend": 0,          # the kernel granted the role extra budget
             "premature_delivery_blocked": 0,  # a model tried to deliver before the QC ruled
             "v3_phase_recovery": 0,           # the kernel recovered a role stuck in the wrong phase

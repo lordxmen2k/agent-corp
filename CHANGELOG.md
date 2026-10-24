@@ -548,6 +548,41 @@ fourteen unrelated failures and a hang.
   owner, or count the outage.
 - The story, the rule and the measurement: [10.147].
 
+## v2.2.144 -- 2026-10-24
+
+**A JOB WHOSE CREDENTIAL IS REFUSED MUST END.**
+
+The same live incident as v2.2.143, one layer down. v2.2.143 stopped
+the requests and started the flag; the JOB still sat in "submitted" for
+ever.
+
+The CEO auto-failed the REQUEST -- a message to the owner -- and never
+touched the TASK. So the customer saw a job that never ended, the
+submitted-task wake-up watchdog re-asked every 90 seconds (the job was
+being FORCED long after the provider was blocked), and the eval waited
+the whole 2400 s timeout for every brief: five briefs, three and a
+third hours, for five zeros that were already known.
+
+- **The kernel fails the JOB** when the turn ends because the
+  credential was refused, with the reason in a NOTE -- and a note, not
+  only a history entry, because the control plane reads the task's
+  notes for the `failure_reason` it shows on the dashboard.
+- **The control plane already knew how to show it**: "failed" is in its
+  legacy-state map, so a failed task is a failed job on the dashboard
+  and a TERMINAL state for the eval -- which is what makes a brief end
+  instead of waiting out the clock.
+- **The trade-off, stated plainly**: the provider stays blocked for the
+  cooldown (300 s), so a key fixed inside that window needs the job
+  re-dispatched. A job that never ends and never delivers costs the
+  customer more than one that ends with a reason they can act on.
+- `agentkernel/tests/test_v2144_dead_provider_ends_the_job.py` -- **8
+  checks, 3 of them fail on v2.2.143** (the job fails, the job says why,
+  the death is counted). The five that pass on both trees are the old
+  cases: a rate limit does NOT end the job, a 500 does not, a healthy
+  call does not, and a job that already shipped is not failed again by a
+  late refusal.
+- The story and the rule: [10.148].
+
 ## v2.2.140 -- 2026-10-24
 
 **ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT.**

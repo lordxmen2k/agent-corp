@@ -3,22 +3,22 @@
   "engine": "company",
   "provider": "",
   "model": "",
-  "briefs_run": 2,
+  "briefs_run": 3,
   "tokens": null,
   "summary": {
-    "briefs": 2,
-    "scored": 2,
+    "briefs": 3,
+    "scored": 3,
     "errored": 0,
     "error_ids": [],
-    "passed": 1,
-    "pass_rate": 0.5,
-    "mean": 0.5,
+    "passed": 0,
+    "pass_rate": 0.0,
+    "mean": 0.0,
     "minimum": 0.0,
-    "maximum": 1.0,
-    "spread": 1.0,
-    "stdev": 0.5,
+    "maximum": 0.0,
+    "spread": 0.0,
+    "stdev": 0.0,
     "histogram": [
-      1,
+      3,
       0,
       0,
       0,
@@ -27,10 +27,11 @@
       0,
       0,
       0,
-      1
+      0
     ],
     "scores": [
-      1.0,
+      0.0,
+      0.0,
       0.0
     ]
   },
@@ -40,37 +41,23 @@
       "title": "Write the scope proposal for Kestrel Analytics' new web page",
       "role": "Integrator",
       "scores": {
-        "contract": 1.0,
-        "structure": 1.0,
-        "substance": 1.0,
-        "fidelity": 1.0,
-        "completeness": 1.0,
-        "constraints": 1.0
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
       },
-      "gates": {
-        "contract": true,
-        "structure": true,
-        "substance": true,
-        "fidelity": true,
-        "constraints": true
-      },
-      "failed_gates": [],
-      "total": 1.0,
+      "total": 0.0,
       "threshold": 0.8,
-      "passed": true,
-      "issues": [],
-      "words": 1111,
-      "notes": {
-        "contract": "",
-        "structure": "",
-        "substance": "",
-        "fidelity": "",
-        "completeness": "",
-        "constraints": ""
-      },
-      "state": "done",
-      "thread_id": "ef668cbeb469",
-      "task_id": "103516b3-be6d-416c-ab6e-266d5876e1cd",
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: cancelled)"
+      ],
+      "words": 0,
+      "state": "cancelled",
+      "thread_id": "c0d5853e2431",
+      "task_id": "9a4273f9-e986-4d02-ba87-1e48a567a805",
       "timed_out": false,
       "attached": false,
       "meta": {}
@@ -91,13 +78,39 @@
       "threshold": 0.8,
       "passed": false,
       "issues": [
-        "the job did not ship before the 2400s timeout; last state: working:delivered"
+        "the job did not ship (state: cancelled)"
       ],
       "words": 0,
-      "state": "working:delivered",
-      "thread_id": "ba762788ffa2",
-      "task_id": "d4a748c3-95d7-487f-b6e3-f5dc3d7f18ce",
-      "timed_out": true,
+      "state": "cancelled",
+      "thread_id": "33cb75fa3650",
+      "task_id": "8493a496-112d-43f4-80ff-fca74807badc",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "lantern-offline-poster",
+      "title": "Build the Dusk Market poster page (works offline from a USB stick)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: cancelled)"
+      ],
+      "words": 0,
+      "state": "cancelled",
+      "thread_id": "dce6c64945ab",
+      "task_id": "34419f6b-0c6a-405f-bf5b-a72cc00da67d",
+      "timed_out": false,
       "attached": false,
       "meta": {}
     }

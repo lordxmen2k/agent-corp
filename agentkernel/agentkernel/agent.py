@@ -1384,6 +1384,9 @@ class Agent:
                             or classify_provider_error(e) == "dead_key"):
                         self._set_state("waiting", f"provider key refused: {e}")
                         await self._flag_dead_provider(e)
+                        # v2.2.144: a job that cannot even ASK the provider
+                        # is DEAD, and a dead job ends.
+                        self._fail_task_for_dead_provider(e)
                         return _ActResult(new_messages=[], task_complete=False)
                     # Retry on 429/5xx; surface other errors immediately.
                     #
@@ -4053,6 +4056,66 @@ class Agent:
             body={"reason": reason, "suggested_action": suggested},
             company_id=self.config.company_id,
         ))
+
+    def _fail_task_for_dead_provider(self, exc: Exception) -> None:
+        """A job whose credential is refused must END, with the reason.
+
+        v2.2.144. The live proof is the deployed product on 2026-10-24,
+        with the MiniMax account out of credit (HTTP 402): every job
+        the CEO was given stayed in "submitted" for ever.
+
+        The CEO auto-failed the REQUEST -- which is a message to the
+        owner -- but the TASK stayed in "submitted", and so:
+
+        * the customer saw a job that never ended;
+        * the submitted-task wake-up watchdog re-asked every 90
+          seconds, so the job was FORCED, over and over; and
+        * the eval waited the whole 2400 s timeout for every brief --
+          five briefs, three and a third hours, for five zeros that
+          were already known.
+
+        A job that cannot ask the provider cannot produce a
+        deliverable. It is a dead job, and a dead job ends. The task
+        moves to FAILED with the reason, and the control plane already
+        knows how to show that ("failed" is in its legacy-state map),
+        so the customer sees a job that ended and why.
+
+        The trade-off, stated plainly: the provider stays blocked for
+        the cooldown (300 s), so a key that is FIXED inside that window
+        needs the job re-dispatched -- it does not resume on its own.
+        That is the honest behaviour: a job that never ends and never
+        delivers costs the customer more than one that ends with a
+        reason they can act on.
+        """
+        task_id = self.current_task_id
+        if not task_id or not self.tasks:
+            return
+        try:
+            task = self.tasks.get(task_id)
+        except Exception:  # noqa: BLE001
+            return
+        if task is None or task.state in TaskState.terminal():
+            return
+        reason = ("the provider refused the credential; the job cannot run "
+                  "until the account is fixed")
+        try:
+            task.transition(TaskState.FAILED, by="kernel", note=reason)
+            # The NOTE is what the customer sees: the control plane
+            # reads the task's notes for the failure_reason it shows on
+            # the dashboard. Without it the job ends and says nothing.
+            task.add_note("kernel", reason)
+            self.tasks.save(task)
+        except Exception:  # noqa: BLE001
+            log.exception("could not fail task %s after the credential was "
+                          "refused", task_id[:8])
+            return
+        try:
+            self.bus.crutch_counters["job_failed_dead_provider"] = (
+                self.bus.crutch_counters.get("job_failed_dead_provider", 0) + 1
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        log.error("task %s FAILED: %s (%s)", task_id[:8], reason, exc)
 
     async def _flag_dead_provider(self, dead: Any) -> None:
         """Tell the operator that a provider's API key is not usable.
