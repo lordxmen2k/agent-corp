@@ -640,6 +640,46 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
     except Exception:  # noqa: BLE001
         p = None
     if p is None or not p.exists():
+        # v2.2.135: THE DECLARED PATH IS THE CONTRACT, AND THE REVIEWER
+        # GETS THE FILE.
+        #
+        # The QC has no read_file any more -- the kernel hands it the
+        # content to judge, so that the reviewer cannot loop on a file
+        # it cannot read. But the content is only attached if the path
+        # the WORKER reported resolves to a file.
+        #
+        # When it does not -- the worker wrote "UNKNOWN -- not supplied
+        # in the QC request body", or a path with a typo, or a path from
+        # another job -- the QC is handed NOTHING and can only rule
+        # "there is nothing here to review". The file IS on disk: the
+        # contract pinned it.
+        #
+        # So the kernel falls back to the DECLARED path of the piece
+        # and rewrites the request to name it. The reviewer then judges
+        # the file the contract asked for, and the verdict records the
+        # path the file really is at.
+        #
+        # Live measurement: 11 of 185 pieces failed with "no
+        # deliverable_content was supplied", and two of them had no
+        # usable path at all.
+        pinned = _pinned_output_path(ctx)
+        if pinned and str(pinned) != str(path):
+            try:
+                p2 = _resolve_workspace_file(
+                    ctx.company_id, str(pinned), ctx.current_task_id,
+                    extra_job_ids=_scope_job_ids(ctx, body),
+                    bus=ctx.bus)
+            except Exception:  # noqa: BLE001
+                p2 = None
+            if p2 is not None and p2.exists():
+                p = p2
+                body = dict(body)
+                body["deliverable_path"] = pinned
+                body["deliverable_path_corrected"] = (
+                    "the path in this request did not name a file in this "
+                    "job, so the deliverable attached here is the one the "
+                    f"contract pins: {pinned}")
+    if p is None or not p.exists():
         return body
     try:
         text = p.read_text(encoding="utf-8", errors="replace")

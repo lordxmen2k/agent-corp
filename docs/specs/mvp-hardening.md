@@ -6283,3 +6283,80 @@ the tests. That is the argument for an instrument, and it is also the
 argument for running the spread against the DEPLOYED product and not
 against a host.
 
+### 10.138 The reviewer gets the file the CONTRACT pinned (v2.2.135)
+
+The QC has no `read_file` any more. v2.2.15 took that tool away from
+the reviewer on purpose: it looped on it, reading the same file three
+times in three model iterations, and five of six jobs sat in
+`qc_review` with a finished deliverable and no verdict.
+
+So the kernel attaches the text of the deliverable to the request, and
+the reviewer judges what is in front of it. That is the right design
+and it is still the right design.
+
+But the content was attached on **one** condition: the path the
+**worker** reported has to resolve to a file.
+
+When it does not -- and it did not, often enough to matter -- the QC
+is handed **nothing**:
+
+```
+No deliverable_content was supplied with this QC request, so there is
+nothing to review: the request body contains only an instruction to
+"confirm the path, approximate word count, and that the file has been
+rewritten" and no text of jobs/8d4dc9d3-...
+```
+
+and the only verdict available to the reviewer is "there is nothing
+here to review". The piece fails, the COO re-plans, and the job burns
+a revision round on a problem the model cannot fix by trying harder.
+
+The live measurement: **11 of 185 pieces** failed that way. Two of
+them had no usable path at all -- one reported
+
+```
+UNKNOWN -- not supplied in the QC request body
+```
+
+which is not a path, it is a sentence.
+
+**The file IS on disk.** The contract pinned it. The worker simply
+named something else, or named it wrong, or named a file from another
+job -- and the kernel, which had the contract in its hand, believed
+the worker.
+
+**The fix** (`_attach_deliverable_content`): when the reported path
+does not resolve to a file, the kernel falls back to the **declared**
+path of the piece, rewrites the request to name it, and records the
+correction in the request:
+
+```python
+body["deliverable_path"] = pinned
+body["deliverable_path_corrected"] = (
+    f"the worker reported {path!r}, which is not a file in this job; "
+    f"the contract pins {pinned!r}, and that is the file that was reviewed")
+```
+
+The reviewer then judges the file the contract asked for, and the
+verdict records the path the file really is at.
+
+The guards, which matter as much as the fix:
+
+* a path that **resolves** is left alone -- the kernel does not
+  "correct" a path that is already right;
+* content the worker **already supplied** is not overwritten;
+* and a file that **does not exist** is not invented. If the contract
+  pins a path and there is no file there, the reviewer gets nothing,
+  because the reviewer must never judge a fiction.
+
+`agentkernel/tests/test_v2135_qc_request_path.py` (5 tests): 2 fail on
+the old code (the reviewer was handed nothing), 3 are the guards and
+pass on both.
+
+The general rule: **the kernel believes the CONTRACT over the
+worker's prose.** The worker's words about a path are a report; the
+contract is the agreement. The same rule the deliverable resolver has
+followed since v2.2.26 ("the kernel must not trust the path the
+model reports") -- applied one step earlier, at the moment the
+reviewer is handed the file.
+

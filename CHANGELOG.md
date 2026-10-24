@@ -187,6 +187,40 @@ for.
 - The eval set is a benchmark: 36 briefs, **36/36 satisfiable**, **36/36
   able to fail**, **0 floor checks**, broken-score spread 0.275.
 
+## v2.2.135 -- 2026-10-24
+
+**THE REVIEWER GETS THE FILE THE CONTRACT PINNED.**
+
+- The QC has no `read_file` any more: the kernel attaches the text of
+  the deliverable to the request, so the reviewer cannot loop on a file
+  it cannot read. But the content was only attached if the path the
+  **worker** reported resolved to a file.
+- When it did not -- the worker wrote `"UNKNOWN -- not supplied in the
+  QC request body"`, or a path with a typo, or a path from another job
+  -- the QC was handed **nothing**, and the only verdict available was
+  "there is nothing here to review". The file IS on disk: the contract
+  pinned it.
+- The live measurement: **11 of 185 pieces** failed with "no
+  `deliverable_content` was supplied", and two of them had no usable
+  path at all.
+- The kernel now falls back to the **declared** path of the piece,
+  rewrites the request to name it, and records the correction in the
+  request so nobody can tell later that the worker reported the wrong
+  path. The reviewer then judges the file the contract asked for, and
+  the verdict records the path the file really is at.
+- The guards: a path that resolves is left alone, content the worker
+  already supplied is not overwritten, and **a file that does not
+  exist is not invented** -- the reviewer must never judge a fiction.
+- `agentkernel/tests/test_v2135_qc_request_path.py`: 5 tests, **2 fail
+  on the old code**.
+
+**And the measurement that motivated it, from the live spread.**
+
+The re-run spread on the fixed build: **kestrel-scope-proposal scored
+1.000 and is DONE**, against **0.000** ("working:ceo_review") on the
+previous build. The same brief, the same rubric, the same product --
+the difference is the kernel.
+
 ## v2.2.127 -- 2026-10-23
 
 - **The kernel runs where the kernel runs.** Pillow was needed where
