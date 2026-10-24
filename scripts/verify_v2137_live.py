@@ -502,10 +502,10 @@ async def main():
         from agentkernel import bus as _bus_mod
 
         agent_src = inspect.getsource(_agent_mod)
-        has_rescue = "plan_failed" in agent_src and "_submit_plan_failed" in agent_src
-        counter_registered = ("submit_plan_failed"
-                              in _bus_mod.MessageBus.__init__.__doc__ or
-                              "submit_plan_failed" in inspect.getsource(_bus_mod))
+        has_rescue = ("plan_failed" in agent_src
+                      and "_submit_plan_failed" in agent_src)
+        bus_src = inspect.getsource(_bus_mod)
+        counter_registered = "submit_plan_failed" in bus_src
         _check(
             "the failed-plan rescue is deployed",
             has_rescue and counter_registered,
