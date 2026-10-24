@@ -301,6 +301,47 @@ In the deployed product that is `/etc/agent-corp/secrets.env`, four
   nothing outside it.
 - The story, the rule and the measurement: [10.141], [11.11].
 
+## v2.2.138 -- 2026-10-24
+
+**A DELIVERABLE THAT HAS NOT BEEN WRITTEN MUST BE WRITTEN, NOT READ.**
+
+Found live, on the deployed product, by counting in the log during the
+final eval spread on the v2.2.137 build:
+
+```
+read_file calls:         11   (hit 4, missed 7 = 64% missed)
+'stuck-on-errors' waits:  1
+the paths asked for MORE THAN ONCE:
+    4 x  jobs/cee389fa-.../kestrel-scope-proposal.md
+model calls spent re-asking for a path that is not there: 3
+```
+
+The pattern is ordinary model behaviour, and it is not a model bug: a
+worker told to PRODUCE a file checks whether the file is there first.
+It is not there -- because the work has not been done yet. And
+"file not found", with a listing of what else is in the workspace,
+reads like *that file is somewhere else*, so the model asks again.
+Four times. Then the kernel's own stuck-on-errors guard ends the
+turn -- the guard that exists to stop a stuck agent becomes the thing
+that stopped it.
+
+- A miss inside the worker's OWN job folder now returns
+  `not_written_yet: true` and a note that says WRITE it, naming the
+  exact `write_file` call to make. It does NOT say "read one of the
+  entries in available instead" -- there is nothing there to read: the
+  work has not been done.
+- A REPEATED miss escalates, in both cases: in the job folder, "you
+  have asked for this N times and it is still not there -- stop
+  reading it and write it"; elsewhere, "you have asked for this N
+  times... do not ask for it again -- act on one of the entries
+  above". The same answer four times is not an answer.
+- A miss outside the job folder keeps the v2.2.137 answer unchanged.
+  It is the right answer there: what is really there, and where the
+  workspace root is.
+- `agentkernel/tests/test_v2138_missing_deliverable.py` -- 4 of its 7
+  tests fail on v2.2.137.
+- The story, the rule and the measurement: [10.142], [11.12].
+
 ## v2.2.136 -- 2026-10-24
 
 **A RESCUE THAT REPEATS FOR EVER IS NOT A RESCUE.**

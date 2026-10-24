@@ -6198,7 +6198,8 @@ def _resolve_workspace_file(company_id: str, rel_path: str,
 
 
 def _file_not_found(root: "Path", rel: str, asked: Any,
-                    looked_in: list[str]) -> dict[str, Any]:
+                    looked_in: list[str], task_id: str = "",
+                    reads: int = 1) -> dict[str, Any]:
     """One honest correction for a file that is not there.
 
     v2.2.137. Found live, on the deployed product. The CFO called
@@ -6227,9 +6228,49 @@ def _file_not_found(root: "Path", rel: str, asked: Any,
       read one of those entries instead of guessing another path.
 
     One correction, not seven wasted calls.
+
+    v2.2.138. And when the file that is missing is the worker's OWN
+    deliverable -- the one it was told to write -- the answer is
+    different, because the action is different: there is nothing to
+    read, there is something to WRITE. Measured live on the deployed
+    product: 64% of the ``read_file`` calls missed, one path was asked
+    for FOUR times in a row, three model calls were spent learning
+    nothing, and the turn ended on "stuck-on-errors".
     """
     workspace = root / "workspace"
     asked_text = str(asked)
+    job_rel = ""
+    if task_id:
+        from . import paths as job_paths
+        job_rel = job_paths.job_rel_dir(task_id)
+    own_job = bool(job_rel) and (rel == job_rel or rel.startswith(job_rel + "/"))
+    reads = max(1, int(reads or 1))
+    if own_job:
+        # The worker is trying to READ the deliverable it was told to
+        # WRITE. That file does not exist BECAUSE the work has not been
+        # done yet -- and the answer has to say so, or the model keeps
+        # checking.
+        if reads > 1:
+            note = ("This is YOUR job's deliverable and it does not exist "
+                    "on disk yet -- you have asked for it %d times and it "
+                    "is still not there. Stop reading it. Write it now with "
+                    "write_file(path=\"%s\", content=...) and then send that "
+                    "exact path to QC." % (reads, rel))
+        else:
+            note = ("This is YOUR job's deliverable and it does not exist "
+                    "on disk yet -- you have not written it. Write it now "
+                    "with write_file(path=\"%s\", content=...) and then send "
+                    "that exact path to QC. Do not read it before writing "
+                    "it." % (rel,))
+        return {
+            "error": "file not found: %s -- you have not written it yet"
+                     % asked_text,
+            "path": asked_text,
+            "looked_in": looked_in,
+            "available": [],
+            "not_written_yet": True,
+            "note": note,
+        }
     # The nearest EXISTING directory on the way to the file: the
     # sub-directory the worker named, else the workspace, else the
     # company folder.
@@ -6278,6 +6319,14 @@ def _file_not_found(root: "Path", rel: str, asked: Any,
                 f"directory ({workspace}) does not exist yet, so there is "
                 f"nothing to read there -- put the file in that workspace "
                 f"instead of guessing another path.")
+    if reads > 1:
+        # v2.2.138: a repeated miss must ESCALATE. The same answer four
+        # times is not an answer -- the model keeps asking, and the
+        # kernel ends the turn on "stuck-on-errors" instead of on
+        # progress.
+        note = ("You have asked for %s %d times and it is still not "
+                "there. %s Do not ask for it again -- act on one of the "
+                "entries above instead." % (asked_text, reads, note))
     return {
         "error": f"file not found: {asked_text}",
         "path": asked_text,
@@ -6359,7 +6408,10 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             if p is not None:
                 break
     if p is None:
-        return _file_not_found(root, rel, path, looked_in)
+        return _file_not_found(
+            root, rel, path, looked_in,
+            task_id=str(getattr(ctx, "current_task_id", "") or ""),
+            reads=ctx._read_counts.get(key, 1))
     content = p.read_text(encoding="utf-8")
     if ctx._read_counts[key] > 1:
         # v2.2.14: the hint names the NEXT action for the role. A

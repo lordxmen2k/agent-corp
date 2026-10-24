@@ -6680,6 +6680,59 @@ The rule, now with six instances behind it: **a containment rule that
 is only tested in the shape the first defect arrived in is not a
 containment rule.** The hole was in the path shape nobody had tried.
 
+### 10.142 A DELIVERABLE THAT HAS NOT BEEN WRITTEN MUST BE WRITTEN (v2.2.138)
+
+Found live, on the deployed product, during the final eval spread on the
+v2.2.137 build. The measurement, taken from the moment that build went
+up:
+
+```
+read_file calls:         11   (hit 4, missed 7 = 64% missed)
+'stuck-on-errors' waits:  1
+the paths asked for MORE THAN ONCE:
+    4 x  jobs/cee389fa-.../kestrel-scope-proposal.md
+model calls spent re-asking for a path that is not there: 3
+```
+
+The pattern is ordinary model behaviour, and it is not a model bug: a
+worker that was told to PRODUCE a file checks whether the file is there
+first. Of course it is not there -- the work has not been done yet.
+
+And the kernel's answer did not say that. "file not found", with a
+listing of what else is in the workspace, reads like *that file is
+somewhere else* -- so the model asks again. Four times. Then the
+kernel's own stuck-on-errors guard ends the turn, and the guard that
+exists to stop a stuck agent becomes the thing that stopped it.
+
+So the miss now answers the question the model is really asking --
+*is my work already done?* -- with the action that is actually needed:
+
+* a miss inside the worker's OWN job folder returns `not_written_yet:
+  true` and a note that says WRITE it, naming the exact `write_file`
+  call to make. It does **not** say "read one of the entries in
+  available instead", because there is nothing there to read: the
+  work has not been done;
+* a REPEATED miss escalates, in both cases: "you have asked for this N
+  times and it is still not there -- stop reading it and write it" (in
+  the job folder) and "you have asked for this N times... do not ask
+  for it again -- act on one of the entries above instead" (elsewhere).
+
+A miss outside the job folder keeps the v2.2.137 answer, which is the
+right one there: what is really there, and where the workspace root is.
+
+The general rule, which now has seven instances behind it:
+
+* **an answer must name the NEXT ACTION, and the next action depends
+  on what the worker was asked to do** -- the same missing file means
+  "go somewhere else" to a worker looking for company facts, and "you
+  have not done your job yet" to a worker whose job IS that file;
+* **the same answer four times is not an answer** -- a repeated miss
+  must escalate, because a loop is what a repeated identical answer
+  buys; and
+* **a safety net can become the thing that stops the work** -- the
+  stuck-on-errors guard did what it was built to do, and the agent it
+  stopped was not stuck; it was being misinformed.
+
 ### 11.9 The instrument found an infinite loop (v2.2.135 - v2.2.136)
 
 Two versions, two defects, and the same instrument: the spread, run
@@ -6849,3 +6902,36 @@ The general rule, which now has six instances behind it:
   the company lived, AND it did not know where the company ENDED.
   Knowing where a thing is and knowing where it stops are the same
   question, and the product answered only half of it.
+
+### 11.12 The measurement: a worker told to write, asking to read (v2.2.138)
+
+The third defect of the day was found the same way as the first two:
+not by the score, but by the LOG.
+
+v2.2.137 made the "file not found" answer honest -- it named the paths
+that were really tried and listed what was really there. The next
+spread made the honesty measurable: **64% of the `read_file` calls
+missed**, one path was asked for FOUR times in a row, three model
+calls were spent learning nothing, and one turn ended on
+"stuck-on-errors".
+
+The honest answer turned out to be an unhelpful one, and that is the
+finding. "Here is what IS in the workspace" is the right answer to
+"where is the company ledger?" and the WRONG answer to "have I
+written my deliverable yet?" -- and the kernel could not tell the
+difference, because the two cases looked identical on the wire.
+
+The measurement that found it was a count taken from the moment the
+build went up: misses, hit rate, repeated paths, wasted calls. That
+count is in the product's own log, and it is what turned a vague
+"slow job" into a number.
+
+The general rule, which now has seven instances behind it:
+
+* **the hit rate of a tool is a product signal** -- 64% misses on
+  `read_file` is not a model problem, it is the kernel answering the
+  wrong question; and
+* **fixing the honesty of an answer can expose that the answer was
+  about the wrong thing** -- v2.2.137 made the miss truthful, and the
+  truthful miss revealed that there were two different misses wearing
+  the same shape.

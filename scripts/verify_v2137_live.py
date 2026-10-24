@@ -451,6 +451,46 @@ async def main():
                                      % (escaped_content,)),
         )
 
+    # ---- [9] a deliverable that has NOT been written says so -------------
+    # v2.2.138. A worker told to PRODUCE a file checks whether it is
+    # there first. It is not there -- the work has not been done. The
+    # answer must say WRITE it, not "look somewhere else".
+    own_job = "jobs/%s/v2138-proof-not-written-yet.md" % (
+        "probe-not-a-real-task")
+    try:
+        from agentkernel import paths as _p
+
+        own_job = "%s/v2138-proof-not-written-yet.md" % _p.job_rel_dir(
+            "probe-not-a-real-task")
+    except Exception:  # noqa: BLE001
+        pass
+    if read_file is None:
+        _check("an unwritten deliverable says so", False,
+               "the kernel has no read_file tool")
+    else:
+        try:
+            # The context's task must BE the task the path names: the
+            # kernel answers differently for YOUR OWN deliverable.
+            own_ctx = _ctx()
+            try:
+                own_ctx.current_task_id = "probe-not-a-real-task"
+            except Exception:  # noqa: BLE001
+                pass
+            not_written = await read_file.fn({"path": own_job}, own_ctx)
+        except Exception as exc:  # noqa: BLE001
+            not_written = {"error": "read_file raised: %r" % (exc,)}
+        ok = (isinstance(not_written, dict)
+              and bool(not_written.get("not_written_yet"))
+              and "write_file" in str(not_written.get("note") or ""))
+        _check(
+            "an unwritten deliverable says so",
+            ok,
+            "read_file(%r) -> %s" % (
+                own_job,
+                ("not_written_yet, and the note names write_file"
+                 if ok else "%r" % (not_written,))),
+        )
+
     print("")
     if _failures:
         print("FAIL: %d of %d checks failed:" % (len(_failures), _checks))
