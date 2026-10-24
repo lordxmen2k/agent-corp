@@ -422,6 +422,34 @@ class ToolContext:
     turn_draft_rejected: set[str] | None = None
 
 
+# ---- ONE company root ------------------------------------------------------
+#
+# v2.2.137. This file used to answer "where does this company live" on
+# its own, from AGENT_CORP_DATA -- and the reader answered it a SECOND
+# time, from a hard-coded ``/tmp/agent-corp-data/<company_id>`` that
+# does not exist in the deployed product. Two answers, and the second
+# one was the one the model was TOLD about, so it probed inside a
+# folder that holds nothing until the stuck-on-errors guard ended the
+# turn.
+#
+# There is now ONE answer: ``agentkernel.paths.resolve_company_root``.
+# Every reader, writer, job folder and workspace root below goes
+# through it, so they cannot disagree -- and a miss is reported
+# against a path that is really there.
+
+
+def _company_root(company_id: str) -> "Path":
+    """The folder that holds this company's files.
+
+    ONE answer, from ``agentkernel.paths``. The resolver picks the
+    layout that HOLDS company files -- not the one that merely exists
+    -- and falls back to the preferred layout for a company that has
+    not written anything yet.
+    """
+    from . import paths as job_paths
+    return job_paths.resolve_company_root(str(company_id or ""))
+
+
 # ---- built-in tools (every agent gets these) ----
 
 def _is_finished_task(tasks: Any, task_id: str | None) -> bool:
@@ -3560,9 +3588,11 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     if content is None:
         return {"error": "write_file requires 'content'"}
     # Write to the company volume's WORKSPACE/ dir (the agent's working
-    # area). The volume is at AGENT_CORP_DATA/companies/{company_id}/.
-    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
-    base = Path(agc) / "companies" / ctx.company_id / "workspace"
+    # area). v2.2.137: the volume is not computed HERE any more. ONE
+    # resolver (agentkernel.paths) says where this company lives, so
+    # the writer and the reader can never disagree about it -- and the
+    # folder the writer lands in is the folder the reader looks in.
+    base = _workspace_root(ctx.company_id)
     base.mkdir(parents=True, exist_ok=True)
     # v2.1.5: if a bare filename like "landing-page.md" was passed and we
     # know which task the agent is working on, prepend jobs/<task_id>/ so
@@ -5636,9 +5666,7 @@ def _one_thing_to_do(state: dict[str, Any]) -> str:
 def _job_folder(ctx: Any, parent_id: str) -> "Path":
     """The folder a job's deliverable lives in."""
     from pathlib import Path
-    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
-    return (Path(agc) / "companies" / ctx.company_id / "workspace"
-            / "jobs" / str(parent_id))
+    return _workspace_root(ctx.company_id) / "jobs" / str(parent_id)
 
 
 def _package_target_name(spec: dict[str, Any], primary_path: str) -> str:
@@ -5956,7 +5984,6 @@ def _run_package_checks(company_id: str, task_id: str,
 
     A text check cannot tell a landing page from a paragraph. These can.
     """
-    from pathlib import Path as _P
     from . import package as _pkg
 
     failures: list[str] = []
@@ -5971,9 +5998,7 @@ def _run_package_checks(company_id: str, task_id: str,
 
     folder = None
     if checks.get("required_file_contains") or checks.get("runs"):
-        agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
-        folder = (_P(agc) / "companies" / company_id / "workspace"
-                  / "jobs" / str(task_id))
+        folder = _workspace_root(company_id) / "jobs" / str(task_id)
 
     for name, needle in (checks.get("required_file_contains") or {}).items():
         if folder is None:
@@ -6009,10 +6034,14 @@ def _run_package_checks(company_id: str, task_id: str,
 
 
 def _workspace_root(company_id: str) -> "Path":
-    """The company workspace dir: AGENT_CORP_DATA/companies/{cid}/workspace."""
+    """The company workspace dir: <company root>/workspace.
+
+    v2.2.137: the company root is the ONE the resolver gives, so the
+    workspace, the job folders and the reader all live under the same
+    folder -- the one that really holds this company's files.
+    """
     from pathlib import Path
-    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
-    return Path(agc) / "companies" / company_id / "workspace"
+    return _company_root(company_id) / "workspace"
 
 
 def _scope_job_ids(ctx: Any, source: Any = None) -> list[str]:
@@ -6168,6 +6197,96 @@ def _resolve_workspace_file(company_id: str, rel_path: str,
     return None
 
 
+def _file_not_found(root: "Path", rel: str, asked: Any,
+                    looked_in: list[str]) -> dict[str, Any]:
+    """One honest correction for a file that is not there.
+
+    v2.2.137. Found live, on the deployed product. The CFO called
+    ``read_file`` for seven files that never existed -- ``state.json``,
+    ``messages.json``, ``inbox.json``, ``jobs/index.json``,
+    ``ledger.json``, ``memory/CFO.md``, ``tasks.ndjson`` -- and every
+    answer said::
+
+        file not found: /tmp/agent-corp-data/<cid>/workspace/state.json
+
+    That folder holds nothing in the deployed product, so the message
+    named a path that does NOT exist. The model read the consistent
+    prefix as the truth, kept probing inside it, and the turn ended on
+    "v3 stuck-on-errors: 4 consecutive error results". It happened
+    twice.
+
+    So the miss is now reported against the truth:
+
+    * ``error``/``path`` name what the worker asked for;
+    * ``looked_in`` lists the absolute paths that were really tried --
+      every one of them under the ONE company root, never a
+      hard-coded folder that does not exist;
+    * ``available`` lists the entries of the nearest existing directory
+      on the way to the file, so the model can see what IS there;
+    * ``note`` names the company workspace root and tells the model to
+      read one of those entries instead of guessing another path.
+
+    One correction, not seven wasted calls.
+    """
+    workspace = root / "workspace"
+    asked_text = str(asked)
+    # The nearest EXISTING directory on the way to the file: the
+    # sub-directory the worker named, else the workspace, else the
+    # company folder.
+    parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+    folders: list[Path] = []
+    if parent:
+        folders.append(workspace / parent)
+        folders.append(root / parent)
+    folders.append(workspace)
+    folders.append(root)
+    nearest: Path | None = None
+    for folder in folders:
+        try:
+            if folder.is_dir():
+                nearest = folder
+                break
+        except OSError:  # pragma: no cover - unreadable mount
+            continue
+    available: list[str] = []
+    if nearest is not None:
+        try:
+            for child in nearest.iterdir():
+                try:
+                    is_dir = child.is_dir()
+                except OSError:  # pragma: no cover
+                    is_dir = False
+                available.append(child.name + ("/" if is_dir else ""))
+        except OSError:  # pragma: no cover - unreadable mount
+            available = []
+        available = sorted(available)[:40]
+    if nearest is not None and not available:
+        note = (f"This company's workspace root is {workspace} and the "
+                f"folder {nearest} is empty, so there is nothing to read "
+                f"there -- put the file in that folder instead of guessing "
+                f"another path.")
+    elif nearest is not None:
+        note = (f"This company's workspace root is {workspace}, and "
+                f"{asked_text} is not in it -- read one of the entries "
+                f"listed in \"available\" instead of guessing another path.")
+    elif workspace.exists():
+        note = (f"This company's workspace root is {workspace}, and it "
+                f"holds no {asked_text} -- read one of the entries listed "
+                f"in \"available\" instead of guessing another path.")
+    else:
+        note = (f"This company's folder is {root} and its workspace "
+                f"directory ({workspace}) does not exist yet, so there is "
+                f"nothing to read there -- put the file in that workspace "
+                f"instead of guessing another path.")
+    return {
+        "error": f"file not found: {asked_text}",
+        "path": asked_text,
+        "looked_in": list(looked_in),
+        "available": available,
+        "note": note,
+    }
+
+
 @tool(
     name="read_file",
     description="Read a text file from the company's workspace.",
@@ -6191,9 +6310,6 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         ctx._read_counts = {}
     key = (ctx.role, path)
     ctx._read_counts[key] = ctx._read_counts.get(key, 0) + 1
-    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
-    base = Path(agc) / "companies" / ctx.company_id / "workspace"
-    vol_root = Path(agc) / "companies" / ctx.company_id
     # v2.2.90: a READ is contained by the COMPANY.
     #
     # ``base / path`` DISCARDS ``base`` when the path is absolute, so a
@@ -6211,13 +6327,39 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             pass
         return {"error": path_error, "refused": "path_outside_company",
                 "path": str(path), "note": path_error}
-    p = base / rel
-    if not p.exists():
-        p = vol_root / rel
-    if not p.exists():
-        p = Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace") / rel
-    if not p.exists():
-        return {"error": f"file not found: {p}"}
+    # v2.2.137: ONE company root, and the file is looked for under it.
+    #
+    # The reader used to build the path itself (from AGENT_CORP_DATA) and
+    # then FALL BACK to a hard-coded /tmp/agent-corp-data/<company_id>
+    # that holds nothing in the deployed product. A miss was therefore
+    # reported against a path that does not exist -- and the model
+    # believed it. See _file_not_found for the whole story.
+    root = _company_root(ctx.company_id)
+    workspace = root / "workspace"
+    p = None
+    looked_in: list[str] = []
+    for base in (workspace, root):
+        candidate = base / rel
+        looked_in.append(str(candidate))
+        if candidate.exists():
+            p = candidate
+            break
+    if p is None:
+        # The OTHER layouts somebody really deployed. A company whose
+        # files live in one of them is still readable -- but they are
+        # NOT the answer we give the model when the file is missing.
+        for other in job_paths.company_root_candidates(ctx.company_id):
+            if other == root:
+                continue
+            for base in (other / "workspace", other):
+                candidate = base / rel
+                if candidate.exists():
+                    p = candidate
+                    break
+            if p is not None:
+                break
+    if p is None:
+        return _file_not_found(root, rel, path, looked_in)
     content = p.read_text(encoding="utf-8")
     if ctx._read_counts[key] > 1:
         # v2.2.14: the hint names the NEXT action for the role. A
@@ -6278,8 +6420,7 @@ async def _run_python(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     code: str = args["code"]
     if len(code) > 8 * 1024:
         return {"error": "code too long (max 8 KB)"}
-    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
-    vol = Path(agc) / "companies" / ctx.company_id
+    vol = _company_root(ctx.company_id)
     if not vol.exists():
         return {"error": f"volume not found: {vol}"}
     # Auto-import common names so the model can use Path/os/csv/json
@@ -6459,8 +6600,8 @@ def _run_deterministic_checks(
     # because a crash here is never acceptable.
     if not isinstance(checks, dict):
         checks = {}
-    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
-    # The worker's write_file writes to AGENT_CORP_DATA/companies/{cid}/workspace/{path}
+    # The worker's write_file writes to <company root>/workspace/{path},
+    # and the company root is the ONE the resolver gives.
     file_found = None
     if company_id:
         file_found = _resolve_workspace_file(company_id, deliverable_path,
@@ -6473,13 +6614,14 @@ def _run_deterministic_checks(
         # file ("index.html") could resolve to another company's
         # deliverable -- and the check would then judge a stranger's
         # artifact.
+        from . import paths as job_paths
         candidates = [Path(deliverable_path)]
         if company_id:
             candidates.append(
-                Path(agc) / "companies" / str(company_id) / "workspace"
-                / str(deliverable_path))
+                _workspace_root(str(company_id)) / str(deliverable_path))
         elif not candidates[0].exists():
-            for cid_dir in Path(agc).glob("companies/*/workspace/" + str(deliverable_path)):
+            for cid_dir in job_paths.data_root().glob(
+                    "companies/*/workspace/" + str(deliverable_path)):
                 candidates.append(cid_dir)
         for p in candidates:
             if p.exists() and p.is_file():
@@ -7018,7 +7160,6 @@ def _schedule_auto_deliver(task_id: str, ctx) -> None:
     """
     import asyncio
     from .task import TaskState
-    agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
 
     async def _watch():
         try:
@@ -7348,8 +7489,7 @@ def _image_tools(models: list[str]) -> list[Tool]:
             return result
         # Save under jobs/<task_id>/image-<idx>.<ext>. Extension defaults
         # to .png for raster; minimax image-01 returns PNGs.
-        agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
-        base = Path(agc) / "companies" / ctx.company_id / "workspace"
+        base = _workspace_root(ctx.company_id)
         if ctx.current_task_id:
             dest_dir = base / "jobs" / ctx.current_task_id
         else:
@@ -7495,8 +7635,7 @@ def _video_tools(models: list[str]) -> list[Tool]:
                     "note": (f"the video is still rendering (task_id="
                              f"{handle!r}). Call video_generate("
                              f"task_id={handle!r}) again to collect it.")}
-        agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
-        base = Path(agc) / "companies" / ctx.company_id / "workspace"
+        base = _workspace_root(ctx.company_id)
         task_id_for_path = str(ctx.current_task_id or "untitled")
         dest_dir = base / "jobs" / task_id_for_path
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -7579,8 +7718,7 @@ def _tts_tools(models: list[str]) -> list[Tool]:
         audio = result.get("audio")
         if not audio:
             return {"error": "no audio bytes returned", "model": model}
-        agc = os.environ.get("AGENT_CORP_DATA", "/tmp/agent-corp-data/control-plane")
-        base = Path(agc) / "companies" / ctx.company_id / "workspace"
+        base = _workspace_root(ctx.company_id)
         dest_dir = base / "jobs" / str(ctx.current_task_id or "untitled")
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / "voiceover-0.mp3"

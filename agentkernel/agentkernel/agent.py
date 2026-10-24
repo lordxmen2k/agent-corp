@@ -30,6 +30,12 @@ from .tools import (
     declared_output_path, to_openai_tool_schema,
 )
 from . import task_flow
+# The ONE resolver for "where does this company live". The kernel used
+# to keep a second, hard-coded copy of the data root in this file, and
+# in the deployed product it pointed at a folder that holds nothing --
+# so every agent ran with an EMPTY company context. Same alias as
+# tools.py, so there is one name for the one resolver.
+from . import paths as job_paths
 
 
 log = logging.getLogger("agentkernel")
@@ -787,7 +793,10 @@ class Agent:
         # lightweight disk write of role state for crash recovery
         try:
             from .state import StateStore as _SS
-            base = Path(f"/tmp/agent-corp-data/{self.config.company_id}/agents")
+            # The role state belongs to the company's OWN folder -- the
+            # one the resolver says holds this company's files. The old
+            # hard-coded root pointed at an empty tree nobody reads.
+            base = job_paths.resolve_company_root(self.config.company_id) / "agents"
             base.mkdir(parents=True, exist_ok=True)
             (base / f"{self.config.role}.json").write_text(
                 json.dumps({
@@ -828,7 +837,7 @@ class Agent:
         # in-memory snapshot does not. Read it once here, in Python — the
         # model never needs a tool call for it.
         try:
-            base = Path(f"/tmp/agent-corp-data/{self.config.company_id}")
+            base = job_paths.resolve_company_root(self.config.company_id)
             for cand in (base / "meter.json", base / "company" / "meter.json"):
                 if cand.exists():
                     data = json.loads(cand.read_text(encoding="utf-8"))
@@ -4104,9 +4113,13 @@ def _credits_for(usage: Usage) -> float:
 def _company_from_agent(agent: Agent) -> dict[str, Any]:
     """Pull the current company context from the env-var-loaded config
     (set by the company container's boot). Falls back to empty."""
-    # The control plane writes /tmp/agent-corp-data/<id>/company.json
-    # at company container boot. The agent just reads it.
-    p = Path(f"/tmp/agent-corp-data/{agent.config.company_id}/company.json")
+    # The control plane writes <company root>/company.json at company
+    # container boot. The agent just reads it -- from the folder that
+    # actually holds this company's files, which is the ONE answer the
+    # resolver gives. The old hard-coded root pointed at a folder that
+    # holds nothing, so EVERY agent ran with an EMPTY company context:
+    # no company name, no personas, and NO GUARDRAILS.
+    p = job_paths.resolve_company_root(agent.config.company_id) / "company.json"
     if p.exists():
         try:
             return json.loads(p.read_text(encoding="utf-8"))

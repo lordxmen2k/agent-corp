@@ -32,8 +32,10 @@ So this module exists to make the answer ONE answer:
   * ``strip_job_paths`` removes the SECOND path from inherited text, so
     a stale absolute path cannot survive into an assignment.
 
-Nothing here writes, reads or creates anything. It is arithmetic about
-paths, so that the kernel and the worker cannot disagree about them.
+Nothing here writes a file or reads its contents. It is arithmetic
+about paths -- plus, for ``resolve_company_root``, a check of what is
+ALREADY on disk -- so that the kernel and the worker cannot disagree
+about where things are.
 """
 from __future__ import annotations
 
@@ -43,6 +45,10 @@ from pathlib import Path
 
 #: Where the data lives when the environment says nothing.
 DEFAULT_DATA_ROOT = "/tmp/agent-corp-data/control-plane"
+
+#: The oldest layout: each company had its own container, with its
+#: volume mounted at ``/tmp/agent-corp-data/<company_id>``.
+LEGACY_DATA_ROOT = "/tmp/agent-corp-data"
 
 #: The folder a job's deliverable lives in, relative to the workspace.
 JOBS_DIR = "jobs"
@@ -62,7 +68,13 @@ def data_root() -> Path:
 
 
 def company_root(company_id: str) -> Path:
-    """The company's own folder: ``<data_root>/companies/<company_id>``."""
+    """The company's own folder: ``<data_root>/companies/<company_id>``.
+
+    This is the PREFERRED layout. It is the right answer for a company
+    that has not written anything yet. Once a company HAS files, use
+    ``resolve_company_root`` -- that is the answer that cannot be
+    wrong.
+    """
     return data_root() / "companies" / str(company_id)
 
 
@@ -71,8 +83,13 @@ def workspace_root(company_id: str) -> Path:
 
     This is the base every workspace-relative path is resolved against,
     and it is the directory a worker's working directory points into.
+
+    v2.2.137: it resolves through ``resolve_company_root``, so the
+    folder the kernel reads, the folder the worker writes and the
+    folder the containment check measures are ONE folder. They used to
+    be computed three different ways, and they did not agree.
     """
-    return company_root(company_id) / "workspace"
+    return resolve_company_root(company_id) / "workspace"
 
 
 def job_rel_dir(task_id: str) -> str:
@@ -89,6 +106,84 @@ def job_dir(company_id: str, task_id: str) -> Path:
     folder, and nothing else is a deliverable.
     """
     return workspace_root(company_id) / JOBS_DIR / str(task_id)
+
+
+# ---- where the COMPANY lives -----------------------------------------------
+
+def company_root_candidates(company_id: str) -> list[Path]:
+    """Every place a company's own folder may live, best first.
+
+    v2.2.137. The kernel used to answer "where does this company live"
+    in TWO ways: from ``AGENT_CORP_DATA``, and from a hard-coded
+    ``/tmp/agent-corp-data/<id>`` written into the source. In the
+    deployed product the second answer does not exist, so every caller
+    of it was reading a file that was never there -- and, worse, TOLD
+    the agent that a path which does not exist was where the file
+    should be.
+
+    The layouts, in the order they are tried:
+
+    1. ``<AGENT_CORP_DATA>/companies/<cid>`` -- the company's folder
+       under the data root (this is what the deployed product uses);
+    2. ``<AGENT_CORP_DATA>/companies/companies/<cid>`` -- the control
+       plane's own layout, which nests one more ``companies``;
+    3. ``<AGENT_CORP_DATA>/<cid>``;
+    4. ``/tmp/agent-corp-data/<cid>`` -- the oldest layout, where every
+       company had its own container with its volume mounted there.
+
+    Each of them is a layout somebody really deployed, so the resolver
+    tries them in order instead of guessing. There is no second copy
+    of this list anywhere else in the kernel.
+    """
+    cid = str(company_id or "").strip()
+    if not cid:
+        return []
+    root = data_root()
+    out: list[Path] = []
+    for cand in (
+        root / "companies" / cid,
+        root / "companies" / "companies" / cid,
+        root / cid,
+        Path(LEGACY_DATA_ROOT) / cid,
+    ):
+        if cand not in out:
+            out.append(cand)
+    return out
+
+
+def resolve_company_root(company_id: str) -> Path:
+    """The company folder that actually holds this company's files.
+
+    The first candidate that exists AND looks like a company folder --
+    it has a ``company.json``, a ``workspace`` or a ``tasks.json`` --
+    wins. A candidate that merely EXISTS is not enough: the legacy
+    ``/tmp/agent-corp-data/<cid>`` folder exists in the deployed
+    product (the kernel used to create it) and holds nothing but an
+    empty ``agents`` directory, so trusting existence alone would
+    resurrect the bug this replaces.
+
+    When no candidate holds company files yet -- a brand new company,
+    before it has written anything -- the preferred layout
+    (``company_root``) is returned, so the caller still writes to ONE
+    place.
+    """
+    candidates = company_root_candidates(company_id)
+    if not candidates:
+        return company_root(company_id)
+    for cand in candidates:
+        if _holds_company_files(cand):
+            return cand
+    return company_root(company_id)
+
+
+def _holds_company_files(candidate: Path) -> bool:
+    """Does this folder hold a company's files?"""
+    try:
+        return ((candidate / "company.json").exists()
+                or (candidate / "workspace").is_dir()
+                or (candidate / "tasks.json").exists())
+    except OSError:  # pragma: no cover - unreadable mount
+        return False
 
 
 def job_rel_path(task_id: str, rel: str) -> str:
@@ -157,6 +252,8 @@ def normalize_write_path(company_id: str, task_id: str,
             return ("%s/%s" % (job_rel_dir(task_id), rel), "")
         return (rel, "")
     if rel.startswith("jobs/"):
+        if _climbs_out(resolve_company_root(company_id), rel):
+            return ("", _escape_refusal(raw, resolve_company_root(company_id)))
         return (rel, "")
     if rel.startswith("workspace/"):
         stripped = rel[len("workspace/"):]
@@ -164,9 +261,14 @@ def normalize_write_path(company_id: str, task_id: str,
             return ("", "write_file needs a file name -- the deliverable "
                           "path is jobs/%s/<file>."
                           % (str(task_id or "") or "<task_id>"))
+        if _climbs_out(resolve_company_root(company_id), stripped):
+            return ("", _escape_refusal(raw, resolve_company_root(company_id)))
         return (stripped, "")
     # A relative path with folders that is not under ``jobs/``: it stays
-    # where it is, inside the company's workspace.
+    # where it is, inside the company's workspace -- unless it climbs
+    # out of the company, which is refused by name.
+    if _climbs_out(resolve_company_root(company_id), rel):
+        return ("", _escape_refusal(raw, resolve_company_root(company_id)))
     return (rel, "")
 
 
@@ -183,6 +285,43 @@ def _absolute_to_rel(company_id: str, task_id: str,
         if rest:
             return ("%s/%s" % (job_rel_dir(task_id), rest), "")
     return ("", _refusal(task_id, raw))
+
+
+def _climbs_out(base: Path, rel: str) -> bool:
+    """Does this relative path climb OUT of ``base``?
+
+    v2.2.137. ``base / rel`` does not stop at ``base``: ``..`` walks
+    straight out of it. The containment rule (v2.2.90) refused an
+    ABSOLUTE path outside the company, but a RELATIVE path was passed
+    through unchanged -- so ``../../../../etc/agent-corp/secrets.env``
+    was read like any other file.
+
+    The check is textual, because the file may not exist yet and
+    ``Path.resolve()`` would touch the filesystem. ``_resolve_dots``
+    clamps at the root, so a path that walks above ``base`` lands
+    somewhere that no longer starts with ``base`` -- which is exactly
+    what this looks for.
+    """
+    base_text = _norm(str(base))
+    if not base_text:
+        return False
+    resolved = _resolve_dots("%s/%s" % (base_text, _norm(rel)))
+    if _same_path(resolved, base_text):
+        return False
+    return not _same_path(resolved[:len(base_text) + 1], base_text + "/")
+
+
+def _escape_refusal(raw: str, base: Path) -> str:
+    """The message a path that climbs out of the company gets.
+
+    It names the ONE place a file may be written or read, and says
+    the file was NOT read and NOT written -- because a refusal nobody
+    can act on is just a dead end.
+    """
+    return ("Refused: %s climbs out of this company's folder, so it is "
+            "not a file this job may read or write. Use a path inside "
+            "the company workspace (for example jobs/<task_id>/<file>). "
+            "Nothing was read and nothing was written." % (raw,))
 
 
 def _refusal(task_id: str, raw: str) -> str:
@@ -227,6 +366,13 @@ def normalize_read_path(company_id: str, task_id: str,
     if not rel:
         return ("", "read_file needs a path.")
     if not _is_absolute(rel):
+        # v2.2.137: a relative path may not climb out of the company.
+        # It used to be passed through unchanged, so ``../..`` walked
+        # straight out of the company folder -- and out of the
+        # container -- and the reader would happily return the content.
+        root = resolve_company_root(company_id)
+        if _climbs_out(root, rel):
+            return ("", _escape_refusal(raw, root))
         return (rel, "")
     resolved = _resolve_dots(rel)
     workspace = _resolve_dots(_norm(str(workspace_root(company_id))))

@@ -234,22 +234,40 @@ class TestAgentLoop(unittest.TestCase):
     def test_state_persists_across_checkpoints(self):
         async def go():
             td, client, bus, tasks, meter, cid = self._setup()
-            client.register("anything", ModelResponse(
-                text=json.dumps({"action": "respond", "message": "ok"}),
-                usage=Usage(10, 10),
-            ))
-            inbox = bus.subscribe("CEO")
-            cfg = AgentConfig(role="CEO", company_id=cid, system_prompt="x",
-                              inbox=inbox, preferred_model="mock",
-                              capabilities={"reasoning": ["mock"]})
-            agent = Agent(config=cfg, bus=bus, tasks=tasks, meter=meter, model_client=client)
-            agent.state["foo"] = "bar"
-            agent.checkpoint()
-            # check the on-disk state file
-            state_file = Path(f"/tmp/agent-corp-data/{cid}/agents/CEO.json")
-            self.assertTrue(state_file.exists())
-            data = json.loads(state_file.read_text())
-            self.assertEqual(data["state"]["foo"], "bar")
+            # v2.2.137. The role state is written to the folder that
+            # actually holds this company's files. This test used to
+            # assert a hard-coded "/tmp/agent-corp-data/<cid>/agents/"
+            # path -- which does not exist in the deployed product, and
+            # which passed here ONLY because a stale file from the old
+            # behaviour was still lying on the disk. A test that passes
+            # for the wrong reason is worse than no test.
+            #
+            # So the data root is pointed at this test's own temp dir,
+            # and the file is asserted where the resolver says it goes.
+            old_data = os.environ.get("AGENT_CORP_DATA")
+            os.environ["AGENT_CORP_DATA"] = str(td)
+            try:
+                client.register("anything", ModelResponse(
+                    text=json.dumps({"action": "respond", "message": "ok"}),
+                    usage=Usage(10, 10),
+                ))
+                inbox = bus.subscribe("CEO")
+                cfg = AgentConfig(role="CEO", company_id=cid, system_prompt="x",
+                                  inbox=inbox, preferred_model="mock",
+                                  capabilities={"reasoning": ["mock"]})
+                agent = Agent(config=cfg, bus=bus, tasks=tasks, meter=meter, model_client=client)
+                agent.state["foo"] = "bar"
+                agent.checkpoint()
+                # check the on-disk state file
+                state_file = td / cid / "agents" / "CEO.json"
+                self.assertTrue(state_file.exists(), state_file)
+                data = json.loads(state_file.read_text())
+                self.assertEqual(data["state"]["foo"], "bar")
+            finally:
+                if old_data is None:
+                    os.environ.pop("AGENT_CORP_DATA", None)
+                else:
+                    os.environ["AGENT_CORP_DATA"] = old_data
             bus.close()
         asyncio.run(go())
 

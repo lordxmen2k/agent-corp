@@ -123,8 +123,14 @@ def _data_root() -> Path:
 
 
 def company_dir(company_id: str) -> Path:
-    """The company's folder. The ONE place that knows it."""
-    return paths.company_root(company_id)
+    """The company's folder. The ONE place that knows it.
+
+    v2.2.137: resolved through the ONE resolver, so the folder the
+    change request is recorded in, the folder the deliverable is read
+    from and the folder the kernel writes to are the SAME folder -- in
+    every layout somebody really deployed.
+    """
+    return paths.resolve_company_root(company_id)
 
 
 def job_folder(company_id: str, task_id: str) -> Path:

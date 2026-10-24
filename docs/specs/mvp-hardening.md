@@ -6470,6 +6470,216 @@ counted twice. The sixth is the case that did not change: a worker
 with a **RUNNING** piece is still taken over, because the rescue that
 unsticks a live job must keep working.
 
+### 10.140 The kernel had two answers to where the company lives (v2.2.137)
+
+Found by the instrument, on the deployed product, during the final eval
+spread: **the kernel had TWO answers to "where does this company
+live", and one of them was hard-coded into the source.**
+
+The kernel has ONE data root: `AGENT_CORP_DATA`. Every path in the
+product is derived from it -- that is the whole point of
+`agentkernel/agentkernel/paths.py`. But four places did not ask the
+environment. They wrote the answer down:
+
+```python
+Path(f"/tmp/agent-corp-data/{company_id}")                # agent.py: role state
+Path(f"/tmp/agent-corp-data/{company_id}")                # agent.py: meter.json
+Path(f"/tmp/agent-corp-data/{company_id}/company.json")   # agent.py: company context
+Path(f"/tmp/agent-corp-data/{ctx.company_id}/workspace")  # tools.py: read_file
+```
+
+In the deployed product the company's own subprocess runs with
+`AGENT_CORP_DATA=/data/companies` (the control plane runs with
+`/data`), so the company's files really live in
+`/data/companies/companies/<company_id>`. The hard-coded copy pointed
+at `/tmp/agent-corp-data/<company_id>`, which holds nothing but an
+`agents/` folder the kernel created for itself.
+
+#### Why no test saw it
+
+Every kernel test points `AGENT_CORP_DATA` at a temporary directory
+before it exercises a path. The hard-coded copy is never *derived* from
+that environment variable, so no test that sets the variable and then
+asks "is the file where it should be" can see it. The two answers
+agreed on every test machine, because on a test machine nothing is
+deployed anywhere else.
+
+The two answers disagreed for the first time on a real deployment,
+where the environment says `/data/companies` and the source says
+`/tmp/agent-corp-data`. That is the only place the disagreement is
+visible -- and the deployed product is where the instrument points.
+
+#### The chain, live
+
+**1. The guardrails never reached the agent.** The COMPANY CONTEXT --
+`company.json`, which holds the company's name and its guardrails --
+was read from `/tmp/agent-corp-data/<cid>/company.json`, which does
+not exist. `_company_from_agent` returned `{}`, and every agent ran
+with an EMPTY company context. The guardrail `"don't fabricate file
+paths or URLs"` was in no agent's prompt.
+
+**2. The on-disk meter was never found**, and the role state written
+for crash recovery went to a tree nobody reads: the real company's
+`agents/` folder was empty, while `/tmp/agent-corp-data/<cid>/agents/`
+held the seven role-state files.
+
+**3. The CFO then named seven files that do not exist.** With no
+guardrail in its prompt, the CFO guessed that the company kept its
+state in files, and guessed seven names. Two other reads in the same
+turn -- `tasks.json` and `company.json` -- came back, because those
+resolve under the real root; the lie was in the fallback, not in the
+lookup order.
+
+**4. The kernel confirmed the guess.** When `read_file` could not find
+a file it reported the path it had tried LAST -- the hard-coded one.
+The seven answers, quoted from the live trace (task
+`4caeec21-dcfd-4f5e-b520-2f9a7678007a`, role CFO):
+
+```
+read_file state.json      -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/state.json
+read_file messages.json   -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/messages.json
+read_file inbox.json      -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/inbox.json
+read_file jobs/index.json -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/jobs/index.json
+read_file ledger.json     -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/ledger.json
+read_file memory/CFO.md   -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/memory/CFO.md
+read_file tasks.ndjson    -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/tasks.ndjson
+```
+
+Seven confident-looking messages, each naming a folder that does not
+exist, handed to the model as if it were a fact about the filesystem.
+
+**5. The model believed it.** The false prefix was not a side effect
+of the error. It was the error's payload, and it was the only
+concrete thing the model had been told about where files live.
+
+**6. The turn was lost.** Seven calls, then:
+
+```
+v3 stuck-on-errors: 4 consecutive error results
+```
+
+-- twice on the same job.
+
+#### The rule
+
+**A path in an error message is a claim about the filesystem, and it
+must be checked against the filesystem before it is sent.** The kernel
+does not know where the file is. It knows only where it LOOKED.
+Saying "there is no file at X" is a claim about X, and the old kernel
+made that claim about a path it had invented -- and handed the claim
+to a model, which is the one consumer that cannot check.
+
+And: **one question -- "where does this company live" -- must have ONE
+answer, and the answer must come from the environment.** Not from a
+constant in the source. A constant is a second opinion that never
+loses an argument, and it is wrong the moment the deployment differs
+from the machine the code was written on.
+
+#### The fix
+
+**ONE resolver.** `agentkernel/agentkernel/paths.py` gains
+`paths.resolve_company_root(company_id)` -- the company folder that
+actually HOLDS this company's files (it has a `company.json`, a
+`workspace` or a `tasks.json`) -- and
+`paths.company_root_candidates(company_id)`, which lists every real
+layout, best first, so the resolver tries the layouts somebody really
+deployed instead of guessing. There is no second copy of that list
+anywhere else in the kernel.
+
+**Three sites in `agent.py`** now resolve the company root through it:
+the role state written for crash recovery, the on-disk `meter.json`,
+and the company context.
+
+**`tools.py` resolves it everywhere**, and its "file not found" answer
+is now HONEST: it lists every place it LOOKED (`looked_in`), lists
+what IS really there (`available`), and says which workspace it
+looked in (`note`). A model that guesses a filename gets one honest
+correction instead of seven wasted calls.
+
+**And the company context comes back.** `company.json` is read again
+from the folder that holds it, so the company's name and its
+guardrails -- `"don't fabricate file paths or URLs"` -- are in the
+agents' prompts again.
+
+#### Measured
+
+`agentkernel/tests/test_v2137_one_data_root.py` covers the resolver,
+the candidate list, the trap that a legacy folder which merely EXISTS
+must not be trusted, and the rule that the source may not hard-code
+the data root;
+`agentkernel/tests/test_v2137_agent_company_context.py` covers the three
+sites in `agent.py` (company context, meter, role state); and
+`agentkernel/tests/test_v2137_read_file_not_found.py` covers the miss
+that must not teach the model a path which is not there.
+
+`scripts/verify_v2137_live.py` proves the same thing in the deployed
+container, against the real company: it resolves the root, reads
+`company.json` through it, finds the on-disk `meter.json`, and checks
+that a `read_file` of a file that does not exist now answers with
+paths that are really there.
+
+### 10.141 A PATH THAT CLIMBS OUT OF THE COMPANY IS NOT A PATH (v2.2.137)
+
+Found by reading the kernel's own containment rule and then checking it
+against the disk -- in the same hour, in the same file, by the same
+person who had just been looking at paths.
+
+The rule (v2.2.90) is one sentence: **a READ is contained by the
+COMPANY.** An absolute path outside the company is refused, and it is.
+A RELATIVE path was passed through unchanged. And `base / rel` does not
+stop at `base`: `..` walks straight out of it.
+
+Proven on disk, not argued:
+
+```python
+read_file("../../OUTSIDE/secret.txt")
+  -> {'path': '.../companies/co-x/../../OUTSIDE/secret.txt',
+      'content': 'THE API KEY'}
+```
+
+The write side was open too: `write_file("../../OUTSIDE/evil.txt")`
+returned `ok` and put a file outside the company folder.
+
+In the deployed product the company's folder is
+`/data/companies/companies/<company_id>` and the provider keys are at
+`/etc/agent-corp/secrets.env`. Four `..` is all it takes for a worker
+to read the secrets file, and the rule that was supposed to stop it
+did not.
+
+Why no test saw it, again: the tests that exercise the refusal all use
+an ABSOLUTE path, because that is the shape the original defect
+arrived in. The relative path was never the case anybody wrote down.
+
+The fix is in the normalizers -- the ONE place that decides what a
+path means:
+
+* a relative path that climbs out of the company is REFUSED, by name,
+  on the read side and on the write side;
+* the check is TEXTUAL, because the file may not exist yet and
+  `Path.resolve()` would touch the filesystem (and would follow
+  symlinks);
+* the base it measures against is the company the worker is actually
+  in -- resolved by the same resolver the reader and the writer use, so
+  the three of them cannot disagree about where "inside" is;
+* a `..` that stays INSIDE the company is still allowed, because the
+  rule is about the boundary, not about the punctuation.
+
+The refusal says the file was NOT read and NOT written, and names the
+one place a file may go -- because a refusal nobody can act on is just
+a dead end.
+
+#### Measured
+
+`agentkernel/tests/test_v2137_containment.py` proves it on the disk:
+the normalizers refuse a climbing path on both sides; `read_file`
+returns no content for a file outside the company; `write_file` leaves
+nothing on the disk outside it; a path that stays inside is still
+allowed; and the base of the check is the company's real folder.
+
+The rule, now with six instances behind it: **a containment rule that
+is only tested in the shape the first defect arrived in is not a
+containment rule.** The hole was in the path shape nobody had tried.
+
 ### 11.9 The instrument found an infinite loop (v2.2.135 - v2.2.136)
 
 Two versions, two defects, and the same instrument: the spread, run
@@ -6515,3 +6725,127 @@ The general rule, which now has three instances behind it:
   on the job, because the agent is recreated every turn and the task
   is not.
 
+### 11.10 The measurement: a guardrail that never arrived (v2.2.137)
+
+This one did not move a score. It moved a LOG. The honest report is
+exactly that.
+
+The deployed product, company `cd08aa95e7e7`, the company's own
+subprocess running with `AGENT_CORP_DATA=/data/companies`:
+
+| | |
+|---|---|
+| `/data/companies/companies/cd08aa95e7e7/company.json` | **exists** (309 bytes) |
+| `/data/companies/companies/cd08aa95e7e7/workspace/` | **exists** |
+| `/data/companies/companies/cd08aa95e7e7/meter.json` | **exists** |
+| `/data/companies/companies/cd08aa95e7e7/agents/` | **empty** -- the role state went to the legacy tree |
+| `/tmp/agent-corp-data/cd08aa95e7e7/company.json` | **does not exist** |
+| `/tmp/agent-corp-data/cd08aa95e7e7/meter.json` | **does not exist** |
+| `/tmp/agent-corp-data/cd08aa95e7e7/agents/` | **seven role-state files** -- written where nobody reads them |
+
+The company context is in one place and the kernel was reading it from
+the other. That is the whole defect in one table.
+
+**The cost, in the log.** The CFO's turn on task
+`4caeec21-dcfd-4f5e-b520-2f9a7678007a`, quoted from the live trace:
+
+```
+read_file state.json      -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/state.json
+read_file messages.json   -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/messages.json
+read_file inbox.json      -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/inbox.json
+read_file jobs/index.json -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/jobs/index.json
+read_file ledger.json     -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/ledger.json
+read_file memory/CFO.md   -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/memory/CFO.md
+read_file tasks.ndjson    -> file not found: /tmp/agent-corp-data/cd08aa95e7e7/workspace/tasks.ndjson
+```
+
+and then, twice on the same job:
+
+```
+v3 stuck-on-errors: 4 consecutive error results
+```
+
+**The honest note.** The score did not move, and that is the honest
+report. This defect did not show up in the rubric scores at all: the
+deliverables were produced, the QC ruled on them, and the spread
+carried on. A company that ran with an EMPTY context still shipped
+work, because nothing in the rubric asks whether the agent knew the
+company's guardrails.
+
+The scores alone would NOT have found this. Neither would the tests:
+every one of them points `AGENT_CORP_DATA` at a temp directory, where
+the two answers cannot disagree. What found it was the LOG -- the
+seven tool calls, each answered with a path that was not there, and
+then the stuck-on-errors line. This is the same lesson as 11.8 and
+11.9: **the instrument only finds what it is pointed at**, and this
+one was pointed at the log.
+
+What the defect cost was not a bad score. It was money: seven tool
+calls that produced nothing but a false path, on a live customer job,
+and a guardrail that was in the product's data and in no agent's
+prompt.
+
+**The measurement that closes it** is
+`scripts/verify_v2137_live.py`, run inside the deployed container
+against the real company: the resolver must return the folder that
+holds the files, `company.json` must come back with its guardrails,
+the on-disk `meter.json` must be found, and a `read_file` of a file
+that does not exist must answer with paths that are really there.
+
+The general rule, which now has five instances behind it:
+
+* **a path in an error message is a claim about the filesystem** -- it
+  has to be checked against the filesystem before it is sent, because a
+  model reads it as a fact about where the file SHOULD be;
+* **one question must have one answer, and the answer must come from
+  the environment** -- "where does this company live" was answered two
+  ways, and the source won;
+* **a safety net that fires on a state it does not understand is a
+  loop** -- the force-progress gate (§11.9);
+* **a rescue needs a budget** -- the force-progress takeover (§11.9);
+  and
+* **a counter that resets each turn is not a cap** -- the takeover
+  budget (§11.9).
+
+### 11.11 The measurement: a boundary that was never drawn (v2.2.137)
+
+The second half of v2.2.137 was found by asking a question the first
+half had made obvious: *if the kernel can be told a path by a model,
+what stops that path from leaving the company?*
+
+The answer was: nothing on the relative side. The containment rule
+(v2.2.90) refused an absolute path outside the company, and a relative
+path with `..` walked straight out.
+
+The measurement was made on the DISK, in a temp directory, through the
+real tools -- not by reading the code and concluding:
+
+```
+read_file("../../OUTSIDE/secret.txt")
+  -> {'path': '.../companies/co-x/../../OUTSIDE/secret.txt',
+      'content': 'THE API KEY'}
+write_file("../../OUTSIDE/escaped.txt")   -> ok
+```
+
+In the deployed product that is `/etc/agent-corp/secrets.env`, four
+`..` away, readable by any worker with the `read_file` tool.
+
+The honest note, and it is the same one from §11.8 and §11.10: **the
+score did not move, and the scores would not have found this.** A
+benchmark that scores a deliverable cannot see whether the kernel
+refused a boundary. What found it was reading the rule, then running
+it. The rule was one sentence long and had been in the code since
+v2.2.90; it had never been tested in the shape that broke it.
+
+The general rule, which now has six instances behind it:
+
+* **a containment rule that is only tested in the shape the first
+  defect arrived in is not a containment rule** -- the absolute path
+  was tested; the relative one never was;
+* **a boundary is only real if something tries to cross it** -- a
+  refusal that has never been exercised is a claim, not a boundary;
+  and
+* **the same failure has two faces** -- the kernel did not know where
+  the company lived, AND it did not know where the company ENDED.
+  Knowing where a thing is and knowing where it stops are the same
+  question, and the product answered only half of it.

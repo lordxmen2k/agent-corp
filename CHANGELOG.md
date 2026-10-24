@@ -221,6 +221,86 @@ The re-run spread on the fixed build: **kestrel-scope-proposal scored
 previous build. The same brief, the same rubric, the same product --
 the difference is the kernel.
 
+## v2.2.137 -- 2026-10-24
+
+**THE KERNEL HAD TWO ANSWERS TO WHERE THE COMPANY LIVES.**
+
+Found on the deployed product, during the final eval spread: the kernel
+kept a SECOND, hard-coded copy of the company's data root --
+`Path(f"/tmp/agent-corp-data/{company_id}")` -- written into the
+source in four places. In the deployed product the company's own
+subprocess runs with `AGENT_CORP_DATA=/data/companies`, so the real
+company folder is `/data/companies/companies/<company_id>`; the
+hard-coded copy pointed at a folder that holds nothing.
+
+- **The guardrails never reached any agent.** The COMPANY CONTEXT
+  (`company.json` -- the company's name and its guardrails) was read
+  from the hard-coded path, so `_company_from_agent` returned `{}` and
+  every agent ran with an EMPTY company context. The guardrail
+  `"don't fabricate file paths or URLs"` was in no agent's prompt.
+- **The CFO fabricated seven file paths** -- `state.json`,
+  `messages.json`, `inbox.json`, `jobs/index.json`, `ledger.json`,
+  `memory/CFO.md`, `tasks.ndjson` -- none of which exists -- and the
+  kernel answered each one with the path it had tried LAST: the
+  hard-coded one. Seven confident-looking messages naming a folder that
+  does not exist, then `v3 stuck-on-errors: 4 consecutive error
+  results`, twice on the same job.
+- **ONE resolver.** `agentkernel/agentkernel/paths.py` gains
+  `paths.resolve_company_root(company_id)` -- the company folder that
+  actually HOLDS company files (it has a `company.json`, a `workspace`
+  or a `tasks.json`) -- and `paths.company_root_candidates(company_id)`,
+  every real layout, best first. There is no second copy of the list
+  anywhere else in the kernel.
+- **Three sites in `agent.py`** now resolve the company root through it:
+  the role state written for crash recovery, the on-disk `meter.json`,
+  and the company context.
+- **The `tools.py` sweep**: the company root is resolved everywhere,
+  and the "file not found" answer is now HONEST -- it lists every place
+  it LOOKED (`looked_in`), lists what IS really there (`available`) and
+  says which workspace it looked in (`note`). One honest correction
+  instead of seven wasted calls.
+- **The regression tests**:
+  `agentkernel/tests/test_v2137_one_data_root.py` (the resolver, the
+  candidate list, the trap that a legacy folder which merely EXISTS must
+  not be trusted, and the rule that the source may not hard-code the
+  data root), `agentkernel/tests/test_v2137_agent_company_context.py`
+  (the company context, the on-disk meter and the role state) and
+  `agentkernel/tests/test_v2137_read_file_not_found.py` (the miss must
+  not teach the model a path that is not there).
+- The story, the rule and the measurement: [10.140].
+
+**AND THE COMPANY HAD NO EDGE.**
+
+The same hour, the same file: the kernel knew where the company lived
+but not where it ENDED. The containment rule (v2.2.90) refused an
+ABSOLUTE path outside the company -- and a RELATIVE path with `..`
+walked straight out of it, because `base / rel` does not stop at
+`base`. Proven on the disk, through the real tools:
+
+```
+read_file("../../OUTSIDE/secret.txt")
+  -> {'path': '.../companies/co-x/../../OUTSIDE/secret.txt',
+      'content': 'THE API KEY'}
+write_file("../../OUTSIDE/escaped.txt")   -> ok
+```
+
+In the deployed product that is `/etc/agent-corp/secrets.env`, four
+`..` away, readable by any worker holding the `read_file` tool.
+
+- A relative path that climbs out of the company is now REFUSED, by
+  name, on the read side AND the write side. The check is textual (the
+  file may not exist yet, and `Path.resolve()` follows symlinks), and
+  it measures against the company the worker is actually in -- the same
+  folder the reader and the writer use, so the three of them cannot
+  disagree about where "inside" is.
+- A `..` that stays INSIDE the company is still allowed. The rule is
+  about the boundary, not about the punctuation.
+- `agentkernel/tests/test_v2137_containment.py` proves it on the disk:
+  the normalizers refuse a climbing path, `read_file` returns no
+  content for a file outside the company, and `write_file` leaves
+  nothing outside it.
+- The story, the rule and the measurement: [10.141], [11.11].
+
 ## v2.2.136 -- 2026-10-24
 
 **A RESCUE THAT REPEATS FOR EVER IS NOT A RESCUE.**
