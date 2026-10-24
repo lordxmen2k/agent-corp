@@ -6360,3 +6360,158 @@ followed since v2.2.26 ("the kernel must not trust the path the
 model reports") -- applied one step earlier, at the moment the
 reviewer is handed the file.
 
+### 10.139 A rescue that repeats for ever is not a rescue (v2.2.136)
+
+Found by the instrument again, on the deployed product, and it is the
+worst defect this project has found: **an infinite loop inside the
+kernel**, on a live customer job, that the product could not get out of.
+
+The northgate job (`493db010`) was 40 minutes into a turn and getting
+nowhere. The log, repeating:
+
+```
+turn complete: Programmer's subtask 8769ebf8 is passed; ending turn.
+force-progress: Programmer on task 493db010 iterated 1516 times with no
+                real work -- taking over on the agent's behalf
+```
+
+**1516 iterations, and climbing.**
+
+#### The symptom, measured
+
+| | |
+|---|---|
+| force-progress iterations on one task | **1516** (still climbing) |
+| messages on that one job | **9564** |
+| of those, re-dispatches of the worker | **1976** |
+| the job's state | `qc_review` -- it could neither finish nor fail |
+
+The work was being done in the meantime -- the CEO had written the
+cutover checklist and the QC had ruled on it. The job still never
+finished, because one agent was wedged in a loop that nothing bounded.
+
+#### The cause: two gates that disagreed
+
+The kernel had **two** independent gates watching the same turn, and
+they contradicted each other.
+
+The **settled check** (v2.2.71) says: *if this agent's own piece has
+been ruled on -- passed, failed or superseded -- the worker has nothing
+left to do, so end the turn.* That check did its job: it ended the turn,
+for the right reason.
+
+The **force-progress gate** (v2.1.7) says: *if this agent has iterated
+without producing real work, the kernel takes the work over.* It fires
+on `_model_iters_on_task >= 6` and "no real work this turn".
+
+It did not know about the settled check. So on a piece that was
+**PASSED** -- the work was **done** -- the gate looked at "no real work"
+(of course there was none) and took over on the worker's behalf. It
+re-asked a worker whose piece the QC had already ruled on. The worker
+woke, ended its turn for exactly the same reason, and the gate fired
+again.
+
+The loop was **self-sustaining**, and it was self-sustaining because
+`_model_iters_on_task` is only reset when the agent picks up a
+*different* task (v2.1.9). The agent never picked up a different task,
+so the counter only ever grew: 6, 7, 8 ... 1516.
+
+#### The fix, in two parts
+
+**1. A settled piece is FINISHED, not stuck.** The gate's premise is
+"the worker is stuck". A worker whose piece has been ruled on is not
+stuck -- it is finished, and there is nothing left for the kernel to
+take over on. The gate now asks the settled check before it fires:
+
+```python
+settled_piece = self._current_subtask_settled()
+gate_ready = (
+    self.current_task_id is not None
+    and self._model_iters_on_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
+    and not progress_made
+    and not handed_on_disk
+    and not settled_piece
+)
+```
+
+**2. A job gets a BUDGET of rescues.** Fixing the trigger does not
+bound the mechanism, so the rescue itself is now capped **per job**,
+counted on the **task** (`Task.takeover_count`), with the policy in
+`budgets.max_job_takeovers()` (default 3, `AGENT_MAX_JOB_TAKEOVERS`).
+
+The counter is on the task for the same reason the paid-render count
+is: **the agent is recreated every turn; the task is not.** A counter
+on the agent would reset every turn and be no cap at all -- the
+mistake v2.2.130 already paid for once.
+
+When the budget is spent the kernel stops taking over, says so, and
+records `force_progress_cap_reached` -- a **deliverable-risk** counter,
+because the kernel ran out of rescues and the job is still not right.
+It is counted **once per job** (a note on the task is the marker): the
+gate fires on every turn of a stuck job, and a counter that moved each
+time would report dozens of risk events for the one fact that matters.
+That is the v2.2.54 inflation again, in a new place.
+
+#### A third defect, found on the way
+
+The Programmer branch of the gate incremented `force_progress_takeover`
+a **second** time -- once at the gate, once in the branch. Every
+Programmer takeover therefore cost double, so a code worker ran out of
+its rescue budget twice as fast as any other role. The counter is now
+moved once, where the takeover happens.
+
+#### Measured
+
+`agentkernel/tests/test_v2136_force_progress_settled.py` (6 tests): **5
+fail on the old code** -- the gate fired on the settled piece, there
+was no per-job budget at all, the budget was not counted on the job,
+the cap was not reported once per job, and the Programmer takeover was
+counted twice. The sixth is the case that did not change: a worker
+with a **RUNNING** piece is still taken over, because the rescue that
+unsticks a live job must keep working.
+
+### 11.9 The instrument found an infinite loop (v2.2.135 - v2.2.136)
+
+Two versions, two defects, and the same instrument: the spread, run
+against the **deployed** product.
+
+v2.2.135 was a defect the spread's *scores* found. The reviewer was
+being handed nothing to review on 11 of 185 pieces, because the
+kernel attached the deliverable's text only when the path the **worker**
+reported resolved. The file was on disk; the contract had pinned it.
+The kernel believed the worker's prose over the contract. Fixing it
+moved the spread's kestrel brief from **0.000** to **1.000** on the
+same rubric against the same product.
+
+v2.2.136 was a defect the spread's *stall* found. The northgate job
+was 40 minutes into a turn, logging the same two lines 1516 times:
+the settled check ending the turn because the piece was **passed**,
+and the force-progress gate taking over on the same worker anyway. It
+was an infinite loop in the kernel, on a live customer job, and it is
+the first defect found here that the product could not get out of by
+itself.
+
+Both are the same lesson, and it is the lesson section 11.8 began:
+**the instrument only finds what it is pointed at.** The scores found
+a reviewer with nothing to review. The stall found a kernel that
+could not let go of a finished piece. Neither was visible in the
+source, and neither was visible in the tests -- both had to be found
+by running the product against real briefs and reading what it did.
+
+The honest note is the same one from 11.8, and it is worth repeating:
+**the spread was stopped, not finished.** The remaining briefs were
+measuring a build with a live infinite loop in it, so their numbers
+would have measured the loop rather than the product. The spread is
+re-run against the fixed build, and that run is the one that counts.
+
+The general rule, which now has three instances behind it:
+
+* **a safety net that fires on a state it does not understand is a
+  loop** -- the gate's premise ("the worker is stuck") was false, and
+  it acted on a false premise for ever;
+* **a rescue needs a budget** -- every unbounded kernel rescue is one
+  customer-money leak away from being an outage; and
+* **a counter that resets each turn is not a cap** -- the budget lives
+  on the job, because the agent is recreated every turn and the task
+  is not.
+

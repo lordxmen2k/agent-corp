@@ -221,6 +221,60 @@ The re-run spread on the fixed build: **kestrel-scope-proposal scored
 previous build. The same brief, the same rubric, the same product --
 the difference is the kernel.
 
+## v2.2.136 -- 2026-10-24
+
+**A RESCUE THAT REPEATS FOR EVER IS NOT A RESCUE.**
+
+This is the worst defect this project has found: an **infinite loop
+inside the kernel**, on a live customer job, that the product could not
+get out of.
+
+The northgate job (`493db010`) was 40 minutes into a turn and getting
+nowhere. The log, repeating:
+
+```
+turn complete: Programmer's subtask 8769ebf8 is passed; ending turn.
+force-progress: Programmer on task 493db010 iterated 1516 times with no
+                real work -- taking over on the agent's behalf
+```
+
+- **1516 iterations and climbing**, **9564 messages** on that one job,
+  **1976 of them re-dispatches of the worker** -- and the job sat in
+  `qc_review`, able to neither finish nor fail.
+- The cause: **two gates that disagreed**. The settled check (v2.2.71)
+  ends the turn when the agent's own piece has been ruled on -- the work
+  is DONE. The force-progress gate (v2.1.7) then fired anyway: it saw
+  "no real work" (of course there was none) and took over on the
+  worker's behalf, re-asking a worker whose piece the QC had already
+  ruled on. The worker woke, ended its turn for the same reason, and
+  the gate fired again. The loop was self-sustaining because
+  `_model_iters_on_task` only resets when the agent picks up a
+  *different* task, so it only ever grew.
+- **The fix, in two parts.** A settled piece is FINISHED, not stuck: the
+  gate asks the settled check before it fires. And a **job gets a budget
+  of rescues** -- the takeover is capped PER JOB, counted on the **task**
+  (`Task.takeover_count`), with the policy in `budgets.max_job_takeovers()`
+  (default 3, `AGENT_MAX_JOB_TAKEOVERS`). The counter is on the task
+  because the agent is recreated every turn and the task is not: a
+  counter on the agent would reset every turn and be no cap at all, the
+  mistake v2.2.130 already paid for once.
+- When the budget is spent the kernel stops taking over and records
+  `force_progress_cap_reached` -- a **deliverable-risk** counter, because
+  the kernel ran out of rescues and the job is still not right. It is
+  counted **once per job** (a note on the task is the marker): the gate
+  fires on every turn of a stuck job, and a counter that moved each time
+  would report dozens of risk events for one fact. That is the v2.2.54
+  inflation again, in a new place.
+- **A third defect, found on the way.** The Programmer branch of the
+  gate incremented `force_progress_takeover` a *second* time -- once at
+  the gate, once in the branch -- so every Programmer takeover cost
+  double and a code worker ran out of rescue budget twice as fast as any
+  other role. The counter is now moved once, where the takeover happens.
+- `agentkernel/tests/test_v2136_force_progress_settled.py`: 6 tests, **5
+  fail on the old code**. The sixth is the case that did not change: a
+  worker with a **RUNNING** piece is still taken over, because the
+  rescue that unsticks a live job must keep working.
+
 ## v2.2.127 -- 2026-10-23
 
 - **The kernel runs where the kernel runs.** Pillow was needed where

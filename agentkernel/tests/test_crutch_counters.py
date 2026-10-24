@@ -96,6 +96,9 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.54
             "model_response_truncated",
             "force_progress_takeover",
+            # The kernel took over on the job again and again and the job
+            # was STILL not right: it hit the takeover cap and stopped.
+            "force_progress_cap_reached",
             "budget_auto_extend",
             "premature_delivery_blocked",
             "v3_phase_recovery",

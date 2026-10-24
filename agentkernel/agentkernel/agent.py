@@ -290,6 +290,7 @@ from .budgets import (  # noqa: E402
     add_task_extra,
     effective_cap,
     job_render_cap_reached,
+    max_job_takeovers,
     role_budget,
     role_max_iterations,
     task_extra,
@@ -2341,10 +2342,71 @@ class Agent:
         # v3.9: ...but NOT when the deliverable was already handed over
         # from disk. The normal path wins: once the reviewer has the
         # files, the takeover would only duplicate the hand-off.
-        if (self.current_task_id is not None
-                and self._model_iters_on_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
-                and not progress_made
-                and not handed_on_disk):
+        #
+        # v2.2.136. ...and NOT when this agent's OWN PIECE IS SETTLED.
+        #
+        # Live symptom: the northgate job (493db010) spun for ever. The
+        # Programmer's piece was PASSED -- the QC had ruled on it -- and
+        # the settled check ended the turn for exactly that reason. The
+        # force-progress gate then ran anyway: it saw "no real work" (of
+        # course there was none -- the work was DONE), so it took over on
+        # the worker's behalf and re-asked a worker whose piece had
+        # already been ruled on. The worker woke, ended its turn for the
+        # same reason, the gate fired again -- 1516 iterations, 1976
+        # re-dispatches, and the job never finished.
+        #
+        # The gate's premise is "the worker is stuck". A worker whose
+        # piece has been ruled on is not stuck: it is FINISHED. There is
+        # nothing left for the kernel to take over on, so the gate must
+        # not fire. This is the same rule the settled check already
+        # applies to the turn -- the gate just did not know about it.
+        settled_piece = self._current_subtask_settled()
+        gate_ready = (
+            self.current_task_id is not None
+            and self._model_iters_on_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
+            and not progress_made
+            and not handed_on_disk
+            and not settled_piece
+        )
+        # v2.2.136. THE JOB GETS A BUDGET OF RESCUES.
+        #
+        # A takeover is a rescue. A rescue that repeats for ever on the
+        # same job is not a rescue -- it is the loop above, with a
+        # different trigger. The counter lives on the JOB (the agent is
+        # recreated every turn; the task is not), exactly like the
+        # paid-render count.
+        #
+        # When the budget is spent the kernel stops taking over and says
+        # so, so the job goes to a human instead of burning the
+        # customer's money for ever.
+        takeovers_used = 0
+        if self.current_task_id:
+            try:
+                takeovers_used = int(self.tasks.job_takeover_count(self.current_task_id))
+            except Exception:  # noqa: BLE001
+                takeovers_used = 0
+        cap_reached = gate_ready and takeovers_used >= max_job_takeovers()
+        if cap_reached:
+            log.warning(
+                "force-progress: %s on task %s has already been taken over "
+                "%d time(s) -- the kernel stops taking over",
+                role, self.current_task_id[:8], takeovers_used,
+            )
+            # v2.2.136. COUNT IT ONCE PER JOB.
+            #
+            # The gate fires on EVERY turn of a stuck job, so a counter
+            # that moved each time would report dozens of risk events
+            # for the one fact that matters ("this job ran out of
+            # rescues") -- the same inflation v2.2.54 fixed, where one
+            # job's own gate accounted for 568 of the 660 interventions
+            # charged to it. The note on the task is the once-only
+            # marker, the same way the piece's re-dispatch notes are.
+            if self._note_takeover_cap_reached():
+                self.bus.crutch_counters["force_progress_cap_reached"] = \
+                    self.bus.crutch_counters.get("force_progress_cap_reached", 0) + 1
+            task_complete = False
+            self._set_state("waiting", "force-progress: takeover cap reached")
+        if gate_ready and not cap_reached:
             t = self.tasks.get(self.current_task_id)
             spec_dict = (t.spec if t and isinstance(t.spec, dict) else {"brief": str(t.spec or "")})
             brief = spec_dict.get("brief", t.title if t else "")
@@ -2357,6 +2419,15 @@ class Agent:
             )
             self.bus.crutch_counters["force_progress_takeover"] = \
                 self.bus.crutch_counters.get("force_progress_takeover", 0) + 1
+            # v2.2.136. The JOB pays for this rescue. The counter is on
+            # the task, so the next turn -- and the next process -- reads
+            # the same number and the gate stops taking over when the
+            # budget is spent.
+            try:
+                self.tasks.record_job_takeover(self.current_task_id)
+            except Exception:  # noqa: BLE001
+                log.exception("could not record the takeover of task %s",
+                              str(self.current_task_id or "")[:8])
             if role == "CEO":
                 # CEO should delegate. Force-fan-out to Sales+CFO + auto-
                 # delegate to COO if Sales returns green.
@@ -2468,8 +2539,11 @@ class Agent:
                     task_complete = True
                     self._set_state("waiting", "force-progress: code deliverable handed to QC")
                 else:
-                    self.bus.crutch_counters["force_progress_takeover"] = \
-                        self.bus.crutch_counters.get("force_progress_takeover", 0) + 1
+                    # v2.2.136. The takeover was ALREADY counted when the
+                    # gate fired (and charged to the job). Counting it
+                    # again here made every Programmer takeover cost
+                    # double, so a code worker ran out of its rescue
+                    # budget twice as fast as any other role.
                     new_messages.append(Message.new(
                         from_role="HARNESS",
                         to_role=role,
@@ -2553,6 +2627,46 @@ class Agent:
             task_complete=task_complete,
             made_progress=made_progress,
         )
+
+    def _note_takeover_cap_reached(self) -> bool:
+        """True the FIRST time this job is recorded as out of rescues.
+
+        v2.2.136. The force-progress gate fires on every turn of a
+        stuck job, so the cap is reached over and over. The fact that
+        matters is one fact -- this job ran out of rescues -- and the
+        marker for it lives on the TASK, so it survives the turn, the
+        process and the restart.
+
+        This is the same shape as the piece's re-dispatch notes: the
+        count lives with the thing it counts.
+        """
+        if not self.current_task_id:
+            return True
+        try:
+            t = self.tasks.get(self.current_task_id)
+        except Exception:  # noqa: BLE001
+            return True
+        if t is None:
+            return True
+        notes = getattr(t, "notes", None)
+        if not isinstance(notes, list):
+            notes = []
+            t.notes = notes
+        for n in notes:
+            if isinstance(n, dict) and n.get("kind") == "force_progress_cap_reached":
+                return False
+        try:
+            notes.append({
+                "kind": "force_progress_cap_reached",
+                "at": time.time(),
+                "by": self.config.role,
+            })
+            self.tasks.save(t)
+        except Exception:  # noqa: BLE001
+            log.exception("could not record the takeover cap of task %s",
+                          str(self.current_task_id or "")[:8])
+            return True
+        return True
 
     async def _publish_to_self(self, text: str) -> None:
         """Tell this agent, in its own words, what it has to do.

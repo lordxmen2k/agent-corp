@@ -36,6 +36,7 @@ Env vars
 ``AGENT_MAX_IT_<ROLE>``      per-role max think/act iterations
 ``AGENT_MAX_ITERATIONS``     fallback iteration cap (default 80)
 ``AGENT_MAX_JOB_RENDERS``    paid renders ONE JOB may buy (default 3)
+``AGENT_MAX_JOB_TAKEOVERS``  kernel takeovers ONE JOB may suffer (default 3)
 """
 from __future__ import annotations
 
@@ -294,6 +295,52 @@ def max_job_renders() -> int:
     default rather than silently disabling the cap.
     """
     env = os.environ.get("AGENT_MAX_JOB_RENDERS")
+    if env:
+        try:
+            return max(0, int(env))
+        except (TypeError, ValueError):
+            pass
+    return 3
+
+
+# ---- the JOB's takeover cap ----
+#
+# A KERNEL TAKEOVER IS A RESCUE, NOT A SERVICE.
+#
+# The force-progress gate steps in when an agent has stopped making
+# progress on a job. That rescue is worth doing -- but a rescue that
+# repeats for ever on the SAME job is not a rescue, it is a loop that
+# spends the customer's money and never ships anything.
+#
+# The live incident: a worker's subtask had already been PASSED and
+# settled, and the force-progress gate kept firing on it anyway, over
+# and over, because the gate's iteration counter never reset. The job
+# was taken over for ever by a gate whose whole job was to unstick it.
+#
+# The same rule as the render cap, and for the same reason: the thing
+# that must be counted per JOB is counted on the JOB. The agent is
+# recreated every turn; the TASK is not. So the counter lives on the
+# task (``Task.takeover_count``) and the POLICY lives here.
+
+
+def max_job_takeovers() -> int:
+    """How many kernel takeovers ONE JOB may suffer.
+
+    A takeover is the kernel finishing a job the agent stopped working
+    on. It is a rescue, and a rescue that repeats for ever on the same
+    job is the loop the live force-progress incident produced: a
+    subtask that was already PASSED and settled was taken over again
+    and again, because the gate's counter never reset.
+
+    This is the ONE place the cap is read from. The enforcement point
+    is the force-progress gate, which asks the JOB how many takeovers
+    it has already paid for.
+
+    Env var: ``AGENT_MAX_JOB_TAKEOVERS`` (default 3). An operator can
+    lower it without a code change; a broken value falls back to the
+    default rather than silently disabling the cap.
+    """
+    env = os.environ.get("AGENT_MAX_JOB_TAKEOVERS")
     if env:
         try:
             return max(0, int(env))

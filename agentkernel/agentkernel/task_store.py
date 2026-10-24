@@ -167,6 +167,10 @@ class TaskStore:
             # before this field existed carries none, and 0 is the
             # honest answer for a job that has bought nothing.
             render_count=data.get("render_count", 0),
+            # The job's kernel-takeover count. A task written before
+            # this field existed carries none, and 0 is the honest
+            # answer for a job the kernel has never taken over.
+            takeover_count=data.get("takeover_count", 0),
         )
 
     def _load_subtasks(self) -> None:
@@ -204,6 +208,10 @@ class TaskStore:
             # EVERY save, so the number survives the atomic
             # temp-file + replace round trip and the next boot.
             "render_count": getattr(t, "render_count", 0) or 0,
+            # The job's kernel-takeover count. It is written on EVERY
+            # save, so the number survives the atomic temp-file +
+            # replace round trip and the next boot.
+            "takeover_count": getattr(t, "takeover_count", 0) or 0,
         }
 
     def get(self, task_id: str) -> Task | None:
@@ -261,6 +269,45 @@ class TaskStore:
         if t is None:
             return 0
         total = t.record_render(count)
+        self.save(t)
+        return total
+
+    # ---- the JOB's kernel-takeover count ----
+    #
+    # The agent is recreated every turn. The TASK is not. So a cap on
+    # the takeovers a job may suffer has to be counted on the job, not
+    # on the agent -- see ``budgets.max_job_takeovers``.
+
+    def job_takeover_count(self, task_id: str) -> int:
+        """How many KERNEL TAKEOVERS this JOB has suffered so far.
+
+        0 for a task this store does not know. The count is read from
+        the TASK, so a new agent, a new turn, or a whole new process
+        reads the same number.
+        """
+        t = self.get(task_id)
+        if t is None:
+            return 0
+        try:
+            return max(0, int(getattr(t, "takeover_count", 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def record_job_takeover(self, task_id: str, count: int = 1) -> int:
+        """Count ``count`` more KERNEL TAKEOVERS against this JOB, and
+        persist it.
+
+        Returns the job's new total. The number is written through
+        ``save()``, so it survives the atomic write and the next boot:
+        a turn that triggers a takeover cannot get a free one by being
+        a new turn.
+
+        An unknown task returns 0 -- there is no job to charge.
+        """
+        t = self.get(task_id)
+        if t is None:
+            return 0
+        total = t.record_takeover(count)
         self.save(t)
         return total
 

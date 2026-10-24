@@ -353,6 +353,14 @@ DELIVERABLE_RISK_COUNTERS = frozenset({
     # re-dispatched the piece) and the job was STILL in trouble: this
     # is exactly the shape the risk counter is for.
     "piece_failed_no_work",
+    # The kernel took over on this job again and again and the job was
+    # STILL not right -- so it hit the takeover cap and the kernel
+    # stopped taking over. It ran out of rescues. That is exactly the
+    # shape of a deliverable-risk event: the same shape as
+    # "stall_recovery_gave_up" (the watchdog gave up: no progress, no
+    # deliverable) and "piece_failed_no_work" (the piece was failed
+    # because the worker never produced the deliverable).
+    "force_progress_cap_reached",
     # The model reported a deliverable path that did not exist, so the
     # artifact may not be where the kernel thinks it is.
     "deliverable_path_corrected",
@@ -3044,6 +3052,12 @@ class MessageBus:
             # have let it ship unattended.
             "model_response_truncated": 0,    # the provider cut the response off mid-write
             "force_progress_takeover": 0,     # the kernel took over an agent that stopped working
+            # The force-progress gate fired FOREVER on a worker whose
+            # subtask was already SETTLED: the kernel kept taking over a
+            # job that was done. The gate now carries a hard cap on
+            # takeovers per job, and this counts the jobs that hit it --
+            # the kernel ran out of rescues and stopped taking over.
+            "force_progress_cap_reached": 0,   # the kernel hit the job's takeover cap and stopped taking over
             "budget_auto_extend": 0,          # the kernel granted the role extra budget
             "premature_delivery_blocked": 0,  # a model tried to deliver before the QC ruled
             "v3_phase_recovery": 0,           # the kernel recovered a role stuck in the wrong phase

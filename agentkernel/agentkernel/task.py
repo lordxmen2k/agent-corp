@@ -78,6 +78,20 @@ class Task:
     # and it is persisted with it (see ``task_store``). The policy --
     # how many renders a job may buy -- lives in ``budgets``.
     render_count: int = 0
+    # The number of KERNEL TAKEOVERS this JOB has paid for.
+    #
+    # A takeover is the kernel finishing a job the agent stopped
+    # working on. It is a rescue, and a rescue that repeats for ever on
+    # the same job is not a rescue -- it is the loop the live
+    # force-progress incident produced: a subtask that was already
+    # PASSED and settled was taken over again and again, because the
+    # gate's iteration counter never reset.
+    #
+    # The same rule as the render count: the counter lives on the TASK,
+    # because the task IS the job and the agent is recreated every
+    # turn. The policy -- how many takeovers a job may suffer -- lives
+    # in ``budgets``.
+    takeover_count: int = 0
 
     @staticmethod
     def new(title: str, spec: dict[str, Any], created_by: str) -> "Task":
@@ -156,6 +170,24 @@ class Task:
         self.render_count = max(0, int(self.render_count or 0)) + step
         self.updated_at = time.time()
         return self.render_count
+
+    def record_takeover(self, count: int = 1) -> int:
+        """Count ``count`` more KERNEL TAKEOVERS against this job.
+
+        Returns the job's new total. A takeover is the kernel finishing
+        a job the agent stopped working on, so the number belongs to
+        the job and not to the turn that happened to trigger it.
+
+        The caller persists the task (see
+        ``TaskStore.record_job_takeover``) -- this method only counts.
+        """
+        try:
+            step = max(0, int(count))
+        except (TypeError, ValueError):
+            step = 0
+        self.takeover_count = max(0, int(self.takeover_count or 0)) + step
+        self.updated_at = time.time()
+        return self.takeover_count
 
     def to_json(self) -> str:
         d = asdict(self)
