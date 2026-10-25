@@ -756,10 +756,14 @@ CSV, the file it was asked for, and the set-completion gate told it:
 
 That memo is the **Integrator's** file: it is written two pieces later,
 by a piece that was **blocked** waiting for the Programmer's CSV, and it
-is written from that CSV by a different role. The Programmer was never
-told to produce it and cannot.
+is written from that CSV by a different role. The Programmer's spec did
+carry the shared brief, so the piece could see that the deliverable was a
+set of two files -- but its **assignment** and its **requirements** named
+one.
 
-Asked three times, the Programmer's piece was **failed** -- and the two
+So the ask was a **cycle**: the kernel asked the Programmer for a file
+whose only producer was waiting on the Programmer. Asked three times,
+the Programmer's piece was **failed** for not producing it -- and the two
 pieces that depended on it sat blocked while the job sat `in_progress`.
 The CEO re-planned and the job shipped, but it cost a piece failure, a
 re-plan, and about ten minutes of the customer's job.

@@ -7828,12 +7828,16 @@ set-completion gate told it that its deliverable was
 
 That memo is the **Integrator's** file. It is produced two pieces later,
 by a piece that was **blocked** waiting for the Programmer's CSV, and it
-is written from that CSV by a different role. The Programmer was never
-told to produce it and cannot: it does not have the analysis the memo is
-written from.
+is written from that CSV by a different role.
 
-The Programmer was asked three times, the ask was capped, and the
-Programmer's piece was **failed**:
+The Programmer's spec did carry the shared brief, so the piece could see
+that the deliverable was a set of two files. But its **assignment** and
+its **requirements** named one: the CSV, plus a generator script. The
+memo was not in them.
+
+So the ask was a **cycle**. The kernel asked the Programmer for a file
+whose only producer was waiting on the Programmer. And after three asks
+the Programmer's piece was **failed** for not producing it:
 
     the deliverable is a SET and these files could not be produced after
     3 asks each: jobs/996994e8-.../grayling-settlement-memo.md. The

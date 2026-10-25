@@ -20,9 +20,13 @@ it is not finished: Still missing:
 jobs/<id>/grayling-settlement-memo.md".
 
 The memo is the INTEGRATOR's file. It is produced two pieces LATER, by a
-piece that was BLOCKED waiting for the Programmer's CSV. The Programmer
-was never told to produce it, and it cannot: the memo is written from the
-CSV by a different role.
+piece that was BLOCKED waiting for the Programmer's CSV. The
+Programmer's spec did carry the shared brief, so the piece could see
+that the deliverable was a set of two files -- but its ASSIGNMENT and
+its requirements named the CSV and nothing else.
+
+So the ask was a CYCLE: the kernel asked the Programmer for a file whose
+only producer was waiting on the Programmer.
 
 The Programmer was asked three times, the ask was capped, and the
 Programmer's piece was FAILED:
@@ -39,8 +43,8 @@ THE RULE
 The house rule is "every subtask gets a UNIQUE output_path"
 (``prompts.py``): a job that is split into pieces is a PIPELINE, and each
 piece produces ONE file. So a piece is responsible for the declared files
-that no other live piece owns -- and a piece that declares its OWN
-``deliverable_spec`` is the shipper and owns the whole set it declared.
+that no other live piece owns -- and the piece that SHIPS the set (the one
+the plan marked ``final``) owns the whole of it.
 
 The job-level contract is untouched: the customer still gets the whole
 set, and the job-level check (every piece's own file on disk, plus the
