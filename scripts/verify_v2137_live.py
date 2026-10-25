@@ -415,6 +415,174 @@ def _probe_payment_refusal() -> dict:
     }
 
 
+async def _probe_set_ask_cap() -> dict:
+    """THE ask that reaches the WORKER, capped on the JOB.
+
+    v2.2.147. The live defect, found by the stress run: v2.2.146 capped
+    the AGENT's copy of the "which file is owed" message, and the
+    runaway lived in the BUS's copy -- whose only cap was held in the
+    bus's memory and therefore RESET every time the bus was recreated.
+    The live job was asked **1,311** times for a file whose name was a
+    sentence.
+
+    So this probe asks the DEPLOYED bus for a missing file over and
+    over, with a FRESH bus every round -- the recreation -- and counts
+    the asks. On the pre-fix build the count is unbounded. Here it must
+    stop at the cap, the count must live on the JOB, and the worker
+    must be told ONE thing: the agent's force-progress gate delegates
+    to the bus instead of publishing a second copy.
+    """
+    import shutil
+    import tempfile
+
+    from agentkernel.agent import Agent, AgentConfig
+    from agentkernel.bus import MessageBus
+    from agentkernel.message import Message, MessageKind
+    from agentkernel.meter import Meter
+    from agentkernel.model_client import RealModelClient
+    from agentkernel.task import Subtask, SubtaskState, Task
+    from agentkernel.task_store import TaskStore
+
+    try:
+        from agentkernel.set_nudges import MAX_SET_NUDGES
+    except ImportError:
+        # The pre-fix kernel has no cap module at all. The number the
+        # product is SUPPOSED to hold to is the same one v2.2.147 ships,
+        # so the probe MEASURES the old kernel against it instead of
+        # giving up: the old tree asks 12 times over 12 fresh buses.
+        MAX_SET_NUDGES = 3
+
+    tmp = tempfile.mkdtemp(prefix="v2147-proof-")
+    root = Path(tmp)
+    saved = os.environ.get("AGENT_CORP_DATA")
+    os.environ["AGENT_CORP_DATA"] = str(root)
+    bus = None
+    try:
+        bus = MessageBus(root / "messages.jsonl")
+        store = TaskStore(root / "tasks.json")
+        task = Task.new("proof set job", spec={}, created_by="OWNER")
+        task.id = "t2147"
+        store.save(task)
+        sub = Subtask.new(
+            parent_id=task.id, assigned_to="Programmer",
+            title="Build the page", final=True,
+            spec={
+                "brief": "Build it.\n\nDeliverable contract:\n"
+                         "  files: index.html, styles.css, app.js\n"
+                         "  entry: index.html\n",
+                "output_path": "jobs/t2147/index.html",
+                "deliverable_spec": {
+                    "required_files": ["index.html", "styles.css", "app.js"],
+                    "entry": "index.html",
+                },
+            })
+        sub.transition(SubtaskState.RUNNING, by="proof")
+        store.save_subtask(sub)
+        # Two of the three files are written, so exactly one is missing.
+        folder = (root / "companies" / COMPANY_ID / "workspace" / "jobs"
+                  / task.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "index.html").write_text("<html></html>", encoding="utf-8")
+        (folder / "styles.css").write_text("body{}", encoding="utf-8")
+
+        # The recreation: a FRESH bus every round, asking for the same
+        # file. The count must not start again from zero.
+        asked = 0
+        for _ in range(12):
+            fresh = MessageBus(root / "round.jsonl")
+            try:
+                fresh.set_task_store(store)
+                fresh.set_task_lookup(store.get)
+                fresh._company_id = COMPANY_ID
+                if await fresh.request_incomplete_set(task.id, sub, ["app.js"]):
+                    asked += 1
+            finally:
+                try:
+                    fresh.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        after = store.get(task.id)
+        notes = [n for n in (getattr(after, "notes", None) or [])
+                 if isinstance(n, dict) and n.get("kind") == "set_nudge"]
+
+        # And ONE publisher: the agent's gate delegates to the bus, so the
+        # message the worker reads is the bus's. Its OWN job, because the
+        # job above has already spent its cap -- and that is the point of
+        # it.
+        task2 = Task.new("proof publisher job", spec={}, created_by="OWNER")
+        task2.id = "t2147b"
+        store.save(task2)
+        sub2 = Subtask.new(
+            parent_id=task2.id, assigned_to="Programmer",
+            title="Build the page", final=True,
+            spec={
+                "brief": "Build it.\n\nDeliverable contract:\n"
+                         "  files: index.html, styles.css, app.js\n"
+                         "  entry: index.html\n",
+                "output_path": "jobs/t2147b/index.html",
+                "deliverable_spec": {
+                    "required_files": ["index.html", "styles.css", "app.js"],
+                    "entry": "index.html",
+                },
+            })
+        sub2.transition(SubtaskState.RUNNING, by="proof")
+        store.save_subtask(sub2)
+        folder2 = (root / "companies" / COMPANY_ID / "workspace" / "jobs"
+                   / task2.id)
+        folder2.mkdir(parents=True, exist_ok=True)
+        (folder2 / "index.html").write_text("<html></html>", encoding="utf-8")
+        (folder2 / "styles.css").write_text("body{}", encoding="utf-8")
+
+        cfg = AgentConfig(
+            role="Programmer", company_id=COMPANY_ID, system_prompt="proof",
+            inbox=asyncio.Queue(), model_chain=[],
+            thinking_mode_override="off", max_tool_calls_per_turn=8,
+            max_iterations=8, preferred_model="MiniMax-M3",
+        )
+        agent = Agent(config=cfg, bus=bus, tasks=store,
+                      meter=Meter(root / "meter.json"),
+                      model_client=RealModelClient())
+        agent.current_task_id = task2.id
+        agent.current_subtask_id = sub2.id
+        inbox = bus.subscribe("Programmer")
+        event = Message.new(
+            from_role="OWNER", to_role="Programmer", kind=MessageKind.REQUEST,
+            body={"text": "build it", "task_id": task2.id,
+                  "subtask_id": sub2.id},
+            task_id=task2.id, company_id=COMPANY_ID,
+        )
+        await agent._hand_off_code_deliverable(event)
+        worker_asks = []
+        while not inbox.empty():
+            msg = inbox.get_nowait()
+            body = msg.body if isinstance(msg.body, dict) else {}
+            text = str(body.get("text") or "")
+            if "is a SET of" in text:
+                worker_asks.append(body)
+        return {
+            "asked": asked,
+            "cap": MAX_SET_NUDGES,
+            "notes": len(notes),
+            "counted_on_job": len(notes) > 0,
+            "worker_asks": len(worker_asks),
+            "one_publisher": (len(worker_asks) == 1
+                              and "missing_files" in worker_asks[0]),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"error": repr(exc)}
+    finally:
+        try:
+            if bus is not None:
+                bus.close()
+        except Exception:  # noqa: BLE001
+            pass
+        if saved is None:
+            os.environ.pop("AGENT_CORP_DATA", None)
+        else:
+            os.environ["AGENT_CORP_DATA"] = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 async def _probe_periodic_limit() -> dict:
     """Exercise the DEPLOYED kernel with the provider's real 402.
 
@@ -1064,6 +1232,28 @@ async def main():
            probe.get("pings"), probe.get("ping_says_periodic")),
     )
 
+    # v2.2.147: the ask that reaches the WORKER is capped, and the cap
+    # is on the JOB.
+    try:
+        probe = await _probe_set_ask_cap()
+    except Exception as exc:  # noqa: BLE001
+        probe = {"error": repr(exc)}
+    ok = (probe.get("asked") is not None
+          and probe.get("asked", 99) <= probe.get("cap", 0)
+          and probe.get("counted_on_job") is True
+          and probe.get("one_publisher") is True)
+    _check(
+        "the ask that reaches the worker is capped on the job, and there "
+        "is one publisher",
+        ok,
+        "the deployed bus was asked %s time(s) for a file the worker never "
+        "produced, over a FRESH bus every round (the cap is %s), the count "
+        "is on the job (%s note(s)), and the worker was told the set %s "
+        "time(s) by the bus's own ask=%s"
+        % (probe.get("asked"), probe.get("cap"), probe.get("notes"),
+           probe.get("worker_asks"), probe.get("one_publisher")),
+    )
+
     print("")
     if _failures:
         print("FAIL: %d of %d checks failed:" % (len(_failures), _checks))
@@ -1073,7 +1263,6 @@ async def main():
         return 1
     print("RESULT: PASS")
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(asyncio.run(main()))
