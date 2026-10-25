@@ -2014,17 +2014,43 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         # delegate.
         if to_norm == "COO" and ctx.bus.is_plan_locked(task_id):
             plan = ctx.bus.get_existing_plan(task_id) or []
-            ctx.bus.crutch_counters["planning_dedupe_block"] += 1
-            return {
-                "sent": True,
-                "message_id": str(__import__("uuid").uuid4()),
-                "already_planned": True,
-                "subtask_ids": [p.get("subtask_id") for p in plan],
-                "note": (
-                    f"plan already locked for task {task_id}: "
-                    f"{len(plan)} subtasks. Do NOT delegate to COO again."
-                ),
-            }
+            # v2.2.152: A LOCKED PLAN ON A DEAD PIECE IS NOT A LOCK.
+            #
+            # The plan lock exists to stop a DUPLICATE INITIAL plan. It
+            # cannot tell a duplicate from a REPLACEMENT, and a piece
+            # that FAILED is a corpse: it will never run again, its file
+            # is nobody's (v2.2.148), and the job needs a NEW plan.
+            #
+            # The live proof: the Tico Coffee brew calculator (task
+            # cfc2db7b). The QC failed the Copywriter for a real content
+            # defect -- the copy contradicted the app it sat next to.
+            # The CEO asked the COO for a replacement piece, exactly as
+            # the workflow says to, and the kernel answered:
+            #
+            #     plan already locked for task cfc2db7b: 2 subtasks.
+            #     Do NOT delegate to COO again.
+            #
+            # The job sat in qc_review with a COMPLETE deliverable on
+            # disk and no way forward. The revision machinery already
+            # exists (v2.2.21, v2.2.24) -- a plan that carries
+            # spec.revision_of, or whose output_path matches a failed
+            # piece's, IS a revision -- and the CEO could not reach it.
+            dead = _plan_has_a_failed_piece(ctx.tasks, task_id, plan)
+            if not dead:
+                ctx.bus.crutch_counters["planning_dedupe_block"] += 1
+                return {
+                    "sent": True,
+                    "message_id": str(__import__("uuid").uuid4()),
+                    "already_planned": True,
+                    "subtask_ids": [p.get("subtask_id") for p in plan],
+                    "note": (
+                        f"plan already locked for task {task_id}: "
+                        f"{len(plan)} subtasks. Do NOT delegate to COO again."
+                    ),
+                }
+            ctx.bus.crutch_counters["planning_dedupe_dead_plan"] = (
+                ctx.bus.crutch_counters.get("planning_dedupe_dead_plan", 0) + 1
+            )
         # v2.2.5: refuse a DUPLICATE request to an advisor that already
         # replied to this task.
         #
@@ -2817,6 +2843,73 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     return {"task_id": t.id, "state": new_state.value}
 
 
+def _subtask_state_name(sub: Any) -> str:
+    """The state of a piece, as a plain string."""
+    raw = getattr(sub, "state", None)
+    return str(getattr(raw, "value", raw) or "")
+
+
+def _plan_has_a_failed_piece(tasks: Any, task_id: str,
+                             plan: list[dict[str, Any]] | None) -> bool:
+    """True when the CURRENT plan holds a piece that FAILED.
+
+    v2.2.152. The plan lock stops a duplicate plan. It must not stop a
+    REPLACEMENT: a plan that holds a failed piece is a plan that cannot
+    complete, so the job needs a new one.
+
+    Only the pieces the CURRENT plan names count. After a revision the
+    failed piece is SUPERSEDED and drops out of the plan (see
+    ``plan_reconcile.reconcile``), so the lock binds again -- which is
+    the point.
+    """
+    ids = set()
+    for item in plan or []:
+        if isinstance(item, dict):
+            sid = item.get("subtask_id")
+            if sid:
+                ids.add(str(sid))
+    if not ids:
+        return False
+    try:
+        pieces = tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001
+        return False
+    for s in pieces:
+        if str(getattr(s, "id", "")) in ids and _subtask_state_name(s) == "failed":
+            return True
+    return False
+
+
+#: v2.2.152: how many times ONE file may be handed to a new piece in
+#: one job. The recovery from a failed piece is a loop -- a piece
+#: fails, the job replaces it, the replacement fails, the job replaces
+#: it again -- and every loop needs a cap. The cap is on the FILE,
+#: because the file is what is being re-made.
+MAX_REPLACEMENTS_PER_FILE = 3
+
+
+def _replacements_of_this_file(tasks: Any, parent_id: str, role: str,
+                               output_path: str) -> int:
+    """How many times this file has already been handed to a new piece."""
+    if not output_path:
+        return 0
+    n = 0
+    try:
+        for s in tasks.all_subtasks(parent_id=parent_id):
+            if str(getattr(s, "assigned_to", "")).lower() != role.lower():
+                continue
+            spec = getattr(s, "spec", None) or {}
+            if not isinstance(spec, dict):
+                continue
+            if str(spec.get("output_path") or "") != output_path:
+                continue
+            if _subtask_state_name(s) in ("failed", "superseded"):
+                n += 1
+    except Exception:  # noqa: BLE001
+        return 0
+    return n
+
+
 @tool(
     name="create_subtask",
     description="Create a subtask under a parent task, assign to another agent.",
@@ -2890,6 +2983,23 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     for existing in ctx.tasks.all_subtasks(parent_id=parent_id):
         if existing.assigned_to.lower() != assigned_to.lower():
             continue
+        # v2.2.152: A FAILED PIECE IS A CORPSE, AND A GUARD AGAINST
+        # DUPLICATES MUST NOT FIRE AGAINST ONE.
+        #
+        # The guard stops the COO from creating the same piece twice. It
+        # cannot tell a duplicate from a REPLACEMENT -- and a piece that
+        # FAILED (or was SUPERSEDED) owns nothing (v2.2.148), will never
+        # run again, and leaves its file behind for somebody else to
+        # write.
+        #
+        # The live proof: the Salt Creek teaser package (task
+        # f0da31e1). The COO tried to replace the piece that owned the
+        # cut sheet, and the kernel answered "already_exists" -- the
+        # title of the replacement overlapped the corpse's title by 50%
+        # -- and the turn ended. The job sat in qc_review with one file
+        # of two.
+        if _subtask_state_name(existing) in ("failed", "superseded"):
+            continue
         ex_norm = (existing.title or "").strip().lower()
         # Exact match (case-insensitive, stripped)
         if ex_norm == norm_title:
@@ -2929,6 +3039,34 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     # final subtask so the promised file name is the one produced.
     spec = _pin_deliverable_filename(
         spec, ctx.tasks.get(parent_id), parent_id, final)
+    # v2.2.152: THE REPLACEMENT LOOP IS CAPPED, ON THE FILE.
+    #
+    # Recovering from a failed piece is a LOOP: a piece fails, the job
+    # replaces it, the replacement fails, the job replaces it again. The
+    # cap is on the FILE, because the file is what is being re-made,
+    # and a loop with no cap spends the customer's money and fixes
+    # nothing.
+    pinned_output = str(spec.get("output_path") or "") if isinstance(
+        spec, dict) else ""
+    if pinned_output:
+        done = _replacements_of_this_file(ctx.tasks, parent_id,
+                                           assigned_to, pinned_output)
+        # ``done`` counts the pieces that owned this file and are now
+        # corpses, and the FIRST one was not a replacement -- it was the
+        # piece that owned the file to begin with.
+        replacements = max(0, done - 1)
+        if replacements >= MAX_REPLACEMENTS_PER_FILE:
+            return {
+                "error": (
+                    f"{pinned_output} has already been handed to "
+                    f"{replacements} replacement pieces in this job, which "
+                    f"is the cap ({MAX_REPLACEMENTS_PER_FILE}). Do not "
+                    f"create another. End your turn and let the job fail "
+                    f"with the reason on it -- a replacement loop spends "
+                    f"the customer's money and fixes nothing."
+                ),
+                "replacements": replacements,
+            }
     sub = Subtask.new(
         parent_id=parent_id,
         assigned_to=assigned_to,

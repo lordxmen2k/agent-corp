@@ -8217,3 +8217,95 @@ The general rule, which now has twenty instances behind it:
   "already_exists" is the right answer to "do not make a duplicate".
   It is the wrong answer to "the job is stuck", and the two were the
   same answer.
+
+
+### 10.156 A GUARD AGAINST DUPLICATES MUST NOT FIRE AGAINST A CORPSE (v2.2.152)
+
+The stress run on the deployed v2.2.151 build ran the Tico Coffee brew
+calculator (task `cfc2db7b`), and the job never shipped.
+
+The QC failed the Copywriter for a **real** content defect -- the copy
+contradicted the app it sat next to ("a Light roast likes a coarse
+grind", while the app recommended Medium) -- and the job never recovered.
+
+The CEO did exactly what the workflow says to do. Its message to the
+COO read:
+
+> Revision needed.
+>
+> Please call submit_plan ONCE with a replacement subtask per failed
+> subtask: same role (Copywriter), spec.revision_of=cf15f583-...,
+> spec.qc_feedback=<QC notes verbatim below>.
+
+And the kernel answered:
+
+> plan already locked for task cfc2db7b: 2 subtasks.
+> Do NOT delegate to COO again.
+
+**So the job sat in `qc_review` with a COMPLETE deliverable on disk** --
+`app.js` (17,300 B), `index.html` (6,377 B), `styles.css` (5,367 B) and
+`tips-copy.md` (7,337 B), all four present, and the package built -- one
+failed piece, one blocked piece, and no way forward. The eval scored it
+0.000: "the job did not ship before the 2400s timeout".
+
+And the **Salt Creek** teaser package died of the same thing by the
+other door. The COO asked for a replacement piece and the kernel
+answered:
+
+> turn stopped: idempotent return from create_subtask (already_exists);
+> turn ended to prevent re-call loop
+
+because the replacement's title overlapped the failed piece's title by
+50%. Then the job sat in `qc_review` with one file of two.
+
+**Why.** Two guards against DUPLICATES could not tell a duplicate from a
+REPLACEMENT:
+
+* the **plan lock** in `send_message` -- "the COO has already planned
+  this task, do not delegate again"; and
+* the **idempotency guard** in `create_subtask` -- "a piece with this
+  role and this title already exists".
+
+Both are right about a LIVE piece and wrong about a corpse. A piece that
+has FAILED owns nothing (v2.2.148): it will never run again, and its
+file is nobody's. The job needs a new piece for that file, and the two
+guards said no.
+
+The revision machinery already existed -- v2.2.21 (a plan that carries
+`spec.revision_of` IS a revision) and v2.2.24 (and a plan whose
+`output_path` matches a failed piece's IS one too). The CEO could not
+REACH it.
+
+**The fix.**
+
+* **A locked plan on a dead piece is not a lock.** `send_message` lets
+  the delegation through when the CURRENT plan holds a piece that has
+  failed. Only the pieces the current plan names count: after a
+  revision the failed piece is SUPERSEDED and drops out of the plan
+  (`plan_reconcile.reconcile`), so the lock binds again.
+* **The duplicate guard does not fire against a corpse.** A piece that
+  has FAILED or been SUPERSEDED is skipped by the (role, title) check.
+  A duplicate of a LIVE piece is still refused.
+* **The recovery is a loop, so it is capped.** One file may be handed to
+  at most **three** replacement pieces in one job
+  (`MAX_REPLACEMENTS_PER_FILE`). The cap is on the FILE, because the
+  file is what is being re-made, and the refusal says so.
+
+#### Measured
+
+`agentkernel/tests/test_v2152_a_guard_does_not_fire_against_a_corpse.py`
+-- **3 of its 5 checks fail on the pre-fix tree (v2.2.151)**, on the
+assertions and not on an import. The two that pass on both trees are
+the old cases: a live plan still locks the CEO out, and a duplicate of
+a live piece is still refused.
+
+The general rule, which now has twenty-four instances behind it:
+
+* **a guard against duplicates must not fire against a corpse.** A
+  duplicate is a second copy of something that is ALIVE. A failed piece
+  is not a second copy of anything -- it is a corpse, and the job needs
+  a new one.
+* **a lock on a dead plan is not a lock.** "Do not delegate again" is
+  right when the plan can still finish.
+* **a recovery that is refused must leave the job somewhere else.** Two
+  guards refused the same recovery, and the job had nowhere to go.

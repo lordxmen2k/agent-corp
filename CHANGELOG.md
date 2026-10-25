@@ -881,7 +881,7 @@ wrong and asked.
   **5 of 6 checks fail on v2.2.148**. The one that passes on both trees
   is the wipe guard: the old code had no in-place replacement, so it
   could not wipe the request.
-- The story and the rule: [10.153].
+- The story and the rule: [10.153], [11.16].
 
 ## v2.2.150 -- 2026-10-25
 
@@ -937,7 +937,7 @@ grew to 25,924.
   two that pass on both trees are the old cases: the assignment's
   window did not move, and the reproduction still overflows the old
   window.
-- The story and the rule: [10.154].
+- The story and the rule: [10.154], [11.16].
 
 ## v2.2.151 -- 2026-10-25
 
@@ -992,7 +992,62 @@ deliverable.
   one, byte for byte. The two that pass on both trees are the old
   cases: the file the QC passed is still final, and a piece that
   shipped the whole set still protects all of it.
-- The story and the rule: [10.155].
+- The story and the rule: [10.155], [11.16].
+
+## v2.2.152 -- 2026-10-25
+
+**A GUARD AGAINST DUPLICATES MUST NOT FIRE AGAINST A CORPSE.**
+
+Found by the stress run, on the Tico Coffee brew calculator (task
+`cfc2db7b`). The job never shipped.
+
+The QC failed the Copywriter for a real content defect -- the copy
+contradicted the app it sat next to -- and the job never recovered. The
+CEO did exactly what the workflow says to do:
+
+    Revision needed.
+    Please call submit_plan ONCE with a replacement subtask per failed
+    subtask: same role (Copywriter), spec.revision_of=cf15f583-...,
+    spec.qc_feedback=<QC notes verbatim below>
+
+and the kernel answered:
+
+    plan already locked for task cfc2db7b: 2 subtasks.
+    Do NOT delegate to COO again.
+
+The job sat in `qc_review` with a **complete** deliverable on disk --
+app.js, index.html, styles.css and tips-copy.md, all four present -- one
+failed piece, one blocked piece, and no way forward. The eval scored it
+0.000.
+
+The Salt Creek teaser package died of the same thing by the other door:
+the COO asked for a replacement piece and the kernel answered
+"already_exists" -- the replacement's title overlapped the failed
+piece's title by 50% -- and then the turn ended.
+
+Two guards against DUPLICATES could not tell a duplicate from a
+REPLACEMENT. Both are right about a LIVE piece and wrong about a corpse:
+a piece that has FAILED owns nothing (v2.2.148), will never run again,
+and leaves its file behind for somebody else to write.
+
+- **A locked plan on a dead piece is not a lock.** `send_message` lets
+  the delegation through when the CURRENT plan holds a piece that has
+  failed. Only the pieces the current plan names count: after a
+  revision the failed piece is SUPERSEDED and drops out of the plan, so
+  the lock binds again.
+- **The duplicate guard does not fire against a corpse.** A piece that
+  has FAILED or been SUPERSEDED is skipped by the (role, title) check. A
+  duplicate of a LIVE piece is still refused.
+- **The recovery is a loop, so it is capped.** One file may be handed
+  to at most three replacement pieces in one job
+  (`MAX_REPLACEMENTS_PER_FILE`). The cap is on the FILE, because the
+  file is what is being re-made.
+- `agentkernel/tests/test_v2152_a_guard_does_not_fire_against_a_corpse.py`
+  -- **3 of 5 checks fail on v2.2.151**, on the assertions and not on an
+  import. The two that pass on both trees are the old cases: a live
+  plan still locks the CEO out, and a duplicate of a live piece is still
+  refused.
+- The story and the rule: [10.156], [11.16].
 
 ## v2.2.140 -- 2026-10-24
 

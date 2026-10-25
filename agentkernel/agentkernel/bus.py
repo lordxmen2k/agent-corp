@@ -3115,6 +3115,10 @@ class MessageBus:
         self.crutch_counters: CrutchCounters = CrutchCounters({
             "auto_delegate": 0,           # kernel auto-sent CEO→COO
             "planning_dedupe_block": 0,   # kernel blocked a second delegation
+            # v2.2.152: the kernel let a delegation THROUGH because the
+            # locked plan held a failed piece -- the plan was dead and the
+            # job needed a new one.
+            "planning_dedupe_dead_plan": 0,
             "sales_red_decline": 0,       # kernel auto-declined on Sales red
             "deterministic_qc_fail": 0,   # auto-fail before LLM QC
             "deterministic_qc_check": 0,  # total deterministic checks run

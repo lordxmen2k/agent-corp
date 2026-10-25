@@ -140,6 +140,10 @@ class TestCrutchCounters(unittest.TestCase):
             # kernel's ask is capped per file, and past the cap it stops
             # asking and says so.
             "piece_failed_set_incomplete",
+            # v2.2.152: the kernel let a delegation THROUGH because the
+            # locked plan held a failed piece -- a plan that cannot
+            # finish is not a lock on the job.
+            "planning_dedupe_dead_plan",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 
