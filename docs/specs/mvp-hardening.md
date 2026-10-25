@@ -7905,3 +7905,118 @@ The general rule, which now has seventeen instances behind it:
 * **a cap does not repair a wrong instruction.** v2.2.146 and v2.2.147
   bounded the ask. Bounding a wrong ask three times is still a wrong
   ask three times -- and then the piece is failed for it.
+
+
+### 10.153 THE REVIEWER'S VIEW IS ONE SNAPSHOT (v2.2.149)
+
+The stress run on the deployed v2.2.148 build ran the drip-arcade brief
+(task `d643bb76`), and the job's own record says what happened.
+
+The piece was handed over **twice**.
+
+The **auto hand-over** sent the reviewer everything: the manifest, the
+package, and all three files -- `game.js`, `index.html`, `styles.css` --
+with `package_problems: []`. That request was correct.
+
+Then the **stall recovery** sent a second request, and it carried:
+
+    manifest   : 0 file(s) []
+    content len: 1610            <- index.html
+    other files: None
+    BODY KEYS  : ['brief', 'deliverable_content', 'deliverable_path',
+                   'stall_recovery', 'subtask_id', 'text']
+
+The reviewer was asked to judge a three-file deliverable and was given
+**one file and no file list**. v2.2.55's rule -- "the reviewer must see
+the WHOLE deliverable" -- broken on one path.
+
+And the manifest it did get described the package **as it was when the
+worker handed over**, which was nine minutes before the worker's last
+write. So the reviewer saw a file list that did not describe the files
+it was judging, and it failed the piece over a **stale archive**:
+
+> Packaged artifact is stale: deliverable.zip (mtime 05:37:35) and
+> deliverable.zip.manifest.json were built BEFORE the final on-disk
+> writes (game.js 15179 B/543 lines, index.html 1610 B, styles.css
+> 4446...)
+
+and it told the worker to rebuild it. Rebuilding the archive is the
+**KERNEL's** job -- it does it again when the job ships (v2.2.71), so
+the customer never receives stale bytes. A worker told to rebuild the
+archive burns its budget looking for a job that does not exist, and it
+did: the revision piece's own note reads
+
+> Packaging defect fixed and verified: deliverable.zip (rebuilt with the
+> kernel packer, written last) contains index.html 1610 B / styles.css
+> 4446 B / game.js 15179 B byte-identical to disk
+
+**The honest part.** The job **shipped**, and the deliverable scored
+**1.000**. The product recovered: the reviewer failed the piece, the
+COO re-planned, the revision rebuilt the archive, and the customer got
+a good deliverable. The cost was a revision cycle, a wasted round trip,
+and **442 `run_python` calls** in the task -- for a defect that was in
+the kernel's own artifact. It worked by ACCIDENT: the reviewer noticed
+something was wrong and asked for it.
+
+**Why.** Three paths asked for a review, and each built the reviewer's
+view its own way:
+
+| path | what it built |
+|---|---|
+| the auto hand-over | the package, the manifest and every file |
+| the worker's own hand-over | the package and the manifest, then the entry point |
+| the stall recovery | the entry point, and nothing else |
+
+The product already had the right rule in two of the three places. The
+third was a thin fallback that nobody had compared against the other
+two.
+
+**The fix is ONE builder.** `tools.attach_review_input` is now the only
+thing that builds what the reviewer is shown, and every path that asks
+for a review uses it:
+
+* the package is rebuilt **now**, so the file list describes the files
+  as they are at the moment of the review;
+* every file's **text** goes with the list, because a file list alone
+  is a third of a set deliverable; and
+* the reviewer is told what the archive is -- the **kernel's**, and not
+  part of what the customer judges -- so it does not ask the worker to
+  rebuild it.
+
+#### A second defect, found while writing the fix
+
+The first draft of the builder cleared the request and refilled it from
+the attach helper. The helper returns **the request itself** when it
+could not read the file -- the file is missing, or the reported path is
+not a file. Clearing the request and updating it from itself **emptied
+the request**: the reviewer would have got no text, no path and no file
+list, which is exactly the "there is nothing here to review" that
+v2.2.135 worked to remove.
+
+So the request is replaced only when the helper really read a file.
+The guard was proved to have teeth: with it removed, exactly one test
+in the file fails, and it is that one.
+
+#### Measured
+
+`agentkernel/tests/test_v2149_reviewer_sees_the_whole_set.py` -- **5 of
+its 6 checks fail on the pre-fix tree (v2.2.148)**. The one that passes
+on both trees is the wipe guard: the old code had no in-place
+replacement, so it could not wipe the request.
+
+The general rule, which now has eighteen instances behind it:
+
+* **one rule, one answer.** Three paths built the reviewer's view and
+  the product could not say what the reviewer was shown. The question
+  was "what does the reviewer see?", and the answer belongs in ONE
+  place.
+* **a snapshot must be taken when it is used.** The manifest was taken
+  at the hand-over and shown at the review; nine minutes of work
+  happened in between.
+* **the kernel's work is not the worker's work.** "Rebuild the archive"
+  is a sentence about the kernel's artifact, and the kernel does it
+  again at the delivery. Asking a worker to do it spends the customer's
+  money on a job that does not exist.
+* **a recovery is not a design.** The job shipped at 1.000, and it
+  shipped because the reviewer happened to notice. A product that
+  recovers by accident has not recovered.

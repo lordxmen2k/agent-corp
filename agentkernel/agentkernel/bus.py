@@ -2955,14 +2955,38 @@ class MessageBus:
             }
             if spec.get("requirements"):
                 body["requirements"] = spec["requirements"]
+            # v2.2.149: the reviewer's view is built in ONE place, so this
+            # path shows the reviewer what every other path shows it.
+            #
+            # Live proof: the drip-arcade job on the v2.2.148 build. The
+            # auto hand-over sent the manifest and all three files; then
+            # THIS path sent a second request with the entry point and
+            # nothing else, so the reviewer judged a third of a
+            # three-file deliverable -- and it failed the piece over a
+            # stale archive, and told the worker to rebuild one.
+            #
+            # Rebuilding the archive is the KERNEL's job (it does it again
+            # when the job ships), so the reviewer is told so too.
             try:
-                from .tools import _resolve_workspace_file
-                p = _resolve_workspace_file(self._company_id or "", path, task_id)
-                if p is not None and p.exists():
-                    body["deliverable_content"] = p.read_text(
-                        encoding="utf-8", errors="replace")[:16000]
+                from .tools import _ReviewCtx, attach_review_input
+                sub = self._task_store.get_subtask(sub_id) if sub_id else None
+                if sub is not None:
+                    ctx = _ReviewCtx(self._company_id or "", task_id,
+                                     sub_id, self, self._task_store)
+                    body = attach_review_input(
+                        ctx, body, sub, str(getattr(sub, "parent_id", "")
+                                            or task_id or ""))
             except Exception:  # noqa: BLE001
-                pass
+                log.exception("could not attach the deliverable for the review")
+            if not body.get("deliverable_content"):
+                try:
+                    from .tools import _resolve_workspace_file
+                    p = _resolve_workspace_file(self._company_id or "", path, task_id)
+                    if p is not None and p.exists():
+                        body["deliverable_content"] = p.read_text(
+                            encoding="utf-8", errors="replace")[:16000]
+                except Exception:  # noqa: BLE001
+                    pass
             await self.publish(Message.new(
                 from_role="HARNESS", to_role="QC", kind=MessageKind.REQUEST,
                 body=body, task_id=task_id,

@@ -732,6 +732,9 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
         budget = 24000
         parent_id = str(getattr(ctx, "current_task_id", "") or "")
         primary = str(body.get("deliverable_path") or "").split("/")[-1]
+        # The SMALLER files first, by their real size on disk: if the
+        # set does not fit, the reviewer gets as many WHOLE files as
+        # possible rather than one whole file and a row of fragments.
         for entry in files:
             rel = str(entry.get("path") or "")
             if not rel or rel == primary:
@@ -779,6 +782,115 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
     if previous:
         out["deliverable_previous_content"] = previous
     return out
+
+
+class _ReviewCtx:
+    """What the review builder needs from a context.
+
+    v2.2.149. The bus asks for a review on one path of its own (the stall
+    recovery), and it has no agent context to lend. These are the five
+    attributes the review builder touches.
+    """
+
+    def __init__(self, company_id: str, task_id: str, sub_id: str,
+                 bus: Any, tasks: Any = None) -> None:
+        self.company_id = company_id
+        self.current_task_id = task_id
+        self.current_subtask_id = sub_id
+        self.bus = bus
+        self.tasks = tasks
+
+
+def attach_review_input(ctx: Any, body: dict[str, Any], sub: Any,
+                         parent_id: str) -> dict[str, Any]:
+    """What the REVIEWER is shown about the deliverable.
+
+    v2.2.149. ONE place builds the reviewer's view, so every path that asks
+    for a review shows the SAME thing.
+
+    Live proof: the drip-arcade job on the v2.2.148 build. The piece was
+    handed over TWICE.
+
+    * The auto hand-over sent the manifest, the package and all three
+      files. Then the STALL RECOVERY sent a second request with the entry
+      point and nothing else -- no file list, no other files -- so the
+      reviewer was judging a third of a three-file deliverable.
+    * The manifest it did get described the package as it was when the
+      worker handed over, which was nine minutes before the worker's last
+      write. The reviewer saw a file list that did not describe the files
+      it was judging, and it failed the piece over a STALE ARCHIVE -- and
+      told the worker to rebuild it. Rebuilding the archive is the
+      KERNEL's job (it does it again when the job ships), and a worker
+      told to do it burns its budget looking for a job that does not
+      exist.
+
+    So the reviewer's view is built HERE, once:
+
+    * the package is rebuilt NOW, so the file list describes the files as
+      they are at the moment of the review;
+    * every file's TEXT is read NOW and goes with the list, because a
+      file list alone is a third of a set deliverable -- and because a
+      copy of a file taken before its last write is the wrong file; and
+    * the reviewer is told what the archive is -- the kernel's, and not
+      part of what the customer judges.
+
+    One trap worth naming: the attach helper returns the REQUEST ITSELF
+    when it could not read the file (the file is missing, the reported
+    path is not a file). So the request is only replaced when the helper
+    really read something -- otherwise clearing the request before
+    updating it from itself empties the request, and the reviewer gets
+    no text, no path and no file list at all.
+    """
+    archive = ""
+    manifest: dict[str, Any] = {}
+    problems: list[str] = []
+    try:
+        archive, manifest, problems = _package_job(
+            ctx, sub, parent_id, getattr(sub, "spec", None) or {})
+    except Exception:  # noqa: BLE001
+        log.exception("could not package the deliverable for the review")
+    if manifest:
+        body["deliverable_manifest"] = manifest
+        body["deliverable_package"] = archive
+        body["package_problems"] = problems
+    # The content is attached AGAIN when the file list says there is more
+    # than one file: the first attachment happened BEFORE the manifest
+    # existed, so it carried the entry point and none of the other
+    # files -- and a copy taken before the worker's last write is the
+    # wrong file. So the text is read again, NOW, and the list and the
+    # text are ONE snapshot.
+    listed = (manifest or {}).get("files") or []
+    if len(listed) > 1:
+        keep = body.pop("deliverable_content", None)
+        body.pop("deliverable_files_content", None)
+        try:
+            attached = _attach_deliverable_content(body, ctx)
+        except Exception:  # noqa: BLE001
+            log.exception("could not attach the deliverable to the review")
+            attached = None
+        if attached is not None and attached is not body:
+            # The body is filled IN PLACE. The message that carries it was
+            # built before this ran and holds THIS dict, so a new dict
+            # would never reach the reviewer.
+            #
+            # ``attached is not body`` is the guard that matters: the
+            # attach helper returns the SAME dict on its early-return
+            # paths (the file is missing, the path is not a file), and
+            # clearing the body before updating it from itself would
+            # EMPTY THE REQUEST -- the reviewer would get no text, no
+            # path and no file list at all. The body is only replaced
+            # when the helper really read the file.
+            body.clear()
+            body.update(attached)
+        if not body.get("deliverable_content") and keep is not None:
+            body["deliverable_content"] = keep
+    body["package_note"] = (
+        "The package is the KERNEL's: it is rebuilt from the job folder when "
+        "the job ships, so the archive is a snapshot of this moment and is "
+        "not part of what the customer judges. Judge the FILES listed above. "
+        "Do not ask for the package to be rebuilt -- that is the kernel's "
+        "work, not the worker's.")
+    return body
 
 
 def _attach_previous_version(ctx: Any) -> dict[str, str]:
@@ -1989,23 +2101,16 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
             sub = ctx.tasks.get_subtask(sub_id)
             if sub is not None:
                 # v2.2.55: the reviewer must see the WHOLE deliverable.
-                # The auto hand-off packages the job folder and puts the
-                # manifest in the body; when the WORKER hands the job
-                # over itself, the package is built here so the two
-                # paths cannot disagree about what was delivered.
-                if not body.get("deliverable_manifest"):
-                    try:
-                        _pk, _mf, _pb = _package_job(
-                            ctx, sub,
-                            str(getattr(sub, "parent_id", "")
-                                or ctx.current_task_id or ""),
-                            getattr(sub, "spec", None) or {})
-                        if _mf:
-                            body["deliverable_manifest"] = _mf
-                            if _pk:
-                                body["deliverable_package"] = _pk
-                    except Exception:  # noqa: BLE001
-                        log.exception("could not package the deliverable")
+                # v2.2.149: and the SAME deliverable on every path that asks
+                # for a review. The auto hand-off packages the job folder
+                # and puts the manifest in the body; when the WORKER hands
+                # the job over itself, the package is built here so the two
+                # paths cannot disagree about what was delivered -- and it
+                # is built NOW, so the file list describes the files as
+                # they are at the moment of the review.
+                parent_of_sub = str(getattr(sub, "parent_id", "")
+                                    or ctx.current_task_id or "")
+                body = attach_review_input(ctx, body, sub, parent_of_sub)
                 # v2.2.26: resolve the reported path BEFORE the checks
                 # run, or a misspelt name is reported as "file not
                 # found" for a file that is on disk under the right
@@ -4364,8 +4469,43 @@ def _settled_deliverable_path(ctx: Any, task_id: str, path: str) -> str:
             declared, _entry = _declared_set(ctx, pinned, sub)
         except Exception:  # noqa: BLE001
             declared = set()
+        # v2.2.151: A PASSED PIECE PROTECTS THE FILES IT OWNS -- NOT
+        # EVERY FILE THE BRIEF DECLARES.
+        #
+        # The live proof: the Salt Creek teaser package (task
+        # f0da31e1). The deliverable is TWO files -- a cut sheet and an
+        # .srt. The Copywriter wrote the .srt and the QC passed it. The
+        # Writer was told to write the cut sheet, wrote it, and the
+        # kernel REFUSED the write:
+        #
+        #     jobs/f0da31e1-.../saltcreek-teaser-cut-sheet.md has already
+        #     shipped: the QC passed that deliverable. A delivered file is
+        #     final and must not be overwritten.
+        #
+        # The cut sheet had NEVER BEEN WRITTEN. It was not on disk, and
+        # no piece had produced it. What had shipped was the OTHER file.
+        #
+        # The reason is v2.2.71: "the SET is protected, not just its
+        # ENTRY". It protected every file of the DECLARED set, so a file
+        # the brief merely NAMES became un-writable the moment any piece
+        # passed. The job could never finish: the piece that owed the
+        # cut sheet was forbidden to write it, and the COO's recovery
+        # (a replacement piece) was refused as a duplicate -- so the job
+        # sat in qc_review for ever and the customer got ONE file of two.
+        #
+        # The rule is v2.2.148's: a piece is responsible for the files it
+        # produces. So a passed piece protects the files IT OWNS, and a
+        # file another piece still owes is still owed.
+        owned: set[str] = set()
+        try:
+            names = [str(p).rsplit("/", 1)[-1] for p in (declared or set())]
+            owned = {str(n) for n in
+                     _piece_ownable_files(ctx, task_id, sub, names)}
+        except Exception:  # noqa: BLE001
+            log.exception("could not decide what the passed piece owns")
         for path_in_set in declared or set():
-            candidates.append(str(path_in_set))
+            if str(path_in_set).rsplit("/", 1)[-1] in owned:
+                candidates.append(str(path_in_set))
         for cand in candidates:
             if cand and _norm_rel(cand) == target:
                 return target
@@ -5064,16 +5204,19 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, A
     # a landing page is a page plus a stylesheet plus a script -- so a
     # deliverable could be "a file with the right name" and still be
     # missing everything the brief asked for.
-    package_path, manifest, problems = ("", {}, [])
+    # v2.2.55: package the job folder and tell the reviewer what is in
+    # it.
+    #
+    # v2.2.149: the reviewer's view is built in ONE place, so the package,
+    # the file list and the files' text are ONE snapshot -- and the
+    # reviewer is told that the archive is the kernel's.
     try:
-        package_path, manifest, problems = _package_job(
-            ctx, subtask, parent_id, spec)
+        body = attach_review_input(ctx, body, subtask, parent_id)
     except Exception:  # noqa: BLE001
-        log.exception("could not package the deliverable for %s", sub_id[:8])
+        log.exception("could not attach the deliverable for %s", sub_id[:8])
+    package_path = str(body.get("deliverable_package") or "")
+    manifest = body.get("deliverable_manifest") or {}
     if package_path:
-        body["deliverable_package"] = package_path
-        body["deliverable_manifest"] = manifest
-        body["package_problems"] = problems
         files = manifest.get("files") or []
         listed = ", ".join(f.get("path", "") for f in files[:40])
         body["text"] = (

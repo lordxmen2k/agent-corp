@@ -825,6 +825,64 @@ fixed, and both fixes are measured against the same live deliverables:
   the mark may be used at" -- and the deliverable paraphrased it.
 
 
+## v2.2.149 -- 2026-10-25
+
+**THE REVIEWER SEES ONE SNAPSHOT, BUILT IN ONE PLACE.**
+
+Found by the stress run, on the drip-arcade brief (task `d643bb76`).
+
+The piece was handed over **twice**. The auto hand-over sent the
+reviewer the manifest, the package and all three files -- `game.js`,
+`index.html`, `styles.css` -- with no package problems. Then the **stall
+recovery** sent a second request that carried:
+
+    manifest   : 0 file(s) []
+    content len: 1610            <- index.html
+    other files: None
+
+So the reviewer was asked to judge a three-file deliverable and was given
+one file and no file list. v2.2.55's rule -- "the reviewer must see the
+WHOLE deliverable" -- broken on one path.
+
+And the manifest it did get described the package as it was at the
+hand-over, nine minutes before the worker's last write, so the reviewer
+saw a file list that did not describe the files it was judging. It
+failed the piece over a **stale archive** and told the worker to rebuild
+it -- and rebuilding the archive is the **KERNEL's** job (it does it
+again when the job ships, so the customer never gets stale bytes). The
+revision piece's own note reads "Packaging defect fixed and verified:
+deliverable.zip (rebuilt with the kernel packer, written last)".
+
+**The honest part: the job shipped, and the deliverable scored 1.000.**
+The product recovered -- the reviewer failed the piece, the COO
+re-planned, the revision rebuilt the archive, the customer got a good
+deliverable. It cost a revision cycle, a wasted round trip and **442
+`run_python` calls** in the task, for a defect that was in the kernel's
+own artifact. It worked by ACCIDENT: the reviewer noticed something was
+wrong and asked.
+
+- **ONE builder.** `tools.attach_review_input` is the only thing that
+  builds what the reviewer is shown, and the auto hand-over, the
+  worker's own hand-over and the stall recovery all use it. The package
+  is rebuilt NOW, so the file list describes the files as they are at
+  the moment of the review; every file's text goes with the list; and
+  the reviewer is told the archive is the KERNEL's -- so it does not ask
+  the worker to rebuild it.
+- **A second defect, found while writing the fix.** The attach helper
+  returns the REQUEST ITSELF when it could not read the file, so
+  clearing the request and refilling it from itself EMPTIED the
+  request -- the reviewer would have got no text, no path and no file
+  list, which is exactly the "there is nothing here to review" that
+  v2.2.135 worked to remove. The request is now replaced only when the
+  helper really read a file, and that guard was proved to have teeth:
+  with it removed, exactly one test in the file fails, and it is that
+  one.
+- `agentkernel/tests/test_v2149_reviewer_sees_the_whole_set.py` --
+  **5 of 6 checks fail on v2.2.148**. The one that passes on both trees
+  is the wipe guard: the old code had no in-place replacement, so it
+  could not wipe the request.
+- The story and the rule: [10.153].
+
 ## v2.2.140 -- 2026-10-24
 
 **ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT.**
