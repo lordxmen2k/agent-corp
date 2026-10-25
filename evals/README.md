@@ -154,14 +154,14 @@ company runtime is not the runner's subordinate. A brief the runner
 scored as "did not ship" may well ship an hour later. This scorer reads
 the company's own state, so it reports what actually happened.
 
-## The 20 briefs
+## The 36 briefs
 
 | Brief | Role | Deliverable |
 | --- | --- | --- |
-| `flowsync-landing-page` | Copywriter | landing page |
-| `tico-logo` | Designer | logo specification |
-| `bolt-brand-voice` | Copywriter | brand voice guide |
-| `miratent-translation` | Writer | Spanish translation |
+| `flowsync-landing-page` | Copywriter | flowsync-landing-page.md |
+| `tico-logo` | Designer | tico-logo.md |
+| `bolt-brand-voice` | Copywriter | bolt-brand-voice.md |
+| `miratent-translation` | Writer | miratent-translation.md |
 | `reconcile-wallet-docs` | Reconciler | API reference |
 | `pawpal-emails` | Copywriter | re-engagement email sequence |
 | `verdant-health-captions` | Copywriter | launch captions |
@@ -178,6 +178,22 @@ the company's own state, so it reports what actually happened.
 | `meridian-api-reference` | Programmer | REST API reference |
 | `atlas-integration-guide` | Integrator | integration guide |
 | `juniper-release-notes` | Writer | release notes |
+| `ticoshop-landing-page` | Programmer | index.html, styles.css, app.js |
+| `ticoshop-roast-calculator` | Programmer | index.html, styles.css, app.js |
+| `ticoshop-drip-arcade` | Programmer | index.html, styles.css, game.js |
+| `kestrel-scope-proposal` | Integrator | kestrel-scope-proposal.md |
+| `northgate-migration-pack` | Engineer | migration-guide.md, cutover-checklist.md |
+| `lantern-offline-poster` | Programmer | index.html, styles.css |
+| `cobalt-launch-plan` | Marketer | cobalt-launch-plan.md |
+| `bar-sol-menu-pack` | Copywriter | menu.md, prices.csv |
+| `harborlight-wordmark` | Designer | harborlight-wordmark.svg, harborlight-wordmark-notes.md |
+| `fennwick-motion-banner` | Designer | fennwick-motion-banner.svg, fennwick-motion-banner-notes.md |
+| `saltcreek-teaser-package` | Designer | saltcreek-teaser-cut-sheet.md, saltcreek-teaser.srt |
+| `sablewood-logo-suite` | Designer | sablewood-mark.svg, sablewood-mark-reversed.svg, sablewood-favicon.svg, sablewood-usage-notes.md |
+| `wrenclaw-contract-review` | Writer | wrenclaw-contract-review.md |
+| `pinegrove-incident-runbook` | Engineer | pinegrove-incident-runbook.md |
+| `tidewater-event-dictionary` | Programmer | tidewater-events.csv, tidewater-data-dictionary.md |
+| `grayling-settlement-reconciliation` | Reconciler | grayling-settlement-memo.md, grayling-settlement.csv |
 
 ## Adding a brief
 
@@ -192,6 +208,29 @@ year and gives no founding year is not well posed: the worker either
 invents one or leaves a slot, and both are wrong. If a brief needs
 specific facts, put them in the brief — a `FACTS:` block, like the acme
 brief's prices and the ironclad brief's numbers.
+
+**A rubric may not require what the brief never said — or what it
+answered differently.** A hard constraint is only a discriminator if the
+worker could have known it. Two failures found by the live stress run
+(v2.2.148) were the rubric's, not the product's:
+
+* `sablewood-logo-suite` required an exact mix of SVG elements (`<rect`
+  twice, `<circle` once, `<text` twice). The brief never mentioned an
+  element mix, so a perfect mark could not satisfy it. The rubric now
+  asks for what the brief says — the right canvas, both inks, live text,
+  at least three shapes — and the brief says so.
+* `grayling-settlement-reconciliation` required a TOTAL row of
+  `TOTAL,,148210,,739,147471` — an empty merchant id and an empty fee
+  rate — while the assignment the worker was actually given said
+  `merchant_id = "-"` and `fee_bps = 50`. A rubric that contradicts the
+  assignment fails the worker for obeying it. The deliverable was
+  arithmetically perfect and was failed for two cosmetic mismatches. The
+  rubric now pins the **arithmetic** and accepts either spelling of the
+  fee rate.
+
+The test for a check is one sentence: **could a competent worker who read
+the brief and followed it satisfy this?** If not, the check is wrong, or
+the brief is.
 
 **The reference deliverable may not be a template either.** A reference
 that leaves a field empty teaches the rubric that an empty field is
