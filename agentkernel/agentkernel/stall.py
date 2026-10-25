@@ -30,6 +30,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from .paths import piece_output_path
+
 # Which role owes a reply in which phase.
 PHASE_OWNER: dict[str, str] = {
     "quoting": "CEO",        # the CEO is fanning out to Sales/CFO
@@ -367,7 +369,7 @@ def stalled_tasks(
                 running = [s for s in parent_subs
                            if str(s.get("state")) == "running"
                            and (s.get("deliverable_path")
-                                or (s.get("spec") or {}).get("output_path"))]
+                                or piece_output_path(s.get("spec") or {}))]
                 if running and waited >= stall_seconds:
                     out.append({
                         "task_id": str(t.get("id") or ""),

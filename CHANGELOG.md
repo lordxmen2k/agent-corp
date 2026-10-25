@@ -994,6 +994,72 @@ deliverable.
   shipped the whole set still protects all of it.
 - The story and the rule: [10.155], [11.16].
 
+## v2.2.153 -- 2026-10-25
+
+**A PIECE'S FILE MUST BE VISIBLE TO THE KERNEL.**
+
+Found by the v2.2.152 stress run, on TWO jobs at once. The v2.2.152 build
+was deployed to let a dead plan's recovery through; the job it was
+deployed for woke up, the CEO's request reached the COO, and the job
+still died.
+
+- **The Tico Coffee brew calculator (task `cfc2db7b`).** The CEO split it
+  in two: the Copywriter to write `tips-copy.md`, the Programmer to build
+  the app (final). The two paths were typed in two different places --
+  `spec.requirements.output_path` for one, `spec.output_path` for the
+  other -- and EVERY reader in the kernel looked at the second. So the
+  Copywriter's claim was invisible, and the two files of the set that NO
+  piece claimed (styles.css and app.js) fell onto the Copywriter, whose
+  job is copy. The job's own log: the Copywriter wrote tips-copy.md,
+  styles.css and app.js, and the QC then failed the COPY for
+  contradicting the app it sat next to -- the Copywriter's own app.js.
+- **The recovery then died in the next door.** The COO's replacement plan
+  was refused "already_submitted", because the revision inference
+  compared `spec.output_path` on BOTH sides and both were empty. The
+  refusal carried the fix with it ("each replacement subtask MUST set
+  spec.revision_of ... and MUST reuse that subtask's output_path") and the
+  agent ended the turn on the same tool call that had just delivered it.
+  The job hit the re-ask cap and was FAILED, with a complete deliverable
+  on disk.
+- **The same defect, independently, on the Drip Dash job (task
+  `e7aafdc6`).** The Copywriter AND the Designer were both asked for
+  styles.css and game.js -- the files the Programmer was supposed to
+  build and nobody claimed. Nine pieces superseded; the eval scored it
+  0.000 (timeout).
+
+The fix:
+
+- **One reader for a piece's file.** `piece_output_path(spec,
+  deliverable_path)` reads `spec.output_path`, then
+  `spec.requirements.output_path`, then `deliverable_path`. A path is a
+  path; where the plan typed it is not part of the contract. It lives in
+  `paths.py` -- the one place that knows where a job's files live --
+  because `tools` imports `bus` and `bus` needs the answer too. EVERY
+  reader now asks it: the ownership reader, the revision inference, the
+  refusal's file name, the force-progress fallback, the "you answered
+  with text" sentence, the hand-over path, the bus's hand-off, the stall
+  watchdog and the replacement cap. The blind ones did not only
+  mis-OWN the files: they told a piece to write the JOB's declared file
+  ("writing to jobs/<id>/index.html" for a piece whose own file was
+  tips-copy.md) -- which is how a piece ends up writing the shipper's
+  file.
+- **A piece owns the files it claims.** A piece owns a declared file when
+  it CLAIMS it; a declared file that a DEAD piece claimed and no live
+  piece claims is still owned (v2.2.148, unchanged); and a declared file
+  that NOBODY claimed belongs to the piece that SHIPS the set -- not to
+  whoever was left over. The piece that delivers the whole set still owns
+  all of it (v2.2.71 is untouched).
+- **A correction is not a dead end.** The plan-lock refusal carries
+  `correctable: true` when it names a failed piece, and it NAMES the file
+  the replacement must target. The agent's turn-stop rule honours the
+  flag. The loop is still bounded: the repeat guard still stops a model
+  that asks again and gets the same answer.
+- `agentkernel/tests/test_v2153_a_piece_owns_its_file.py` -- **6 of 14
+  checks fail on v2.2.152**, and the failure message is the live one. The
+  8 that pass on both trees are the old cases: v2.2.148's ownership rules
+  and v3.8's idempotent turn-stop are unchanged.
+- The story and the rule: [10.157], [11.16].
+
 ## v2.2.152 -- 2026-10-25
 
 **A GUARD AGAINST DUPLICATES MUST NOT FIRE AGAINST A CORPSE.**

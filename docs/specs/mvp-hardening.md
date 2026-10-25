@@ -8309,3 +8309,156 @@ The general rule, which now has twenty-four instances behind it:
   right when the plan can still finish.
 * **a recovery that is refused must leave the job somewhere else.** Two
   guards refused the same recovery, and the job had nowhere to go.
+
+
+### 10.157 A PIECE'S FILE MUST BE VISIBLE TO THE KERNEL (v2.2.153)
+
+The v2.2.152 build was deployed to let a dead plan's recovery through. The
+job it was deployed for woke up, the CEO's request reached the COO -- the
+v2.2.152 fix worked -- and the job still died.
+
+**The Tico Coffee brew calculator (task `cfc2db7b`).** The job's own
+record says the whole thing, and the deliverable on disk says the rest:
+`app.js` (17,300 B), `index.html` (6,377 B), `styles.css` (5,367 B),
+`tips-copy.md` (7,337 B) and a built `deliverable.zip`. Four files. Three
+of them written by the wrong role.
+
+The CEO split the job in two:
+
+> Copywriter   -> jobs/cfc2db7b-.../tips-copy.md     (the copy)
+> Programmer   -> jobs/cfc2db7b-.../index.html        (the app, final)
+
+and the two paths were typed in two different places. The Copywriter's
+plan item carried `spec.requirements.output_path`; the Programmer's
+carried `spec.output_path`. The brief's contract declares THREE files --
+index.html, styles.css and app.js.
+
+**Every reader in the kernel looked at `spec.output_path`.** So the
+Copywriter's claim was invisible, and styles.css and app.js -- the two
+files of the set that NO piece claimed -- fell onto the Copywriter, whose
+job is copy. The job's own log:
+
+    write_file jobs/cfc2db7b-.../tips-copy.md -> "missing_files": ["styles.css", "app.js"]
+    write_file jobs/cfc2db7b-.../styles.css   -> "missing_files": ["app.js"]
+    write_file jobs/cfc2db7b-.../app.js       -> handed to QC
+
+The Copywriter wrote the stylesheet and the script. The QC then failed the
+COPY for contradicting the app it sat next to -- and the app it sat next
+to was the Copywriter's own app.js. A real failure, of a file the QC
+never should have seen, caused by a file the Copywriter was never asked
+to be judged on.
+
+**And the recovery died in the next door.** The CEO's request reached the
+COO (v2.2.152's fix, working). The COO called `submit_plan` with a
+replacement piece, and the kernel answered:
+
+> plan already locked for task cfc2db7b: 2 subtasks. Do NOT call
+> submit_plan again. This task has a failed subtask (cf15f583). If you are
+> planning a REVISION, each replacement subtask MUST set spec.revision_of
+> to the failed subtask id and spec.qc_feedback to the QC notes, and MUST
+> reuse that subtask's output_path.
+
+because the revision inference compared `spec.output_path` on BOTH sides.
+The plan's path was in `requirements`; the failed piece's `spec` had no
+top-level path at all and its `deliverable_path` said app.js. Two empty
+strings never match, so the replacement was never recognised as a
+revision.
+
+**And then the correction was thrown away.** The refusal carried the fix
+with it, and the agent ended the turn on the same tool call that had just
+delivered it:
+
+> turn stopped: idempotent return from submit_plan (already_submitted);
+> turn ended to prevent re-call loop
+
+The model never got to act on the correction. The job hit the re-ask cap
+and was failed:
+
+> no progress: COO never produced the file after 3 re-asks (limit 3)
+
+**The same defect, independently, on a second job.** The v2.2.152 stress
+run's Drip Dash job (task `e7aafdc6`) split into Copywriter (`copy.md`),
+Designer (`design-spec.md`), Programmer (`build-notes.md`) and Integrator
+(`index.html`, final), for a contract of index.html, styles.css and
+game.js. Nobody claimed styles.css or game.js. The job's own notes:
+
+    the kernel asked for jobs/e7aafdc6-.../styles.css   (by Copywriter)
+    the kernel asked for jobs/e7aafdc6-.../styles.css   (by Designer)
+    the kernel asked for jobs/e7aafdc6-.../game.js       (by Copywriter)
+    the kernel asked for jobs/e7aafdc6-.../game.js       (by Designer)
+    the deliverable is a SET and these files could not be produced after 3 re-asks
+        (the Designer, files: ["game.js"])
+
+Nine pieces superseded; the eval scored it 0.000 (timeout). Two jobs, two
+briefs, one cause.
+
+**Why.** Three questions were answered in three places, and two of the
+three read the wrong field.
+
+1. **What file does this piece own?** The plan puts the path in
+   `spec.output_path` OR in `spec.requirements.output_path`, depending on
+   the item and on the model. Every reader looked at the first one only.
+   A piece whose path landed in the second place was INVISIBLE -- and an
+   invisible piece owns nothing.
+2. **Who owns a file of the set that nobody claims?** The answer was "whoever
+   is left over", because rule 2 of the ownership contract is "every other
+   piece owns the declared files that no other live piece owns". So the
+   files the plan under-declared went to a piece that was never going to
+   produce them.
+3. **What does an idempotent refusal mean?** The answer was "the turn is
+   over", always. But a refusal that says HOW TO FIX IT is a correction,
+   and ending the turn on it throws the correction away.
+
+**The fix.**
+
+* **One reader for a piece's file.** `piece_output_path(spec, deliverable_path)`
+  reads `spec.output_path`, then `spec.requirements.output_path`, then
+  `deliverable_path`. A path is a path; where the plan typed it is not part
+  of the contract. It lives in `paths.py` -- the one place that knows where
+  a job's files live -- because `tools` imports `bus` and `bus` needs the
+  answer too: the two modules cannot import each other, and a contract that
+  two modules need cannot live in one of them. EVERY reader now asks it:
+  the ownership reader, the revision inference, the refusal's file name,
+  the force-progress fallback, the "you answered with text" sentence, the
+  hand-over path, the bus's hand-off, the stall watchdog and the
+  replacement cap. The blind ones did not only mis-OWN the files: they
+  told a piece to write the JOB's declared file -- "writing to
+  `jobs/<id>/index.html`" for a piece whose own file was `tips-copy.md` --
+  which is how a piece ends up writing the shipper's file.
+* **A piece owns the files it claims.** Rule 2 of the ownership contract
+  is now the rule it says it is: a piece owns a declared file when it
+  CLAIMS it; a declared file that a DEAD piece (failed or superseded)
+  claimed and no live piece claims is still owned -- by a piece that can
+  still produce it (v2.2.148, unchanged); and a declared file that NOBODY
+  claimed belongs to the piece that SHIPS the set, which is answerable for
+  the whole set by rule 1.
+* **A correction is not a dead end.** The plan-lock refusal now carries
+  `correctable: true` when it names a failed piece, and it NAMES the file
+  the replacement must target. The agent's turn-stop rule honours that
+  flag. The loop is still bounded: a model that asks again and gets the
+  same answer is stopped by the repeat guard, and a model that FIXES its
+  plan is not.
+
+#### Measured
+
+`agentkernel/tests/test_v2153_a_piece_owns_its_file.py` -- **6 of its 14
+checks fail on the pre-fix tree (v2.2.152)**, on the assertions and not on
+an import. The 8 that pass on both trees are the old cases: the piece
+that ships the set still answers for the whole set, the shipper is still
+asked for the files nobody claimed, a plain idempotent return still ends
+the turn, and v2.2.148's ownership rules -- a pipeline part owns only its
+own file, the shipper owns the whole set, a failed or superseded piece
+owns nothing -- are unchanged.
+
+The general rule, which now has twenty-five instances behind it:
+
+* **a path is a path.** Where the plan typed it is not part of the
+  contract, so there is ONE reader for a piece's file. Two jobs, two
+  briefs and four wrong-role files came from one reader that looked in
+  the wrong place.
+* **a piece owns the files it claims.** A file that NOBODY claimed belongs
+  to the piece that ships the set -- not to whoever was left over.
+* **a correction is not a dead end.** A refusal that says how to fix it
+  must be actable, or the model is told the answer and then not allowed to
+  use it.
+

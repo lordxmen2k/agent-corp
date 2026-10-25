@@ -23,6 +23,7 @@ from .budgets import (EXT_LIMIT, EXT_MAX, HARD_CAP, MAX_REVIEW_EVENT_CHARS,
                       MAX_REVIEW_FILE_CHARS, add_task_extra, role_budget)
 from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
+from .paths import piece_output_path
 from .task import SubtaskState, Task, TaskState
 from . import brief as brief_contract
 from . import drafts
@@ -3046,8 +3047,10 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     # cap is on the FILE, because the file is what is being re-made,
     # and a loop with no cap spends the customer's money and fixes
     # nothing.
-    pinned_output = str(spec.get("output_path") or "") if isinstance(
-        spec, dict) else ""
+    # v2.2.153: the ONE reader. The cap is on the FILE, so it has to know
+    # the file -- and the plan may have put the path in
+    # spec.requirements.output_path.
+    pinned_output = piece_output_path(spec) if isinstance(spec, dict) else ""
     if pinned_output:
         done = _replacements_of_this_file(ctx.tasks, parent_id,
                                            assigned_to, pinned_output)
@@ -3290,13 +3293,26 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             ispec = item.get("spec") or {}
             if not isinstance(ispec, dict):
                 continue
-            out_path = str(ispec.get("output_path") or "")
-            if not out_path:
+            # v2.2.153: BOTH sides are read by the ONE reader. The plan
+            # puts its path in ``spec.output_path`` or in
+            # ``spec.requirements.output_path``, and the failed piece's
+            # path is in the same two places -- so reading only the first
+            # one made this comparison compare two EMPTY strings and
+            # never match. Live: task cfc2db7b. The failed Copywriter's
+            # file was ``tips-copy.md`` and the replacement plan named
+            # the same file, and the kernel called the plan a duplicate
+            # of the locked plan.
+            out_path = piece_output_path(
+                ispec, str(item.get("output_path") or ""))
+            out_name = out_path.rsplit("/", 1)[-1].strip() if out_path else ""
+            if not out_name:
                 continue
             for fs in failed_subs:
-                fs_path = str((fs.spec or {}).get("output_path") or ""
-                              or fs.deliverable_path or "")
-                if fs_path and fs_path == out_path:
+                fs_path = piece_output_path(
+                    getattr(fs, "spec", None) or {},
+                    str(getattr(fs, "deliverable_path", "") or ""))
+                fs_name = fs_path.rsplit("/", 1)[-1].strip() if fs_path else ""
+                if fs_name and fs_name == out_name:
                     is_revision = True
                     revision_targets.add(fs.id)
                     # Stamp it on the item so the rest of the flow
@@ -3329,7 +3345,36 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             failed_here = []
         note = (f"plan already locked for task {task_id}: "
                 f"{len(existing)} subtasks. Do NOT call submit_plan again.")
+        # v2.2.153. A refusal that says HOW TO FIX IT is a CORRECTION,
+        # not a dead end.
+        #
+        # Live: task cfc2db7b. The CEO asked the COO for a replacement
+        # piece, the COO called submit_plan, and the kernel answered
+        # "already_submitted" -- and the agent then ENDED THE TURN on
+        # the same tool call that had just told the model exactly what
+        # was missing from its plan. The model never got to act on the
+        # correction, the job had no replacement piece, and it died at
+        # the re-ask cap with a complete deliverable on disk.
+        #
+        # So the refusal names the FILE the replacement must target (read
+        # by the ONE reader, because the plan's path may live in
+        # spec.requirements.output_path) and says that a corrected plan
+        # is welcome. The agent's turn-stop rule honours that flag; the
+        # stall rule still ends a turn that repeats the SAME answer.
+        correctable = False
         if failed_here:
+            targets: list[str] = []
+            try:
+                for s in ctx.tasks.all_subtasks(parent_id=task_id):
+                    if s.id not in failed_here:
+                        continue
+                    path = piece_output_path(
+                        getattr(s, "spec", None) or {},
+                        str(getattr(s, "deliverable_path", "") or ""))
+                    if path and path not in targets:
+                        targets.append(path)
+            except Exception:  # noqa: BLE001
+                log.exception("could not name the file of the failed piece")
             note += (
                 " This task has a failed subtask "
                 f"({', '.join(i[:8] for i in failed_here)}). If you are "
@@ -3338,9 +3383,13 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 "spec.qc_feedback to the QC notes, and MUST reuse that "
                 "subtask's output_path."
             )
+            if targets:
+                note += (" That output_path is: " + ", ".join(targets) + ".")
+            correctable = True
         return {
             "task_id": task_id,
             "already_submitted": True,
+            "correctable": correctable,
             "subtask_ids": [p.get("subtask_id") for p in existing],
             "subtasks": existing,
             "note": note,
@@ -5820,38 +5869,62 @@ def _files_owned_by_other_pieces(ctx: Any, parent_id: str,
 
     A piece that was SUPERSEDED or FAILED owns nothing: its file is
     nobody's, so a piece that can still produce it is asked for it.
+
+    v2.2.153. The path of a piece is read by ``piece_output_path`` -- the
+    ONE reader -- because a plan puts it in ``spec.output_path`` OR in
+    ``spec.requirements.output_path``, and a piece whose path was in the
+    second place was invisible here: its claim was not counted, so the
+    files it owned were handed to somebody else.
     """
     out: set[str] = set()
+    for name in _piece_file_claims(ctx, parent_id, subtask_id)[0]:
+        out.add(name)
+    return out
+
+
+def _piece_file_claims(ctx: Any, parent_id: str,
+                        subtask_id: str) -> tuple[set[str], set[str]]:
+    """(the file names LIVE pieces claim, the names DEAD pieces claimed).
+
+    v2.2.153. The ONE place the claims of a job's pieces are read.
+
+    A DEAD piece (failed or superseded) claims nothing: its file is
+    nobody's, and a piece that can still produce it is asked for it.
+    That is why the dead claims are returned separately -- the live
+    claims say "somebody owns this", the dead claims say "somebody OWED
+    this and nobody does now".
+    """
+    live: set[str] = set()
+    dead: set[str] = set()
     if not parent_id:
-        return out
+        return live, dead
     tasks = getattr(ctx, "tasks", None)
     if tasks is None:
-        return out
+        return live, dead
     try:
         subs = tasks.all_subtasks(parent_id)
     except Exception:  # noqa: BLE001
         log.exception("could not list the pieces of %s", str(parent_id)[:8])
-        return out
+        return live, dead
     for piece in subs or []:
         pid = str(getattr(piece, "id", "") or "")
         if not pid or pid == str(subtask_id or ""):
             continue
         state = getattr(piece, "state", "")
         state = str(getattr(state, "value", state) or "")
-        if state in ("superseded", "failed"):
-            continue
         piece_spec = getattr(piece, "spec", None) or {}
-        path = ""
-        if isinstance(piece_spec, dict):
-            path = str(piece_spec.get("output_path") or "")
-        if not path:
-            path = str(getattr(piece, "deliverable_path", "") or "")
+        path = piece_output_path(piece_spec,
+                                  str(getattr(piece, "deliverable_path", "") or ""))
         if not path:
             continue
         name = path.rsplit("/", 1)[-1].strip()
-        if name:
-            out.add(name)
-    return out
+        if not name:
+            continue
+        if state in ("superseded", "failed"):
+            dead.add(name)
+        else:
+            live.add(name)
+    return live, dead
 
 
 def _piece_ownable_files(ctx: Any, parent_id: str, sub: Any,
@@ -5874,6 +5947,27 @@ def _piece_ownable_files(ctx: Any, parent_id: str, sub: Any,
     The job-level contract is untouched: the customer still gets the
     whole set, and the job-level check (every piece's own file on disk,
     plus the brief's file contract) is what says the job is finished.
+
+    v2.2.153. Rule 2 is now the rule it says it is.
+
+    Rule 2 used to be "every other piece owns the declared files that no
+    other live piece owns", and that handed a file to whoever was left
+    over -- including a piece that had CLAIMED a different file. Live,
+    on the deployed product (task cfc2db7b): the brief declares three
+    files (index.html, styles.css, app.js); the Programmer piece claims
+    index.html; the Copywriter piece claims tips-copy.md, which is not
+    one of the three. So styles.css and app.js were claimed by NOBODY,
+    and the Copywriter -- whose job is COPY -- was told it still owed
+    them. It wrote them. The QC then failed the copy for contradicting
+    the app it sat next to, and the job never shipped.
+
+    So a piece owns a declared file when it CLAIMS it. A declared file
+    that a DEAD piece (failed or superseded) claimed and no live piece
+    claims is still owned -- by a piece that can still produce it, which
+    is v2.2.148's rule and it is unchanged. And a declared file that
+    NOBODY claimed belongs to the piece that SHIPS the set: the shipper
+    is answerable for the whole declared set (rule 1), so the files it
+    under-declared are its files, and not the last piece's.
     """
     if not declared:
         return []
@@ -5883,9 +5977,23 @@ def _piece_ownable_files(ctx: Any, parent_id: str, sub: Any,
     except Exception:  # noqa: BLE001
         log.exception("could not decide who ships the set of %s",
                       str(parent_id)[:8])
-    others = _files_owned_by_other_pieces(
+    live, dead = _piece_file_claims(
         ctx, parent_id, str(getattr(sub, "id", "") or ""))
-    return [name for name in declared if name not in others]
+    my_spec = getattr(sub, "spec", None) or {}
+    mine = piece_output_path(
+        my_spec, str(getattr(sub, "deliverable_path", "") or ""))
+    mine_name = mine.rsplit("/", 1)[-1].strip() if mine else ""
+    others = {n for n in live if n != mine_name}
+    owned: list[str] = []
+    for name in declared:
+        if name == mine_name and name not in others:
+            owned.append(name)
+    # v2.2.148, unchanged: a DEAD piece's file is nobody's, so a piece
+    # that can still produce it is asked for it.
+    for name in declared:
+        if name in dead and name not in others and name not in owned:
+            owned.append(name)
+    return owned
 
 
 def _piece_declared_set(ctx: Any, parent_id: str, sub: Any) -> dict[str, Any]:

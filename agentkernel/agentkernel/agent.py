@@ -38,7 +38,7 @@ from .task_store import TaskStore
 from .task import TaskState
 from .tools import (
     BUILTIN_TOOLS, Tool, ToolContext, capability_tools_for,
-    declared_output_path, to_openai_tool_schema,
+    declared_output_path, piece_output_path, to_openai_tool_schema,
 )
 from . import tools as tools_mod
 from . import task_flow
@@ -2134,9 +2134,31 @@ class Agent:
                     # `already_submitted` or `already_exists`, the model
                     # should NOT keep calling the tool. Force turn stop
                     # and counter the crutch.
+                    #
+                    # v2.2.153: EXCEPT a refusal that says HOW TO FIX IT.
+                    #
+                    # The plan-lock refusal tells the model exactly what
+                    # a revision plan must carry (spec.revision_of,
+                    # spec.qc_feedback, the output_path to reuse) and
+                    # names the file. That is a CORRECTION, and ending
+                    # the turn on the same tool call that delivered it
+                    # means the model never gets to act on it.
+                    #
+                    # Live, on the deployed product (task cfc2db7b): the
+                    # COO's replacement plan was refused with
+                    # "already_submitted", the turn ended on the spot,
+                    # the replacement piece was never created, and the
+                    # job died at the re-ask cap with a complete
+                    # deliverable on disk.
+                    #
+                    # The loop is still bounded: the stall rule above
+                    # ends a turn that gets the SAME idempotent answer
+                    # twice in a row, so a model that repeats itself is
+                    # stopped, and a model that FIXES its plan is not.
                     if (isinstance(out, dict)
                             and (out.get("already_submitted")
-                                 or out.get("already_exists"))):
+                                 or out.get("already_exists"))
+                            and not out.get("correctable")):
                         self.bus.crutch_counters["turn_stopped_forced"] += 1
                         self._turn_stopped = True
                         self._turn_stop_reason = (
@@ -2647,7 +2669,14 @@ class Agent:
                     if piece is not None:
                         piece_spec = getattr(piece, "spec", None)
                         if isinstance(piece_spec, dict):
-                            piece_path = str(piece_spec.get("output_path") or "")
+                            # v2.2.153: the ONE reader. The plan may have
+                            # put the path in spec.requirements.output_path,
+                            # and a blind reader here fell back to the
+                            # JOB's declared file -- so a piece that was
+                            # forced to progress wrote the SHIPPER's file.
+                            piece_path = piece_output_path(
+                                piece_spec,
+                                str(getattr(piece, "deliverable_path", "") or ""))
                 declared = declared_output_path(spec_dict, self.current_task_id)
                 fallback_path = (output_path or piece_path or declared
                                  or f"jobs/{self.current_task_id}/deliverable.md")
@@ -3013,7 +3042,9 @@ class Agent:
                 return None
         spec = getattr(piece, "spec", None)
         spec = spec if isinstance(spec, dict) else {}
-        path = str(spec.get("output_path") or "")
+        # v2.2.153: the ONE reader for a piece's file.
+        path = piece_output_path(
+            spec, str(getattr(piece, "deliverable_path", "") or ""))
         if not path and self.current_task_id:
             try:
                 t = self.tasks.get(self.current_task_id)
@@ -3039,7 +3070,11 @@ class Agent:
         """The one sentence that tells the worker what it still owes."""
         spec = getattr(piece, "spec", None)
         spec = spec if isinstance(spec, dict) else {}
-        path = str(spec.get("output_path") or "")
+        # v2.2.153: the ONE reader for a piece's file. A blind reader
+        # here named the JOB's declared file, so a piece that answered
+        # with text was told to write the shipper's file.
+        path = piece_output_path(
+            spec, str(getattr(piece, "deliverable_path", "") or ""))
         if not path:
             try:
                 t = self.tasks.get(self.current_task_id) if self.current_task_id else None
@@ -3353,7 +3388,9 @@ class Agent:
             if sub is not None:
                 spec = getattr(sub, "spec", None)
                 if isinstance(spec, dict):
-                    rel = str(spec.get("output_path") or "")
+                    # v2.2.153: the ONE reader for a piece's file.
+                    rel = piece_output_path(
+                        spec, str(getattr(sub, "deliverable_path", "") or ""))
             if not rel and self.current_task_id:
                 task = self.tasks.get(self.current_task_id)
                 tspec = getattr(task, "spec", None)
@@ -3502,7 +3539,9 @@ class Agent:
                 sub = None
         spec = getattr(sub, "spec", None)
         spec = spec if isinstance(spec, dict) else {}
-        path = str(spec.get("output_path") or "")
+        # v2.2.153: the ONE reader for a piece's file.
+        path = piece_output_path(
+            spec, str(getattr(sub, "deliverable_path", "") or ""))
         if not path and self.current_task_id:
             t = self.tasks.get(self.current_task_id)
             tspec = getattr(t, "spec", None)

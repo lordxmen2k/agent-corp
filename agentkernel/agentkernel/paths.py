@@ -42,6 +42,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 #: Where the data lives when the environment says nothing.
 DEFAULT_DATA_ROOT = "/tmp/agent-corp-data/control-plane"
@@ -530,6 +531,60 @@ def _resolve_dots(path: str) -> str:
     if drive:
         return "%s/%s" % (drive, joined)
     return "/%s" % joined
+
+
+def piece_output_path(spec: Any, deliverable_path: str = "") -> str:
+    """The FILE a piece owns. ONE reader.
+
+    v2.2.153. A plan puts a piece's output path in ONE of TWO places:
+    ``spec.output_path`` (the template the prompt shows) or
+    ``spec.requirements.output_path`` (where the model actually writes
+    it). Every reader used to look at the FIRST one only, so a piece
+    whose path landed in the second one was INVISIBLE to the kernel --
+    and a piece that is invisible owns nothing, which means somebody
+    ELSE is asked for its files.
+
+    Live, on the deployed product (task cfc2db7b, the Tico Coffee brew
+    calculator). The plan's Copywriter piece carried::
+
+        spec.requirements.output_path = jobs/cfc2db7b-.../tips-copy.md
+        spec.output_path              = (absent)
+
+    and the plan's Programmer piece carried::
+
+        spec.output_path              = jobs/cfc2db7b-.../index.html
+
+    The brief's contract declares THREE files: index.html, styles.css
+    and app.js. The kernel could see only the Programmer's claim, so
+    the two files of the declared set that no piece claimed fell onto
+    the Copywriter -- and the Copywriter wrote styles.css and app.js,
+    and the QC then failed the COPY for contradicting the app it sat
+    next to. The job never shipped, and the deliverable on disk was
+    four files of which three were written by the wrong role.
+
+    The same thing happened on the Drip Dash job (task e7aafdc6): the
+    Copywriter AND the Designer were both asked for styles.css and
+    game.js.
+
+    So the reader is ONE place, and it reads every place the path is
+    really written. A path is the path; where it was typed is not part
+    of the contract.
+
+    It lives HERE, and not in ``tools``, because ``tools`` imports
+    ``bus`` and ``bus`` needs this answer: the two modules cannot
+    import each other, and a contract that two modules need cannot
+    live in one of them.
+    """
+    if isinstance(spec, dict):
+        path = str(spec.get("output_path") or "").strip()
+        if path:
+            return path
+        requirements = spec.get("requirements")
+        if isinstance(requirements, dict):
+            path = str(requirements.get("output_path") or "").strip()
+            if path:
+                return path
+    return str(deliverable_path or "").strip()
 
 
 def _same_path(left: str, right: str) -> bool:

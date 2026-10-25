@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .message import Message, MessageKind, OWNER
+from .paths import piece_output_path
 from .budgets import max_stall_reasks as _max_stall_reasks
 from . import brief as brief_contract
 from . import set_nudges
@@ -2596,7 +2597,11 @@ class MessageBus:
                 # and that is precisely the failure this hand-off exists
                 # to fix. Asking for a hand-off without the path asks
                 # the worker to start over on a file it already wrote.
-                path = str(s.deliverable_path or spec.get("output_path") or "")
+                # v2.2.153: the ONE reader for a piece's file. The plan
+                # may have put the path in spec.requirements.output_path,
+                # and a blind reader here asked the worker to start over
+                # on a file it had already written under another name.
+                path = str(s.deliverable_path or "") or piece_output_path(spec)
                 # v2.2.106. A REVISION that is re-asked gets a FRESH
                 # assignment.
                 #
