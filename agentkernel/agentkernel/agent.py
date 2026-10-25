@@ -30,6 +30,7 @@ from .model_client import (
     ProviderKeyDead,
     RealModelClient,
     ToolCall,
+    _has_usable_action,
     classify_provider_error,
     is_connection_failure,
 )
@@ -1577,6 +1578,36 @@ class Agent:
             #
             # This is a MODEL behaviour, not kernel bookkeeping, so it
             # counts against the quality budget like one.
+            # v2.2.156: A CUT-OFF ANSWER THAT CARRIES A USABLE CALL IS
+            # NOT THROWN AWAY.
+            #
+            # Live, on the deployed v2.2.155 build (task 9707f4b6, the
+            # Tico Coffee brew calculator): the COO's planning response
+            # ran into the provider's 16,000-token output cap and came
+            # back TRUNCATED -- and it carried a COMPLETE submit_plan
+            # call. (The v2.2.155 chain keeps a cut-off answer exactly
+            # when it carries a usable action, and this one was kept:
+            # it is this branch that fired, not the chain.)
+            #
+            # The agent threw that call away: this branch ended the
+            # model iteration with ``continue``, BEFORE the block that
+            # executes tool calls. So the plan never landed. The turn
+            # then went looking for files it had never been given
+            # (read_file "README.md" -> not found, "jobs/" -> is a
+            # directory, twice), hit the four-consecutive-errors guard,
+            # and the job died in "coo_assigned" with no pieces at all.
+            #
+            # A CALL IS NOT HALF A CALL. When the cut-off answer carries
+            # one, the kernel executes it FIRST and asks for the rest of
+            # the answer AFTER the tool result -- so the message order
+            # stays the one the provider's contract requires:
+            # assistant(tool_calls) -> tool(result) -> user(continuation).
+            #
+            # When the cut-off answer carries NO usable call (the v2.2.52
+            # case: the model burned the budget THINKING and never got to
+            # the call), nothing happened, and the agent keeps telling the
+            # worker it was cut off. That path is UNCHANGED.
+            cut_off_with_action = False
             if _is_truncated(getattr(resp, "finish_reason", "")):
                 self._truncations = getattr(self, "_truncations", 0) + 1
                 self.bus.crutch_counters["model_response_truncated"] = (
@@ -1596,18 +1627,27 @@ class Agent:
                         f"{self._truncations} times")
                     self._set_state("waiting", self._turn_stop_reason)
                     break
-                self._append_history(ctx, {
-                    "role": "user",
-                    "content": (
-                        "Your previous response was CUT OFF by the output "
-                        "token limit. It is incomplete. Continue exactly "
-                        "where you stopped. If you were writing a file, "
-                        "the file on disk is truncated -- finish it and "
-                        "write the whole thing."),
-                })
-                self._set_state("talking",
-                                "response cut off by the output limit")
-                continue
+                if _has_usable_action(resp):
+                    # The call is GOOD. Run it before asking for the rest
+                    # of the answer.
+                    cut_off_with_action = True
+                    self.bus.crutch_counters["cut_off_action_executed"] = (
+                        self.bus.crutch_counters.get("cut_off_action_executed", 0) + 1
+                    )
+                    log.warning(
+                        "%s: the cut-off response carried a usable call (%s); "
+                        "executing it before asking for a continuation",
+                        self.config.role,
+                        ", ".join(tc.name for tc in (resp.tool_calls or [])),
+                    )
+                else:
+                    self._append_history(ctx, {
+                        "role": "user",
+                        "content": _CUT_OFF_CONTINUATION,
+                    })
+                    self._set_state("talking",
+                                    "response cut off by the output limit")
+                    continue
 
             # Stuck detection
             if resp.has_tool_calls:
@@ -2249,6 +2289,18 @@ class Agent:
                     )
                     self._set_state("waiting", f"turn stopped: {self._turn_stop_reason}")
                     break
+                # v2.2.156: the cut-off answer's call has been executed and
+                # its result is in the context. NOW the worker is told it
+                # was cut off -- AFTER the tool result, so the provider's
+                # message order holds: assistant(tool_calls), then
+                # tool(result), then the continuation.
+                if cut_off_with_action:
+                    self._append_history(ctx, {
+                        "role": "user",
+                        "content": _CUT_OFF_CONTINUATION,
+                    })
+                    self._set_state("talking",
+                                    "response cut off by the output limit")
                 # Checkpoint after every round
                 self.checkpoint()
                 continue
@@ -4633,6 +4685,22 @@ _TRUNCATED_FINISH_REASONS = frozenset({
 # being cut off every single time will not stop being cut off, and a
 # turn that loops forever is worse than a turn that ends with a reason.
 MAX_TURN_TRUNCATIONS = 3
+
+# What the agent tells the worker when the provider cut the answer off.
+#
+# v2.2.156. It is ONE sentence for ONE meaning -- "the answer was cut
+# off" -- and it is sent in two places: after a cut-off answer that
+# carried NO usable call (nothing happened, so the worker must pick up
+# where it stopped), and after a cut-off answer whose call WAS executed
+# (the call happened, so the worker must continue with whatever the cut
+# left undone). The second one is sent AFTER the tool result, because a
+# tool result answers a tool call.
+_CUT_OFF_CONTINUATION = (
+    "Your previous response was CUT OFF by the output "
+    "token limit. It is incomplete. Continue exactly "
+    "where you stopped. If you were writing a file, "
+    "the file on disk is truncated -- finish it and "
+    "write the whole thing.")
 
 
 def _is_truncated(finish_reason: str) -> bool:

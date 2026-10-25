@@ -1180,6 +1180,48 @@ fixed the defect in front of it.
   comes back marked as cut off.
 - The story and the rule: [10.160].
 
+## v2.2.156 -- 2026-10-25
+
+**A CUT-OFF ANSWER THAT CARRIES A CALL IS EXECUTED.**
+
+Found by the v2.2.155 measurement, and only findable because v2.2.155
+fixed the defect in front of it.
+
+- **THE PLAN WAS IN THE RESPONSE AND THE KERNEL DROPPED IT.** Task
+  `9707f4b6` -- the Tico Coffee brew calculator. The COO's planning
+  response ran into the provider's 16,000-token output cap (135.5s,
+  `usage out: 16000`, `finish_reason: length`) and came back TRUNCATED
+  -- and this time it carried a **complete** `submit_plan` call. The
+  v2.2.155 chain keeps a cut-off answer exactly when it carries a
+  usable action, and this one was kept.
+- **THE AGENT THREW IT AWAY.** The truncation branch ended the model
+  iteration with `continue`, BEFORE the block that executes tool calls.
+  The plan was never submitted, so the turn carried on holding an
+  answer with a call in it and a plan that was not in the kernel. The
+  model went looking for the thing it had just produced (`read_file
+  README.md` -> file not found, `jobs/` -> is a directory, and two more
+  the same way), four errors in a row, the stuck guard ended the turn,
+  and the job died in `coo_assigned` with **no pieces at all** -- while
+  every other model in the chain was healthy.
+- **THE FIX.** A cut-off answer that carries a usable call is
+  **EXECUTED FIRST**, and the "you were cut off" continuation is sent
+  **AFTER** the tool result: `assistant(tool_calls)` -> `tool(result)`
+  -> `user(continuation)`. The order is the provider's contract, not a
+  detail: a continuation that arrives before the tool result leaves an
+  assistant message with a tool call and no answer for it. The counter
+  `cut_off_action_executed` records the rescue.
+- **AND THE OLD CASE IS UNTOUCHED.** A cut-off answer that carries NO
+  usable call (the model burned the budget THINKING and never got to
+  the call) still belongs to the agent: the worker is told it was cut
+  off, the continuation is still capped at three (v2.2.52), and nothing
+  is counted as a rescue because nothing was rescued.
+- `agentkernel/tests/test_v2156_cut_off_action.py` -- **3 of 5 checks
+  fail on v2.2.155**, on the assertions and not on an import. The 2 that
+  pass on both trees are the old cases: a cut-off answer with no usable
+  call still tells the worker it was cut off, and that continuation is
+  still capped.
+- The story and the rule: [10.161].
+
 ## v2.2.152 -- 2026-10-25
 
 **A GUARD AGAINST DUPLICATES MUST NOT FIRE AGAINST A CORPSE.**

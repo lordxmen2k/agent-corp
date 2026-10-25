@@ -149,6 +149,10 @@ class TestCrutchCounters(unittest.TestCase):
             # locked plan held a failed piece -- a plan that cannot
             # finish is not a lock on the job.
             "planning_dedupe_dead_plan",
+            # v2.2.156: the provider cut the response off, but the answer
+            # carried a COMPLETE call. The kernel ran that call instead of
+            # throwing it away.
+            "cut_off_action_executed",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

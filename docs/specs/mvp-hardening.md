@@ -8736,4 +8736,97 @@ The general rule, which now has twenty-eight instances behind it:
   chain exists for exactly this: a link that cannot finish the job is
   not the link that gets to answer.
 
+### 10.161 A CUT-OFF ANSWER THAT CARRIES A CALL IS EXECUTED (v2.2.156)
+
+**Problem.** The v2.2.155 measurement found the next defect, and it was
+only findable because v2.2.155 fixed the one before it.
+
+Task `9707f4b6` -- the Tico Coffee brew calculator. The COO's planning
+response ran into the provider's 16,000-token output cap and came back
+TRUNCATED:
+
+    the COO's planning call
+      duration      : 135.5s
+      usage out     : 16000      <- the cap, exactly
+      finish_reason : 'length'
+
+And this time the call inside it arrived WHOLE. The v2.2.155 chain
+keeps a cut-off answer exactly when it carries a usable action -- and
+this one was kept, which is what the chain is for. (The proof is in the
+code path itself: the chain skips a truncated response that carries no
+usable action, so a truncated response that reaches the AGENT is a
+truncated response that carried one.)
+
+Then the agent threw it away.
+
+The truncation branch ended the model iteration with `continue`, and it
+did so BEFORE the block that executes tool calls. So the plan was never
+submitted. The turn carried on holding an answer with a call in it and
+a plan that was not in the kernel, and the model went looking for the
+thing it had just produced:
+
+    read_file tasks.json   -> ok
+    read_file README.md    -> file not found
+    read_file jobs/        -> is a directory
+    read_file broadcasts/  -> is a directory
+    read_file work/        -> is a directory
+    v3 stuck-on-errors: 4 consecutive error results
+
+Four errors in a row, the stuck guard ended the turn, and the job died
+in `coo_assigned` with NO PIECES AT ALL -- while every other model in
+the chain was healthy.
+
+**Why.** v2.2.52 established that a cut-off response is not a finished
+turn: the worker is told it was cut off and picks up where it stopped.
+That rule is right, and it is still right. But it was implemented as
+"throw the answer away and ask the model to start again", and starting
+again is the one thing the model CANNOT do when the answer it is being
+asked to repeat is a CALL.
+
+The cut-off lands AFTER the call, not inside it. The model reached the
+tool call, the call's arguments arrived complete, and the provider
+stopped the answer right after -- so there is a real action in the
+response and it is GOOD. The kernel had a plan in its hand and dropped
+it, because the branch that handled "the answer was cut off" was
+written before anyone had measured what a cut-off answer actually
+carries.
+
+The ORDER matters as much as the execution. The provider's contract is
+`assistant(tool_calls)` -> `tool(result)`. A continuation that arrives
+BEFORE the tool result leaves an assistant message with a tool call and
+no answer for it, and the provider rejects that shape. So the
+continuation has to be sent AFTER the tool result.
+
+**The fix.** A cut-off answer that carries a usable call is EXECUTED
+FIRST, and the "you were cut off" continuation is sent AFTER the tool
+result:
+
+    assistant(tool_calls)  ->  tool(result)  ->  user(continuation)
+
+The counter `cut_off_action_executed` records the rescue, so an
+operator can see that it happened.
+
+**And the old case is untouched.** A cut-off answer that carries NO
+usable call (the model burned the budget THINKING and never got to the
+call) still belongs to the agent: the worker is told it was cut off,
+the continuation is still capped at three (v2.2.52), and nothing is
+counted as a rescue because nothing was rescued.
+
+#### Measured
+
+`agentkernel/tests/test_v2156_cut_off_action.py` -- **3 of its 5 checks
+fail on the pre-fix tree (v2.2.155)**, on the assertions and not on an
+import: the call inside the cut-off answer was never executed; the
+continuation did not come after the tool result; and the rescue was not
+counted. The 2 that pass on both trees are the old cases: a cut-off
+answer with no usable call still tells the worker it was cut off, and
+that continuation is still capped.
+
+The general rule, which now has twenty-nine instances behind it:
+
+* **a call is not half a call.** When the provider cuts the answer off,
+  the call inside it may still be whole. If it is, the kernel runs it.
+  The cut-off takes the TAIL of the answer -- not the action in it.
+
+
 

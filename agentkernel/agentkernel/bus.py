@@ -3218,6 +3218,12 @@ class MessageBus:
             # of a job whose document had been cut off, and the gate would
             # have let it ship unattended.
             "model_response_truncated": 0,    # the provider cut the response off mid-write
+            # v2.2.156: the provider cut the response off, but the answer
+            # carried a COMPLETE call. The kernel ran that call before
+            # asking for the rest of the answer. It is an INTERVENTION
+            # (the kernel rescued a call the agent used to throw away)
+            # and NOT a deliverable-risk event: the rescue IS the work.
+            "cut_off_action_executed": 0,
             "force_progress_takeover": 0,     # the kernel took over an agent that stopped working
             # The force-progress gate fired FOREVER on a worker whose
             # subtask was already SETTLED: the kernel kept taking over a
