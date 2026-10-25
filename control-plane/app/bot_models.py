@@ -173,7 +173,10 @@ class Thread(BotBase):
     kind: Mapped[str] = mapped_column(String(32), default="user_prompt")  # user_prompt | routine_run | webhook
     routine_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     assigned_bots: Mapped[list[str]] = mapped_column(JSON, default=list)
-    state: Mapped[str] = mapped_column(String(32), default="open")  # open | awaiting_user | awaiting_bot | done | abandoned
+    # v2.2.145: "parked" is a state too -- a job waiting for the
+    # provider's plan limit to reset, which the kernel resumes by
+    # itself. It is NOT "awaiting_user": nobody has to answer anything.
+    state: Mapped[str] = mapped_column(String(32), default="open")  # open | awaiting_user | awaiting_bot | parked | done | abandoned
     workspace_path: Mapped[str] = mapped_column(String(512), default="")
     # The actual brief / prompt body. Optional — when empty, the dispatcher
     # uses the title as the spec. The brief is the long-form description

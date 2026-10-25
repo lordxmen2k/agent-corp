@@ -23,6 +23,17 @@ class TaskState(str, Enum):
     QUOTING = "quoting"
     QUOTED = "quoted"
     AWAITING_USER_APPROVAL = "awaiting_user_approval"
+    # v2.2.145: the job is PARKED on the provider's plan limit.
+    #
+    # It is NOT "awaiting_user_approval": nobody has to decide anything.
+    # The model's provider account hit a periodic limit (HTTP 402, "the
+    # Token Plan usage limit has been reached"), the key comes back on
+    # its own, and the kernel resumes the job when it does. Ending the
+    # job here -- which is what v2.2.144 did -- killed work that had
+    # nothing wrong with it except a window that had not reset yet.
+    #
+    # It is not terminal: the job can still ship.
+    PARKED = "parked"
     SALES_REVIEW = "sales_review"
     COO_ASSIGNED = "coo_assigned"
     IN_PROGRESS = "in_progress"
@@ -92,6 +103,19 @@ class Task:
     # turn. The policy -- how many takeovers a job may suffer -- lives
     # in ``budgets``.
     takeover_count: int = 0
+    # v2.2.145: WHY this job is parked, and on WHOSE account.
+    #
+    # The job folder is the deliverable, and the state lives on the
+    # TASK because the task IS the job: the fields are persisted with
+    # it (``task_store``), so a company that restarts mid-outage still
+    # knows which provider to wait for.
+    #
+    # ``parked_provider`` is the provider whose window was exhausted.
+    # The kernel resumes the job when that provider answers again --
+    # and only then, because a timer is not evidence.
+    parked_provider: str = ""
+    parked_reason: str = ""
+    parked_at: float = 0.0
 
     @staticmethod
     def new(title: str, spec: dict[str, Any], created_by: str) -> "Task":

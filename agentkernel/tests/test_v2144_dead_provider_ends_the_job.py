@@ -1,4 +1,4 @@
-"""v2.2.144: a job whose credential is refused must END.
+"""v2.2.144: a job whose CREDENTIAL is refused must END.
 
 The live proof is the deployed product on 2026-10-24, with the MiniMax
 account out of credit (HTTP 402, "The Token Plan usage limit has been
@@ -10,7 +10,7 @@ but the TASK stayed in "submitted", and so:
 * the customer saw a job that never ended;
 * the submitted-task wake-up watchdog re-asked every 90 seconds, so
   the job was FORCED, over and over; and
-* the eval waited the whole 2400 s timeout for every brief: five
+* the eval waited the whole 2400 s timeout for every brief -- five
   briefs, three and a third hours, for five zeros that were already
   known.
 
@@ -23,6 +23,27 @@ a terminal state for the eval.
 
 These tests are about the JOB, not the wire. The wire is v2.2.141's
 job and it is proved there.
+
+v2.2.145 UPDATE -- READ THIS BEFORE TRUSTING THE FILE NAME.
+
+The live refusal that provoked this version was an HTTP 402, and v2.2.145
+split the refusals apart:
+
+* a refused CREDENTIAL (401/403, an invalid key) does not fix itself,
+  so the job behind it is dead and it ENDS -- that is what this file
+  still proves, and it now proves it with a 401, which is what a
+  refused credential actually looks like;
+* an exhausted ACCOUNT (402, out of quota, out of credit) is a WINDOW
+  that resets, so the job behind it is PARKED and resumed by the
+  kernel -- that is proved in ``test_v2145_periodic_limit.py``.
+
+The owner's rule that drove the split: "some providers have daily
+weekly and monthly limits so when requests are made if an api key comes
+back on its own then it should be fine to keep going keep that in mind."
+
+So the 402 no longer ends a job. That is a deliberate change to the
+behaviour this file originally pinned, and it is recorded here rather
+than quietly edited away.
 """
 from __future__ import annotations
 
@@ -46,7 +67,20 @@ from test_v2141_dead_key import (  # noqa: E402
     _provider_faults,
 )
 
-#: The provider's own answer when the account cannot pay.
+#: v2.2.145. The provider REJECTED the credential. A key that was
+#: refused does not fix itself, so the job behind it is dead and it
+#: ends. (The 402 -- an exhausted plan window -- is in
+#: ``test_v2145_periodic_limit.py``: that one is PARKED, not ended.)
+_KEY_REJECTED = _status(401, {
+    "error": {
+        "message": "Incorrect API key provided: sk-live-AAAABBBBCCCCDDDD",
+        "type": "invalid_request_error",
+        "code": "invalid_api_key",
+    },
+})
+
+#: The provider's answer when the account cannot pay. v2.2.145: this is
+#: a PERIODIC limit, so the job is parked rather than ended.
 _PAYMENT_REFUSED = _status(402, {
     "type": "error",
     "error": {
@@ -109,7 +143,7 @@ class TestARefusedCredentialEndsTheJob(_JobTestBase):
 
     def test_the_job_fails(self) -> None:
         os.environ["AGENT_CALL_RETRIES"] = "4"
-        faults = _Faults([_PAYMENT_REFUSED])
+        faults = _Faults([_KEY_REJECTED])
         with _provider_faults(faults):
             agent = self._agent_with_the_job()
             asyncio.run(agent.think_and_act(self._event()))
@@ -127,7 +161,7 @@ class TestARefusedCredentialEndsTheJob(_JobTestBase):
         that ends and says nothing is a job the customer cannot act on.
         """
         os.environ["AGENT_CALL_RETRIES"] = "4"
-        faults = _Faults([_PAYMENT_REFUSED])
+        faults = _Faults([_KEY_REJECTED])
         with _provider_faults(faults):
             agent = self._agent_with_the_job()
             asyncio.run(agent.think_and_act(self._event()))
@@ -141,7 +175,7 @@ class TestARefusedCredentialEndsTheJob(_JobTestBase):
 
     def test_the_death_is_counted(self) -> None:
         os.environ["AGENT_CALL_RETRIES"] = "4"
-        faults = _Faults([_PAYMENT_REFUSED])
+        faults = _Faults([_KEY_REJECTED])
         with _provider_faults(faults):
             agent = self._agent_with_the_job()
             asyncio.run(agent.think_and_act(self._event()))
@@ -153,11 +187,43 @@ class TestARefusedCredentialEndsTheJob(_JobTestBase):
     def test_the_owner_is_still_told(self) -> None:
         """The old case: the page does not go away."""
         os.environ["AGENT_CALL_RETRIES"] = "4"
-        faults = _Faults([_PAYMENT_REFUSED])
+        faults = _Faults([_KEY_REJECTED])
         with _provider_faults(faults):
             agent = self._agent_with_the_job()
             asyncio.run(agent.think_and_act(self._event()))
         self.assertTrue(self._pings(), "the owner was never told")
+
+
+class TestAPeriodicLimitDoesNotEndTheJob(_JobTestBase):
+    """v2.2.145: the 402 that started this file no longer ends a job.
+
+    The 402 is not a refused key -- it is a plan window that resets. So
+    the job is PARKED (proved in ``test_v2145_periodic_limit.py``) and
+    the customer is not handed a failed job for a reason that was
+    going to fix itself.
+    """
+
+    def test_the_job_is_not_failed(self) -> None:
+        os.environ["AGENT_CALL_RETRIES"] = "4"
+        faults = _Faults([_PAYMENT_REFUSED])
+        with _provider_faults(faults):
+            agent = self._agent_with_the_job()
+            asyncio.run(agent.think_and_act(self._event()))
+        self.assertNotEqual(
+            self._task().state, TaskState.FAILED,
+            "an exhausted plan window killed the job -- it resets by itself",
+        )
+
+    def test_the_death_is_not_counted(self) -> None:
+        os.environ["AGENT_CALL_RETRIES"] = "4"
+        faults = _Faults([_PAYMENT_REFUSED])
+        with _provider_faults(faults):
+            agent = self._agent_with_the_job()
+            asyncio.run(agent.think_and_act(self._event()))
+        self.assertEqual(
+            self.bus.crutch_counters.get("job_failed_dead_provider", 0), 0,
+            "a periodic limit was counted as a dead credential",
+        )
 
 
 class TestTheOldCasesStillWork(_JobTestBase):
@@ -217,7 +283,7 @@ class TestTheOldCasesStillWork(_JobTestBase):
         task = self._task()
         task.transition(TaskState.DELIVERED, by="kernel", note="shipped")
         self.store.save(task)
-        faults = _Faults([_PAYMENT_REFUSED])
+        faults = _Faults([_KEY_REJECTED])
         with _provider_faults(faults):
             agent = self._agent_with_the_job()
             asyncio.run(agent.think_and_act(self._event()))

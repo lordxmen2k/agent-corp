@@ -7506,5 +7506,119 @@ The general rule, which now has thirteen instances behind it:
   answered, the job was not, and the gap between those two is where
   "open forever" lives.
 
+### 10.149 A PERIODIC LIMIT PARKS THE JOB; A DEAD KEY ENDS IT (v2.2.145)
+
+§10.143 and §10.144 were both about the same refusal -- MiniMax's HTTP
+402 -- and both of them were right about the wire and wrong about the
+JOB.
+
+v2.2.143 was right that the provider's own wording had to be heard:
+`insufficient_balance_error`, "The Token Plan usage limit has been
+reached", "upgrade your plan", "buy credits". Before that the answer
+was classified "permanent", so the provider was never blocked and the
+owner was never told -- every job after it made the same doomed call.
+
+v2.2.144 was right that a job whose credential is refused must END. The
+deployed product showed a job sitting in `submitted` for ever while the
+eval burned its whole timeout, and a job that never ends and never
+delivers costs the customer more than one that ends with a reason they
+can act on.
+
+But v2.2.144 filed the 402 under "the credential was refused", and a
+402 is not a refused credential. It is a WINDOW. The owner's rule:
+
+> some providers have daily weekly and monthly limits so when requests
+> are made if an api key comes back on its own then it should be fine
+> to keep going keep that in mind
+
+So the refusals are split, and the split is the whole change:
+
+| verdict | what the provider said | the provider | the owner | the JOB |
+|---|---|---|---|---|
+| `dead_key` | 401 / 403, an invalid key | blocked | told once | **ENDS** |
+| `periodic` | 402, out of quota, out of credit | blocked | told once | **PARKS**, and resumes |
+| `transient` | 408/409/429, 5xx, a timeout | called again | not told | keeps going |
+| `permanent` | 400, an unknown model | not called again | not told | keeps going |
+
+The wire behaviour of the first two rows is IDENTICAL -- one request,
+the provider blocked, one page -- because "stop forcing requests" was
+never in question. What changed is the job's fate, and that is where
+v2.2.144 over-reached: a plan window that had not reset yet killed
+jobs whose only problem was a limit that was always going to end on
+its own.
+
+**A parked job is a first-class state, and it says what it is waiting
+for.** `TaskState.PARKED` is not `awaiting_user_approval`: nobody has
+to decide anything, and the customer cannot act on a provider's plan
+window. The control plane maps it to its own thread state (`parked`),
+the dashboard renders "Parked -- waiting on the provider's plan
+window, it resumes by itself", and the release button is NOT offered,
+because releasing it would ship whatever happened to be in the job
+folder -- a job with no deliverable, signed off as if it had one. The
+API refuses it too, with a 409, because an API is exactly where a
+well-meaning script would reach for it.
+
+**And it is BOUNDED.** The marker rides on the JOB (`parked_provider`,
+`parked_reason`, `parked_at`), so a company that restarts mid-outage
+still knows which provider to wait for. The company's watchdog then
+does two things, and only two:
+
+* **while the provider is blocked, the job stays parked and NO request
+  goes on the wire.** The provider's own cooldown decides how often a
+  probe is allowed -- and a periodic limit gets a LONGER cooldown
+  (`AGENT_PERIODIC_LIMIT_COOLDOWN`, 3600 s by default) than a dead key
+  (`AGENT_DEAD_KEY_COOLDOWN`, 300 s), because a window that resets
+  daily cannot be probed every five minutes;
+* **when the provider answers again, the job goes back to `submitted`
+  and the CEO is woken with the brief**, so the work continues from the
+  job folder where it stopped. The signal is the provider really
+  answering -- the registry drops the episode when a call succeeds --
+  and not a timer. A timer is not evidence.
+
+A parked job whose DEADLINE passes while it waits ends with the reason.
+A parked job is not a job that lives for ever: that was the whole
+point of §10.148, and this version does not undo it.
+
+**The trade-off, stated plainly.** A parked job is not a finished job.
+The customer sees a job that is waiting, and the operator sees one page
+saying the limit is periodic and that no action is needed. If the
+provider's window resets inside the job's deadline, the job ships. If
+it does not, the job ends at its deadline with the reason. The
+alternative -- ending the job the moment the window is exhausted --
+throws away work that could have shipped, and it throws it away for a
+reason that was going to fix itself.
+
+#### Measured
+
+`agentkernel/tests/test_v2145_periodic_limit.py` -- **13 of its 21
+checks fail on the pre-fix tree (v2.2.144)**; the 8 that pass on both
+trees are the old cases: a rate limit is still transient and still
+retried, a 500 is still transient, a healthy call changes nothing, a
+refused key still ENDS the job, a refused key is not parked, one page
+per outage, and no second request against a refused account.
+
+`company-image/tests/test_v2145_parked_resume.py` -- **4 checks, all 4
+failing on the pre-fix tree**: the old company had no way to park a job
+at all. They prove the three halves of the watchdog -- wait while the
+provider is blocked, resume when it answers, end when the deadline
+passes -- plus that a job which is not parked is left alone.
+
+`control-plane/tests/test_v2145_parked_state.py` -- **3 of its 5 checks
+fail on the pre-fix tree**: without the mapping a parked job was
+reported as `working:sales_review`, because the control plane fell
+through to the in-flight branch. The two that pass on both trees are
+the ones that must: a parked job is not `awaiting_user`, and a job
+waiting for a CUSTOMER still waits for the customer.
+
+The general rule, which now has fourteen instances behind it:
+
+* **"the provider refused" is not one fact -- it is two, and they have
+  different consequences.** A credential that was refused does not fix
+  itself; a window that was exhausted does. Filing them under one
+  verdict kills jobs that were only waiting.
+* **a refusal must name the legal options** -- and the legal option for
+  a periodic limit is "wait", which is a state the product has to own
+  rather than a thing it hopes goes away.
+
 
 

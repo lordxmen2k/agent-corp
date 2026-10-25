@@ -376,6 +376,14 @@ DELIVERABLE_RISK_COUNTERS = frozenset({
     # the key. Same shape as "stall_recovery_gave_up": no progress, no
     # deliverable, and the kernel has already told the owner.
     "provider_dead_key",
+    # v2.2.145: the provider's ACCOUNT is out of quota for now. The
+    # same shape as "provider_dead_key" -- the provider refused, the
+    # kernel stopped calling it, and the owner has been told -- but
+    # this one is a WINDOW: the key comes back on its own and the job
+    # is parked behind it. It is a statistic (an outage, not a rescue)
+    # and it is a deliverable risk (the job is in trouble until the
+    # provider answers again).
+    "provider_periodic_limit",
 })
 
 
@@ -751,6 +759,14 @@ class MessageBus:
                         TaskState.RETIRED.value,
                         TaskState.FAILED.value,
                         TaskState.AWAITING_USER_APPROVAL.value,
+                        # v2.2.145: a job PARKED on the provider's plan
+                        # limit is not ours to ship either. It is waiting
+                        # for the provider's window to reset, and the
+                        # kernel resumes it by itself. Shipping it now
+                        # would deliver whatever happened to be in the
+                        # folder -- which is exactly the premature
+                        # delivery the rule above exists to prevent.
+                        TaskState.PARKED.value,
                     ):
                         continue
                     # v2.2.127: A JOB THAT HAS NOT BEEN PLANNED CANNOT
@@ -3084,6 +3100,14 @@ class MessageBus:
             # key cannot succeed, it can only spend the customer's money.
             # This counts the outages.
             "provider_dead_key": 0,          # a provider refused the credential
+            # v2.2.145: the provider's ACCOUNT is out of quota for now
+            # (HTTP 402, "the Token Plan usage limit has been reached").
+            # The kernel stopped calling that provider instead of
+            # retrying it -- a request inside the window cannot succeed
+            # -- and the owner has been told once. This counts those
+            # outages. The limit is PERIODIC, so the job behind it is
+            # parked and resumes by itself when the window resets.
+            "provider_periodic_limit": 0,   # a provider is out of quota for now
             # v2.2.144: the JOB was failed because the provider refused the
             # credential -- the same event as "provider_dead_key" seen from
             # the job's side. It is an INTERVENTION and NOT a
@@ -3091,6 +3115,13 @@ class MessageBus:
             # count one outage twice, and the dead key has already been
             # counted there.
             "job_failed_dead_provider": 0,  # a job died on a refused credential
+            # v2.2.145: the JOB was PARKED because the provider's window
+            # was exhausted -- the same event as
+            # "provider_periodic_limit" seen from the job's side. It is an
+            # INTERVENTION and NOT a deliverable-risk counter: the
+            # outage is already counted there, and the job is not lost --
+            # it resumes when the provider answers again.
+            "job_parked_periodic_limit": 0,  # a job parked on a provider limit
             "budget_auto_extend": 0,          # the kernel granted the role extra budget
             "premature_delivery_blocked": 0,  # a model tried to deliver before the QC ruled
             "v3_phase_recovery": 0,           # the kernel recovered a role stuck in the wrong phase

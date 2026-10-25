@@ -346,6 +346,10 @@ def _probe_payment_refusal() -> dict:
     Token Plan ran out, and the classifier did not hear it: 402 was not
     in the dead-key statuses, the code was the underscore form, and the
     sentence was in no list.
+
+    v2.2.145. The verdict it gets is "periodic" -- an exhausted window
+    is not a broken key -- so the probe also asks about a rate limit
+    (still transient) and a rejected key (still a dead key).
     """
     import httpx
     from openai import APIStatusError
@@ -375,10 +379,159 @@ def _probe_payment_refusal() -> dict:
         "error": {"message": ("Rate limit reached for MiniMax-M3 in requests "
                               "per min. Limit: 1000, Used: 1000."),
                   "type": "requests", "code": "rate_limit_exceeded"}})
+    rejected_key = _exc(401, {
+        "error": {"message": "Incorrect API key provided.",
+                  "type": "invalid_request_error", "code": "invalid_api_key"}})
     return {
         "classified": classify_provider_error(_exc(402, body)),
         "rate_limit": classify_provider_error(rate_limit),
+        "rejected_key": classify_provider_error(rejected_key),
     }
+
+
+async def _probe_periodic_limit() -> dict:
+    """Exercise the DEPLOYED kernel with the provider's real 402.
+
+    v2.2.145. A PERIODIC limit must PARK the job, not end it: the
+    window resets on its own, and the owner's rule is that a key which
+    comes back on its own should be usable again. A refused KEY must
+    still END the job -- a key that does not fix itself.
+
+    A real agent, a real task store and a real task, with the transport
+    patched so the provider answers with the exact body MiniMax sent
+    when the Token Plan ran out. No real provider is involved, and the
+    data root is a scratch directory, so the live company is untouched.
+    """
+    import importlib
+    import shutil
+    import tempfile
+    from unittest import mock
+
+    from agentkernel import agent as agent_mod
+    from agentkernel import model_client as mc
+    from agentkernel.agent import Agent, AgentConfig
+    from agentkernel.bus import MessageBus
+    from agentkernel.message import Message, MessageKind
+    from agentkernel.meter import Meter
+    from agentkernel.task_store import Task, TaskStore
+
+    found = None
+    for name in ("httpx2", "httpx"):
+        try:
+            mod = importlib.import_module(name)
+        except ImportError:
+            continue
+        cls = getattr(mod, "AsyncHTTPTransport", None)
+        if cls is not None:
+            found = (mod, cls)
+            break
+    if found is None:
+        return {"error": "no HTTP transport to patch"}
+    mod, cls = found
+
+    body = {
+        "type": "error",
+        "error": {
+            "type": "insufficient_balance_error",
+            "message": ("The Token Plan usage limit has been reached. To "
+                        "avoid interruption, please upgrade your plan or buy "
+                        "credits and turn on auto consumption. (2067)"),
+            "http_code": "402",
+        },
+        "request_id": "072bce983d168e703177240eae2eb91d",
+    }
+
+    async def handler(self, request, _mod=mod):
+        await request.aread()
+        return _mod.Response(402, json=body, request=request)
+
+    async def _no_sleep(*_a, **_k):
+        return None
+
+    tmp = tempfile.mkdtemp(prefix="v2145-proof-")
+    root = Path(tmp)
+    saved_env = {k: os.environ.get(k) for k in
+                 ("MINIMAX_API_KEY", "MINIMAX_BASE_URL",
+                  "AGENT_CALL_RETRIES", "AGENT_CALL_TIMEOUT")}
+    os.environ["MINIMAX_API_KEY"] = "proof-key-not-real"
+    os.environ["MINIMAX_BASE_URL"] = "https://proof.invalid/v1"
+    os.environ["AGENT_CALL_RETRIES"] = "1"
+    os.environ["AGENT_CALL_TIMEOUT"] = "20"
+    mc.DEAD_PROVIDERS.clear()
+    bus = None
+    try:
+        bus = MessageBus(root / "messages.jsonl")
+        store = TaskStore(root / "tasks.json")
+        task = Task.new("proof job", spec={}, created_by="OWNER")
+        task.id = "t1"
+        store.save(task)
+        cfg = AgentConfig(
+            role="CEO",
+            company_id=COMPANY_ID,
+            system_prompt="proof",
+            inbox=asyncio.Queue(),
+            model_chain=[],
+            thinking_mode_override="off",
+            max_tool_calls_per_turn=8,
+            max_iterations=8,
+            preferred_model="MiniMax-M3",
+        )
+        agent = Agent(
+            config=cfg,
+            bus=bus,
+            tasks=store,
+            meter=Meter(root / "meter.json"),
+            model_client=mc.RealModelClient(),
+        )
+        event = Message.new(
+            from_role="OWNER", to_role="CEO", kind=MessageKind.REQUEST,
+            body={"text": "write the proof job", "task_id": "t1"},
+            task_id="t1", company_id=COMPANY_ID,
+        )
+        with mock.patch.object(cls, "handle_async_request", handler), \
+                mock.patch.object(agent_mod, "_sleep_against_budget", _no_sleep):
+            await agent.think_and_act(event)
+        after = store.get("t1")
+        state = str(getattr(after.state, "value", after.state))
+        counters = getattr(bus, "crutch_counters", {}) or {}
+        # The owner's page is in the message log: the real bus does not
+        # keep published messages in memory.
+        ping_text = ""
+        pings = 0
+        try:
+            for line in (root / "messages.jsonl").read_text(
+                    encoding="utf-8", errors="replace").splitlines():
+                if '"ping_user"' not in line:
+                    continue
+                pings += 1
+                ping_text += " " + line
+        except Exception:  # noqa: BLE001
+            pass
+        return {
+            "state": state,
+            "is_parked": state == "parked",
+            "is_failed": state == "failed",
+            "parked_provider": getattr(after, "parked_provider", ""),
+            "parked_at": bool(getattr(after, "parked_at", 0.0)),
+            "park_counter": counters.get("job_parked_periodic_limit"),
+            "dead_counter": counters.get("job_failed_dead_provider"),
+            "outage_counter": counters.get("provider_periodic_limit"),
+            "pings": pings,
+            "ping_says_periodic": "periodic" in ping_text.lower(),
+        }
+    finally:
+        try:
+            if bus is not None:
+                bus.close()
+        except Exception:  # noqa: BLE001
+            pass
+        mc.DEAD_PROVIDERS.clear()
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 async def main():
@@ -814,23 +967,64 @@ async def main():
            probe.get("counter")),
     )
 
-    # ---- [13] a PAYMENT refusal is a dead key --------------------------------
-    # v2.2.143. The provider's own answer when the Token Plan runs out
-    # is HTTP 402 with "insufficient_balance_error". v2.2.141 read that
-    # as "permanent": the turn ended, but the provider was not blocked
-    # and the owner was not told -- so every job after it made the same
-    # doomed call.
+    # ---- [13] a PAYMENT refusal is a PERIODIC limit --------------------------
+    # v2.2.143, corrected by v2.2.145. The provider's own answer when
+    # the Token Plan runs out is HTTP 402 with
+    # "insufficient_balance_error". v2.2.141 read that as "permanent":
+    # the turn ended, but the provider was not blocked and the owner was
+    # not told -- so every job after it made the same doomed call.
+    #
+    # v2.2.143 made it a dead key, which fixed the wire and broke the
+    # JOB: a plan window resets on its own, and the owner's rule is that
+    # a key which comes back on its own should be usable again. So the
+    # verdict is "periodic" now -- and a refused KEY is still a dead
+    # key, and a rate limit is still transient.
     try:
         probe = _probe_payment_refusal()
     except Exception as exc:  # noqa: BLE001
         probe = {"error": repr(exc)}
-    ok = (probe.get("classified") == "dead_key"
-          and probe.get("rate_limit") == "transient")
+    ok = (probe.get("classified") == "periodic"
+          and probe.get("rate_limit") == "transient"
+          and probe.get("rejected_key") == "dead_key")
     _check(
-        "a payment refusal is a dead key",
+        "a payment refusal is a periodic limit, a refused key is not",
         ok,
-        "the provider's own 402 is classified %r, and a rate limit is still "
-        "%r" % (probe.get("classified"), probe.get("rate_limit")),
+        "the provider's own 402 is classified %r, a rate limit is still %r, "
+        "and a rejected key is still %r"
+        % (probe.get("classified"), probe.get("rate_limit"),
+           probe.get("rejected_key")),
+    )
+
+    # ---- [14] a periodic limit PARKS the job ---------------------------------
+    # v2.2.145. The DEPLOYED kernel is exercised with the provider's own
+    # 402 and a real agent: the job must be PARKED -- not failed -- and
+    # it must say what it is waiting for. A job that ends because a
+    # plan window had not reset yet throws away work that could have
+    # shipped.
+    try:
+        probe = await _probe_periodic_limit()
+    except Exception as exc:  # noqa: BLE001
+        probe = {"error": repr(exc)}
+    ok = (probe.get("is_parked") is True
+          and probe.get("is_failed") is False
+          and probe.get("parked_provider") == "minimax"
+          and probe.get("parked_at") is True
+          and probe.get("park_counter") == 1
+          and probe.get("dead_counter", 0) == 0
+          and probe.get("outage_counter") == 1
+          and probe.get("pings") == 1
+          and probe.get("ping_says_periodic") is True)
+    _check(
+        "a periodic limit parks the job, and the owner is told it is periodic",
+        ok,
+        "the job's state is %r (parked=%s failed=%s), it waits for %r, the "
+        "park counter is %s, the dead-job counter is %s, the outage counter "
+        "is %s, the owner was paged %s time(s) and the page says the limit "
+        "is periodic=%s"
+        % (probe.get("state"), probe.get("is_parked"), probe.get("is_failed"),
+           probe.get("parked_provider"), probe.get("park_counter"),
+           probe.get("dead_counter"), probe.get("outage_counter"),
+           probe.get("pings"), probe.get("ping_says_periodic")),
     )
 
     print("")

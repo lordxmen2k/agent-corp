@@ -790,6 +790,22 @@ async def release_thread(thread_id: str, request: Request = None,
         thread_state = t.state
         recorded = (getattr(t, "legacy_job_id", "") or "").strip()
 
+    # v2.2.145: a job PARKED on the provider's plan limit is not
+    # releasable.
+    #
+    # It is waiting for the provider's window to reset, and the kernel
+    # resumes it by itself. Releasing it would ship whatever happened
+    # to be in the job folder -- a job with no deliverable, signed off
+    # as if it had one. The dashboard hides the button; this is the
+    # same rule at the API, because an API is exactly where a
+    # well-meaning script would reach for it.
+    if (thread_state or "").strip() == "parked":
+        raise HTTPException(
+            409,
+            "this job is parked on the provider's plan limit; it resumes "
+            "by itself when the provider answers again",
+        )
+
     legacy_id, task_id = resolve_legacy_binding(thread_id)
     task_id = task_id or recorded
     if not legacy_id or not task_id:

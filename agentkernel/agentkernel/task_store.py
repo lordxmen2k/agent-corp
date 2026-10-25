@@ -171,6 +171,13 @@ class TaskStore:
             # this field existed carries none, and 0 is the honest
             # answer for a job the kernel has never taken over.
             takeover_count=data.get("takeover_count", 0),
+            # v2.2.145: why this job is parked, and on whose account. A
+            # task written before this field existed carries none, and
+            # empty strings are the honest answer for a job that was
+            # never parked.
+            parked_provider=data.get("parked_provider", ""),
+            parked_reason=data.get("parked_reason", ""),
+            parked_at=data.get("parked_at", 0.0),
         )
 
     def _load_subtasks(self) -> None:
@@ -212,6 +219,14 @@ class TaskStore:
             # save, so the number survives the atomic temp-file +
             # replace round trip and the next boot.
             "takeover_count": getattr(t, "takeover_count", 0) or 0,
+            # v2.2.145: the park marker. It is written on EVERY save, so
+            # the reason and the provider survive the atomic
+            # temp-file + replace round trip and the next boot -- which
+            # is what lets a job that was parked during an outage
+            # resume when the provider comes back.
+            "parked_provider": getattr(t, "parked_provider", "") or "",
+            "parked_reason": getattr(t, "parked_reason", "") or "",
+            "parked_at": getattr(t, "parked_at", 0.0) or 0.0,
         }
 
     def get(self, task_id: str) -> Task | None:

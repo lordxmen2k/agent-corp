@@ -1380,13 +1380,35 @@ class Agent:
                     #
                     # So: a refusal that names the CREDENTIAL stops the
                     # turn. It is not retried, and it is flagged.
-                    if (isinstance(e, ProviderKeyDead)
-                            or classify_provider_error(e) == "dead_key"):
+                    #
+                    # v2.2.145. There are TWO refusals now, and they do
+                    # different things to the JOB. A refused KEY is
+                    # permanent: the key does not fix itself, so the job
+                    # behind it is dead and it ENDS (v2.2.144). An
+                    # exhausted WINDOW is periodic: the key comes back
+                    # on its own, so the job is PARKED and the kernel
+                    # resumes it when the provider answers again.
+                    #
+                    # The verdict is read off the exception when there
+                    # is one, so this loop never re-classifies the
+                    # error and cannot classify it differently from the
+                    # model client that produced it.
+                    verdict = ""
+                    if isinstance(e, ProviderKeyDead):
+                        verdict = str(getattr(e, "verdict", "") or "dead_key")
+                    else:
+                        verdict = classify_provider_error(e)
+                    if verdict in ("dead_key", "periodic"):
                         self._set_state("waiting", f"provider key refused: {e}")
                         await self._flag_dead_provider(e)
-                        # v2.2.144: a job that cannot even ASK the provider
-                        # is DEAD, and a dead job ends.
-                        self._fail_task_for_dead_provider(e)
+                        if verdict == "periodic":
+                            # v2.2.145: a limit that resets is not a
+                            # dead job. Park it and let it resume.
+                            self._park_task_for_periodic_limit(e)
+                        else:
+                            # v2.2.144: a job that cannot even ASK the
+                            # provider is DEAD, and a dead job ends.
+                            self._fail_task_for_dead_provider(e)
                         return _ActResult(new_messages=[], task_complete=False)
                     # Retry on 429/5xx; surface other errors immediately.
                     #
@@ -4117,6 +4139,76 @@ class Agent:
             pass
         log.error("task %s FAILED: %s (%s)", task_id[:8], reason, exc)
 
+    def _park_task_for_periodic_limit(self, exc: Exception) -> None:
+        """A job whose provider is out of quota is PARKED, not ended.
+
+        v2.2.145. The owner's rule: "some providers have daily weekly
+        and monthly limits so when requests are made if an api key comes
+        back on its own then it should be fine to keep going keep that
+        in mind."
+
+        v2.2.144 did the opposite of that for this case. It ended the
+        job on ANY refusal of the credential -- and the live refusal
+        that provoked it (HTTP 402, "The Token Plan usage limit has
+        been reached") is not a broken key, it is a WINDOW. So a plan
+        that had not reset yet killed jobs that had nothing wrong with
+        them, and the customer got a failed job for a reason that was
+        going to fix itself.
+
+        A parked job:
+
+        * is NOT terminal -- it can still ship;
+        * is VISIBLE, and says why it is parked;
+        * is RESUMED by the kernel when the provider answers again --
+          and only then, because a timer is not evidence; and
+        * is BOUNDED -- the job's deadline ends it if the limit
+          outlasts the work, so a parked job cannot live for ever.
+
+        The provider is still blocked and the owner is still told once
+        (``_flag_dead_provider``): no request is forced against a
+        provider that has already refused.
+        """
+        task_id = self.current_task_id
+        if not task_id or not self.tasks:
+            return
+        try:
+            task = self.tasks.get(task_id)
+        except Exception:  # noqa: BLE001
+            return
+        if task is None or task.state in TaskState.terminal():
+            return
+        if task.state == TaskState.PARKED:
+            # Already parked. Several agents can lose the same provider
+            # in the same outage, and parking a parked job again would
+            # write the same note twice and count the same park twice.
+            return
+        provider = str(getattr(exc, "provider", "") or "the provider")
+        reason = (
+            f"the {provider} account is out of quota for now; the job is "
+            f"parked and resumes by itself when the provider's window "
+            f"resets"
+        )
+        try:
+            task.transition(TaskState.PARKED, by="kernel", note=reason)
+            # The marker rides on the JOB, so a company that restarts
+            # mid-outage still knows which provider to wait for.
+            task.parked_provider = provider
+            task.parked_reason = reason
+            task.parked_at = time.time()
+            task.add_note("kernel", reason)
+            self.tasks.save(task)
+        except Exception:  # noqa: BLE001
+            log.exception("could not park task %s after the provider's "
+                          "limit was reached", task_id[:8])
+            return
+        try:
+            self.bus.crutch_counters["job_parked_periodic_limit"] = (
+                self.bus.crutch_counters.get("job_parked_periodic_limit", 0) + 1
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        log.error("task %s PARKED: %s (%s)", task_id[:8], reason, exc)
+
     async def _flag_dead_provider(self, dead: Any) -> None:
         """Tell the operator that a provider's API key is not usable.
 
@@ -4129,28 +4221,56 @@ class Agent:
         report happens ONCE per outage: the first agent to walk into
         the wall says so, and the rest of the company does not repeat
         it.
+
+        v2.2.145. The message depends on the VERDICT, because the two
+        refusals need different things from the operator. A refused
+        KEY needs a human to fix it. A PERIODIC limit does not: it
+        resets on its own, the job is parked, and the kernel resumes
+        it -- so the operator is told what is happening and that no
+        action is needed unless they want the job to run sooner.
         """
         provider = str(getattr(dead, "provider", "") or "provider")
         if not DEAD_PROVIDERS.claim_report(provider):
             # Somebody already told the operator about this outage.
             return
+        verdict = str(getattr(dead, "verdict", "") or "dead_key")
         detail = str(getattr(dead, "detail", "") or "the credential was rejected")
         env_var = f"{provider.upper()}_API_KEY"
         try:
-            self.bus.crutch_counters["provider_dead_key"] = (
-                self.bus.crutch_counters.get("provider_dead_key", 0) + 1)
+            # The two counters are written out longhand, not through a
+            # variable: the counter audit in the test suite reads the
+            # SOURCE to find out which behaviours are counted, and a
+            # computed name is invisible to it.
+            if verdict == "periodic":
+                self.bus.crutch_counters["provider_periodic_limit"] = (
+                    self.bus.crutch_counters.get("provider_periodic_limit", 0) + 1)
+            else:
+                self.bus.crutch_counters["provider_dead_key"] = (
+                    self.bus.crutch_counters.get("provider_dead_key", 0) + 1)
         except Exception:  # noqa: BLE001
-            log.exception("could not record the dead provider key")
+            log.exception("could not record the %s outage", verdict)
         log.error("provider key refused: %s", dead)
         try:
-            await self._ping_user(
-                f"{provider} API key is not usable",
-                (f"The {provider} provider refused the request: {detail}. "
-                 "The kernel stopped calling it instead of retrying, so no "
-                 "further money is spent against it. Fix the credential "
-                 f"({env_var}, or the company settings) and the provider "
-                 "will be used again."),
-            )
+            if verdict == "periodic":
+                await self._ping_user(
+                    f"{provider} API key is out of quota for now",
+                    (f"The {provider} account is out of quota: {detail}. "
+                     "The kernel stopped calling it instead of retrying, so "
+                     "no further money is spent against it. This limit is "
+                     "PERIODIC -- the same key works again when the "
+                     "provider's window resets, so the job is parked and "
+                     "resumes by itself. To make it run sooner, top up "
+                     f"({env_var}, or the company settings)."),
+                )
+            else:
+                await self._ping_user(
+                    f"{provider} API key is not usable",
+                    (f"The {provider} provider refused the request: {detail}. "
+                     "The kernel stopped calling it instead of retrying, so no "
+                     "further money is spent against it. Fix the credential "
+                     f"({env_var}, or the company settings) and the provider "
+                     "will be used again."),
+                )
         except Exception:  # noqa: BLE001
             # The flag must never break the turn it is reporting on.
             log.exception("could not notify the owner of the dead %s key",

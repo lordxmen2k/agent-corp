@@ -5,7 +5,11 @@ export type ThinkingMode = "auto" | "always" | "off";
 export type BotKind = "chief_of_staff" | "worker";
 export type BotStatus = "starting" | "running" | "paused" | "error" | "superseded";
 export type ThreadKind = "user_prompt" | "routine_run" | "webhook";
-export type ThreadState = "open" | "awaiting_user" | "awaiting_bot" | "done" | "abandoned";
+// "parked" is NOT "awaiting_user": the provider is out of plan quota
+// and the kernel resumes the job by itself when the window resets.
+// The customer has nothing to answer, so the dashboard never offers
+// them a Release button for it.
+export type ThreadState = "open" | "awaiting_user" | "awaiting_bot" | "parked" | "done" | "abandoned";
 export type RoutineSchedule = "cron" | "interval";
 export type PluginKind = "internal" | "mcp";
 export type Capability = "reasoning" | "image" | "video" | "tts" | "asr" | "music" | "voice" | "tool";

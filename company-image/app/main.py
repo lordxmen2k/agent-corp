@@ -38,7 +38,13 @@ from agentkernel.agent import Agent, AgentConfig
 from agentkernel.bus import MessageBus
 from agentkernel.message import Message, MessageKind, OWNER
 from agentkernel.meter import Meter
-from agentkernel.model_client import RealModelClient
+# v2.2.145: the registry of providers whose key was refused, and the
+# TaskState enum. The parked-job watchdog reads the registry -- it is
+# the SAME process-wide object the agents write to, because the
+# company runs its agents in this process -- and the park state is a
+# first-class task state, not a note.
+from agentkernel.model_client import DEAD_PROVIDERS, RealModelClient
+from agentkernel.task import TaskState
 from agentkernel.task_store import TaskStore
 # v2.2.130: the canonical ROLE -> CAPABILITY attribution. It lives in
 # the kernel so the kernel, the company image and the tests all read
@@ -821,12 +827,129 @@ async def lifespan(app: FastAPI):
     # to advance (e.g. Sales+CFO barrier stalled and the kernel
     # auto-delegated to a COO that crashed).
     state.submitted_wakeup_task = asyncio.create_task(_submitted_wakeup_loop())
+    # v2.2.145: the parked-job watchdog. A job parked on the provider's
+    # plan limit waits here, and this loop is what wakes it when the
+    # provider answers again -- and what ends it when the limit
+    # outlasts the job's deadline. Without it a parked job would sit
+    # for ever, which is the exact defect v2.2.144 fixed for the
+    # permanent case.
+    state.parked_resume_task = asyncio.create_task(_parked_resume_loop())
     yield
     await _stop_agents()
     if state.dashboard_pump_task:
         state.dashboard_pump_task.cancel()
     if getattr(state, "submitted_wakeup_task", None):
         state.submitted_wakeup_task.cancel()
+    if getattr(state, "parked_resume_task", None):
+        state.parked_resume_task.cancel()
+
+
+async def _parked_resume_loop() -> None:
+    """v2.2.145: resume the jobs that are PARKED on a provider limit.
+
+    A job is parked when the model's provider answered with a PERIODIC
+    refusal -- HTTP 402, "The Token Plan usage limit has been reached"
+    -- because the owner's rule is that such a limit resets on its own
+    and the job must be able to carry on when it does.
+
+    This loop is the other half of that promise:
+
+    * while the provider is still blocked, the job stays parked and NO
+      request goes on the wire. The provider's own cooldown decides how
+      often a probe is allowed, not this loop's clock.
+    * when the provider is no longer blocked, the job goes back to
+      'submitted' and the CEO is woken with the brief, so the work
+      continues from the job folder where it stopped.
+    * if the job's DEADLINE passes while it is parked, the job ends
+      with the reason. A parked job is not a job that lives for ever.
+
+    The provider's block lives in the kernel's process-wide registry
+    (``DEAD_PROVIDERS``), and the company runs its agents in this same
+    process -- so this loop reads the very registry the agents wrote.
+    """
+    s = _state()
+    import time as _t
+    while True:
+        try:
+            await asyncio.sleep(60)
+            await _resume_parked_jobs(s, _t.time())
+        except asyncio.CancelledError:
+            return
+        except Exception:  # noqa: BLE001
+            log.exception("parked-resume: the loop hit an error")
+
+
+async def _resume_parked_jobs(s, now: float) -> None:
+    """Move the parked jobs on: resume them, or end them.
+
+    Split out of the loop so it can be exercised directly -- a
+    watchdog that can only be tested by waiting a minute is a watchdog
+    nobody tests.
+    """
+    try:
+        tasks = list(s.tasks.all())
+    except Exception:  # noqa: BLE001
+        return
+    for t in tasks:
+        try:
+            if getattr(t, "state", None) is None:
+                continue
+            if t.state.value != "parked":
+                continue
+            provider = str(getattr(t, "parked_provider", "") or "")
+            deadline = float(getattr(t, "deadline_at", 0.0) or 0.0)
+            # v2.2.145. A parked job is BOUNDED. The limit outlasting
+            # the work ends the job, with the reason -- a customer must
+            # never be left with a job that never ends.
+            if deadline and deadline < now:
+                reason = (f"the {provider or 'provider'} account stayed out "
+                          f"of quota until the job's deadline passed")
+                t.transition(TaskState.FAILED, by="kernel", note=reason)
+                t.add_note("kernel", reason)
+                t.parked_provider = ""
+                t.parked_reason = ""
+                t.parked_at = 0.0
+                s.tasks.save(t)
+                log.warning("parked-resume: task %s ended -- %s",
+                            str(t.id)[:8], reason)
+                continue
+            # Still blocked? Then the provider has NOT answered, and a
+            # timer is not evidence. The job waits, and no request goes
+            # on the wire.
+            if provider and DEAD_PROVIDERS.blocked(provider) is not None:
+                continue
+            # The provider is available again (or the job was parked
+            # without a provider marker). Resume it.
+            spec = t.spec if isinstance(t.spec, dict) else {"text": str(t.spec or "")}
+            t.transition(TaskState.SUBMITTED, by="kernel", force=True,
+                         note="the provider's limit reset; the job resumes")
+            t.parked_provider = ""
+            t.parked_reason = ""
+            t.parked_at = 0.0
+            s.tasks.save(t)
+            wake = Message.new(
+                from_role="OWNER",
+                to_role="CEO",
+                kind=MessageKind.REQUEST,
+                body={
+                    "title": t.title,
+                    "spec": spec,
+                    "task_id": t.id,
+                    "title_short": t.title,
+                    "deadline_at": t.deadline_at,
+                    "resumed_from_park": True,
+                },
+                task_id=t.id,
+                company_id=COMPANY_ID,
+            )
+            await s.bus.publish(wake)
+            log.warning("parked-resume: task %s resumed -- the provider "
+                        "answered again", str(t.id)[:8])
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("parked-resume: could not settle task %s",
+                          str(getattr(t, "id", ""))[:8])
 
 
 async def _submitted_wakeup_loop() -> None:

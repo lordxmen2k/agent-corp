@@ -130,6 +130,11 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.141: a provider refused the API KEY. The kernel
             # stopped calling it instead of retrying.
             "provider_dead_key",
+            # v2.2.145: a provider's ACCOUNT is out of quota for now --
+            # a periodic window, not a broken key. The same outage seen
+            # from the two sides: the provider's, and the job's.
+            "provider_periodic_limit",
+            "job_parked_periodic_limit",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

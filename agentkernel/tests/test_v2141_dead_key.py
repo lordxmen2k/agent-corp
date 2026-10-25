@@ -16,8 +16,13 @@ Two things were wrong, and this file pins both down:
      can -- so the SDK's retry was pure waste.
 
   2. A REFUSAL OF THE CREDENTIAL WAS NOT DISTINGUISHABLE FROM A BLIP.
-     A 401, a 403 and an out-of-quota 429 are permanent. Retrying them
-     cannot succeed.
+     A 401 and a 403 are permanent. Retrying them cannot succeed.
+
+     v2.2.145 splits the refusals further: an out-of-quota answer is a
+     PERIODIC limit (the window resets), not a dead key. The wire
+     behaviour is identical -- one request, provider blocked, owner
+     told once -- but the JOB's fate differs, and that is proved in
+     ``test_v2145_periodic_limit.py``.
 
 The fault is injected at the TRANSPORT, exactly like
 ``test_provider_faults``: the real SDK, the real model client, the
@@ -98,7 +103,9 @@ _KEY_REJECTED = _status(401, {
     },
 })
 
-#: The account is out of quota. A 429, but a PERMANENT one.
+#: The account is out of quota. A 429, and a PERIODIC one: the window
+#: resets on its own. (v2.2.145 split this away from the dead-key
+#: verdict -- see the note in the classifier tests below.)
 _OUT_OF_QUOTA = _status(429, {
     "error": {
         "message": ("You exceeded your current quota, please check your "
@@ -297,6 +304,25 @@ class TestADeadKeyIsFlagged(_DeadKeyTestBase):
         with _provider_faults(faults):
             agent = self._agent()
             asyncio.run(agent.think_and_act(self._event()))
+        # v2.2.145. The out-of-quota fixture is the PERIODIC verdict now
+        # (an exhausted window, not a broken key), so it is counted by
+        # the periodic counter. The dead-key counter counts the 401.
+        self.assertEqual(
+            self.bus.crutch_counters.get("provider_periodic_limit"), 1,
+            "the outage was not counted",
+        )
+        self.assertEqual(
+            self.bus.crutch_counters.get("provider_dead_key"), 0,
+            "a periodic limit was counted as a dead key",
+        )
+
+    def test_a_rejected_key_is_counted_as_a_dead_key(self) -> None:
+        """The other half of the split: a 401 IS a dead key."""
+        os.environ["AGENT_CALL_RETRIES"] = "4"
+        faults = _Faults([_KEY_REJECTED])
+        with _provider_faults(faults):
+            agent = self._agent()
+            asyncio.run(agent.think_and_act(self._event()))
         self.assertEqual(
             self.bus.crutch_counters.get("provider_dead_key"), 1,
             "the dead key was not counted",
@@ -310,8 +336,8 @@ class TestADeadKeyIsFlagged(_DeadKeyTestBase):
             agent = self._agent()
             asyncio.run(agent.think_and_act(self._event()))
         self.assertEqual(
-            self.bus.crutch_counters.by_name("t1").get("provider_dead_key"), 1,
-            "the job that hit the dead key was not charged for it",
+            self.bus.crutch_counters.by_name("t1").get("provider_periodic_limit"), 1,
+            "the job that hit the provider limit was not charged for it",
         )
         self.assertEqual(
             self.bus.crutch_risk_total_for("t1"), 1,
@@ -519,10 +545,29 @@ class TestTheClassifier(unittest.TestCase):
             "dead_key",
         )
 
-    def test_an_out_of_quota_429_is_a_dead_key(self) -> None:
+    def test_an_out_of_quota_429_is_a_periodic_limit(self) -> None:
+        """v2.2.145: an exhausted quota is a WINDOW, not a dead key.
+
+        The owner's rule: "some providers have daily weekly and monthly
+        limits so when requests are made if an api key comes back on its
+        own then it should be fine to keep going keep that in mind."
+
+        So the verdict is "periodic": the provider is still blocked and
+        the owner is still told (the job is not forced against a
+        refused account), but the JOB behind it is parked and resumes
+        when the window resets -- instead of being killed by a limit
+        that was always going to end on its own.
+        """
         self.assertEqual(
             classify_provider_error(self._exc(
                 429, "You exceeded your current quota", "insufficient_quota")),
+            "periodic",
+        )
+
+    def test_a_rejected_key_is_still_a_dead_key(self) -> None:
+        """The case that ENDS a job. A 401 does not fix itself."""
+        self.assertEqual(
+            classify_provider_error(self._exc(401, "Incorrect API key provided")),
             "dead_key",
         )
 

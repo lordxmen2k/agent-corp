@@ -583,6 +583,59 @@ third hours, for five zeros that were already known.
   late refusal.
 - The story and the rule: [10.148].
 
+## v2.2.145 -- 2026-10-24
+
+**A PERIODIC LIMIT PARKS THE JOB; A DEAD KEY ENDS IT.**
+
+v2.2.143 and v2.2.144 were both about the same refusal -- MiniMax's HTTP
+402 -- and both were right about the wire and wrong about the JOB. v2.2.144
+filed "the plan window is exhausted" under "the credential was refused",
+and a window that resets does not deserve the same fate as a key that
+does not.
+
+The owner's rule: "some providers have daily weekly and monthly limits so
+when requests are made if an api key comes back on its own then it should
+be fine to keep going keep that in mind."
+
+- **The refusals are split.** `DEAD_KEY_STATUS` is `{401, 403}` again and
+  402 moved to the new `PERIODIC_LIMIT_STATUS`; the classifier now returns
+  a third verdict, `periodic`, for a payment refusal, an exhausted quota
+  and an exhausted credit balance. A plain rate limit is still
+  `transient` -- the company runs on one provider, and a busy minute must
+  not park the whole company.
+- **A periodic refusal PARKS the job** (`TaskState.PARKED`): not terminal,
+  visible, and it says what it is waiting for. A refused key still ENDS
+  the job (v2.2.144).
+- **A parked job says what it is.** It is not `awaiting_user_approval` --
+  nobody has to decide anything, and the customer cannot act on a
+  provider's plan window. The control plane maps it to its own thread
+  state, the dashboard renders "Parked -- waiting on the provider's plan
+  window, it resumes by itself", and the release button is NOT offered:
+  releasing it would ship a job with no deliverable. The API refuses it
+  with a 409 too.
+- **A parked job is BOUNDED.** The marker rides on the JOB
+  (`parked_provider`, `parked_reason`, `parked_at`), so a company that
+  restarts mid-outage still knows which provider to wait for. The
+  company's watchdog resumes the job when the provider really answers --
+  not on a timer, because a timer is not evidence -- and ends it at its
+  deadline if the limit outlasts the work.
+- **A periodic limit gets its own cooldown** (`AGENT_PERIODIC_LIMIT_COOLDOWN`,
+  3600 s by default) because a window that resets daily cannot be probed
+  every five minutes. While the provider is blocked, no request goes on
+  the wire.
+- `agentkernel/tests/test_v2145_periodic_limit.py` -- **13 of 21 checks
+  fail on v2.2.144**; the 8 that pass on both trees are the old cases (a
+  rate limit is still transient and still retried, a 500 is still
+  transient, a healthy call changes nothing, a refused key still ends the
+  job, one page per outage, no second request against a refused
+  account).
+- `company-image/tests/test_v2145_parked_resume.py` -- **4 checks, all 4
+  fail on v2.2.144**: the old company had no way to park a job at all.
+- `control-plane/tests/test_v2145_parked_state.py` -- **3 of 5 fail on
+  v2.2.144**: without the mapping a parked job was reported as
+  `working:sales_review`.
+- The story and the rule: [10.149].
+
 ## v2.2.140 -- 2026-10-24
 
 **ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT.**

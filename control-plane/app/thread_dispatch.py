@@ -720,6 +720,12 @@ def poll_thread(thread_id: str) -> dict:
         # for a job that was actually waiting for the operator -- and
         # the release button never appeared.
         "awaiting_user_approval": "awaiting_user",
+        # v2.2.145: a job PARKED on the provider's plan limit is not
+        # waiting for the customer -- it is waiting for the provider's
+        # window to reset, and the kernel resumes it by itself. It gets
+        # its own state so the dashboard does not tell the customer it
+        # has a question they can answer.
+        "parked": "parked",
     }
     if cancelled:
         # Terminal. Nothing below may move it.

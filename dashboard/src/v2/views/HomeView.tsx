@@ -28,6 +28,10 @@ function timeAgo(t: number): string {
 function humanState(thread: Thread): { label: string; tone: "ok" | "wait" | "warn" } {
   if (thread.state === "done") return { label: "Done", tone: "ok" };
   if (thread.state === "awaiting_user") return { label: "Waiting on you", tone: "warn" };
+  // v2.2.145: a PARKED job is waiting on the provider's plan window,
+  // not on the customer. It gets its own label so the home screen
+  // does not claim the customer has something to answer.
+  if (thread.state === "parked") return { label: "Parked", tone: "warn" };
   if (thread.state === "abandoned") return { label: "Abandoned", tone: "warn" };
   // live status: looking at thread.live.state gives the most recent task event
   const live = (thread as any).live;
@@ -169,7 +173,11 @@ export function HomeView() {
   };
 
   const active = threads.filter((t) => t.state === "open" || t.state === "awaiting_bot");
-  const recent = threads.filter((t) => t.state === "done" || t.state === "awaiting_user" || t.state === "abandoned").slice(0, 6);
+  // v2.2.145: a PARKED job belongs here too. It is not running and it
+  // is not finished -- it is waiting on the provider's plan window, and
+  // a job that waits for nothing is a job the customer never hears
+  // about again.
+  const recent = threads.filter((t) => t.state === "done" || t.state === "awaiting_user" || t.state === "parked" || t.state === "abandoned").slice(0, 6);
   const chief = bots.find((b) => b.kind === "chief_of_staff");
   const workerBots = bots.filter((b) => b.kind === "worker");
 

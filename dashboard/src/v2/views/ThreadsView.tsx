@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, Bot, Thread, ThinkingMode } from "../lib/api";
 import { BotPortrait } from "../BotPortrait";
@@ -18,7 +18,7 @@ function timeAgo(t: number): string {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
-function humanState(thread: Thread, live: any | null): { label: string; tone: string; sub: string } {
+export function humanState(thread: Thread, live: any | null): { label: string; tone: string; sub: string } {
   // Priority: live.state > thread.state
   const st = (live && live.state) || thread.state;
   // v2.1: pull the kernel-side failure note (persisted by
@@ -39,6 +39,12 @@ function humanState(thread: Thread, live: any | null): { label: string; tone: st
   };
   if (st === "declined") return { label: "Declined", tone: "text-amber", sub: live?.last_message?.body?.note || "The Bot passed on this one." };
   if (st === "awaiting_user" || st === "blocked") return { label: "Waiting on you", tone: "text-amber", sub: "The Bot has a question." };
+  // v2.2.145: a PARKED job is waiting on the PROVIDER's plan window,
+  // not on a person. The customer cannot act on it -- the kernel
+  // resumes the job by itself when the provider's quota resets -- so
+  // it must not borrow the "Waiting on you" state, which offers a
+  // Release button and a question the customer was never asked.
+  if (st === "parked") return { label: "Parked", tone: "text-amber", sub: "Waiting on the provider's plan window — it resumes by itself." };
   if (st === "abandoned") return {
     label: "Abandoned",
     tone: "text-text-muted",
@@ -56,6 +62,29 @@ function humanState(thread: Thread, live: any | null): { label: string; tone: st
 function listHumanLabel(thread: Thread, live: any | null): { label: string; tone: string } {
   const h = humanState(thread, live);
   return { label: h.label, tone: h.tone };
+}
+
+/**
+ * Whether this job is waiting for the CUSTOMER to release it.
+ *
+ * v2.2.145: a job PARKED on the provider's plan limit is never one of
+ * them. The provider is out of quota, so there is no deliverable to
+ * ship -- a Release button there would ship an empty job, and the
+ * customer has nothing to decide. The kernel resumes a parked job by
+ * itself when the provider's window resets.
+ *
+ * A job parked waiting for a HUMAN is a different thing entirely:
+ * there the customer really does have to decide, so the button stays.
+ */
+export function needsRelease(thread: Thread, live: any | null): boolean {
+  const parked =
+    thread.state === "parked" ||
+    (!!live && String(live.state || "") === "parked");
+  if (parked) return false;
+  return (
+    thread.state === "awaiting_user" ||
+    !!(live && /awaiting_user_approval/.test(String(live.state || "")))
+  );
 }
 
 export function ThreadsView() {
@@ -209,7 +238,11 @@ export function ThreadsView() {
   const sortedThreads = useMemo(() => {
     let list = [...threads];
     if (filter === "active") list = list.filter((t) => t.state === "open" || t.state === "awaiting_bot");
-    else if (filter === "waiting") list = list.filter((t) => t.state === "awaiting_user");
+    // v2.2.145: a PARKED job is waiting too -- on the provider's plan
+    // window. The customer is not the one being waited on, but
+    // hiding it from this tab would make it invisible: the job would
+    // sit still and the dashboard would say nothing.
+    else if (filter === "waiting") list = list.filter((t) => t.state === "awaiting_user" || t.state === "parked");
     else if (filter === "done") list = list.filter((t) => t.state === "done");
     // Pinned jobs first, then most recent. The API already orders the
     // list that way -- `pinned DESC, updated_at DESC` -- and the
@@ -523,9 +556,7 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
   // requires sign-off, or the quality-budget gate refused to ship it
   // unattended. Releasing it used to mean calling the company
   // runtime's API by hand.
-  const needsRelease =
-    thread.state === "awaiting_user" ||
-    (live && /awaiting_user_approval/.test(String(live.state || "")));
+  const showRelease = needsRelease(thread, live);
 
   // The legacy company that ran this job. The thread carries it in
   // assigned_bots as "legacy:<company_id>"; the live view knows it too.
@@ -775,7 +806,7 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
 
       {/* Actions */}
       <div className="mt-6 flex flex-wrap items-center gap-2">
-        {needsRelease && (
+        {showRelease && (
           <button
             disabled={releasing}
             onClick={release}

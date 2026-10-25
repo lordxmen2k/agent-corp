@@ -225,21 +225,40 @@ def _tool_name(raw: Any) -> str:
 # So the SDKs get ``max_retries=0`` (the kernel decides), and a refusal
 # that names the CREDENTIAL is not transient and is never retried.
 
-#: HTTP statuses that mean the credential itself was refused.
+#: HTTP statuses that mean the CREDENTIAL itself was refused.
 #:
-#: v2.2.143. 402 (Payment Required) joined 401 and 403, because it says
-#: the same thing: this account cannot pay, so the request cannot
-#: succeed and must not be forced. The live proof is MiniMax's own
-#: answer when the Token Plan limit is reached -- HTTP 402 with
+#: 401 and 403 say the key is wrong. That is permanent: a key that is
+#: wrong does not fix itself, so a job that depends on it is a dead job
+#: and it ends (v2.2.144).
+#:
+#: v2.2.145. 402 (Payment Required) LEFT this list, and that is the
+#: whole point of this version. The live proof is MiniMax's own answer
+#: when the Token Plan limit is reached -- HTTP 402 with
 #: ``{"error": {"type": "insufficient_balance_error", "message": "The
 #: Token Plan usage limit has been reached. ... please upgrade your plan
 #: or buy credits and turn on auto consumption."}}``.
 #:
-#: Before this, that answer was read as "permanent": the turn ended (so
-#: it was not retried) but the provider was NOT blocked and the owner
-#: was NOT told -- so every job after it made the same doomed call and
-#: nobody knew why.
-DEAD_KEY_STATUS = frozenset({401, 402, 403})
+#: That is not a dead key. It is a WINDOW that is exhausted: the plan
+#: resets and the very same key works again. The owner's rule: "some
+#: providers have daily weekly and monthly limits so when requests are
+#: made if an api key comes back on its own then it should be fine to
+#: keep going keep that in mind."
+#:
+#: v2.2.143 had 402 in this list, which made a periodic limit look like
+#: a broken key -- and v2.2.144 then ENDED the job on it. Both halves
+#: were right about the wire (do not retry a refused request) and wrong
+#: about the JOB (a limit that resets is not a dead job). So 402 is
+#: now a PERIODIC limit: the provider is still blocked and the owner is
+#: still told once, but the job is parked and resumed by itself.
+DEAD_KEY_STATUS = frozenset({401, 403})
+
+#: HTTP statuses that mean the ACCOUNT is out of quota for now.
+#:
+#: v2.2.145. 402 says "this window is exhausted", not "this key is
+#: wrong". A retry cannot succeed inside the window -- so the provider
+#: is blocked and the owner is told, exactly as before -- but the limit
+#: ends on its own, so the job behind it is parked rather than killed.
+PERIODIC_LIMIT_STATUS = frozenset({402})
 
 #: Error codes providers use for "this account cannot pay".
 QUOTA_ERROR_CODES = frozenset({
@@ -424,20 +443,34 @@ def _transport_shaped(exc: BaseException) -> bool:
 
 
 def classify_provider_error(exc: BaseException) -> str:
-    """Classify a provider failure: "dead_key", "transient" or "permanent".
+    """Classify a provider failure.
+
+    ``dead_key``, ``periodic``, ``transient`` or ``permanent``.
 
     v2.2.141. The ONE place that decides what a provider error means.
     Before this, the decision was a list of substrings in the agent
     loop, and it had no way to say "the credential is dead" -- so a
     dead key looked like a hiccup and was retried until the cap.
 
-    * ``dead_key`` -- the CREDENTIAL was refused: 401/403, out of
-      quota, out of credit. A retry cannot succeed. It can only cost
-      the customer money.
+    * ``dead_key`` -- the CREDENTIAL was refused: 401/403, an invalid
+      key, a revoked key. A retry cannot succeed. It can only cost the
+      customer money, and the key does not fix itself, so the job
+      behind it is a dead job and it ENDS (v2.2.144).
+    * ``periodic`` -- the ACCOUNT is out of quota for now: 402, out of
+      quota, out of credit. A retry cannot succeed either, so the
+      provider is blocked and the owner is told -- but this is a
+      WINDOW, and the key works again when it resets. So the job is
+      PARKED, and the kernel resumes it by itself (v2.2.145).
     * ``transient`` -- the request may still work: a timeout, a
       dropped socket, 408/409/429, a 5xx. Worth retrying.
     * ``permanent`` -- the request itself is wrong (a 400, an unknown
       model). Retrying it repeats the mistake.
+
+    v2.2.145. The split between ``dead_key`` and ``periodic`` is the
+    owner's rule about periodic provider limits. Before it there were
+    three answers and the third one -- "the account cannot pay" -- was
+    filed under "dead key", which killed jobs that had nothing wrong
+    with them except a plan window that had not reset yet.
     """
     status = _status_of(exc)
     blob = " ".join([
@@ -448,10 +481,12 @@ def classify_provider_error(exc: BaseException) -> str:
 
     if status in DEAD_KEY_STATUS:
         return "dead_key"
+    if status in PERIODIC_LIMIT_STATUS:
+        return "periodic"
     if any(code in blob for code in QUOTA_ERROR_CODES):
-        return "dead_key"
+        return "periodic"
     if any(phrase in blob for phrase in QUOTA_PHRASES):
-        return "dead_key"
+        return "periodic"
     if any(phrase in blob for phrase in INVALID_KEY_PHRASES):
         return "dead_key"
     if status is not None:
@@ -473,19 +508,37 @@ class ProviderKeyDead(Exception):
     retry against one of these cannot succeed; it can only spend the
     customer's money. So the kernel stops, says so, and lets the chain
     move on to a provider that can still answer.
+
+    v2.2.145. The exception now carries the VERDICT, because there are
+    two different facts here and the job's fate depends on which one it
+    is:
+
+    * ``dead_key`` -- the key was refused. The job ends (v2.2.144).
+    * ``periodic`` -- the account's WINDOW is exhausted. The job is
+      parked and resumes when the window resets (v2.2.145).
+
+    The verdict travels with the exception so the caller never has to
+    re-classify the error (and cannot classify it differently), and so
+    the chain's "this provider is blocked" path can carry the same
+    verdict the live call produced.
     """
 
     def __init__(self, provider: str, model: str = "", detail: str = "",
-                 status: int | None = None) -> None:
+                 status: int | None = None,
+                 verdict: str = "dead_key") -> None:
         self.provider = provider
         self.model = model
         self.detail = redact_secrets(detail)
         self.status = status
+        self.verdict = verdict if verdict in ("dead_key", "periodic") else "dead_key"
         super().__init__(self.describe())
 
     def describe(self) -> str:
         """One line an operator can act on."""
-        bits = [f"the {self.provider} API key was refused"]
+        if self.verdict == "periodic":
+            bits = [f"the {self.provider} account is out of quota for now"]
+        else:
+            bits = [f"the {self.provider} API key was refused"]
         if self.model:
             bits.append(f"(model {self.model})")
         if self.status:
@@ -514,41 +567,80 @@ class DeadProviderRegistry:
         self._episodes: dict[str, dict[str, Any]] = {}
 
     @staticmethod
-    def cooldown() -> float:
-        """How long a refused provider stays blocked, in seconds."""
+    def cooldown(verdict: str = "dead_key") -> float:
+        """How long a refused provider stays blocked, in seconds.
+
+        v2.2.145. The two verdicts get DIFFERENT cooldowns, because
+        they are different facts.
+
+        A refused KEY is fixed by a human, and the operator may want
+        it back in minutes. A PERIODIC limit resets on its own -- daily,
+        weekly, monthly -- so probing it every five minutes is both
+        wasteful and pointless: inside the window it can only fail.
+        The periodic cooldown is longer on purpose, and the job parked
+        behind it waits.
+        """
+        if verdict == "periodic":
+            var, default = "AGENT_PERIODIC_LIMIT_COOLDOWN", 3600.0
+        else:
+            var, default = "AGENT_DEAD_KEY_COOLDOWN", 300.0
         try:
-            return max(0.0, float(os.environ.get("AGENT_DEAD_KEY_COOLDOWN", "300")))
+            return max(0.0, float(os.environ.get(var, str(default))))
         except (TypeError, ValueError):
-            return 300.0
+            return default
 
     def mark(self, provider: str, model: str, detail: str,
-             status: int | None = None) -> dict[str, Any]:
-        """Record that the provider's key was refused.
+             status: int | None = None,
+             verdict: str = "dead_key") -> dict[str, Any]:
+        """Record that the provider refused the request.
 
         The episode is kept for the life of the process: the operator is
         told ONCE per provider. A second agent that walks into the same
         wall must not page the owner again -- and a key that is still
         dead five minutes later must not start a second page either.
+
+        v2.2.145. The episode now carries the VERDICT, because the
+        cooldown and the job's fate both depend on which refusal this
+        was, and the chain's "this provider is blocked" path has to
+        raise the same verdict the live call produced.
         """
         now = time.time()
+        verdict = verdict if verdict in ("dead_key", "periodic") else "dead_key"
         existing = self._episodes.get(provider)
         if existing is not None:
             existing["last_detail"] = redact_secrets(detail)
             existing["hits"] = int(existing.get("hits", 1)) + 1
-            existing["until"] = now + self.cooldown()
+            existing["until"] = now + self.cooldown(verdict)
+            existing["verdict"] = verdict
             return existing
         episode = {
             "provider": provider,
             "model": model,
             "detail": redact_secrets(detail),
             "status": status,
+            "verdict": verdict,
             "at": now,
-            "until": now + self.cooldown(),
+            "until": now + self.cooldown(verdict),
             "reported": False,
             "hits": 1,
         }
         self._episodes[provider] = episode
         return episode
+
+    def resolve(self, provider: str) -> bool:
+        """The provider ANSWERED again, so the outage is over.
+
+        v2.2.145. The episode is dropped, which means the next outage
+        is a NEW outage and gets its own page. Without this, a provider
+        that came back and then failed again would never be reported
+        twice in the life of the process -- and the operator would
+        never hear about the second one.
+
+        It is also the signal a parked job waits for: the job resumes
+        because the provider really answered, not because a timer said
+        so.
+        """
+        return self._episodes.pop(provider, None) is not None
 
     def blocked(self, provider: str) -> dict[str, Any] | None:
         """The episode blocking this provider, if it is still blocked."""
@@ -949,10 +1041,16 @@ class RealModelClient:
                     m_id, blocked.get("detail") or "the key was refused",
                     float(blocked.get("until") or 0) - time.time(),
                 )
+                # v2.2.145. The SKIP carries the verdict the live call
+                # produced. A provider blocked by a PERIODIC limit must
+                # not come back as a dead key, or the job behind it
+                # would be killed by a limit that was always going to
+                # end on its own.
                 dead_exc = ProviderKeyDead(
                     prov, m_id,
                     detail=str(blocked.get("detail") or ""),
                     status=blocked.get("status"),
+                    verdict=str(blocked.get("verdict") or "dead_key"),
                 )
                 continue
             # Every provider call is a SPAN: what ran, on which model, for
@@ -979,11 +1077,22 @@ class RealModelClient:
                     # not a blip. Say so, block the provider, and let the
                     # chain move on -- instead of spending the customer's
                     # money on a key that has already said no.
-                    if classify_provider_error(e) == "dead_key":
+                    #
+                    # v2.2.145. There are TWO refusals now and they mean
+                    # different things: a refused KEY (the job is dead)
+                    # and an exhausted WINDOW (the job is parked until
+                    # the window resets). Both block the provider and
+                    # both are reported once -- the difference is what
+                    # happens to the JOB, and the verdict travels with
+                    # the exception so the caller cannot get it wrong.
+                    verdict = classify_provider_error(e)
+                    if verdict in ("dead_key", "periodic"):
                         detail = redact_secrets(str(e))
-                        DEAD_PROVIDERS.mark(prov, m_id, detail, _status_of(e))
+                        DEAD_PROVIDERS.mark(prov, m_id, detail, _status_of(e),
+                                           verdict=verdict)
                         e = ProviderKeyDead(prov, m_id, detail=detail,
-                                             status=_status_of(e))
+                                             status=_status_of(e),
+                                             verdict=verdict)
                         await self._report_dead_providers(on_provider_dead)
                     # Don't swallow — surface via ModelResponse, but remember we tried.
                     resp = ModelResponse(
@@ -1006,6 +1115,14 @@ class RealModelClient:
                 continue
             # The answer landed: put it on the live text channel, so the
             # dashboard can show what this agent just said.
+            #
+            # v2.2.145. The provider ANSWERED: the outage is over, so
+            # the episode is dropped. The next outage is a new outage
+            # and gets its own page -- a provider that came back and
+            # then failed again must not be silent the second time.
+            # It is also the signal a parked job waits for: the job
+            # resumes because the provider really answered.
+            DEAD_PROVIDERS.resolve(prov)
             _publish_answer(context, resp.text, resp.model or m_id)
             return resp
         # All chain entries failed.
@@ -1053,11 +1170,18 @@ class RealModelClient:
             return
         for episode in DEAD_PROVIDERS.unreported():
             provider = str(episode.get("provider") or "")
+            # v2.2.145. The episode carries the VERDICT, and it has to
+            # travel with the report. Without it the operator is told
+            # "your key is broken" about a provider whose plan window
+            # simply has not reset yet -- which sends them to fix
+            # something that is not broken, and makes the job behind it
+            # look dead when it is only waiting.
             dead = ProviderKeyDead(
                 provider,
                 str(episode.get("model") or ""),
                 detail=str(episode.get("detail") or ""),
                 status=episode.get("status"),
+                verdict=str(episode.get("verdict") or "dead_key"),
             )
             try:
                 result = on_provider_dead(dead)

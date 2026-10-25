@@ -1,4 +1,8 @@
-"""v2.2.143: a provider that says "your plan is exhausted" is a DEAD KEY.
+"""v2.2.143: a provider that says "your plan is exhausted" is HEARD.
+
+(v2.2.145: the verdict word moved from "dead key" to "periodic" -- an
+exhausted plan window resets by itself. See the note in the class
+below. Everything this file proves about the WIRE is unchanged.)
 
 The live proof that this file exists is the MiniMax account's own
 answer, captured from the deployed product on 2026-10-24::
@@ -109,10 +113,30 @@ def _sdk_error(status: int, body: dict[str, Any]) -> BaseException:
     )
 
 
-class TestThePaymentRefusalIsADeadKey(unittest.TestCase):
-    """The classifier, against the provider's real body."""
+class TestThePaymentRefusalIsAPeriodicLimit(unittest.TestCase):
+    """The classifier, against the provider's real body.
 
-    def test_the_providers_own_wording_is_a_dead_key(self) -> None:
+    v2.2.145 UPDATE. The VERDICT WORD moved, and the owner's rule is
+    why:
+
+        "some providers have daily weekly and monthly limits so when
+         requests are made if an api key comes back on its own then it
+         should be fine to keep going keep that in mind."
+
+    A 402 "The Token Plan usage limit has been reached" is a WINDOW
+    that resets, not a key that broke. v2.2.143 read it as a dead key
+    (which was a real improvement over "permanent" -- the provider was
+    blocked and the owner was told), and v2.2.144 then ended the JOB on
+    it, which killed work that had nothing wrong with it.
+
+    So the verdict is now "periodic". Everything this file proves
+    about the WIRE is unchanged: the provider's wording is recognised,
+    the provider is blocked, the owner is told, exactly one request
+    goes out, and one page per outage. The JOB's fate is proved in
+    ``test_v2145_periodic_limit.py``.
+    """
+
+    def test_the_providers_own_wording_is_a_periodic_limit(self) -> None:
         """THE gap: the 402 the provider actually sends.
 
         Before this the verdict was "permanent": the turn ended, but
@@ -120,30 +144,30 @@ class TestThePaymentRefusalIsADeadKey(unittest.TestCase):
         """
         exc = _sdk_error(402, _PAYMENT_BODY)
         self.assertEqual(
-            classify_provider_error(exc), "dead_key",
+            classify_provider_error(exc), "periodic",
             f"the provider's own payment refusal was read as "
             f"{classify_provider_error(exc)!r}",
         )
 
-    def test_a_402_is_a_dead_key_whatever_the_body_says(self) -> None:
+    def test_a_402_is_a_periodic_limit_whatever_the_body_says(self) -> None:
         """402 is Payment Required. The status alone says it."""
         exc = _sdk_error(402, {"error": {"message": "nothing useful"}})
         self.assertEqual(
-            classify_provider_error(exc), "dead_key",
-            "a 402 was not read as a dead key",
+            classify_provider_error(exc), "periodic",
+            "a 402 was not read as a periodic limit",
         )
 
-    def test_the_payment_code_alone_is_a_dead_key(self) -> None:
+    def test_the_payment_code_alone_is_a_periodic_limit(self) -> None:
         """Even without the 402, the provider's code says it."""
         exc = _sdk_error(400, {
             "error": {"type": "insufficient_balance_error",
                       "message": "no balance"}})
         self.assertEqual(
-            classify_provider_error(exc), "dead_key",
-            "the provider's own error code was not read as a dead key",
+            classify_provider_error(exc), "periodic",
+            "the provider's own error code was not read as a periodic limit",
         )
 
-    def test_the_payment_message_alone_is_a_dead_key(self) -> None:
+    def test_the_payment_message_alone_is_a_periodic_limit(self) -> None:
         """And so does its message -- which is what a human would read."""
         exc = _sdk_error(400, {
             "error": {"type": "something_new",
@@ -151,8 +175,8 @@ class TestThePaymentRefusalIsADeadKey(unittest.TestCase):
                                   "Please upgrade your plan or buy credits and "
                                   "turn on auto consumption.")}})
         self.assertEqual(
-            classify_provider_error(exc), "dead_key",
-            "the provider's own sentence was not read as a dead key",
+            classify_provider_error(exc), "periodic",
+            "the provider's own sentence was not read as a periodic limit",
         )
 
 
@@ -188,16 +212,20 @@ class TestTheOldCasesStillWork(unittest.TestCase):
             "a 400 was read as a dead key",
         )
 
-    def test_a_quota_that_is_exhausted_is_still_a_dead_key(self) -> None:
-        """The v2.2.141 case: out of quota is still permanent."""
+    def test_a_quota_that_is_exhausted_is_still_a_periodic_limit(self) -> None:
+        """The v2.2.141 case, re-read: out of quota is a WINDOW.
+
+        It is still NOT transient (a retry inside the window cannot
+        succeed) and it is still not a dead key (the window resets).
+        """
         exc = _sdk_error(429, {
             "error": {"message": ("You exceeded your current quota, please "
                                   "check your plan and billing details."),
                       "type": "insufficient_quota",
                       "code": "insufficient_quota"}})
         self.assertEqual(
-            classify_provider_error(exc), "dead_key",
-            "an exhausted quota stopped being a dead key",
+            classify_provider_error(exc), "periodic",
+            "an exhausted quota stopped being recognised",
         )
 
 
@@ -237,9 +265,17 @@ class TestAPaymentRefusalStopsTheRequests(_DeadKeyTestBase):
         with _provider_faults(faults):
             agent = self._agent()
             asyncio.run(agent.think_and_act(self._event()))
+        # v2.2.145. The payment refusal is the PERIODIC verdict now, so
+        # it is counted by the periodic counter. The outage is counted
+        # exactly once either way -- what changed is which kind of
+        # outage it is.
         self.assertEqual(
-            self.bus.crutch_counters.get("provider_dead_key"), 1,
-            "the payment refusal was not counted as a dead key",
+            self.bus.crutch_counters.get("provider_periodic_limit"), 1,
+            "the payment refusal was not counted as a periodic limit",
+        )
+        self.assertEqual(
+            self.bus.crutch_counters.get("provider_dead_key", 0), 0,
+            "the payment refusal was counted as a dead key",
         )
 
     def test_the_next_job_puts_no_request_on_the_wire(self) -> None:
