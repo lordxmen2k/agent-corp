@@ -392,6 +392,14 @@ DELIVERABLE_RISK_COUNTERS = frozenset({
     # and it is a deliverable risk (the job is in trouble until the
     # provider answers again).
     "provider_periodic_limit",
+    # v2.2.154: the provider does not SERVE one of the models in the
+    # chain ("unknown model"). The kernel skipped that link and carried
+    # on with the next one, so the job was NOT lost -- but a chain with
+    # a dead link is a chain with one fewer chance, and the operator has
+    # been told to fix the chain. It is a statistic (an outage, not a
+    # rescue): the deliverable is still at risk only if every other link
+    # fails too.
+    "provider_dead_model_link",
 })
 
 
@@ -3236,6 +3244,13 @@ class MessageBus:
             # outages. The limit is PERIODIC, so the job behind it is
             # parked and resumes by itself when the window resets.
             "provider_periodic_limit": 0,   # a provider is out of quota for now
+            # v2.2.154: the provider does not serve one of the models in
+            # the chain ("unknown model"). The kernel skipped that link
+            # instead of asking it again, and told the owner once. The
+            # credential is untouched and the job carries on with the
+            # next link -- so this is a statistic about the chain, not
+            # about the job.
+            "provider_dead_model_link": 0,  # a model in the chain is not served
             # v2.2.144: the JOB was failed because the provider refused the
             # credential -- the same event as "provider_dead_key" seen from
             # the job's side. It is an INTERVENTION and NOT a

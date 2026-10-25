@@ -1,0 +1,212 @@
+{
+  "mode": "live",
+  "engine": "company",
+  "provider": "",
+  "model": "",
+  "briefs_run": 5,
+  "tokens": null,
+  "summary": {
+    "briefs": 5,
+    "scored": 5,
+    "errored": 0,
+    "error_ids": [],
+    "passed": 3,
+    "pass_rate": 0.6,
+    "mean": 0.6,
+    "minimum": 0.0,
+    "maximum": 1.0,
+    "spread": 1.0,
+    "stdev": 0.489898,
+    "histogram": [
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      3
+    ],
+    "scores": [
+      1.0,
+      1.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  },
+  "results": [
+    {
+      "id": "ticoshop-roast-calculator",
+      "title": "Build the Tico Coffee brew calculator (an interactive web app)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1970,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": "the brief asked for nothing"
+      },
+      "state": "done",
+      "thread_id": "75e0c0ee6d16",
+      "task_id": "aef84d35-8ec3-4fb1-acae-ab0c3031b8d6",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "ticoshop-drip-arcade",
+      "title": "Build Drip Dash, a browser arcade game for Tico Coffee",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 2629,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": "the brief asked for nothing"
+      },
+      "state": "done",
+      "thread_id": "59455fd9247c",
+      "task_id": "d643bb76-2882-4449-b906-a541f3ed1bc0",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "saltcreek-teaser-package",
+      "title": "Produce the delivery package for Salt Creek Brewing Co.'s teaser video",
+      "role": "Designer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 2400s timeout; last state: working:delivered"
+      ],
+      "words": 0,
+      "state": "working:delivered",
+      "thread_id": "88cddb0c6657",
+      "task_id": "f0da31e1-fed2-4eaa-927b-21fa53535558",
+      "timed_out": true,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "sablewood-logo-suite",
+      "title": "Design the Sablewood Furniture logo suite as openable SVGs",
+      "role": "Designer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 2400s timeout; last state: working:delivered"
+      ],
+      "words": 0,
+      "state": "working:delivered",
+      "thread_id": "b9195775a133",
+      "task_id": "5947e17c-6f2c-4bc8-a33c-b5f509230513",
+      "timed_out": true,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "grayling-settlement-reconciliation",
+      "title": "Reconcile Grayling Market's March settlement statement",
+      "role": "Reconciler",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 1626,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "59aece2ce9a3",
+      "task_id": "943f9fc0-6e42-44cf-9030-2b3f7f91b87d",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    }
+  ]
+}

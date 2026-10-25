@@ -1060,6 +1060,80 @@ The fix:
   and v3.8's idempotent turn-stop are unchanged.
 - The story and the rule: [10.157], [11.16].
 
+## v2.2.154 -- 2026-10-25
+
+**THE ANSWER MUST NOT BE ASKED FOR IN ONE PIECE. A LINK THE PROVIDER
+DOES NOT SERVE IS DEAD.**
+
+Two defects, both found by measuring the deployed product instead of
+reading it. The first one had been zeroing briefs for hours and looked
+like the network.
+
+- **THE SIXTY-SECOND GATEWAY.** The kernel's chat call asked for the
+  WHOLE answer in ONE request, and the provider's gateway drops a
+  request that has not answered within about sixty seconds. The
+  kernel's calls are exactly that long -- thinking mode on, a real
+  prompt, 16k tokens of headroom, an agent that has to produce a whole
+  file. Every drop in the trace was at the same age: 60.458 s,
+  60.372 s. Not the kernel's timeout (420 s per call, 900 s per turn),
+  not a rate limit -- the request was ACCEPTED and then dropped at the
+  gateway's own age limit.
+- Everything else measured from the same container, in the same minute,
+  said the network was fine: 20/20 sequential calls, 30/30 calls in the
+  kernel's exact request shape, 4/4, 12/12 and 19/19 concurrent calls,
+  13/13 across a 75-second and a 100-second idle gap. Every probe was
+  FAST; the product's calls are SLOW.
+- **The same heavy request, replayed both ways:** the one-shot call
+  FAILED at 60.2 s and 60.1 s; the streamed call returned the whole
+  answer in 172.4 s and 175.9 s, with the first chunk inside fourteen
+  seconds. The provider was answering the whole time -- it just would
+  not answer it in one piece.
+- **The loss was silent in the worst way.** The failure looked like a
+  network blip, so the chain walked to the next model, and the next
+  model made the same bet, and after four bets the turn had no answer.
+  A job whose Programmer could not finish was not a slow job; it was a
+  job with a BLOCKED Programmer, and the eval scored it 0.000.
+
+The fix:
+
+- **The chat path rides the STREAM.** `stream=True`, and the answer is
+  assembled from the frames: the TEXT, the TOOL CALLS (fragments joined
+  by index), the REASONING CHAIN (`delta.reasoning_details`, which the
+  agent carries forward so the thinking stays intact), the USAGE and the
+  FINISH REASON. The server writes the answer as it produces it, so the
+  connection is never idle and the gateway never sees a socket it wants
+  to drop.
+- **One request, two shapes.** A provider that honours `stream` answers
+  with SSE; a provider that IGNORES it answers with a normal completion
+  body. Both are read from the SAME request -- the fallback never asks
+  the provider twice, because a second question about the same answer is
+  a second bill for the customer.
+- **The usage is asked for** (`stream_options: {"include_usage": true}`):
+  a streamed answer carries no token counts otherwise, and the meter has
+  to keep counting what the company spends.
+- **A provider that refuses the stream still works** -- it gets the
+  one-shot shape it used before. A CONNECTION error does not: that is
+  the failure the stream exists to survive, and it reaches the caller.
+- **A model the provider does not serve is a DEAD LINK.** The house chain
+  carried `MiniMax-M3-priority`, which the provider does not serve: over
+  the company's life it was asked **4,303 times and failed 4,303 times
+  (100 percent)**. The kernel now marks a model the provider says it
+  does not know, skips it for the rest of the run, and tells the
+  operator ONCE. It is its own verdict (`dead_model`), because a dead
+  LINK is not a dead KEY: the next model in the chain can still answer,
+  so the job lives.
+- **The catalog stops advertising what the provider does not serve.**
+  `MiniMax-M3-priority` and `MiniMax-M3-long` are out of the catalog and
+  out of the seeded chains. The live chain in the deployed database is
+  deliberately NOT rewritten -- the kernel fix is what makes a dead link
+  harmless.
+- `agentkernel/tests/test_v2154_stream_and_dead_link.py` -- **10 of 12
+  checks fail on v2.2.153**, on the assertions and not on an import. The
+  2 that pass on both trees are the old cases: a provider that refuses
+  the stream still gets the one-shot shape, and a dead link still leaves
+  the chain answering from the next model.
+- The story and the rule: [10.158], [10.159].
+
 ## v2.2.152 -- 2026-10-25
 
 **A GUARD AGAINST DUPLICATES MUST NOT FIRE AGAINST A CORPSE.**

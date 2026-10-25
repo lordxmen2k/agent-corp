@@ -1,0 +1,145 @@
+{
+  "mode": "live",
+  "engine": "company",
+  "provider": "",
+  "model": "",
+  "briefs_run": 3,
+  "tokens": null,
+  "summary": {
+    "briefs": 3,
+    "scored": 3,
+    "errored": 0,
+    "error_ids": [],
+    "passed": 2,
+    "pass_rate": 0.6667,
+    "mean": 0.666667,
+    "minimum": 0.0,
+    "maximum": 1.0,
+    "spread": 1.0,
+    "stdev": 0.471405,
+    "histogram": [
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2
+    ],
+    "scores": [
+      0.0,
+      1.0,
+      1.0
+    ]
+  },
+  "results": [
+    {
+      "id": "ticoshop-roast-calculator",
+      "title": "Build the Tico Coffee brew calculator (an interactive web app)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 2400s timeout; last state: open"
+      ],
+      "words": 0,
+      "state": "open",
+      "thread_id": "6816aadb7422",
+      "task_id": "a3c59510-92b9-45f4-9836-1badfa417c19",
+      "timed_out": true,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "ticoshop-drip-arcade",
+      "title": "Build Drip Dash, a browser arcade game for Tico Coffee",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 3027,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": "the brief asked for nothing"
+      },
+      "state": "done",
+      "thread_id": "f661fd32de93",
+      "task_id": "c0011c3f-1fb1-4041-b7ff-f18b2bd506d3",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "saltcreek-teaser-package",
+      "title": "Produce the delivery package for Salt Creek Brewing Co.'s teaser video",
+      "role": "Designer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 470,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "495fb671f36b",
+      "task_id": "9cb423b2-5c8f-49df-acd6-9a0fa4c04697",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    }
+  ]
+}

@@ -94,12 +94,20 @@ CATALOG: list[dict[str, Any]] = [
     # Source: https://platform.minimax.io/docs/pricing/overview (Oct 2026).
     # M3 is the frontier reasoning model with adaptive thinking; M2.x are
     # legacy workhorses. All support prompt caching (read cheaper than input).
-    # Service tiers: "standard" (default), "priority" = 1.5x standard for
-    # faster admission + higher reliability.
+    #
+    # v2.2.154. The catalog lists the models the provider SERVES, not
+    # the ones its pricing page mentions. "MiniMax-M3-priority" and
+    # "MiniMax-M3-long" were advertised here and seeded into the model
+    # chains, but the API does not serve them: a request for either
+    # comes back "unknown model (2013)". Live proof on the deployed
+    # product: "MiniMax-M3-priority" was asked 4,303 times over the
+    # company's life and failed 4,303 times -- 100 percent. A model the
+    # provider does not serve is not a model the customer can pick.
+    # Verified against the provider's own list (GET /v1/models), which
+    # serves M2, M2.1, M2.1-highspeed, M2.5, M2.5-highspeed, M2.7,
+    # M2.7-highspeed, M3 and M3.1-Flash.
     {"provider": "minimax", "model_id": "MiniMax-M3", "capability": "reasoning", "display": "MiniMax-M3 (≤512k)", "input_per_1m": 0.30, "output_per_1m": 1.20, "cache_read_per_1m": 0.06, "reasoning_supported": True, "reasoning_default": True, "default": True, "context_window": 512000, "notes": "Frontier reasoning; adaptive thinking on. 50% permanent discount."},
     {"provider": "minimax", "model_id": "MiniMax-M3.1-Flash", "capability": "reasoning", "display": "MiniMax-M3.1 Flash", "input_per_1m": 0.15, "output_per_1m": 0.60, "cache_read_per_1m": 0.03, "reasoning_supported": True, "reasoning_default": True, "default": True, "context_window": 1000000, "notes": "Frontier multimodal coding model with 1M context window and tunable thinking depth. Ultra-efficient open-weight model."},
-    {"provider": "minimax", "model_id": "MiniMax-M3-long", "capability": "reasoning", "display": "MiniMax-M3 (>512k)", "input_per_1m": 0.60, "output_per_1m": 2.40, "cache_read_per_1m": 0.12, "reasoning_supported": True, "reasoning_default": True, "context_window": 1048576, "notes": "Same model, longer context tier (>512k tokens)."},
-    {"provider": "minimax", "model_id": "MiniMax-M3-priority", "capability": "reasoning", "display": "MiniMax-M3 (priority, ≤512k)", "input_per_1m": 0.45, "output_per_1m": 1.80, "cache_read_per_1m": 0.09, "reasoning_supported": True, "reasoning_default": True, "service_tier": "priority", "notes": "1.5x standard; set service_tier=priority."},
     {"provider": "minimax", "model_id": "MiniMax-M2.7", "capability": "reasoning", "display": "MiniMax-M2.7", "input_per_1m": 0.30, "output_per_1m": 1.20, "cache_read_per_1m": 0.06, "reasoning_supported": False, "reasoning_default": False, "notes": "Cheap non-reasoning workhorse."},
     {"provider": "minimax", "model_id": "MiniMax-M2.7-highspeed", "capability": "reasoning", "display": "MiniMax-M2.7 Highspeed", "input_per_1m": 0.60, "output_per_1m": 2.40, "cache_read_per_1m": 0.06, "reasoning_supported": False, "reasoning_default": False, "notes": "Faster M2.7, 2x cost."},
     {"provider": "minimax", "model_id": "MiniMax-M2.5", "capability": "reasoning", "display": "MiniMax-M2.5 (legacy)", "input_per_1m": 0.30, "output_per_1m": 1.20, "cache_read_per_1m": 0.03, "reasoning_supported": False, "reasoning_default": False, "deprecated": True, "notes": "Legacy; prefer M2.7."},

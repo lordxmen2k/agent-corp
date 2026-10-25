@@ -36,11 +36,17 @@ log = logging.getLogger("agent-corp.migrate-v2")
 
 # Default model chain for text Bots: M3 standard first (proven to
 # produce real deliverables with the Copywriter prompt), then
-# M3.1-Flash, then M3-priority, then M2.7.
+# M3.1-Flash, then M2.7.
+#
+# v2.2.154. "MiniMax-M3-priority" was here, and the provider does not
+# serve it: the request comes back "unknown model (2013)", every time.
+# The link was asked 4,303 times over the company's life and failed
+# 4,303 times. A chain must not carry a link that can never answer --
+# when the earlier links fail, the chain walked into it and died there
+# instead of reaching a model that works.
 _TEXT_CHAIN = [
     {"model_id": "MiniMax-M3", "prefer": "auto", "max_thinking_tokens": 8192},
     {"model_id": "MiniMax-M3.1-Flash", "prefer": "auto", "max_thinking_tokens": 8192},
-    {"model_id": "MiniMax-M3-priority", "prefer": "auto", "max_thinking_tokens": 8192},
     {"model_id": "MiniMax-M2.7", "prefer": "auto"},
 ]
 
@@ -49,7 +55,6 @@ _TEXT_CHAIN = [
 _IMAGE_CHAIN = [
     {"model_id": "MiniMax-M3", "prefer": "auto", "max_thinking_tokens": 8192},
     {"model_id": "MiniMax-M3.1-Flash", "prefer": "auto", "max_thinking_tokens": 8192},
-    {"model_id": "MiniMax-M3-priority", "prefer": "auto", "max_thinking_tokens": 8192},
     {"model_id": "MiniMax-M2.7", "prefer": "auto"},
     {"model_id": "image-01", "prefer": "off"},
 ]

@@ -22,6 +22,7 @@ from .message import Message, MessageKind, OWNER
 from .meter import Meter, Usage
 from . import set_nudges
 from .model_client import (
+    DEAD_MODELS,
     DEAD_PROVIDERS,
     ModelClient,
     ModelResponse,
@@ -4525,11 +4526,38 @@ class Agent:
         action is needed unless they want the job to run sooner.
         """
         provider = str(getattr(dead, "provider", "") or "provider")
+        verdict = str(getattr(dead, "verdict", "") or "dead_key")
+        detail = str(getattr(dead, "detail", "") or "the credential was rejected")
+        # v2.2.154. A dead LINK is claimed from the MODEL registry, not
+        # the provider registry: the link is dead, the credential is
+        # fine. Claiming it against the provider would suppress a
+        # genuine dead-key report later, and vice versa.
+        if verdict == "dead_model":
+            model = str(getattr(dead, "model", "") or "")
+            if not DEAD_MODELS.claim_report(model):
+                return
+            try:
+                self.bus.crutch_counters["provider_dead_model_link"] = (
+                    self.bus.crutch_counters.get("provider_dead_model_link", 0) + 1)
+            except Exception:  # noqa: BLE001
+                log.exception("could not record the dead model link")
+            log.error("provider does not serve model %s: %s", model, detail)
+            try:
+                await self._ping_user(
+                    f"{provider} does not serve model {model}",
+                    (f"The {provider} provider says it does not serve "
+                     f"model {model}: {detail}. The kernel skipped that "
+                     "link and carried on with the next model in the "
+                     "chain, so no request was forced against it. Fix the "
+                     "model chain (the company settings, or the model "
+                     "catalog) to use that model again."),
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("could not notify the owner of the dead model link")
+            return
         if not DEAD_PROVIDERS.claim_report(provider):
             # Somebody already told the operator about this outage.
             return
-        verdict = str(getattr(dead, "verdict", "") or "dead_key")
-        detail = str(getattr(dead, "detail", "") or "the credential was rejected")
         env_var = f"{provider.upper()}_API_KEY"
         try:
             # The two counters are written out longhand, not through a

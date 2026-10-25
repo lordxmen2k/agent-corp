@@ -8462,3 +8462,185 @@ The general rule, which now has twenty-five instances behind it:
   must be actable, or the model is told the answer and then not allowed to
   use it.
 
+### 10.158 THE ANSWER MUST NOT BE ASKED FOR IN ONE PIECE (v2.2.154)
+
+The deployed product was dying at a rate that had nothing to do with the
+work it was doing. Over the whole life of the company: 36,790 model calls,
+20,464 of them failed (55.6%) -- 6,467 rate limits, 5,173 out-of-quota
+windows, 3,473 "unknown model", about 3,950 timeouts, about 919 connection
+errors. In the last ninety minutes of one measurement run: 82 calls, 48
+failed (58.5%) -- 34 connection errors and 14 "unknown model".
+
+The connection errors looked like the network. They were not.
+
+**Problem.** The kernel's chat call asks for the WHOLE answer in ONE
+request. The provider's gateway drops a request that has not answered
+within about sixty seconds. The kernel's calls are exactly that long:
+thinking mode on, a real prompt, 16k tokens of headroom, an agent that has
+to produce a whole file.
+
+Every one of those drops was in the trace, and every one of them was at the
+same age:
+
+    model: MiniMax-M3      duration_ms: 60458.028  APIConnectionError: Connection error.
+    model: MiniMax-M3      duration_ms: 60371.575  APIConnectionError: Connection error.
+
+60.458 seconds. 60.372 seconds. Not a timeout the kernel set (its per-call
+cap is 420 s and its per-turn budget is 900 s, neither set in the
+container). Not a rate limit. The request was ACCEPTED and then dropped at
+the gateway's own age limit.
+
+Everything else measured from the same container, in the same minute, said
+the network was fine:
+
+* 20 sequential calls to MiniMax-M3.1-Flash: 20/20 fine.
+* The kernel's exact request shape (thinking adaptive/enabled, 16k
+  max_tokens, a tool schema, top_p 0.95) x 5 variants x 6 calls: 30/30
+  fine.
+* 4, 12 and 19 concurrent calls, one client each: 4/4, 12/12, 19/19 fine.
+* A 75-second idle gap and a 100-second idle gap between calls: 13/13
+  fine.
+
+Every probe was FAST. The product's calls are SLOW. The difference was the
+one the probes did not have: a heavy prompt with thinking on, long enough
+to take longer than the gateway's patience. So the same heavy request was
+replayed by hand, both ways:
+
+    nonstream-1: FAIL 60.2s :: APIConnectionError: Connection error.
+    stream-1:    OK  172.4s first_chunk=4.6s chunks=1484
+    nonstream-2: FAIL 60.1s :: APIConnectionError: Connection error.
+    stream-2:    OK  175.9s first_chunk=13.4s chunks=1453
+
+Two of two one-shot calls died at the gateway's age limit. Two of two
+streamed calls came back whole, with the first chunk inside fourteen
+seconds. The provider was answering the whole time -- it just would not
+answer it in one piece.
+
+**Why.** The kernel asked for the answer in a shape the provider cannot
+deliver. A non-streaming request is a bet that the whole answer will be
+ready inside the gateway's window, and with reasoning on that bet loses.
+The losing was silent in the worst way: the failure looked like a network
+blip, so the chain walked to the next model, and the next model made the
+same bet, and after four bets the turn had no answer at all. A job whose
+Programmer could not finish was not a slow job; it was a job with a
+BLOCKED Programmer, and the eval scored it 0.000.
+
+**The fix.**
+
+* **The chat path rides the STREAM.** The MiniMax chat call now sends
+  `stream=True`, and the answer is assembled from the frames. The server
+  writes the answer as it produces it, so the connection is never idle and
+  the gateway never sees a socket it wants to drop. What the assembly has
+  to rebuild, so that nothing above it can tell the difference: the TEXT,
+  the TOOL CALLS (whose name and arguments arrive in fragments, joined by
+  index), the REASONING CHAIN (`delta.reasoning_details`, which the agent
+  carries forward so the thinking stays intact -- v2.1.12), the USAGE and
+  the FINISH REASON.
+* **One request, two shapes.** A provider that honours `stream` answers
+  with SSE; a provider that IGNORES it answers with a normal completion
+  body. Both are read from the SAME request -- the fallback never asks
+  the provider twice, because a second question about the same answer is
+  a second bill for the customer.
+* **The usage is asked for, because the provider does not volunteer it.**
+  A streamed answer carries no token counts unless the request asks:
+  `stream_options: {"include_usage": True}`. Without it the meter stops
+  counting what the company spends, which is not a trade worth making.
+* **A provider that refuses the stream still works.** If the provider says
+  no to `stream=True` (a 400), the call falls back to the one-shot shape
+  it used before -- so the old case keeps working. A CONNECTION error is
+  not that case: it is the failure the stream exists to survive, and it
+  reaches the caller.
+* **An unknown MODEL is not a refused STREAM.** The fallback would ask
+  the same question and get the same answer, so a "no such model" is
+  never retried one-shot; the chain learns the link is dead instead
+  (v2.2.159).
+* **Garbage is still an error.** The old path got that for free: the SDK
+  parsed the body and raised. The stream path reads the body itself, so
+  it says so -- a body that is neither SSE nor JSON is a failure, never
+  an empty answer. An empty answer would carry the turn on with nothing,
+  and the job would die quietly instead of loudly.
+
+#### Measured
+
+`agentkernel/tests/test_v2154_stream_and_dead_link.py` -- **10 of its 12
+checks fail on the pre-fix tree (v2.2.153)**, on the assertions and not on
+an import. The 2 that pass on both trees are the old cases: a provider
+that refuses the stream still gets the one-shot shape, and a dead link
+still leaves the chain answering from the next model.
+
+The general rule, which now has twenty-six instances behind it:
+
+* **an answer must not be asked for in one piece.** The shape of the
+  request is part of the contract with the provider. A provider that will
+  not answer in one piece must be asked for the answer in pieces.
+
+### 10.159 A LINK THE PROVIDER DOES NOT SERVE IS DEAD (v2.2.154)
+
+**Problem.** The house chain -- the list of models every bot walks when
+its model fails -- carried `MiniMax-M3-priority`. The provider does not
+serve it. The provider's own list (`GET https://api.minimax.io/v1/models`)
+serves nine models: MiniMax-M2, M2.1, M2.1-highspeed, M2.5,
+M2.5-highspeed, M2.7, M2.7-highspeed, M3 and M3.1-Flash.
+`MiniMax-M3-priority` and `MiniMax-M3-long` are not among them, and a
+request for either comes back:
+
+    BadRequestError: Error code: 400 - invalid params, unknown model 'minimax-m3-priority' (2013)
+
+The catalog advertised both (they are on the provider's pricing page), and
+the seeded chains were built from the catalog. So every company's chain
+carried a link that cannot answer.
+
+Over the company's life that link was asked **4,303 times and failed 4,303
+times -- 100 percent**. Nothing can make it answer: it is not a blip, it
+is not a rate limit, it is not a bad key. It is a name the provider does
+not know.
+
+**Why.** A chain is a list of things to try in order, and it is walked
+every time the model in front of it fails. A dead entry in that list is
+walked every time too -- and it is walked LAST, which is the worst place:
+by then the real models have failed, the chain has one entry left, and the
+entry it has left is the one that cannot answer. The chain's last chance
+was its worst link.
+
+And the catalog was the source. A list of models a customer can pick from
+must be a list of models the provider serves; a pricing page is not a
+service catalogue.
+
+**The fix.**
+
+* **A model the provider does not serve is a DEAD LINK.** The kernel
+  marks the model id when the provider says "unknown model", and skips it
+  for the rest of the run: no request goes on the wire for a link that
+  cannot answer. The registry is process-wide (like the dead-credential
+  registry), so the whole company stops walking into it, not just the
+  agent that hit it first.
+* **It is its own verdict, and it is not a dead key.** A refused
+  credential ENDS the job (v2.2.144); a dead link does not -- the next
+  model in the chain can still answer, and the job must live. So
+  `dead_model` is a third verdict, it is counted separately, and it is
+  reported to the operator in its own words.
+* **The operator is told ONCE.** One page per dead link, not one per
+  call. The page says what to do: fix the model chain.
+* **The catalog stops advertising what the provider does not serve.**
+  `MiniMax-M3-priority` and `MiniMax-M3-long` are out of the catalog and
+  out of the seeded chains. The live chain in the deployed database is
+  deliberately NOT rewritten: the kernel fix is what makes a dead link
+  harmless, and a deployed company's chain is the operator's data, not
+  ours to rewrite under them.
+
+#### Measured
+
+The same file: **2 of its 12 checks fail on the pre-fix tree** -- the
+unserved model was asked once instead of once per call, and the catalog
+and the seeded chains carried a model the provider does not serve. The
+verdict is its own: a dead link is not a dead credential, because the next
+model in the chain can still answer.
+
+The general rule, which now has twenty-seven instances behind it:
+
+* **a link that cannot work must not be walked into on every call.** A
+  chain is walked every time the model in front of it fails, so a dead
+  entry is not a small cost -- it is a cost on every bad minute, and it
+  sits at the end, where it is most expensive.
+
+

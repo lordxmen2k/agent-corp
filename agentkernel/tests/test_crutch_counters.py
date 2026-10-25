@@ -134,6 +134,11 @@ class TestCrutchCounters(unittest.TestCase):
             # a periodic window, not a broken key. The same outage seen
             # from the two sides: the provider's, and the job's.
             "provider_periodic_limit",
+            # v2.2.154: the provider does not serve one of the models in
+            # the chain. The kernel skipped that link and carried on with
+            # the next one -- a statistic about the chain, not about the
+            # job, because the job was not lost.
+            "provider_dead_model_link",
             "job_parked_periodic_limit",
             # v2.2.146: a piece was failed because the deliverable is a
             # SET and the missing files could not be produced -- the

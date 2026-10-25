@@ -78,6 +78,27 @@ class _CannotStream(Exception):
     """
 
 
+class _StreamRefused(Exception):
+    """The provider refused the STREAM itself, before any content.
+
+    v2.2.154. This is the ONE case where the chat path falls back to
+    the one-shot shape: the provider said no to ``stream=True``. A
+    connection error is NOT this -- that is the failure the stream
+    exists to survive, and it must reach the caller.
+    """
+
+
+class _ProviderGarbage(Exception):
+    """The provider answered with something that is not an answer.
+
+    v2.2.154. The old path got this for free: the SDK parsed the body
+    and raised. The stream path reads the body itself, so it has to
+    say so -- otherwise a body of garbage would reach the agent as an
+    EMPTY ANSWER, which is worse than an error: the turn would carry
+    on with nothing, and the job would die quietly instead of loudly.
+    """
+
+
 def _get(obj: Any, key: str, default: Any = None) -> Any:
     """A field of a chunk, whether the chunk is a dict or an object."""
     if isinstance(obj, dict):
@@ -147,6 +168,81 @@ def _chunk_tool_calls(chunk: Any) -> list[dict[str, Any]]:
             "arguments": str(_get(function, "arguments") or ""),
         })
     return out
+
+
+def _chunk_reasoning_details(chunk: Any) -> list[dict[str, Any]]:
+    """The reasoning a streamed chunk carries, in the provider's shape.
+
+    v2.2.154. MiniMax's stream splits the thinking across the chunks:
+    every chunk carries a ``reasoning_details`` list whose entries share
+    the SAME id and index and carry a growing ``text``. The agent loop
+    has to carry the reasoning chain forward intact (v2.1.12), so the
+    stream path has to rebuild what the one-shot path returned.
+    """
+    choices = _get(chunk, "choices") or []
+    if not choices:
+        return []
+    first = choices[0]
+    delta = _get(first, "delta")
+    if delta is None:
+        message = _get(first, "message")
+        if message is None:
+            return []
+        delta = message
+    details = _get(delta, "reasoning_details") or []
+    out: list[dict[str, Any]] = []
+    for detail in details:
+        if isinstance(detail, dict):
+            out.append(dict(detail))
+        elif detail is not None:
+            out.append({"text": str(detail)})
+    return out
+
+
+def _chunk_reasoning_content(chunk: Any) -> str:
+    """The plain-text reasoning a streamed chunk carries, if any.
+
+    v2.2.154. Providers that do not split the reasoning out of the
+    answer put it in ``reasoning_content`` instead. The one-shot path
+    accepted either shape, so the stream path has to as well.
+    """
+    choices = _get(chunk, "choices") or []
+    if not choices:
+        return ""
+    first = choices[0]
+    delta = _get(first, "delta")
+    if delta is None:
+        message = _get(first, "message")
+        if message is None:
+            return ""
+        delta = message
+    for field in ("reasoning_content", "thinking", "reasoning"):
+        value = _get(delta, field)
+        if value:
+            return str(value)
+    return ""
+
+
+def _merge_reasoning_details(
+        merged: dict[str, dict[str, Any]],
+        details: list[dict[str, Any]]) -> None:
+    """Fold one chunk's reasoning fragments into the accumulated chain.
+
+    v2.2.154. The fragments of ONE reasoning block share an id and an
+    index, and each carries the next piece of its text. So the merge
+    key is the (id, index) pair, and the texts are CONCATENATED. Two
+    blocks (different id) stay two entries, exactly as the one-shot
+    path returned them.
+    """
+    for detail in details:
+        key = f"{detail.get('id') or ''}:{detail.get('index') or 0}"
+        slot = merged.get(key)
+        if slot is None:
+            merged[key] = dict(detail)
+            continue
+        text = str(detail.get("text") or "")
+        if text:
+            slot["text"] = str(slot.get("text") or "") + text
 
 
 def _sse_payloads(lines: list[str]) -> list[dict[str, Any]]:
@@ -500,6 +596,41 @@ def classify_provider_error(exc: BaseException) -> str:
     return "permanent"
 
 
+#: The provider's own words for "I do not serve that model".
+#:
+#: v2.2.154. MiniMax says ``unknown model 'x' (2013)``; the
+#: OpenAI-compatible shape says ``model_not_found``. These are the
+#: provider's words, read from its live answer -- not a list of codes
+#: written from imagination.
+_UNKNOWN_MODEL_PHRASES = (
+    "unknown model",
+    "model_not_found",
+    "model not found",
+    "does not exist or you do not have access",
+)
+
+
+def is_unknown_model_error(exc: BaseException) -> bool:
+    """True when the provider says it does not serve that model.
+
+    v2.2.154. This is a fact about the LINK, not about the
+    CREDENTIAL: the key is fine, the account is fine, the model id is
+    not served. The chain that carries such a link walks into it on
+    every call and dies there every time.
+
+    Live evidence on the deployed product: the house chain carried
+    ``MiniMax-M3-priority``, which the provider does not serve. It was
+    asked 4,303 times over the company's life and failed 4,303 times --
+    100 percent, because nothing can make it answer.
+    """
+    blob = " ".join([
+        str(exc).lower(),
+        _code_of(exc).lower(),
+        type(exc).__name__.lower(),
+    ])
+    return any(phrase in blob for phrase in _UNKNOWN_MODEL_PHRASES)
+
+
 class ProviderKeyDead(Exception):
     """The provider refused the request because the API KEY is dead.
 
@@ -530,23 +661,128 @@ class ProviderKeyDead(Exception):
         self.model = model
         self.detail = redact_secrets(detail)
         self.status = status
-        self.verdict = verdict if verdict in ("dead_key", "periodic") else "dead_key"
+        # v2.2.154. "dead_model" is a third verdict: the LINK is dead
+        # (the provider does not serve that model id), while the key
+        # and the account are fine. It must never be mistaken for a
+        # refused credential -- that would end a job that can still run
+        # on the next link in the chain.
+        self.verdict = (verdict if verdict in ("dead_key", "periodic",
+                                               "dead_model")
+                        else "dead_key")
         super().__init__(self.describe())
 
     def describe(self) -> str:
         """One line an operator can act on."""
         if self.verdict == "periodic":
             bits = [f"the {self.provider} account is out of quota for now"]
+        elif self.verdict == "dead_model":
+            bits = [f"the {self.provider} provider does not serve "
+                    f"model {self.model}"]
         else:
             bits = [f"the {self.provider} API key was refused"]
-        if self.model:
-            bits.append(f"(model {self.model})")
+            if self.model:
+                bits.append(f"(model {self.model})")
         if self.status:
             bits.append(f"HTTP {self.status}")
         out = " ".join(bits)
         if self.detail:
             out += f": {self.detail}"
         return out
+
+
+class DeadModelRegistry:
+    """The model ids the provider does not serve, so we stop asking.
+
+    v2.2.154. Process-wide on purpose, like the provider registry: a
+    link that cannot work is a fact about the PROVIDER'S CATALOG, not
+    about the agent that happened to walk into it first. The company
+    runs many agents in ONE process, and a link that is dead for one
+    of them is dead for all of them.
+
+    The block has a COOLDOWN, not a lifetime: a provider that adds the
+    model later should be able to serve it again without a restart of
+    the company.
+    """
+
+    def __init__(self) -> None:
+        self._links: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def cooldown() -> float:
+        """How long an unserved model id stays skipped, in seconds."""
+        var, default = "AGENT_DEAD_MODEL_COOLDOWN", 3600.0
+        try:
+            return max(0.0, float(os.environ.get(var, str(default))))
+        except (TypeError, ValueError):
+            return default
+
+    def mark(self, model: str, detail: str,
+             status: int | None = None) -> dict[str, Any]:
+        """Record that the provider does not serve this model id."""
+        now = time.time()
+        existing = self._links.get(model)
+        if existing is not None:
+            existing["last_detail"] = redact_secrets(detail)
+            existing["hits"] = int(existing.get("hits", 1)) + 1
+            existing["until"] = now + self.cooldown()
+            return existing
+        episode = {
+            "model": model,
+            "detail": redact_secrets(detail),
+            "status": status,
+            "at": now,
+            "until": now + self.cooldown(),
+            "reported": False,
+            "hits": 1,
+        }
+        self._links[model] = episode
+        return episode
+
+    def resolve(self, model: str) -> bool:
+        """The model ANSWERED, so the link is alive after all.
+
+        v2.2.154. The same rule as the provider registry: a model that
+        works is not dead, and the episode is dropped so a later outage
+        is a NEW outage and gets its own report.
+        """
+        return self._links.pop(model, None) is not None
+
+    def blocked(self, model: str) -> dict[str, Any] | None:
+        """The episode skipping this model id, if it is still skipping."""
+        episode = self._links.get(model)
+        if not episode:
+            return None
+        if time.time() >= float(episode.get("until") or 0):
+            # The cooldown is over: let ONE probe through. If it fails
+            # the same way, mark() starts a new episode.
+            return None
+        return episode
+
+    def unreported(self) -> list[dict[str, Any]]:
+        """The episodes the operator has not been told about yet."""
+        return [ep for ep in self._links.values() if not ep.get("reported")]
+
+    def claim_report(self, model: str) -> bool:
+        """Claim the right to report this episode. True if it was ours."""
+        episode = self._links.get(model)
+        if not episode:
+            return False
+        if episode.get("reported"):
+            return False
+        episode["reported"] = True
+        return True
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """Every episode, for the operator's counter dump."""
+        return [dict(ep) for ep in self._links.values()]
+
+    def clear(self) -> None:
+        """Forget every episode. Used by the tests and by an operator."""
+        self._links.clear()
+
+
+#: One registry for the whole process.
+DEAD_MODELS = DeadModelRegistry()
 
 
 class DeadProviderRegistry:
@@ -1032,6 +1268,23 @@ class RealModelClient:
             m_id = entry.get("model_id") or model
             m_think = entry.get("prefer") or thinking_mode
             prov = self._classify(m_id)
+            # v2.2.154. A LINK the provider does not serve is dead:
+            # do not put a request on the wire for it. The chain moves
+            # on. (The dead CREDENTIAL is the next check.)
+            dead_link = DEAD_MODELS.blocked(m_id)
+            if dead_link is not None:
+                log.warning(
+                    "skipping %s: the provider does not serve this model",
+                    m_id,
+                )
+                if last_err_resp is None:
+                    last_err_resp = ModelResponse(
+                        text=(f"the {prov} provider does not serve model "
+                              f"{m_id}"),
+                        finish_reason="error",
+                        model=m_id,
+                    )
+                continue
             # v2.2.141. Do NOT put a request on the wire for a provider
             # whose key we already know is dead. The chain moves on.
             blocked = DEAD_PROVIDERS.blocked(prov)
@@ -1086,7 +1339,16 @@ class RealModelClient:
                     # happens to the JOB, and the verdict travels with
                     # the exception so the caller cannot get it wrong.
                     verdict = classify_provider_error(e)
-                    if verdict in ("dead_key", "periodic"):
+                    if is_unknown_model_error(e):
+                        # v2.2.154. The LINK is dead, not the key and
+                        # not the account. Mark the model id, tell the
+                        # operator ONCE, and let the chain move on to a
+                        # model that can answer. The credential is
+                        # untouched -- this is not a dead key.
+                        detail = redact_secrets(str(e))
+                        DEAD_MODELS.mark(m_id, detail, _status_of(e))
+                        await self._report_dead_models(on_provider_dead)
+                    elif verdict in ("dead_key", "periodic"):
                         detail = redact_secrets(str(e))
                         DEAD_PROVIDERS.mark(prov, m_id, detail, _status_of(e),
                                            verdict=verdict)
@@ -1123,6 +1385,10 @@ class RealModelClient:
             # It is also the signal a parked job waits for: the job
             # resumes because the provider really answered.
             DEAD_PROVIDERS.resolve(prov)
+            # v2.2.154. The model ANSWERED, so the link is alive: drop
+            # the episode, so a later outage is a NEW outage and gets
+            # its own report.
+            DEAD_MODELS.resolve(m_id)
             _publish_answer(context, resp.text, resp.model or m_id)
             return resp
         # All chain entries failed.
@@ -1190,6 +1456,38 @@ class RealModelClient:
             except Exception:  # noqa: BLE001
                 log.exception("could not report the dead %s API key",
                               provider or "provider")
+
+    async def _report_dead_models(
+        self,
+        on_provider_dead: Callable[[ProviderKeyDead], Awaitable[None]] | None,
+    ) -> None:
+        """Hand the operator a model the provider does not serve.
+
+        v2.2.154. Reported ONCE per link, exactly like the dead
+        provider: the first agent to walk into it says so, and the rest
+        of the company does not repeat it. The report is NOT a refusal
+        of the credential -- the key works, the account pays -- so it
+        must not end the job behind it. The kernel skips the link and
+        carries on with the next one.
+        """
+        if on_provider_dead is None:
+            return
+        for episode in DEAD_MODELS.unreported():
+            model = str(episode.get("model") or "")
+            dead = ProviderKeyDead(
+                self._classify(model),
+                model,
+                detail=str(episode.get("detail") or ""),
+                status=episode.get("status"),
+                verdict="dead_model",
+            )
+            try:
+                result = on_provider_dead(dead)
+                if hasattr(result, "__await__"):
+                    await result
+            except Exception:  # noqa: BLE001
+                log.exception("could not report the dead model link %s",
+                              model)
 
     # ---- per-provider adapters ----
 
@@ -1388,6 +1686,153 @@ class RealModelClient:
             kwargs["tools"] = tools
         return kwargs
 
+    @staticmethod
+    async def _read_stream_frames(stream: Any) -> list[Any]:
+        """The frames of a streamed answer, whatever shape they arrive in.
+
+        v2.2.154. Two shapes are legal here:
+
+        * SSE -- what the provider sends when it honours ``stream``;
+        * a normal one-shot completion body -- what a provider that
+          IGNORES ``stream`` sends.
+
+        Both are read from the SAME request. The fallback never asks the
+        provider twice: a second question about the same answer is a
+        second bill for the customer, and it is the thing that made the
+        old path lose the race with the gateway.
+        """
+        response = getattr(stream, "response", None)
+        if response is not None:
+            try:
+                raw = await response.aread()
+            except Exception:  # noqa: BLE001
+                raw = b""
+            body = raw.decode("utf-8", errors="replace") if raw else ""
+            if body:
+                if "data:" in body:
+                    return _sse_payloads(body.splitlines())
+                try:
+                    payload = json.loads(body)
+                except Exception:  # noqa: BLE001
+                    payload = None
+                if isinstance(payload, dict):
+                    return [payload]
+        # The SDK's own SSE decoder, as a fallback for a response whose
+        # body could not be read directly.
+        frames: list[Any] = []
+        async for frame in stream:
+            frames.append(frame)
+        return frames
+
+    async def _minimax_stream_response(
+            self, model: str, kwargs: dict[str, Any], client: Any,
+    ) -> ModelResponse:
+        """One MiniMax answer, assembled from the STREAM.
+
+        v2.2.154. The one-shot chat call has a fatal flaw against this
+        provider: the gateway drops a request that has not produced its
+        whole answer within about sixty seconds, and the kernel's calls
+        routinely take longer than that (thinking mode, a big prompt,
+        16k tokens of headroom).
+
+        Measured live on the deployed product: 72 dropped calls in 90
+        minutes, EVERY one of them at 60.3-60.5 seconds, on models that
+        answer perfectly well from the same container. The same heavy
+        request replayed by hand: one-shot FAILS at 60.2s, streamed
+        returns the whole answer in 172.4s.
+
+        The stream carries the same answer, but it keeps the connection
+        ALIVE with data, so the gateway never sees an idle socket.
+
+        What the assembly has to rebuild, so that the rest of the
+        kernel cannot tell the difference:
+          * the TEXT (the chunks' ``delta.content``);
+          * the TOOL CALLS (the chunks' ``delta.tool_calls``, whose name
+            and arguments arrive in fragments and are joined by index);
+          * the REASONING CHAIN (``delta.reasoning_details``), which the
+            agent carries forward so the thinking stays intact (v2.1.12);
+          * the USAGE -- only the last chunk carries it, and only when
+            the request asks for it (``stream_options.include_usage``),
+            so the meter keeps counting what it spends;
+          * the FINISH REASON, which the agent reads to notice a
+            truncated answer.
+        """
+        text_parts: list[str] = []
+        reasoning: dict[str, dict[str, Any]] = {}
+        reasoning_text: list[str] = []
+        calls: dict[int, dict[str, str]] = {}
+        usage = Usage(input_tokens=0, output_tokens=0)
+        finish = ""
+        chunk_model = model
+        received = False
+
+        try:
+            stream = await client.chat.completions.create(**kwargs)
+            frames = await self._read_stream_frames(stream)
+        except Exception as e:  # noqa: BLE001
+            if (classify_provider_error(e) == "permanent"
+                    and not is_unknown_model_error(e)):
+                # The provider refused the STREAM itself (a 400 on
+                # ``stream=True`` or on ``stream_options``). The caller
+                # falls back to the one-shot shape.
+                raise _StreamRefused(str(e)) from e
+            raise
+        if not frames:
+            raise _ProviderGarbage(
+                "the provider answered with a body that is not an answer")
+        for raw in frames:
+            received = True
+            chunk_model = str(_get(raw, "model") or chunk_model)
+            piece = _chunk_text(raw)
+            if piece:
+                text_parts.append(piece)
+            _merge_reasoning_details(reasoning,
+                                     _chunk_reasoning_details(raw))
+            extra_text = _chunk_reasoning_content(raw)
+            if extra_text:
+                reasoning_text.append(extra_text)
+            for call in _chunk_tool_calls(raw):
+                index = int(call.get("index") or 0)
+                slot = calls.setdefault(index, {"name": "", "arguments": ""})
+                slot["name"] += str(call.get("name") or "")
+                slot["arguments"] += str(call.get("arguments") or "")
+            in_tok, out_tok = _chunk_usage(raw)
+            if in_tok or out_tok:
+                usage = Usage(input_tokens=in_tok, output_tokens=out_tok)
+            choices = _get(raw, "choices") or []
+            if choices:
+                reason = _get(choices[0], "finish_reason")
+                if reason:
+                    finish = str(reason)
+
+        text = "".join(text_parts)
+        if "</think>" in text:
+            text = text.split("</think>", 1)[1].lstrip()
+        tool_calls: list[ToolCall] = []
+        for index in sorted(calls):
+            slot = calls[index]
+            try:
+                arguments = json.loads(slot["arguments"] or "{}")
+            except Exception:  # noqa: BLE001
+                arguments = {}
+            if not isinstance(arguments, dict):
+                arguments = {}
+            tool_calls.append(ToolCall(name=_tool_name(slot["name"]),
+                                       arguments=arguments))
+        extra: dict[str, Any] = {}
+        if reasoning:
+            extra["reasoning_details"] = [reasoning[k] for k in sorted(reasoning)]
+        elif reasoning_text:
+            extra["reasoning_content"] = "".join(reasoning_text)
+        return ModelResponse(
+            text=text,
+            tool_calls=tool_calls,
+            usage=usage,
+            model=chunk_model or model,
+            finish_reason=finish,
+            extra=extra,
+        )
+
     async def _call_minimax(self, model, messages, tools, temperature, max_tokens, *, thinking_mode: str = "auto", role: str = "") -> ModelResponse:
         """MiniMax uses an OpenAI-compatible API at https://api.minimax.io/v1.
 
@@ -1434,6 +1879,29 @@ class RealModelClient:
                                        role=role)
 
         if use_sdk:
+            # v2.2.154. The chat path rides the STREAM.
+            #
+            # The one-shot call waits for the whole answer before the
+            # provider sends a byte, and this provider's gateway drops
+            # a request that takes longer than about sixty seconds to
+            # answer. The kernel's calls are exactly that long: thinking
+            # mode, a real prompt, 16k tokens of headroom. The stream
+            # sends the answer as it is produced, so the connection is
+            # never idle and the answer arrives whole.
+            stream_kwargs = dict(kwargs)
+            stream_kwargs["stream"] = True
+            # Without this the provider sends no usage at all, and the
+            # meter would stop counting what the company spends.
+            stream_kwargs["stream_options"] = {"include_usage": True}
+            try:
+                return await self._minimax_stream_response(
+                    model, stream_kwargs, client)
+            except _StreamRefused as e:
+                # The provider does not serve a stream. Fall back to the
+                # one-shot shape so the old case still works.
+                log.warning(
+                    "minimax refused the stream (%s); using the one-shot call",
+                    e)
             r = await client.chat.completions.create(**kwargs)
             choice = r.choices[0]
             text = choice.message.content or ""
