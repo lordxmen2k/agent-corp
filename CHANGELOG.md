@@ -939,6 +939,61 @@ grew to 25,924.
   window.
 - The story and the rule: [10.154].
 
+## v2.2.151 -- 2026-10-25
+
+**A DECLARED FILE THAT WAS NEVER WRITTEN IS NOT SHIPPED.**
+
+Found by the stress run, on the Salt Creek teaser package (task
+`f0da31e1`). The job never shipped.
+
+The deliverable is TWO files -- a cut sheet and an .srt -- split across
+three pieces: the Copywriter wrote the `.srt` and the QC passed it; the
+Writer was told to write the cut sheet, wrote it, and the kernel
+**refused the write**:
+
+    jobs/f0da31e1-.../saltcreek-teaser-cut-sheet.md has already shipped:
+    the QC passed that deliverable. A delivered file is final and must
+    not be overwritten.
+
+**The cut sheet had never been written.** It was not on disk and no
+piece had produced it. What had shipped was the OTHER file of the set.
+
+The Writer did the right thing -- it read the file back, found it
+missing, and told the QC and the COO. The COO then re-read the job
+folder from disk and tried to create the replacement pieces, and both
+`create_subtask` calls came back "already_exists":
+
+    turn stopped: idempotent return from create_subtask
+    (already_exists); turn ended to prevent re-call loop
+    max iterations / budget / stuck reached
+
+And then nothing happened for ever. The job sat in `qc_review` with a
+running piece that could not write, a blocked Integrator, and a package
+holding **one file of two**. The customer got nothing.
+
+v2.2.71 made the settled-file guard cover the whole declared SET,
+because job `690829a3` shipped a landing page and `styles.css` and
+`app.js` could be rewritten afterwards while `index.html` was
+protected. But the SET is what the brief **DECLARES**, and a brief
+declares files nobody has written yet -- so the moment any piece
+passed, every file the brief named became un-writable. The guard asked
+a question about the contract when it needed to ask one about the
+deliverable.
+
+- **A passed piece protects the files IT OWNS.**
+  `_settled_deliverable_path` now uses `_piece_ownable_files` -- the
+  same helper the set-completion gate uses (v2.2.148), so the guard and
+  the gate cannot disagree about who owns what. A piece that DELIVERS
+  the whole set still owns all of it (v2.2.71 is untouched); every
+  other piece owns the declared files that no other live piece owns.
+- **A file another piece still owes is still owed.**
+- `agentkernel/tests/test_v2151_declared_file_is_not_shipped.py` -- **2
+  of 4 checks fail on v2.2.148**, and the failure message is the live
+  one, byte for byte. The two that pass on both trees are the old
+  cases: the file the QC passed is still final, and a piece that
+  shipped the whole set still protects all of it.
+- The story and the rule: [10.155].
+
 ## v2.2.140 -- 2026-10-24
 
 **ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT.**

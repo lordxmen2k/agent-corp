@@ -8112,3 +8112,108 @@ The general rule, which now has nineteen instances behind it:
 * **a reviewer that has to ask for the rest of a file is a reviewer
   that did not get the deliverable.** It cost a turn on the drip-arcade
   review, and the turn was the customer's money.
+
+
+### 10.155 A DECLARED FILE THAT WAS NEVER WRITTEN IS NOT SHIPPED (v2.2.151)
+
+The stress run on the deployed v2.2.148 build ran the Salt Creek teaser
+package (task `f0da31e1`), and the job never shipped. The job's own
+record says what happened.
+
+The deliverable is **two** files -- a cut sheet and an .srt -- and the
+COO split the job into three pieces, the way it splits every job:
+
+| piece | role | owns | state |
+|---|---|---|---|
+| `d14825c6` | Copywriter | `saltcreek-teaser.srt` | PASSED |
+| `4dcb150d` | Writer | `saltcreek-teaser-cut-sheet.md` | running |
+| `f4b73930` | Integrator | the set | blocked |
+
+The Copywriter wrote the `.srt` and the QC passed it. The Writer was
+told to write the cut sheet. It wrote it -- and the kernel **refused
+the write**:
+
+    jobs/f0da31e1-.../saltcreek-teaser-cut-sheet.md has already shipped:
+    the QC passed that deliverable. A delivered file is final and must
+    not be overwritten. Write a NEW file, or do not write at all.
+
+**The cut sheet had never been written.** It was not on disk, and no
+piece had produced it. What had shipped was the *other* file of the
+set.
+
+So the piece that owed the cut sheet was forbidden to write it, and the
+piece could not do its work. The Writer read the file back, found it
+missing, and reported the refusal to the QC and to the COO:
+
+> The workspace refused my write to
+> jobs/f0da31e1-.../saltcreek-teaser-cut-sheet.md with "already
+> shipped: the QC passed that deliverable", and it blocks my read of a
+> file I did not write, so I could not confirm its bytes.
+
+Then the COO tried to recover: it re-read the job folder from disk
+(it found exactly three entries -- `deliverable.zip`, its manifest and
+the `.srt`), and it tried to create the replacement pieces. Both
+`create_subtask` calls were refused:
+
+    turn stopped: idempotent return from create_subtask
+    (already_exists); turn ended to prevent re-call loop
+    max iterations / budget / stuck reached
+
+**And then nothing happened for ever.** The job sat in `qc_review`
+with a running piece that could not write, a blocked Integrator and a
+package that held **one file of two**. The customer got nothing, and
+nothing was going to change: the file was unwritable, the recovery was
+a duplicate, and the piece that owed the file had nowhere to go.
+
+**Why.** v2.2.71 made the settled-file guard cover the whole declared
+SET, not just its entry. The reason was real: job `690829a3` shipped a
+landing page, the guard protected `index.html` and let `styles.css`
+and `app.js` be rewritten afterwards, and the customer's archive stopped
+matching the files.
+
+But the SET is what the brief **DECLARES**, and a brief declares files
+that nobody has written yet. The guard asked "is this path one of the
+declared files?" -- a question about the *contract* -- when it needed
+to ask "did this file actually ship?" -- a question about the
+*deliverable*. The moment any piece passed, every file the brief named
+became un-writable.
+
+**The fix is v2.2.148's rule, applied to the guard.**
+
+* **A passed piece protects the files IT OWNS.** `_settled_deliverable_path`
+  now asks `_piece_ownable_files` -- the same helper the set-completion
+  gate uses -- so the guard and the gate cannot disagree about who owns
+  what. A piece that DELIVERS the whole set still owns the whole set
+  (v2.2.71's case is untouched); every other piece owns the declared
+  files that no other live piece owns.
+* **A file another piece still owes is still owed.** The cut sheet
+  belonged to the Writer, which was still running, so the Copywriter's
+  pass did not make it final.
+
+**What it does not change.** A file the QC passed is still final: the
+Copywriter's `.srt` cannot be overwritten. A piece that shipped the
+whole set still protects every file of it -- the landing-page case, the
+one the set-wide guard was built for, is covered by the same test
+file.
+
+#### Measured
+
+`agentkernel/tests/test_v2151_declared_file_is_not_shipped.py` -- **2 of
+its 4 checks fail on the pre-fix tree (v2.2.148)**, and the failure
+message is the live one, byte for byte. The two that pass on both trees
+are the old cases: the file the QC passed is still final, and a piece
+that shipped the whole set still protects all of it.
+
+The general rule, which now has twenty instances behind it:
+
+* **a declared file is not a shipped file.** The contract says what
+  the customer will get; the guard has to ask about the deliverable.
+  Answering the contract's question is how a job that owes two files
+  ends up shipping one.
+* **a piece that cannot do its work must be able to fail.** The Writer
+  did the right thing -- it wrote the file, it read the refusal, and it
+  told the QC and the COO -- and the kernel gave it no way forward.
+* **a recovery that is refused must leave the job somewhere else.**
+  "already_exists" is the right answer to "do not make a duplicate".
+  It is the wrong answer to "the job is stuck", and the two were the
+  same answer.

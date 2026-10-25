@@ -4560,8 +4560,16 @@ def _settled_deliverable_path(ctx: Any, task_id: str, path: str) -> str:
         # The rule is v2.2.148's: a piece is responsible for the files it
         # produces. So a passed piece protects the files IT OWNS, and a
         # file another piece still owes is still owed.
+        owned: set[str] = set()
+        try:
+            names = [str(p).rsplit("/", 1)[-1] for p in (declared or set())]
+            owned = {str(n) for n in
+                     _piece_ownable_files(ctx, task_id, sub, names)}
+        except Exception:  # noqa: BLE001
+            log.exception("could not decide what the passed piece owns")
         for path_in_set in declared or set():
-            candidates.append(str(path_in_set))
+            if str(path_in_set).rsplit("/", 1)[-1] in owned:
+                candidates.append(str(path_in_set))
         for cand in candidates:
             if cand and _norm_rel(cand) == target:
                 return target
