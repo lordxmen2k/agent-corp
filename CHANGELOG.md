@@ -1222,6 +1222,46 @@ fixed the defect in front of it.
   still capped.
 - The story and the rule: [10.161].
 
+## v2.2.157 -- 2026-10-25
+
+**AN EMPTY ANSWER IS NOT AN ANSWER.**
+
+Found by the v2.2.156 measurement, and only findable because v2.2.156
+fixed the defect in front of it.
+
+- **THE PLANNER ANSWERED WITH NOTHING.** Task `62bd8d9c` -- the Drip
+  Dash game. The COO's planning turn came back with no text, no tool
+  call and no usage, after 84 seconds:
+  `COO MiniMax-M3.1-Flash dur=84338.228 in=0 out=0 failed=False`. The
+  v2.2.155 rule did not fire, because that rule is about an answer the
+  provider CUT OFF (`finish_reason: length`), and this one was not cut
+  off -- it was empty. The chain accepted it as the answer, the agent
+  read it as a "respond" action, the turn ended with no plan, and the
+  job sat in `coo_assigned` for **18 minutes** until the stall watchdog
+  re-asked the COO.
+- **THE FIX.** The chain asks one question about every answer: *did this
+  link answer?* v2.2.157 gives it the second answer: **an answer that
+  carries neither text nor a call did not answer either**, so the chain
+  moves on -- exactly as it moves on from a cut-off answer that carries
+  no usable action. If no link can answer, the empty answer comes back
+  marked as empty; the chain never invents an answer.
+- **THE RULE IS ABOUT NOTHING, NOT ABOUT TOOL CALLS.** A text-only
+  answer is a real answer -- the CFO's budget assessment is prose and no
+  call, and it is the whole job for that role -- and a response that
+  MADE a call is never empty, even when the call carries no arguments.
+- **AND IT LIVES IN THE CHAIN, AND ONLY THERE.** A first cut at this
+  rule also taught the AGENT to retry an empty answer, and it broke two
+  existing tests ("the model must have been asked exactly once" and "a
+  stale error streak must not stop the new turn") for no gain: the chain
+  had already asked every link. One reader per contract -- the chain
+  decides whether a link answered.
+- `agentkernel/tests/test_v2157_empty_answer.py` -- **1 of 4 checks
+  fails on v2.2.156**, on the assertion and not on an import. The 3 that
+  pass on both trees are the old cases: prose with no call is still an
+  answer, a response that made a call is never empty, and the chain does
+  not invent an answer when no link can answer one.
+- The story and the rule: [10.162].
+
 ## v2.2.152 -- 2026-10-25
 
 **A GUARD AGAINST DUPLICATES MUST NOT FIRE AGAINST A CORPSE.**

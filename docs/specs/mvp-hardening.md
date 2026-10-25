@@ -8828,5 +8828,66 @@ The general rule, which now has twenty-nine instances behind it:
   the call inside it may still be whole. If it is, the kernel runs it.
   The cut-off takes the TAIL of the answer -- not the action in it.
 
+### 10.162 AN EMPTY ANSWER IS NOT AN ANSWER (v2.2.157)
+
+**Problem.** The v2.2.156 measurement found the next defect.
+
+Task `62bd8d9c` -- the Drip Dash game. The COO's planning turn came
+back with NOTHING:
+
+    COO   MiniMax-M3.1-Flash   dur=84338.228  in=0  out=0  failed=False
+
+No text, no tool call, no usage -- after 84 seconds. And the chain
+ACCEPTED it: the v2.2.155 rule (a cut-off answer that carries no usable
+action is a failed attempt on that link) did not fire, because this
+answer was not marked `length`. It was not cut off. It was EMPTY.
+
+The agent read it as a "respond" action, so the turn ended with no
+plan. The job sat in `coo_assigned` for **18 minutes** -- the stall
+watchdog's threshold -- before the watchdog re-asked the COO, and the
+plan landed on the second try.
+
+**Why.** The chain asks one question about every answer: *did this link
+answer?* v2.2.155 gave that question its first answer (a cut-off answer
+that carries no usable action did not answer). v2.2.157 gives it the
+second: **an answer that carries neither text nor a call did not answer
+either.**
+
+The rule is about NOTHING, not about tool calls. A TEXT-ONLY answer is
+a real answer: the CFO's budget assessment is prose and no call, and it
+is the whole job for that role. And a response that MADE a call is
+never empty, even when the call carries no arguments.
+
+**The fix.** In the chain, an empty answer is a failed attempt on that
+link: the chain moves on to the next one, exactly as it does for a
+cut-off answer. And if NO link can answer, the empty answer comes back
+marked as empty -- the chain never invents an answer.
+
+**And the rule lives in the chain, and only there.** It is the chain's
+question, asked once. The agent does not ask it again: an agent whose
+only link answers with nothing still ends its turn after one call,
+exactly as it always did. That was measured, not assumed. A first cut at
+this rule also taught the AGENT to retry an empty answer, and it broke
+two existing tests -- "the model must have been asked exactly once" and
+"a stale error streak must not stop the new turn" -- for no gain: the
+chain had already asked every link, so the retry bought a second round
+of the same question. One reader per contract: the chain decides
+whether a link answered, and the agent does not ask it a second time.
+
+#### Measured
+
+`agentkernel/tests/test_v2157_empty_answer.py` -- **1 of its 4 checks
+fails on the pre-fix tree (v2.2.156)**, on the assertion and not on an
+import: the chain answered with the EMPTY answer instead of moving on.
+The 3 that pass on both trees are the old cases: prose with no call is
+still an answer, a response that made a call is never empty, and when
+no link can answer the chain does not invent one.
+
+The general rule, which now has thirty instances behind it:
+
+* **an empty answer is not an answer.** A link that returns nothing has
+  not answered, so the chain tries the next one. It is the same
+  sentence as the cut-off rule, and it belongs to the same place.
+
 
 

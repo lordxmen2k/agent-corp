@@ -303,6 +303,33 @@ def _has_usable_action(resp: "ModelResponse") -> bool:
     return False
 
 
+def _is_empty_answer(resp: "ModelResponse") -> bool:
+    """True when the answer carries NEITHER text NOR a call.
+
+    v2.2.157.
+
+    Live, on the deployed v2.2.156 build (task 62bd8d9c, the Drip Dash
+    game): the COO's planning turn came back with NOTHING -- no text, no
+    tool call, no usage -- after 84 seconds. It was not marked
+    ``length``, so the cut-off rule did not fire, and the chain accepted
+    it as the answer. The agent read it as a "respond" action, the turn
+    ended with no plan, and the job sat in ``coo_assigned`` for 18
+    minutes until the stall watchdog re-asked the COO.
+
+    An answer with nothing in it is not an answer: the link did not
+    answer, so the chain moves on -- exactly as it moves on from a
+    cut-off answer that carries no usable action (v2.2.155).
+
+    A TEXT-ONLY answer is a real answer: the CFO's budget assessment is
+    prose and no call, and it is the whole job for that role. So the
+    rule is about NOTHING, not about tool calls -- a response that MADE
+    a call is never empty, even when the call carries no arguments.
+    """
+    if (getattr(resp, "text", "") or "").strip():
+        return False
+    return not (getattr(resp, "tool_calls", None) or [])
+
+
 def _tool_name(raw: Any) -> str:
     """The tool name, with the provider's decoration removed.
 
@@ -1440,6 +1467,26 @@ class RealModelClient:
                 span.failed = True
                 span.error = ("the response was cut off by the output limit "
                               "before it made a usable call")
+                last_err_resp = resp
+                continue
+            # v2.2.157: AN EMPTY ANSWER IS NOT AN ANSWER.
+            #
+            # Live, on the deployed v2.2.156 build (task 62bd8d9c): the
+            # COO's planning turn came back with NOTHING -- no text, no
+            # tool call, no usage -- after 84 seconds. It was not marked
+            # "length", so the rule above did not fire, and the chain
+            # accepted it as the answer. The agent read it as a "respond"
+            # action, the turn ended with no plan, and the job sat in
+            # coo_assigned for 18 minutes until the stall watchdog
+            # re-asked the COO.
+            #
+            # An answer with nothing in it is not an answer: the link did
+            # not answer, so the chain moves on -- the same rule as the
+            # cut-off answer that carries no usable action (v2.2.155).
+            if _is_empty_answer(resp):
+                span.failed = True
+                span.error = ("the model answered with nothing: no text "
+                              "and no call")
                 last_err_resp = resp
                 continue
             # The answer landed: put it on the live text channel, so the
