@@ -583,6 +583,138 @@ async def _probe_set_ask_cap() -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+async def _probe_piece_ownership() -> dict:
+    """A PIECE is asked for the files IT OWNS.
+
+    v2.2.148. The live defect, found by the stress run: the set-completion
+    gate compared the JOB's declared set against the job folder, so a
+    piece that produced one file of a two-file deliverable was asked for
+    the other one -- a file that belongs to a LATER piece.
+
+    The live proof is the Grayling Market job (task 996994e8): the
+    Programmer wrote the CSV and was asked three times for
+    ``grayling-settlement-memo.md``, the INTEGRATOR's file. It was asked
+    for a file no plan had told it to write, and the piece was failed
+    for not producing it.
+
+    So this probe builds that shape in the DEPLOYED kernel and asks the
+    question the worker is asked: which files does this piece still owe?
+
+    Three things must hold:
+
+    * the Programmer owes its OWN file and NOT the memo;
+    * the piece that ships the set (the one the plan marked ``final``)
+      still owes the whole set;
+    * a job that is NOT split is not split: one piece, three declared
+      files, and the piece that wrote two of them still owes the third.
+    """
+    import shutil
+    import tempfile
+
+    from agentkernel.bus import MessageBus
+    from agentkernel.task import Subtask, Task
+    from agentkernel.task_store import TaskStore
+    from agentkernel.tools import _declared_set_for_subtask
+
+    tmp = tempfile.mkdtemp(prefix="v2148-proof-")
+    root = Path(tmp)
+    saved = os.environ.get("AGENT_CORP_DATA")
+    os.environ["AGENT_CORP_DATA"] = str(root)
+    bus = None
+    try:
+        store = TaskStore(root / "tasks.json")
+        bus = MessageBus(root / "messages.jsonl")
+        bus.set_task_store(store)
+        bus.set_task_lookup(store.get)
+        bus._company_id = COMPANY_ID
+        brief = (
+            "Settle the month.\n\nDeliverable contract:\n"
+            "  files: statement.csv, settlement-memo.md\n"
+            "  entry: settlement-memo.md\n"
+            "  package: zip\n"
+        )
+
+        def piece(job_id: str, role: str, title: str, out: str,
+                  depends_on: list, final: bool) -> Subtask:
+            sub = Subtask.new(
+                parent_id=job_id, assigned_to=role, title=title,
+                final=final, depends_on=depends_on,
+                spec={"brief": brief, "assignment": "Write " + out,
+                      "output_path": "jobs/%s/%s" % (job_id, out)})
+            store.save_subtask(sub)
+            return sub
+
+        # ---- the SPLIT job: three pieces, one declared set of two files --
+        task = Task.new("proof split job", spec={}, created_by="OWNER")
+        task.id = "t2148"
+        store.save(task)
+        programmer = piece("t2148", "Programmer", "Build the statement",
+                           "statement.csv", [], False)
+        writer = piece("t2148", "Report Writer", "Draft the memo",
+                       "memo-draft.md", [programmer.id], False)
+        integrator = piece("t2148", "Integrator", "Integrate the memo",
+                           "settlement-memo.md", [programmer.id], True)
+        folder = (root / "companies" / COMPANY_ID / "workspace" / "jobs"
+                  / task.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "statement.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+
+        prog_state = _declared_set_for_subtask(
+            COMPANY_ID, task.id, programmer, store)
+        shipper_state = _declared_set_for_subtask(
+            COMPANY_ID, task.id, integrator, store)
+        writer_state = _declared_set_for_subtask(
+            COMPANY_ID, task.id, writer, store)
+
+        # And the ask that REACHES THE WORKER: the bus must publish
+        # nothing for a file this piece does not own.
+        asked = await bus.request_incomplete_set(
+            task.id, programmer, ["settlement-memo.md"])
+
+        # ---- the SINGLE-PIECE job: the old case, unchanged ----------------
+        task2 = Task.new("proof single job", spec={}, created_by="OWNER")
+        task2.id = "t2148b"
+        store.save(task2)
+        one = Subtask.new(
+            parent_id=task2.id, assigned_to="Programmer",
+            title="Build the page", final=True,
+            spec={"brief": "Build it.\n\nDeliverable contract:\n"
+                           "  files: index.html, styles.css, app.js\n"
+                           "  entry: index.html\n",
+                  "output_path": "jobs/t2148b/index.html"})
+        store.save_subtask(one)
+        folder2 = (root / "companies" / COMPANY_ID / "workspace" / "jobs"
+                   / task2.id)
+        folder2.mkdir(parents=True, exist_ok=True)
+        (folder2 / "index.html").write_text("<html></html>", encoding="utf-8")
+        (folder2 / "styles.css").write_text("body{}", encoding="utf-8")
+        single_state = _declared_set_for_subtask(
+            COMPANY_ID, task2.id, one, store)
+
+        return {
+            "programmer_names": list(prog_state.get("names") or []),
+            "programmer_missing": list(prog_state.get("missing_paths") or []),
+            "shipper_names": list(shipper_state.get("names") or []),
+            "writer_names": list(writer_state.get("names") or []),
+            "asked": bool(asked),
+            "single_names": list(single_state.get("names") or []),
+            "single_missing": list(single_state.get("missing_paths") or []),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"error": repr(exc)}
+    finally:
+        try:
+            if bus is not None:
+                bus.close()
+        except Exception:  # noqa: BLE001
+            pass
+        if saved is None:
+            os.environ.pop("AGENT_CORP_DATA", None)
+        else:
+            os.environ["AGENT_CORP_DATA"] = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 async def _probe_periodic_limit() -> dict:
     """Exercise the DEPLOYED kernel with the provider's real 402.
 
@@ -1252,6 +1384,34 @@ async def main():
         "time(s) by the bus's own ask=%s"
         % (probe.get("asked"), probe.get("cap"), probe.get("notes"),
            probe.get("worker_asks"), probe.get("one_publisher")),
+    )
+
+    # v2.2.148: a PIECE is asked for the files it OWNS.
+    try:
+        probe = await _probe_piece_ownership()
+    except Exception as exc:  # noqa: BLE001
+        probe = {"error": repr(exc)}
+    ok = (probe.get("programmer_names") == ["statement.csv"]
+          and not probe.get("programmer_missing")
+          and probe.get("asked") is False
+          and "settlement-memo.md" in (probe.get("shipper_names") or [])
+          and (probe.get("writer_names") == [])
+          and sorted(probe.get("single_names") or []) ==
+          ["app.js", "index.html", "styles.css"]
+          and any("app.js" in str(m)
+                  for m in (probe.get("single_missing") or [])))
+    _check(
+        "a piece is asked for the files it owns, and the shipper still owns "
+        "the whole set",
+        ok,
+        "the piece that wrote the CSV owes %r and is asked for %r (the ask "
+        "reached the worker=%s), the piece that ships the set owns %r, the "
+        "piece with no declared file owns %r, and a job that is NOT split "
+        "still owes %r (missing %r)"
+        % (probe.get("programmer_names"), probe.get("programmer_missing"),
+           probe.get("asked"), probe.get("shipper_names"),
+           probe.get("writer_names"), probe.get("single_names"),
+           probe.get("single_missing")),
     )
 
     print("")
