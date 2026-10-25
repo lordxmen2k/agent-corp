@@ -353,6 +353,12 @@ DELIVERABLE_RISK_COUNTERS = frozenset({
     # re-dispatched the piece) and the job was STILL in trouble: this
     # is exactly the shape the risk counter is for.
     "piece_failed_no_work",
+    # v2.2.146: a piece was FAILED because the deliverable is a SET and
+    # the kernel asked for the missing files too many times without
+    # getting them. The kernel tried (it named the missing file, by
+    # path, over and over) and the job was STILL in trouble: the same
+    # shape as "piece_failed_no_work", and the same shape of risk.
+    "piece_failed_set_incomplete",
     # The kernel took over on this job again and again and the job was
     # STILL not right -- so it hit the takeover cap and the kernel
     # stopped taking over. It ran out of rescues. That is exactly the
@@ -3034,6 +3040,11 @@ class MessageBus:
             "piece_correction_given": 0,
             "piece_redispatched": 0,
             "piece_failed_no_work": 0,
+            # v2.2.146: a piece was failed because the deliverable is a
+            # SET and the missing files could not be produced. The
+            # kernel stopped asking (the ask is capped per file) and
+            # said so, instead of asking for ever.
+            "piece_failed_set_incomplete": 0,
             "role_turn_end_on_send": 0,      # turn ended after the role sent its contribution
             # v2.2.76: ONE counter for the ONE behaviour "the kernel said
             # stop and wait". It covers the open BARRIER and the

@@ -249,6 +249,68 @@ def _split_list(value: str) -> list[str]:
     return _unique(out)
 
 
+def looks_like_file_name(item: str) -> bool:
+    """Is this a FILE NAME, or is it a sentence that happens to be there?
+
+    v2.2.146. A declared file must have no whitespace in it and must
+    carry an extension. That is what separates ``styles.css`` from
+    ``with no build step``.
+
+    The live proof: the Tico Coffee brew calculator (task
+    ``1ae2a1bb``, 2026-10-25). The Programmer's subtask carried no
+    file contract of its own, so the contract was parsed out of the
+    COO's requirements sentence -- and the parser split that sentence
+    on commas, so FIVE PROSE FRAGMENTS became the deliverable's file
+    list::
+
+        "jobs/<id>/index.html and jobs/<id>/app.js (plus a work report
+         at work/<id>/app-build.md). The page must open and work by
+         double-clicking index.html from disk (file://)"
+        "with no build step"
+        "no network calls"
+        "no frameworks"
+        "and zero console errors."
+
+    The kernel then told the worker, 229 times, to write a file whose
+    name was the first of those -- a name with spaces and parentheses,
+    which no write can ever produce. The job burned its whole budget
+    being told to write a file that cannot exist, while the three real
+    files sat on disk, complete.
+
+    So: prose in a declaration line is PROSE. A brief that needs a file
+    name with a space in it must declare it in the structured
+    ``deliverable_spec`` -- where the name is data, not a guess.
+
+    The whole eval corpus was checked against this rule before it was
+    written: 29 declared files across 36 briefs, none with a space in
+    it and none without an extension. The rule rejects every one of the
+    five fragments above.
+    """
+    raw = str(item or "").strip()
+    if not raw:
+        return False
+    if re.search(r"\s", raw):
+        return False
+    name = raw.rsplit("/", 1)[-1]
+    if "." not in name:
+        return False
+    ext = name.rsplit(".", 1)[-1]
+    if not ext or len(ext) > 12:
+        return False
+    return True
+
+
+def _split_file_list(value: str) -> list[str]:
+    """A list of FILE NAMES, with the prose taken out.
+
+    v2.2.146. ``_split_list`` is right for a list of THINGS (the
+    elements a file must contain: "Brew ratio", "Grind" -- those have
+    spaces and no extension, and they are perfectly good). It is wrong
+    for a list of FILES, because a file name cannot be a sentence.
+    """
+    return [item for item in _split_list(value) if looks_like_file_name(item)]
+
+
 def declared_files(text: str) -> list[str]:
     """The files a brief declares, in its declaration block.
 
@@ -265,6 +327,11 @@ def declared_files(text: str) -> list[str]:
     A brief that declares nothing returns an empty list and the caller
     falls back to the role card -- and, as with the sections, the
     nineteen briefs that say nothing about files are unaffected.
+
+    v2.2.146. The items have to LOOK like file names. A declaration
+    line may carry prose after the file list ("... and zero console
+    errors."), and that prose is prose -- see
+    ``looks_like_file_name``.
     """
     lines = (text or "").splitlines()
     for i, line in enumerate(lines):
@@ -273,7 +340,8 @@ def declared_files(text: str) -> list[str]:
         found: list[str] = []
         # inline: `index.html`, `styles.css`
         for match in re.finditer(r"`([^`\n]+?)`", line):
-            found.append(match.group(1))
+            if looks_like_file_name(match.group(1)):
+                found.append(match.group(1))
         if not found:
             # The tail of the declaring line, comma separated. The
             # prefix is stripped with the SAME pattern that matched the
@@ -283,7 +351,7 @@ def declared_files(text: str) -> list[str]:
             match = _DECLARES_FILES.search(line)
             tail = line[match.end():] if match else ""
             if tail.strip():
-                found.extend(_split_list(tail))
+                found.extend(_split_file_list(tail))
         for nxt in lines[i + 1:]:
             stripped = nxt.strip()
             if not stripped:
@@ -293,7 +361,9 @@ def declared_files(text: str) -> list[str]:
             if _LINE_HEADER.match(stripped) or _DECLARES.search(stripped) \
                     or _DECLARES_FILES.search(stripped):
                 break
-            found.append(stripped.strip("`\"'"))
+            item = stripped.strip("`\"'")
+            if looks_like_file_name(item):
+                found.append(item)
         if found:
             return _unique(found)
     return []
@@ -337,7 +407,10 @@ def declared_contract(text: str) -> dict[str, Any]:
         key = km.group(1).lower()
         value = km.group(2)
         if key in ("files", "required_files"):
-            out["required_files"] = _split_list(value)
+            # v2.2.146. The file list is a list of FILE NAMES. The
+            # contract block is prose around them, and the prose must
+            # not become a file.
+            out["required_files"] = _split_file_list(value)
         elif key == "entry":
             out["entry"] = value.strip().strip("`\"'")
         elif key in ("contains", "must_contain"):

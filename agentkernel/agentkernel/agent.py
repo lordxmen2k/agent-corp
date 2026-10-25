@@ -90,6 +90,17 @@ _PIECE_CORRECTION_MAX = 2
 # turn, the piece is not.
 _PIECE_REDISPATCH_MAX = 2
 
+# v2.2.146: how many times the kernel may ask for ONE missing file of a
+# set before it stops asking.
+#
+# This is a LOOP GUARD, and it is counted PER FILE rather than per job:
+# a five-file set needs one ask per file, and a guard that counted asks
+# would fail every legitimate multi-file deliverable. The live proof
+# that it is needed: the Tico Coffee brew calculator job was told, 229
+# times, to write a file whose NAME WAS A SENTENCE -- a name no write
+# can produce -- while the three real files sat on disk, complete.
+_SET_NUDGE_MAX = 3
+
 
 def _same_call(a, b) -> bool:
     """Do two tool-call entries describe the same call?"""
@@ -3553,6 +3564,53 @@ class Agent:
                 "finished -- telling the worker which files are missing",
                 self.current_task_id[:8],
             )
+            # v2.2.146. THE NUDGE IS CAPPED, AND THE CAP IS PER FILE.
+            #
+            # The live proof: the Tico Coffee brew calculator job (task
+            # 1ae2a1bb, 2026-10-25) was told, 229 times, to write a file
+            # whose NAME WAS A SENTENCE -- a name no write can produce.
+            # The job burned its whole budget on one instruction, and
+            # the three real files sat on disk, complete, the whole
+            # time.
+            #
+            # The cap is per FILE, not per job: a five-file set needs
+            # one nudge per file, and a cap that counted nudges instead
+            # of files would fail every legitimate multi-file set. The
+            # counter lives on the JOB (in its notes), because the job
+            # is what is being asked again -- the agent is recreated per
+            # turn, the task is not. A cap that resets each turn is not
+            # a cap.
+            state: dict[str, Any] = {}
+            try:
+                from .tools import _declared_set_for_subtask
+                state = _declared_set_for_subtask(
+                    self.config.company_id or "", self.current_task_id or "",
+                    sub, self.tasks)
+            except Exception:  # noqa: BLE001
+                log.exception("could not read the set of %s",
+                              self.current_task_id[:8])
+                state = {}
+            counts = self._set_nudge_counts()
+            missing_paths = [str(p) for p in (state.get("missing_paths") or [])]
+            capped = [p for p in missing_paths if counts.get(p, 0) >= _SET_NUDGE_MAX]
+            if self._set_was_capped(str(getattr(sub, "id", "") or "")):
+                # The kernel already gave up on this piece (v2.2.146):
+                # every file it was missing was asked for too often.
+                # Asking again is the loop.
+                return False
+            if missing_paths and len(capped) == len(missing_paths):
+                # Every file the set is missing has already been asked
+                # for too often. Asking again is the loop; the kernel
+                # stops and says so, and the piece fails so the job can
+                # move on (a failed piece is a piece the COO re-plans).
+                self._fail_piece_with_an_incomplete_set(capped)
+                return False
+            # The files that have been asked for too often are dropped
+            # from the ASK -- the others still get named, so the set can
+            # still make progress. They stay in ``missing``: a capped
+            # file is still missing, and the ask must not call it "on
+            # disk".
+            state["missing_paths"] = [p for p in missing_paths if p not in capped]
             # v2.2.105. ONE thing to do: the FIRST file that does not
             # exist yet, by path. The wording is the ONE builder's --
             # the same string the write refusal and the bus's ask give
@@ -3560,11 +3618,8 @@ class Agent:
             # about the same set.
             text = ""
             try:
-                from .tools import (_declared_set_for_subtask,
-                                    _one_thing_to_do)
-                text = _one_thing_to_do(_declared_set_for_subtask(
-                    self.config.company_id or "", self.current_task_id or "",
-                    sub, self.tasks))
+                from .tools import _one_thing_to_do
+                text = _one_thing_to_do(state)
             except Exception:  # noqa: BLE001
                 log.exception("could not build the set ask for %s",
                               self.current_task_id[:8])
@@ -3575,6 +3630,8 @@ class Agent:
                     f"finished. Still missing: {', '.join(items)}. Write these "
                     "files now (one write_file call per file), then hand the "
                     "set over to the QC.")
+            if state.get("missing_paths"):
+                self._record_set_nudge(str(state["missing_paths"][0]))
             await self._publish_to_self(text)
             return False
         # v2.2.70: the kernel does not hand over a set that does not
@@ -4208,6 +4265,141 @@ class Agent:
         except Exception:  # noqa: BLE001
             pass
         log.error("task %s PARKED: %s (%s)", task_id[:8], reason, exc)
+
+    def _set_nudge_counts(self) -> dict[str, int]:
+        """How many times the kernel has asked for each missing file.
+
+        v2.2.146. The counter lives on the JOB (in its notes), because
+        the job is what is being asked again: the agent is recreated per
+        turn, the task is not. A cap that resets each turn is not a cap.
+
+        The count is PER FILE, because a set of five files needs one
+        ask per file. A counter that counted asks instead of files
+        would fail every legitimate multi-file deliverable.
+        """
+        counts: dict[str, int] = {}
+        task = None
+        try:
+            if self.current_task_id:
+                task = self.tasks.get(self.current_task_id)
+        except Exception:  # noqa: BLE001
+            task = None
+        notes = getattr(task, "notes", None)
+        if not isinstance(notes, list):
+            return counts
+        for n in notes:
+            if isinstance(n, dict) and n.get("kind") == "set_nudge":
+                path = str(n.get("file") or "")
+                if path:
+                    counts[path] = counts.get(path, 0) + 1
+        return counts
+
+    def _record_set_nudge(self, path: str) -> None:
+        """Count one ask for a file, on the JOB."""
+        task = None
+        try:
+            if self.current_task_id:
+                task = self.tasks.get(self.current_task_id)
+        except Exception:  # noqa: BLE001
+            task = None
+        if task is None:
+            return
+        try:
+            task.notes.append({
+                "at": time.time(),
+                "by": self.config.role,
+                "kind": "set_nudge",
+                "file": str(path),
+                "text": f"the kernel asked for {path}",
+            })
+            self.tasks.save(task)
+        except Exception:  # noqa: BLE001
+            log.exception("could not record the ask for %s", path)
+
+    def _set_was_capped(self, piece_id: str) -> bool:
+        """Has the kernel already given up on THIS piece's set?
+
+        v2.2.146. The marker lives on the JOB (in its notes), because
+        the job is what is being asked again: the agent is recreated per
+        turn, the task is not.
+
+        It is deliberately NOT "is the piece terminal": a piece that the
+        QC REJECTED is terminal too, and a revision of a rejected piece
+        must still be able to hand over (v2.2.129). The question is
+        whether the KERNEL gave up on this piece's set -- not whether
+        the piece is finished.
+        """
+        if not piece_id:
+            return False
+        task = None
+        try:
+            if self.current_task_id:
+                task = self.tasks.get(self.current_task_id)
+        except Exception:  # noqa: BLE001
+            task = None
+        notes = getattr(task, "notes", None)
+        if not isinstance(notes, list):
+            return False
+        return any(isinstance(n, dict)
+                   and n.get("kind") == "set_capped"
+                   and str(n.get("piece") or "") == piece_id
+                   for n in notes)
+
+    def _fail_piece_with_an_incomplete_set(self, capped: list[str]) -> None:
+        """Stop asking for files the worker cannot produce, and say so.
+
+        v2.2.146. The worker has been asked for each of these files
+        ``_SET_NUDGE_MAX`` times and has not produced them. Asking
+        again is the loop; the kernel stops, counts it, and fails the
+        PIECE so the job can move on -- a failed piece is a piece the
+        COO re-plans, and a job with a failed piece can still finish.
+
+        The job is not failed: the rest of the set may be fine, and the
+        human gets the truth about what is missing.
+        """
+        reason = (
+            "the deliverable is a SET and these files could not be "
+            f"produced after {_SET_NUDGE_MAX} asks each: "
+            f"{', '.join(capped)}. The kernel stopped asking for them."
+        )
+        piece_id = ""
+        try:
+            from .task import SubtaskState
+            sub = None
+            if self.current_subtask_id:
+                sub = self.tasks.get_subtask(self.current_subtask_id)
+            if sub is not None:
+                piece_id = str(getattr(sub, "id", "") or "")
+                sub.transition(SubtaskState.FAILED, by="harness", note=reason)
+                self.tasks.save_subtask(sub)
+        except Exception:  # noqa: BLE001
+            log.exception("could not fail the piece with an incomplete set")
+        # The marker on the JOB: the kernel has given up on this piece's
+        # set, and it must not start asking again on the next turn.
+        try:
+            task = self.tasks.get(self.current_task_id) if self.current_task_id else None
+            if task is not None:
+                task.notes.append({
+                    "at": time.time(),
+                    "by": self.config.role,
+                    "kind": "set_capped",
+                    "piece": piece_id,
+                    "files": list(capped),
+                    "text": reason,
+                })
+                self.tasks.save(task)
+        except Exception:  # noqa: BLE001
+            log.exception("could not record the capped set")
+        try:
+            self.bus.crutch_counters["piece_failed_set_incomplete"] = (
+                self.bus.crutch_counters.get("piece_failed_set_incomplete", 0) + 1)
+        except Exception:  # noqa: BLE001
+            pass
+        log.warning(
+            "set ask: %s asked %d time(s) for %s and the worker never "
+            "produced them -- failing the piece instead of asking again",
+            self.config.role, _SET_NUDGE_MAX, ", ".join(capped),
+        )
 
     async def _flag_dead_provider(self, dead: Any) -> None:
         """Tell the operator that a provider's API key is not usable.

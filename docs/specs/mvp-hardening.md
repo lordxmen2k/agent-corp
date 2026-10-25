@@ -7620,5 +7620,105 @@ The general rule, which now has fourteen instances behind it:
   a periodic limit is "wait", which is a state the product has to own
   rather than a thing it hopes goes away.
 
+### 10.150 A SENTENCE IS NOT A FILE NAME (v2.2.146)
+
+The stress run found this one, and it is the worst defect in the set so
+far, because it does not fail loudly -- it fails *slowly*.
+
+**The live proof.** The Tico Coffee brew calculator (task `1ae2a1bb`,
+2026-10-25, on the deployed v2.2.145 build) was a SET of three files:
+`index.html`, `styles.css` and `app.js`. The Programmer wrote all three
+-- 14,310 bytes of real code, on disk, in the job folder -- and the job
+still burned its whole budget and shipped nothing.
+
+The job's own message log says why. The kernel sent the worker **233**
+asks -- "your deliverable is a SET of 5 files and it is not finished" --
+**229** of them the same ask -- and the file it named was this:
+
+```
+jobs/1ae2a1bb-.../index.html and jobs/1ae2a1bb-.../app.js (plus a
+work report at work/1ae2a1bb/app-build.md). The page must open and
+work by double-clicking index.html from disk (file://)
+```
+
+That is a SENTENCE. No write can ever produce a file with that name, so
+the ask could never be satisfied, and the kernel asked again on every
+turn, for forty minutes, while the three real files sat on disk,
+complete.
+
+**Where the sentence came from.** The Programmer's subtask carried no
+file contract of its own, so the contract was parsed out of the COO's
+requirements sentence -- and the parser split that sentence on commas.
+The deliverable's file list became five prose fragments:
+
+```
+"jobs/<id>/index.html and jobs/<id>/app.js (plus a work report at
+ work/<id>/app-build.md). The page must open and work by
+ double-clicking index.html from disk (file://)"
+"with no build step"
+"no network calls"
+"no frameworks"
+"and zero console errors."
+```
+
+Five prose fragments, read as five files. And because the subtask's
+GUESSED contract won, the parent's real contract -- the brief's own
+`Deliverable contract: files: index.html, styles.css, app.js` -- was
+never asked. The kernel was working from a list of sentences while the
+truth sat in the brief.
+
+**The fix is one rule: a declared file must LOOK like a file.** No
+whitespace in it, and it carries an extension. That is what separates
+`styles.css` from `with no build step`. Prose in a declaration line is
+prose.
+
+The rule was chosen against the corpus, not against one sentence: the
+whole eval set declares **29** files across 36 briefs, and **not one**
+of them has a space in it or lacks an extension. The rule rejects all
+five fragments above, and it changes nothing else in the corpus.
+
+The trade-off, stated: a file name with a space in it is not supported
+by the declaration syntax, which is comma-separated. A brief that needs
+one declares it in the structured `deliverable_spec`, where the name is
+data and not a guess.
+
+**And the ask is capped.** The loop above was possible because the ask
+had no cap -- 229 identical asks, each one a turn the customer pays for.
+The cap is **per FILE**, not per job: a five-file set needs one ask per
+file, so a cap that counted asks would fail every legitimate
+multi-file deliverable. Three asks for a file, and the kernel moves on
+to the next missing file; when every missing file has been asked for
+too often, the kernel stops, says so, and fails the PIECE (so the COO
+re-plans) rather than asking for ever.
+
+The counter lives on the JOB, because the job is what is being asked
+again: the agent is recreated per turn, the task is not. A cap that
+resets each turn is not a cap.
+
+#### Measured
+
+`agentkernel/tests/test_v2146_sentence_is_not_a_file.py` -- **6 of its
+12 checks fail on the pre-fix tree (v2.2.145)**. The six that pass on
+both trees are the old cases and they are the ones that matter here: a
+brief that declares its files properly still parses, the contract block
+still parses, the `contains:` list (which holds THINGS -- "Brew ratio",
+"Grind" -- and must not be filtered as file names) is untouched, the
+whole eval corpus still declares exactly the files its rubrics name, a
+complete set is still handed over, and the ask still names the missing
+file by path.
+
+The general rule, which now has fifteen instances behind it:
+
+* **the customer's words are DATA, never a format string.** A parser
+  that splits a sentence on commas and calls the pieces file names has
+  not read a contract; it has written one out of prose. When a list is
+  extracted from text, every item has to be checked against what that
+  kind of item IS.
+* **a guidance loop needs a cap, and the cap has to count the thing
+  that is actually looping.** Here the thing that looped was a FILE,
+  not an ask: asking about five different files five times each is
+  twenty-five asks and one loop, and a cap on the asks would have
+  failed a legitimate set.
+
 
 

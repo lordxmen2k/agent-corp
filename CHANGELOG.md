@@ -636,6 +636,55 @@ be fine to keep going keep that in mind."
   `working:sales_review`.
 - The story and the rule: [10.149].
 
+## v2.2.146 -- 2026-10-25
+
+**A SENTENCE IS NOT A FILE NAME, AND AN ASK IS CAPPED.**
+
+Found by the stress run, and the worst defect in the set so far,
+because it does not fail loudly -- it fails slowly.
+
+The Tico Coffee brew calculator (task `1ae2a1bb`) was a SET of three
+files. The Programmer wrote all three -- 14,310 bytes of real code on
+disk -- and the job still burned its whole budget and shipped nothing.
+The job's own message log says why: the kernel sent the worker **233**
+asks, **229** of them the same one, and the file it named was
+
+  jobs/<id>/index.html and jobs/<id>/app.js (plus a work report at
+  work/<id>/app-build.md). The page must open and work by
+  double-clicking index.html from disk (file://)
+
+-- a SENTENCE. No write can produce a file with that name, so the ask
+could never be satisfied.
+
+Where it came from: the Programmer's subtask carried no file contract
+of its own, so the contract was parsed out of the COO's requirements
+sentence, and the parser split that sentence on commas. Five prose
+fragments ("with no build step", "no network calls", ...) became the
+deliverable's file list, and because the subtask's GUESSED contract won,
+the parent's real contract was never asked.
+
+- **A declared file must LOOK like a file**: no whitespace in it, and
+  it carries an extension. Prose in a declaration line is prose. The
+  rule was chosen against the corpus -- the eval set declares 29 files
+  across 36 briefs and not one has a space in it or lacks an extension.
+  The trade-off, stated: a file name with a space must be declared in
+  the structured `deliverable_spec`, where the name is data.
+- **The ask is capped, and the cap is PER FILE.** Three asks for a file
+  and the kernel moves on to the next missing file; when every missing
+  file has been asked for too often it stops, says so, and fails the
+  PIECE so the COO can re-plan. The cap counts files and not asks,
+  because a five-file set needs one ask per file -- a cap on the asks
+  would fail every legitimate multi-file deliverable. The counter
+  lives on the JOB: a cap that resets each turn is not a cap.
+- `agentkernel/tests/test_v2146_sentence_is_not_a_file.py` -- **6 of 12
+  checks fail on v2.2.145**. The six that pass on both trees are the
+  old cases: a proper declaration still parses, the contract block
+  still parses, the `contains:` list (which holds things, not files) is
+  untouched, the whole eval corpus still declares exactly the files its
+  rubrics name, a complete set is still handed over, and the ask still
+  names the missing file by path.
+- The story and the rule: [10.150].
+
 ## v2.2.140 -- 2026-10-24
 
 **ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT.**

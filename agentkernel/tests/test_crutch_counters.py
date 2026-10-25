@@ -135,6 +135,11 @@ class TestCrutchCounters(unittest.TestCase):
             # from the two sides: the provider's, and the job's.
             "provider_periodic_limit",
             "job_parked_periodic_limit",
+            # v2.2.146: a piece was failed because the deliverable is a
+            # SET and the missing files could not be produced -- the
+            # kernel's ask is capped per file, and past the cap it stops
+            # asking and says so.
+            "piece_failed_set_incomplete",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 
