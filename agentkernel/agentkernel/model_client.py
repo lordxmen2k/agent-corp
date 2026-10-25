@@ -276,6 +276,33 @@ def _publish_answer(context: dict[str, str], text: str, model: str) -> None:
                                 context["role"], "", kind="end", model=model)
 
 
+#: The finish reasons that mean "the provider stopped in the middle".
+#:
+#: v2.2.155. The provider is explicit about it: ``length`` is what it
+#: returns when the answer ran into the output cap. The kernel used to
+#: treat that as a finished answer.
+_TRUNCATED_FINISH_REASONS = ("length", "max_tokens", "max_output_tokens")
+
+
+def _is_truncated_response(resp: "ModelResponse") -> bool:
+    """True when the provider cut the answer off in the middle."""
+    reason = str(getattr(resp, "finish_reason", "") or "").strip().lower()
+    return reason in _TRUNCATED_FINISH_REASONS
+
+
+def _has_usable_action(resp: "ModelResponse") -> bool:
+    """True when the response carries an action the kernel can act on.
+
+    v2.2.155. A tool call whose arguments never arrived is NOT an
+    action: the cut-off leaves the arguments empty, and an empty call
+    is exactly what the kernel used to accept as an answer.
+    """
+    for tc in getattr(resp, "tool_calls", None) or []:
+        if getattr(tc, "arguments", None):
+            return True
+    return False
+
+
 def _tool_name(raw: Any) -> str:
     """The tool name, with the provider's decoration removed.
 
@@ -1373,6 +1400,46 @@ class RealModelClient:
                         span.error = resp.text[:500]
             # If the response is a hard failure, try the next chain entry.
             if resp.finish_reason in ("error", "missing_key"):
+                last_err_resp = resp
+                continue
+            # v2.2.155. A response the provider CUT OFF is not an answer.
+            #
+            # The cut lands in the middle of the model's output, so a
+            # tool call inside it arrives with its arguments EMPTY: the
+            # plan the COO was submitting never reached the kernel. The
+            # chain used to accept that as the answer, so the job sat
+            # there with an empty plan while every other model in the
+            # chain was healthy.
+            #
+            # Live: the COO's planning turn spent ~15,800 tokens
+            # THINKING (43,599 characters of reasoning) to produce a
+            # 152-character answer, ran into the 16,000-token cap, and
+            # the submit_plan arguments arrived as "{}". The plan never
+            # landed, and the turn went looking for files instead.
+            #
+            # A cut-off answer that carries NO usable action is a FAILED
+            # attempt on this link, exactly like an exception: the chain
+            # moves on to a model that can finish the job. Two things can
+            # be true of a cut-off answer, and they are told apart by
+            # what it carries:
+            #
+            # * it made a USABLE CALL (a worker whose file was written):
+            #   the work happened, so the answer is KEPT and the agent
+            #   continues the turn (v2.2.52).
+            # * it carries no usable action -- the model burned the whole
+            #   budget THINKING and never got to the call, or the call's
+            #   arguments never arrived: nothing happened, and the link
+            #   has not done the job.
+            #
+            # And if NO link can answer, the cut-off response comes back
+            # to the agent as it was: the turn continues (v2.2.52), the
+            # worker is told it was cut off, and the continuation is
+            # capped. The chain never turns an incomplete answer into a
+            # fake one.
+            if _is_truncated_response(resp) and not _has_usable_action(resp):
+                span.failed = True
+                span.error = ("the response was cut off by the output limit "
+                              "before it made a usable call")
                 last_err_resp = resp
                 continue
             # The answer landed: put it on the live text channel, so the

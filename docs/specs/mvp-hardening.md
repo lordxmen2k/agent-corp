@@ -8643,4 +8643,97 @@ The general rule, which now has twenty-seven instances behind it:
   entry is not a small cost -- it is a cost on every bad minute, and it
   sits at the end, where it is most expensive.
 
+### 10.160 A CUT-OFF ANSWER IS NOT AN ANSWER (v2.2.155)
+
+**Problem.** The v2.2.154 measurement found the next defect, and it was
+only findable because v2.2.154 fixed the one before it.
+
+With the chat path on the stream, the reasoning models finally ANSWER
+the planner instead of dying at the gateway's sixty-second limit -- and
+what they answered was this. The COO's planning turn:
+
+    the call answered in 111.0s
+      finish_reason  : 'length'
+      usage out      : 15998
+      CONTENT chars  : 152
+      REASONING chars: 43599
+      tool calls     : 1
+          submit_plan: 2 chars of args
+
+The model spent **15,800 tokens THINKING** (43,599 characters of
+reasoning) to produce a **152-character answer**, ran into the
+16,000-token output cap, and the `submit_plan` arguments arrived as
+`{}`. The plan never reached the kernel.
+
+The chain accepted that as the answer. The plan was simply not there,
+and the turn went looking for it:
+
+    read_file ./README.md   -> file not found
+    read_file ./brief.md    -> file not found
+    read_file ./status.md   -> file not found
+    read_file ./task.md     -> file not found
+    v3 stuck-on-errors: 4 consecutive error results
+
+Four errors in a row, the stuck guard ended the turn, the COO
+auto-failed the request, and the job sat in `coo_assigned` with no plan
+and nobody working -- while every other model in the chain was healthy.
+
+**Why.** The chain is a list of things to try in order. It is walked
+when the model in front of it fails, and it is walked WHEN THE MODEL IN
+FRONT OF IT fails -- a cut-off answer is a failure that looks like a
+success. The provider says `finish_reason: length`, which is an
+explicit statement that the answer is incomplete, and the chain read it
+as an answer.
+
+The cut lands in the middle of the model's output, so the tool call
+inside it arrives with its arguments EMPTY. That is the tell: the call
+was made and lost. An empty call is not a call.
+
+The thinking is the reason it happens at all. `effort: low` is not a cap
+-- it is a hint, and the model spends 15,800 tokens on it anyway.
+Measured over six identical planning calls with two different thinking
+shapes, the model produced a complete plan in four and was cut off in
+two, and `thinking_budget` changed nothing:
+
+    effort=low   #0:  22.5s finish='tool_calls' args=16767 USABLE
+    effort=low   #1:  74.7s finish=''           args=     0 EMPTY
+    effort=low   #2:  11.4s finish='tool_calls' args= 7811 USABLE
+    effort=low+budget #0: 80.5s finish=''       args=     0 EMPTY
+    effort=low+budget #1:  6.1s finish='tool_calls' args= 3345 USABLE
+    effort=low+budget #2: 76.3s finish=''       args=     0 EMPTY
+
+So the answer cannot be asked for more politely. It has to be handled.
+
+**The fix.** A response the provider cut off, carrying no usable action,
+is a FAILED attempt on that link -- exactly like an exception. The chain
+moves on to a model that can finish the job, and the job does not wait
+for a plan that will never arrive. The house chain already carries
+MiniMax-M2.7 (no reasoning, 4,626 tokens for the same plan), and that
+link is what answers when the reasoning model is cut off.
+
+**And the agent keeps what is its own.** Two things stay with the agent.
+A cut-off answer that DID make a usable call (a worker whose file was
+written) is kept -- the work happened. And when NO link in the chain can
+answer, the cut-off response comes back to the agent as it was: v2.2.52
+continues the turn, tells the worker it was cut off, and caps the
+continuation. The chain never turns an incomplete answer into a fake
+one; it just does not let the FIRST incomplete answer end the walk.
+
+#### Measured
+
+`agentkernel/tests/test_v2155_cut_off_answer.py` -- **2 of its 4 checks
+fail on the pre-fix tree (v2.2.154)**, on the assertions and not on an
+import. The 2 that pass on both trees are the old cases: a cut-off
+answer that carries a usable call is kept, and the work is not thrown
+away and done again on another model; and a cut-off answer that no link
+can improve comes back marked as cut off, so the agent can carry on
+with it.
+
+The general rule, which now has twenty-eight instances behind it:
+
+* **a cut-off answer is not an answer.** The provider says the answer
+  is incomplete; the kernel has to treat it as the failure it is. A
+  chain exists for exactly this: a link that cannot finish the job is
+  not the link that gets to answer.
+
 

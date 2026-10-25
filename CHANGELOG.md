@@ -1134,6 +1134,52 @@ The fix:
   the chain answering from the next model.
 - The story and the rule: [10.158], [10.159].
 
+## v2.2.155 -- 2026-10-25
+
+**A CUT-OFF ANSWER IS NOT AN ANSWER.**
+
+Found by the v2.2.154 measurement, and only findable because v2.2.154
+fixed the defect in front of it.
+
+- **THE PLAN NEVER ARRIVED.** With the chat path on the stream, the
+  reasoning models finally ANSWER the planner instead of dying at the
+  gateway's sixty-second limit. And what they answered was this: the
+  COO's planning turn spent **15,800 tokens THINKING** (43,599
+  characters of reasoning) to produce a **152-character answer**, ran
+  into the 16,000-token output cap, and the `submit_plan` arguments
+  arrived as `{}`.
+- **The chain accepted it as the answer.** The provider says
+  `finish_reason: length` -- an explicit statement that the answer is
+  incomplete -- and the chain read it as a finished answer. The plan was
+  simply not there. The turn then went looking for it (`read_file
+  ./README.md`, `./brief.md`, `./status.md`, `./task.md` -- all "file not
+  found"), four errors in a row, the stuck guard ended the turn, the COO
+  auto-failed, and the job sat in `coo_assigned` with no plan and nobody
+  working -- while every other model in the chain was healthy.
+- **THE THINKING CANNOT BE ASKED FOR MORE POLITELY.** `effort: low` is
+  a hint, not a cap. Over six identical planning calls, with and without
+  a thinking budget, the model produced a complete plan in four and was
+  cut off in two, and `thinking_budget` changed nothing.
+- **THE FIX.** A response the provider cut off, carrying no usable
+  action, is a FAILED attempt on that link -- exactly like an exception.
+  The chain moves on to a model that can finish the job. The house chain
+  already carries MiniMax-M2.7 (no reasoning, 4,626 tokens for the same
+  plan), and that link is what answers when the reasoning model is cut
+  off.
+- **AND THE AGENT KEEPS WHAT IS ITS OWN.** A cut-off answer that DID make
+  a usable call (a worker whose file was written) is kept, because the
+  work happened. And when NO link in the chain can answer, the cut-off
+  response comes back to the agent as it was: v2.2.52 continues the
+  turn, tells the worker it was cut off, and caps the continuation. The
+  chain never turns an incomplete answer into a fake one; it just does
+  not let the FIRST incomplete answer end the walk.
+- `agentkernel/tests/test_v2155_cut_off_answer.py` -- **2 of 4 checks
+  fail on v2.2.154**, on the assertions and not on an import. The 2 that
+  pass on both trees are the old cases: a cut-off answer that carries a
+  usable call is kept, and a cut-off answer that no link can improve
+  comes back marked as cut off.
+- The story and the rule: [10.160].
+
 ## v2.2.152 -- 2026-10-25
 
 **A GUARD AGAINST DUPLICATES MUST NOT FIRE AGAINST A CORPSE.**
