@@ -323,6 +323,39 @@ class TestTheRunawayIsBounded(unittest.TestCase):
             "two rounds, two asks, two counts",
         )
 
+    def test_the_ask_names_the_file_that_is_really_missing(self) -> None:
+        """The STATE is what is true, not what the caller believes.
+
+        The declared set is read from the DISK. A caller that believes
+        wrong must not make the kernel ask for a file that is already
+        there -- and it must not make it ask for nothing either.
+        """
+        # The caller names a file that is NOT the missing one.
+        asked = self._ask_with_a_fresh_bus(["not-the-file.md"])
+        self.assertTrue(asked, "the ask for the really-missing file was not sent")
+        notes = self.job.nudge_notes()
+        self.assertEqual(len(notes), 1,
+                         f"the ask was not counted once: {notes}")
+        self.assertIn(
+            "app.js", str(notes[0].get("file") or ""),
+            f"the ask was counted against the wrong file: {notes}",
+        )
+
+    def test_a_complete_set_is_not_asked_about(self) -> None:
+        """The old case: when the set is COMPLETE there is no ask.
+
+        The declared set says nothing is missing, so the kernel must not
+        ask -- whatever the caller believes.
+        """
+        self.job.put("app.js", "console.log(1)")
+        asked = self._ask_with_a_fresh_bus(["app.js"])
+        self.assertFalse(asked,
+                         "the kernel asked about a set that is complete")
+        self.assertEqual(
+            self.job.nudge_notes(), [],
+            "an ask about a complete set was counted on the job",
+        )
+
 
 class TestOnePublisher(unittest.TestCase):
     """The worker is told ONE thing, once."""

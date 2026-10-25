@@ -2018,10 +2018,12 @@ class MessageBus:
         company_id = (self._company_id_for(task_id)
                       or getattr(self, "_company_id", "") or "")
         state: dict[str, Any] = {}
+        state_read = False
         try:
             from .tools import _declared_set_for_subtask
             state = _declared_set_for_subtask(
                 company_id, str(task_id or ""), subtask, self._task_store)
+            state_read = True
         except Exception:  # noqa: BLE001
             log.exception("could not read the set of %s",
                           str(task_id or "")[:8])
@@ -2050,16 +2052,26 @@ class MessageBus:
                     path = ""
                 if path:
                     paths.append(path)
-        # The authoritative missing paths are the state's; the argument is
-        # what the caller believes. The state is what is TRUE.
+        # The declared set is read from the DISK, so it is what is TRUE.
+        # The argument is what the caller believes -- and a caller that
+        # believes wrong must not make the kernel ask for a file that
+        # is already there. So the state wins whenever it could be
+        # read, INCLUDING when it says that nothing is missing.
         declared_paths = [str(p) for p in (state.get("missing_paths") or [])]
-        if declared_paths:
+        if state_read:
             paths = declared_paths
+            # The names are the paths' names: the body must not carry one
+            # list from the argument and another from the state.
+            names = [p.rsplit("/", 1)[-1] for p in paths]
+        if not paths:
+            # Nothing to name. An ask without a file is a turn spent for
+            # nothing, so there is no ask.
+            return False
         counts = set_nudges.counts(task)
         plan = set_nudges.plan({"missing_paths": paths}, counts)
         capped = plan["capped"]
         remaining = plan["remaining"]
-        if paths and not remaining:
+        if not remaining:
             # Every file the set is missing has been asked for too often.
             # Asking again is the loop; the kernel stops.
             log.warning(
@@ -2068,8 +2080,6 @@ class MessageBus:
                 "gate)", sub_id[:8], ", ".join(capped),
             )
             return False
-        if not remaining:
-            remaining = paths
         if round_id and round_id in set_nudges.rounds_for(task, remaining[0]):
             # The SECOND publisher in this round. The worker already has
             # this ask; sending it again would charge the worker twice
