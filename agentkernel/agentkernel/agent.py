@@ -3575,7 +3575,8 @@ class Agent:
             from .tools import set_completion_action
             action, items = set_completion_action(
                 self.config.company_id or "", self.current_task_id or "",
-                spec, tasks=self.tasks)
+                spec, tasks=self.tasks,
+                subtask_id=str(self.current_subtask_id or ""))
         except Exception:  # noqa: BLE001
             action, items = ("ok", [])
         if action == "missing":

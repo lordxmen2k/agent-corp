@@ -2363,9 +2363,9 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             _spec = getattr(sub, "spec", None) or {}
             if isinstance(_spec, dict):
                 _parent = str(getattr(sub, "parent_id", "") or "")
-                _missing = _missing_declared_files(
-                    ctx, _parent,
-                    _effective_set_spec(ctx, _parent, _spec))
+                _missing = [str(m) for m in
+                            (_piece_declared_set(ctx, _parent, sub)
+                             .get("missing") or [])]
                 if _missing:
                     ctx.bus.crutch_counters["deliverable_incomplete_blocked"] = (
                         ctx.bus.crutch_counters.get(
@@ -4965,8 +4965,15 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, A
     # v2.2.104: the contract is the EFFECTIVE one (the parent's, when
     # the subtask's own spec carries none), so this agrees with the ONE
     # decision (``set_completion_action``) about what the set is.
-    missing = _missing_declared_files(
-        ctx, parent_id, _effective_set_spec(ctx, parent_id, spec))
+    #
+    # v2.2.148: the set is the PIECE's set -- the files this piece
+    # owns. A job that is split into pieces is a pipeline: the piece
+    # that produces the CSV is not answerable for the memo a LATER
+    # piece produces, and refusing its hand-over over that file failed
+    # it (task 996994e8).
+    missing = [str(m) for m in
+               (_piece_declared_set(ctx, parent_id, subtask)
+                .get("missing") or [])]
     if missing:
         log.info("auto hand-off: subtask %s is not finished yet -- %d "
                  "declared file(s) still missing: %s",
@@ -5339,6 +5346,12 @@ def _current_declared_set(ctx: Any) -> dict[str, Any]:
     v2.2.104. The contract is the EFFECTIVE one -- the parent's, when
     the subtask's own spec carries none -- so this agrees with the ONE
     decision (``set_completion_action``) about what the set is.
+
+    v2.2.148. The set is the PIECE'S set: the files this piece owns.
+    A job that is split into pieces is a pipeline, and each piece
+    produces ONE file. Asking a piece for the whole job's set asked the
+    Grayling Programmer for the Integrator's memo, failed it for not
+    producing it, and left the job stuck (task 996994e8).
     """
     out: dict[str, Any] = {
         "parent_id": "",
@@ -5359,19 +5372,9 @@ def _current_declared_set(ctx: Any) -> dict[str, Any]:
     parent_id = str(getattr(sub, "parent_id", "")
                     or getattr(ctx, "current_task_id", "") or "")
     out["parent_id"] = parent_id
-    effective = _effective_set_spec(ctx, parent_id, spec)
-    try:
-        from . import brief as brief_contract
-        contract = brief_contract.contract_for(effective)
-    except Exception:  # noqa: BLE001
-        contract = {}
-    required = contract.get("required_files") or []
-    if isinstance(required, (list, tuple)):
-        for raw in required:
-            name = str(raw or "").strip()
-            if name and name not in out["names"]:
-                out["names"].append(name)
-    missing = _missing_declared_files(ctx, parent_id, effective)
+    piece = _piece_declared_set(ctx, parent_id, sub)
+    out["names"] = [str(n) for n in (piece.get("names") or [])]
+    missing = [str(m) for m in (piece.get("missing") or [])]
     out["missing"] = list(missing)
     paths: list[str] = []
     for name in missing:
@@ -5418,6 +5421,160 @@ def _effective_set_spec(ctx: Any, parent_id: str,
     return spec if isinstance(spec, dict) else {}
 
 
+def _declared_file_names(spec: dict[str, Any]) -> list[str]:
+    """The file NAMES a spec's contract declares.
+
+    v2.2.148. ONE reader of the contract's file list: ``brief
+    .contract_for``. The names are names ("styles.css"), not paths -- a
+    worker writes a path, and the path is derived from the name later.
+    """
+    try:
+        from . import brief as brief_contract
+        contract = brief_contract.contract_for(spec)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the declared file names")
+        return []
+    if not isinstance(contract, dict):
+        return []
+    required = contract.get("required_files") or []
+    if not isinstance(required, (list, tuple)):
+        return []
+    out: list[str] = []
+    for raw in required:
+        name = str(raw or "").strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def _files_owned_by_other_pieces(ctx: Any, parent_id: str,
+                                  subtask_id: str) -> set[str]:
+    """The declared file names that OTHER live pieces of this job own.
+
+    v2.2.148. The house rule is "every subtask gets a UNIQUE output_path"
+    (``prompts.py``): a job that is split into pieces is a PIPELINE, and
+    each piece produces ONE file.
+
+    The set-completion gate used to ask the current piece for the WHOLE
+    job's declared set, so a piece that produced one file of a two-file
+    deliverable was asked for the other one -- a file that belongs to a
+    LATER piece, and that the worker was never told to produce.
+
+    The live proof is the Grayling Market job (task 996994e8, v2.2.146):
+    three pieces -- the Programmer wrote the CSV, the Report Writer wrote
+    the memo draft, the Integrator wrote the final memo. The Programmer
+    was asked three times for ``grayling-settlement-memo.md`` (the
+    Integrator's file), was FAILED for not producing it, and the two
+    pieces that depended on it sat BLOCKED while the job sat
+    ``in_progress``.
+
+    So the ask is scoped to the files this piece owns: the piece that
+    ships the set (``_delivers_the_whole_set``) owns all of them, and
+    every other piece owns the declared files that no other live piece
+    owns.
+
+    A piece that was SUPERSEDED or FAILED owns nothing: its file is
+    nobody's, so a piece that can still produce it is asked for it.
+    """
+    out: set[str] = set()
+    if not parent_id:
+        return out
+    tasks = getattr(ctx, "tasks", None)
+    if tasks is None:
+        return out
+    try:
+        subs = tasks.all_subtasks(parent_id)
+    except Exception:  # noqa: BLE001
+        log.exception("could not list the pieces of %s", str(parent_id)[:8])
+        return out
+    for piece in subs or []:
+        pid = str(getattr(piece, "id", "") or "")
+        if not pid or pid == str(subtask_id or ""):
+            continue
+        state = getattr(piece, "state", "")
+        state = str(getattr(state, "value", state) or "")
+        if state in ("superseded", "failed"):
+            continue
+        piece_spec = getattr(piece, "spec", None) or {}
+        path = ""
+        if isinstance(piece_spec, dict):
+            path = str(piece_spec.get("output_path") or "")
+        if not path:
+            path = str(getattr(piece, "deliverable_path", "") or "")
+        if not path:
+            continue
+        name = path.rsplit("/", 1)[-1].strip()
+        if name:
+            out.add(name)
+    return out
+
+
+def _piece_ownable_files(ctx: Any, parent_id: str, sub: Any,
+                          declared: list[str]) -> list[str]:
+    """The declared files THIS PIECE is responsible for.
+
+    v2.2.148. Two rules, in order:
+
+    1. a piece that DELIVERS THE WHOLE SET (the one the plan marked
+       ``final`` -- ``_delivers_the_whole_set``, the rule the QC already
+       uses) owns the whole declared set;
+    2. every other piece owns the declared files that no other live
+       piece owns.
+
+    Rule 1 is the SAME rule the QC uses for its whole-set checks, so the
+    gate and the QC cannot disagree about which piece ships the set: the
+    gate never asks a piece for a file the QC would fail it over, and the
+    QC never reviews a set the gate would not wait for.
+
+    The job-level contract is untouched: the customer still gets the
+    whole set, and the job-level check (every piece's own file on disk,
+    plus the brief's file contract) is what says the job is finished.
+    """
+    if not declared:
+        return []
+    try:
+        if _delivers_the_whole_set(ctx, sub, parent_id):
+            return list(declared)
+    except Exception:  # noqa: BLE001
+        log.exception("could not decide who ships the set of %s",
+                      str(parent_id)[:8])
+    others = _files_owned_by_other_pieces(
+        ctx, parent_id, str(getattr(sub, "id", "") or ""))
+    return [name for name in declared if name not in others]
+
+
+def _piece_declared_set(ctx: Any, parent_id: str, sub: Any) -> dict[str, Any]:
+    """The set THIS PIECE owns: its names, and the ones not on disk yet.
+
+    v2.2.148. The piece-level answer to "what does this worker still
+    owe?". The job-level answer ("what does the customer get?") stays
+    whole-set, and so does the consistency check: a set that is missing a
+    file cannot be judged for consistency (v2.2.104).
+    """
+    out: dict[str, Any] = {"names": [], "missing": []}
+    spec = getattr(sub, "spec", None)
+    spec = spec if isinstance(spec, dict) else {}
+    try:
+        effective = _effective_set_spec(ctx, parent_id, spec)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the set of %s", str(parent_id)[:8])
+        return out
+    declared = _declared_file_names(effective)
+    owned = _piece_ownable_files(ctx, parent_id, sub, declared)
+    out["names"] = list(owned)
+    if not owned:
+        return out
+    scoped = {"deliverable_spec": {"required_files": list(owned)}}
+    try:
+        missing = _missing_declared_files(ctx, parent_id, scoped)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the missing files of %s",
+                      str(parent_id)[:8])
+        missing = []
+    out["missing"] = [str(m) for m in missing if str(m) in owned]
+    return out
+
+
 class _NoTasks:
     """The task store that is not there.
 
@@ -5447,7 +5604,8 @@ class _SetContext:
 
 def set_completion_action(company_id: str, task_id: str,
                           spec: dict[str, Any],
-                          tasks: Any = None) -> tuple[str, list[str]]:
+                          tasks: Any = None,
+                          subtask_id: str = "") -> tuple[str, list[str]]:
     """What must the worker do next about the deliverable set?
 
     Returns ("missing", [<paths>]) when a declared file is not on disk,
@@ -5478,16 +5636,34 @@ def set_completion_action(company_id: str, task_id: str,
 
     The paths, not the names: a worker writes "jobs/<id>/app.js", and a
     name it cannot act on is a name it guesses at.
+
+    v2.2.148. The decision is made for the PIECE, so it needs to know
+    which piece this is: ``subtask_id``. The files it names are the
+    files THIS PIECE owns (see ``_piece_declared_set``), because a job
+    that is split into pieces is a pipeline and each piece produces ONE
+    file. The consistency check below still reads the WHOLE set: a set
+    that is missing a file cannot be judged for consistency (v2.2.104).
     """
     ctx = _SetContext(company_id, tasks)
     parent_id = str(task_id or "")
-    try:
-        missing = _missing_declared_files(
-            ctx, parent_id, _effective_set_spec(ctx, parent_id, spec))
-    except Exception:  # noqa: BLE001
-        log.exception("could not read the declared set of %s",
-                      parent_id[:8])
-        missing = []
+    missing: list[str] = []
+    sub = None
+    if subtask_id and tasks is not None:
+        try:
+            sub = tasks.get_subtask(subtask_id)
+        except Exception:  # noqa: BLE001
+            sub = None
+    if sub is not None:
+        piece = _piece_declared_set(ctx, parent_id, sub)
+        missing = [str(m) for m in (piece.get("missing") or [])]
+    else:
+        try:
+            missing = _missing_declared_files(
+                ctx, parent_id, _effective_set_spec(ctx, parent_id, spec))
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the declared set of %s",
+                          parent_id[:8])
+            missing = []
     if missing:
         paths: list[str] = []
         for name in missing:
@@ -5532,7 +5708,7 @@ def _current_set_action(ctx: Any) -> tuple[str, list[str]]:
     try:
         return set_completion_action(
             str(getattr(ctx, "company_id", "") or ""), parent_id, spec,
-            tasks=getattr(ctx, "tasks", None))
+            tasks=getattr(ctx, "tasks", None), subtask_id=str(sub_id or ""))
     except Exception:  # noqa: BLE001
         log.exception("could not decide the deliverable set of %s",
                       parent_id[:8])
@@ -5654,6 +5830,16 @@ class _SubtaskStore:
             return self._store.get(task_id)
         except Exception:  # noqa: BLE001
             return None
+
+    def all_subtasks(self, parent_id: str | None = None) -> Any:
+        # v2.2.148: the pieces of this job, so the reader can tell which
+        # declared files the OTHER pieces own.
+        if self._store is None:
+            return []
+        try:
+            return self._store.all_subtasks(parent_id)
+        except Exception:  # noqa: BLE001
+            return []
 
 
 class _SubtaskView:

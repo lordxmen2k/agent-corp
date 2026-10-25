@@ -7802,4 +7802,102 @@ The general rule, which now has sixteen instances behind it:
 * **a cap that lives in a process is not a cap.** It is a pause.
 
 
+### 10.152 A PIECE IS ASKED FOR THE FILES IT OWNS (v2.2.148)
 
+The stress run on the deployed v2.2.146 build ran the Grayling Market
+settlement brief (task `996994e8`), and the job's own record says what
+happened.
+
+The CEO split the job into three pieces, the way it splits every job:
+
+| piece | role | owns |
+|---|---|---|
+| `64bb2b99` | Programmer | `jobs/<id>/grayling-settlement.csv` |
+| `7c9ddb50` | Report Writer | `jobs/<id>/memo-draft.md` |
+| `60d9a330` | Integrator | `jobs/<id>/grayling-settlement-memo.md` |
+
+The deliverable contract names TWO files: the CSV and the final memo. The
+Integrator is the piece the plan marked `final` -- the one that ships the
+set -- and the other two are not.
+
+The Programmer wrote the CSV. The file it was asked for. And then the
+set-completion gate told it that its deliverable was
+
+> Your deliverable is a SET of 2 files and it is NOT finished. Still
+> missing: jobs/996994e8-.../grayling-settlement-memo.md
+
+That memo is the **Integrator's** file. It is produced two pieces later,
+by a piece that was **blocked** waiting for the Programmer's CSV, and it
+is written from that CSV by a different role. The Programmer was never
+told to produce it and cannot: it does not have the analysis the memo is
+written from.
+
+The Programmer was asked three times, the ask was capped, and the
+Programmer's piece was **failed**:
+
+    the deliverable is a SET and these files could not be produced after
+    3 asks each: jobs/996994e8-.../grayling-settlement-memo.md. The
+    kernel stopped asking for them.
+
+Then the job sat in `in_progress` with the Report Writer and the
+Integrator blocked on the failed piece, until the CEO re-planned and
+shipped it. The product recovered -- but it cost a piece failure, a
+re-plan, and about ten minutes of the customer's job.
+
+**Why.** The house rule is "every subtask gets a UNIQUE output_path"
+(`prompts.py`): a job that is split into pieces is a **pipeline**, and
+each piece produces **one** file. But the set-completion gate compared
+the **job's** declared set against the job folder, so every piece was
+answerable for every file in the deliverable.
+
+And the product already knew better somewhere else. v2.2.74 added
+`_delivers_the_whole_set`: "the WHOLE-SET checks belong to the subtask
+that DELIVERS the set. A plan that splits the job into parts would
+otherwise fail its first part for missing the files the other parts
+write." The **QC** used that rule. The **gate** did not. So the gate
+asked the Programmer for a file the QC would have failed it over, and
+the two halves of the product could not agree about the same deliverable.
+
+**The fix is one rule, used by both.**
+
+* **The piece that ships the set owns all of it.** `_delivers_the_whole_set`
+  is the shipper test -- the piece the plan marked `final` -- and the
+  gate now asks the SAME question the QC asks.
+* **Every other piece owns the files no other live piece owns.** A piece
+  owns the file named by its `output_path`; a piece that was superseded
+  or failed owns nothing, so its file is nobody's and a piece that can
+  still produce it is asked for it.
+
+The **job-level** contract is untouched: the customer still gets the
+whole set, and the job-level check -- every piece's own file on disk,
+plus the brief's file contract -- is still what says the job is
+finished. Only the piece-level question changed, and it now has the same
+answer in the gate, in the hand-over, in the `update_task` refusal and
+in the bus's publisher.
+
+**What it does not change.** A job that is NOT split is not split: one
+piece, one declared set of three files, and the piece that wrote
+`index.html` is still told, three times if it needs to be, that
+`app.js` is missing. That is the Verdem Coffee case, and it is the case
+the whole set-completion gate was built for.
+
+#### Measured
+
+`agentkernel/tests/test_v2148_piece_owns_its_files.py` -- **6 of its 12
+checks fail on the pre-fix tree (v2.2.147)**. The six that pass on both
+trees are the old cases: the missing file is still named, the ask still
+reaches the worker, a complete set is still not asked about, and the
+piece that ships the set still owns the whole of it.
+
+The general rule, which now has seventeen instances behind it:
+
+* **a piece is responsible for the files it produces.** A contract that
+  every piece is answerable for is not a contract -- it is a way of
+  failing the worker for something it was never asked to do.
+* **one rule, one answer.** The gate and the reviewer asked the same
+  question about the same deliverable and gave it different answers.
+  The question was "does this piece ship the set?", and the product
+  already knew how to answer it.
+* **a cap does not repair a wrong instruction.** v2.2.146 and v2.2.147
+  bounded the ask. Bounding a wrong ask three times is still a wrong
+  ask three times -- and then the piece is failed for it.

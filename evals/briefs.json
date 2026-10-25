@@ -1780,7 +1780,7 @@
       "title": "Design the Sablewood Furniture logo suite as openable SVGs",
       "role": "Designer",
       "output_path": "sablewood-mark.svg",
-      "brief": "Sablewood Furniture is a two-person workshop in Frome that builds oak tables and stools. They have had the same wordmark since 2011 and it is a photograph of a painted board, so it goes soft the moment it is printed above 300 mm. They need the mark as vector artwork, in three files, and a note that says how to use it.\n\nDeliver three SVGs and one note. sablewood-mark.svg is the primary mark: one square SVG, 512 by 512 pixels. sablewood-mark-reversed.svg is the same artwork with the inks swapped, for a dark ground: 512 by 512 pixels, same viewBox. sablewood-favicon.svg is the small one: 64 by 64 pixels, for a browser tab, carrying the leaf on its own.\n\nUse exactly two inks and no others: #2E4636, the deep green of oiled oak, and #C8A165, the raw oak. The reversed file uses the same two inks in the other order - deep green becomes the ground and raw oak becomes the mark - so a print run needs one ink pair and no third colour. Both hex codes have to be real attributes on real shapes: a colour that only appears in the note is a colour the print shop cannot use.\n\nEvery file has to be a real, openable SVG: it declares its canvas size in a viewBox, it carries the SVG namespace, and it draws its shapes. Keep the word SABLEWOOD as live text in a text element rather than converting it to outlines - the workshop re-spaces the wordmark every season and does not want to pay a designer to re-kern it. No file may carry a script or an event handler: a workshop label is not a place to ship JavaScript.\n\nAlso deliver sablewood-usage-notes.md: the concept, the canvas size of each file in pixels, both hex codes with what each one is used for, the exact on-asset text, the font stack, the clear space around the mark and the minimum size the mark may be used at.\n\nDeliverable contract:\n  files: sablewood-mark.svg, sablewood-mark-reversed.svg, sablewood-favicon.svg, sablewood-usage-notes.md\n  entry: sablewood-mark.svg\n  contains: SABLEWOOD\n  package: zip\n\nWrite all four files into jobs/<task_id>/ and report the path of sablewood-mark.svg to QC. Do not invent a third colour, a slogan or a typeface that is not written here.",
+      "brief": "Sablewood Furniture is a two-person workshop in Frome that builds oak tables and stools. They have had the same wordmark since 2011 and it is a photograph of a painted board, so it goes soft the moment it is printed above 300 mm. They need the mark as vector artwork, in three files, and a note that says how to use it.\n\nDeliver three SVGs and one note. sablewood-mark.svg is the primary mark: one square SVG, 512 by 512 pixels. sablewood-mark-reversed.svg is the same artwork with the inks swapped, for a dark ground: 512 by 512 pixels, same viewBox. sablewood-favicon.svg is the small one: 64 by 64 pixels, for a browser tab, carrying the leaf on its own.\n\nUse exactly two inks and no others: #2E4636, the deep green of oiled oak, and #C8A165, the raw oak. The reversed file uses the same two inks in the other order - deep green becomes the ground and raw oak becomes the mark - so a print run needs one ink pair and no third colour. Both hex codes have to be real attributes on real shapes: a colour that only appears in the note is a colour the print shop cannot use.\n\nEvery file has to be a real, openable SVG: it declares its canvas size in a viewBox, it carries the SVG namespace, and it draws at least three shapes. Keep the word SABLEWOOD as live text in a text element rather than converting it to outlines - the workshop re-spaces the wordmark every season and does not want to pay a designer to re-kern it. No file may carry a script or an event handler: a workshop label is not a place to ship JavaScript.\n\nAlso deliver sablewood-usage-notes.md: the concept, the canvas size of each file in pixels, both hex codes with what each one is used for, the exact on-asset text, the font stack, the clear space around the mark and the minimum size the mark may be used at.\n\nDeliverable contract:\n  files: sablewood-mark.svg, sablewood-mark-reversed.svg, sablewood-favicon.svg, sablewood-usage-notes.md\n  entry: sablewood-mark.svg\n  contains: SABLEWOOD\n  package: zip\n\nWrite all four files into jobs/<task_id>/ and report the path of sablewood-mark.svg to QC. Do not invent a third colour, a slogan or a typeface that is not written here.",
       "requirements": [
         "sablewood-mark.svg, sablewood-mark-reversed.svg, sablewood-favicon.svg and sablewood-usage-notes.md are all written",
         "The two 512-pixel files declare a 0 0 512 512 viewBox and the favicon declares a 0 0 64 64 viewBox",
@@ -1830,10 +1830,7 @@
             "SABLEWOOD",
             "2E4636",
             "C8A165",
-            "<text",
-            "<path",
-            "<rect",
-            "<circle"
+            "<text"
           ],
           "sablewood-mark-reversed.svg": [
             "viewBox=\"0 0 512 512\"",
@@ -1845,8 +1842,7 @@
           "sablewood-favicon.svg": [
             "viewBox=\"0 0 64 64\"",
             "2E4636",
-            "C8A165",
-            "<path"
+            "C8A165"
           ],
           "sablewood-usage-notes.md": [
             "SABLEWOOD",
@@ -1878,17 +1874,13 @@
         },
         "per_file_min_counts": {
           "sablewood-mark.svg": {
-            "<text": 2,
-            "<path": 2,
-            "<rect": 2,
-            "<circle": 1
+            "<(path|circle|rect|polygon|polyline|ellipse|text)\\b": 3
           },
           "sablewood-mark-reversed.svg": {
-            "<text": 2,
-            "<path": 2
+            "<(path|circle|rect|polygon|polyline|ellipse|text)\\b": 3
           },
           "sablewood-favicon.svg": {
-            "<path": 2
+            "<(path|circle|rect|polygon|polyline|ellipse|text)\\b": 1
           }
         }
       },
@@ -2128,13 +2120,13 @@
         "per_file_required": {
           "grayling-settlement.csv": [
             "(?m)^settlement_id,merchant_id,gross_cents,fee_bps,fee_cents,net_cents$",
-            "(?m)^TOTAL,,148210,,739,147471$"
+            "(?m)^TOTAL,[^,\\r\\n]*,148210,[^,\\r\\n]*,739,147471$"
           ],
           "grayling-settlement-memo.md": [
             "148210",
             "739",
             "147471",
-            "50 basis points"
+            "(?:50 basis points|50 bps)"
           ]
         }
       },

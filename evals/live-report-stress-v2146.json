@@ -1,0 +1,248 @@
+{
+  "mode": "live",
+  "engine": "company",
+  "provider": "",
+  "model": "",
+  "briefs_run": 5,
+  "tokens": null,
+  "summary": {
+    "briefs": 5,
+    "scored": 5,
+    "errored": 0,
+    "error_ids": [],
+    "passed": 3,
+    "pass_rate": 0.6,
+    "mean": 0.88,
+    "minimum": 0.7,
+    "maximum": 1.0,
+    "spread": 0.3,
+    "stdev": 0.146969,
+    "histogram": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      0,
+      3
+    ],
+    "scores": [
+      1.0,
+      1.0,
+      1.0,
+      0.7,
+      0.7
+    ]
+  },
+  "results": [
+    {
+      "id": "ticoshop-roast-calculator",
+      "title": "Build the Tico Coffee brew calculator (an interactive web app)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 2216,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": "the brief asked for nothing"
+      },
+      "state": "done",
+      "thread_id": "ae5e2696b432",
+      "task_id": "27081963-c5a5-4be2-9093-d314cd06713e",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "ticoshop-drip-arcade",
+      "title": "Build Drip Dash, a browser arcade game for Tico Coffee",
+      "role": "Programmer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 3183,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": "the brief asked for nothing"
+      },
+      "state": "done",
+      "thread_id": "5e3c1f20d1fe",
+      "task_id": "c33942b4-ac4f-4242-a890-72591e2ae377",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "saltcreek-teaser-package",
+      "title": "Produce the delivery package for Salt Creek Brewing Co.'s teaser video",
+      "role": "Designer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 362,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "646ae798afe5",
+      "task_id": "f5f6c55e-6c72-4a3f-9095-1b6f66f0da4d",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "sablewood-logo-suite",
+      "title": "Design the Sablewood Furniture logo suite as openable SVGs",
+      "role": "Designer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 0.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": false
+      },
+      "failed_gates": [
+        "constraints"
+      ],
+      "total": 0.7,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "sablewood-mark.svg must match '<rect'; sablewood-mark.svg must match '<circle'; sablewood-usage-notes.md must match '(?i)minimum size'; sablewood-mark.svg must match '<text' at least 2 time(s), found 1; sablewood-mark.svg must match '<rect' at least 2 time(s), found 0; sablewood-mark.svg must match '<circle' at least 1 time(s), found 0"
+      ],
+      "words": 1433,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "bf730c481888",
+      "task_id": "8b7bc5d6-bfa5-4d4f-bc60-a9b09976220b",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "grayling-settlement-reconciliation",
+      "title": "Reconcile Grayling Market's March settlement statement",
+      "role": "Reconciler",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 0.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": false
+      },
+      "failed_gates": [
+        "constraints"
+      ],
+      "total": 0.7,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "grayling-settlement.csv must match '(?m)^TOTAL,,148210,,739,147471$'; grayling-settlement-memo.md must match '50 basis points'"
+      ],
+      "words": 1302,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "e5ccadc15a34",
+      "task_id": "996994e8-67e5-4421-814b-a15a956b3dde",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    }
+  ]
+}

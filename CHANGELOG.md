@@ -739,6 +739,88 @@ instruction five times.
   sends its ask, and the counter is still on the job.
 - The story and the rule: [10.151].
 
+## v2.2.148 -- 2026-10-25
+
+**A PIECE IS ASKED FOR THE FILES IT OWNS.**
+
+Found by the stress run, on the Grayling Market settlement brief (task
+`996994e8`).
+
+The CEO split the job into three pieces -- the Programmer writes the CSV,
+the Report Writer drafts the memo, the Integrator writes the final memo --
+and the deliverable contract names two files. The Programmer wrote the
+CSV, the file it was asked for, and the set-completion gate told it:
+
+    Your deliverable is a SET of 2 files and it is NOT finished. Still
+    missing: jobs/996994e8-.../grayling-settlement-memo.md
+
+That memo is the **Integrator's** file: it is written two pieces later,
+by a piece that was **blocked** waiting for the Programmer's CSV, and it
+is written from that CSV by a different role. The Programmer was never
+told to produce it and cannot.
+
+Asked three times, the Programmer's piece was **failed** -- and the two
+pieces that depended on it sat blocked while the job sat `in_progress`.
+The CEO re-planned and the job shipped, but it cost a piece failure, a
+re-plan, and about ten minutes of the customer's job.
+
+The house rule is "every subtask gets a UNIQUE output_path" (`prompts.py`):
+a job split into pieces is a **pipeline**, and each piece produces
+**one** file. The gate compared the **job's** declared set against the
+job folder, so every piece was answerable for every file in the
+deliverable.
+
+And the product already knew better somewhere else. v2.2.74's
+`_delivers_the_whole_set` says the whole-set checks belong to the piece
+the plan marked `final`. The **QC** used that rule; the **gate** did not
+-- so the two halves of the product could not agree about the same
+deliverable.
+
+- **One rule, used by both.** The gate now asks
+  `_delivers_the_whole_set` the same question the QC asks. The piece
+  that ships the set owns all of it; every other piece owns the declared
+  files that no other live piece owns (their `output_path`).
+- **A piece that was superseded or failed owns nothing**, so its file is
+  nobody's and a piece that can still produce it is asked for it.
+- **The job-level contract is untouched**: the customer still gets the
+  whole set, and the job-level check -- every piece's own file on disk,
+  plus the brief's file contract -- is still what says the job is
+  finished.
+- **Unchanged:** a job that is not split is not split. One piece, three
+  declared files, and the piece that wrote `index.html` is still told
+  that `app.js` is missing. That is the Verdem case, and it is what the
+  set-completion gate was built for.
+- `agentkernel/tests/test_v2148_piece_owns_its_files.py` -- **6 of 12
+  checks fail on v2.2.147**. The six that pass on both trees are the old
+  cases: the missing file is still named, the ask still reaches the
+  worker, a complete set is still not asked about, and the piece that
+  ships the set still owns the whole of it.
+- The story and the rule: [10.152].
+
+**And the eval set stops failing a deliverable that did the work.** The
+stress run's two failures were the rubric's, not the product's. Both are
+fixed, and both fixes are measured against the same live deliverables:
+
+- `sablewood-logo-suite` required an exact mix of SVG elements (`<rect`
+  twice, `<circle` once, `<text` twice) that the brief never mentioned.
+  A corpus sweep of all 36 briefs proved it was the only brief in the
+  set with an unstated structural requirement. The rubric now asks for
+  what the brief says -- the right canvas, both inks, live text, and at
+  least three shapes -- and the brief says so.
+- `grayling-settlement-reconciliation` required a TOTAL row of
+  `TOTAL,,148210,,739,147471` -- an empty merchant id and an empty fee
+  rate -- while the assignment the worker was actually given said
+  `merchant_id = "-"` and `fee_bps = 50`. The deliverable was
+  **arithmetically perfect** (148210 gross, 739 fee, 147471 net, with the
+  per-row floored fee summing to 739 rather than the month-level 740) and
+  was failed for two cosmetic mismatches. The rubric now pins the
+  **arithmetic** and accepts either spelling of the fee rate.
+- Measured on the same v2.2.146 deliverables, the fixed rubric scores
+  grayling **1.000** and sablewood **0.700**. The sablewood failure is
+  now the one requirement the brief states outright -- "the minimum size
+  the mark may be used at" -- and the deliverable paraphrased it.
+
+
 ## v2.2.140 -- 2026-10-24
 
 **ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT.**

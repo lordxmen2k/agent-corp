@@ -1609,7 +1609,8 @@ class MessageBus:
                           or getattr(self, "_company_id", "") or "")
             return set_completion_action(
                 company_id, str(task_id or ""),
-                spec, tasks=self._task_store)
+                spec, tasks=self._task_store,
+                subtask_id=str(getattr(sub, "id", "") or ""))
         except Exception:  # noqa: BLE001
             log.exception("could not decide the deliverable set of %s",
                           str(task_id)[:8])
