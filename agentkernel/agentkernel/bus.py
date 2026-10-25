@@ -24,6 +24,7 @@ from typing import Any, AsyncIterator
 from .message import Message, MessageKind, OWNER
 from .budgets import max_stall_reasks as _max_stall_reasks
 from . import brief as brief_contract
+from . import set_nudges
 from . import task_flow
 
 # v2.2.4: module-level logger. The rotation helper ran before a logger was
@@ -1949,7 +1950,8 @@ class MessageBus:
         return out
 
     async def request_incomplete_set(self, task_id: str, subtask: Any,
-                                     missing: list[str]) -> bool:
+                                     missing: list[str],
+                                     round_id: str | None = None) -> bool:
         """Tell the worker its deliverable SET is not finished.
 
         v2.2.59. The kernel refuses to hand a half-written set to the
@@ -1976,6 +1978,14 @@ class MessageBus:
         bare name is not something a worker can write, and the path it
         has to write is the path it must be told. The bare names stay
         in ``missing_files`` -- the key other parts of the kernel read.
+
+        v2.2.147. This is the ONE publisher of the "which file is owed"
+        ask, and it is bounded by the cap in ``set_nudges``: three asks
+        per FILE, counted in ROUNDS, on the JOB. The agent's
+        force-progress gate delegates here instead of publishing its own
+        copy, so there is one instruction, one counter, and one cap --
+        and the cap survives the bus being recreated, which the old
+        in-memory ``MAX_SET_ASKS`` did not.
         """
         from .message import Message, MessageKind
 
@@ -1984,16 +1994,44 @@ class MessageBus:
         sub_id = str(getattr(subtask, "id", "") or "")
         if not sub_id:
             return False
-        asks = getattr(self, "_incomplete_set_asks", None)
-        if asks is None:
-            asks = {}
-            self._incomplete_set_asks = asks
-        if asks.get(sub_id, 0) >= MAX_SET_ASKS:
-            return False
-        asks[sub_id] = asks.get(sub_id, 0) + 1
         role = str(getattr(subtask, "assigned_to", "") or "")
         if not role:
             return False
+        # v2.2.147. THE CAP IS JOB-SCOPED, PER FILE, AND COUNTED IN ROUNDS.
+        #
+        # This ask is the one that REACHES THE WORKER, and until v2.2.147
+        # the only bound on it was ``MAX_SET_ASKS`` -- a per-subtask
+        # counter held IN MEMORY on this bus instance. The bus is
+        # recreated, so the counter reset, and the live job (task
+        # ``1ae2a1bb``) was asked **1,311** times for a file whose name
+        # was a SENTENCE. ``MAX_SET_ASKS`` is 5: the counter reset 262
+        # times and the runaway was never bounded.
+        #
+        # v2.2.146 added a cap to the AGENT's copy of this same message,
+        # so the product had two publishers of one instruction and one
+        # cap on one of them. That is how a "capped" ask still looped
+        # 1,311 times: the capped publisher was not the one looping.
+        #
+        # Now there is ONE publisher (the agent's force-progress gate
+        # delegates here) and ONE counter, on the JOB, so it survives
+        # the bus being recreated.
+        company_id = (self._company_id_for(task_id)
+                      or getattr(self, "_company_id", "") or "")
+        state: dict[str, Any] = {}
+        try:
+            from .tools import _declared_set_for_subtask
+            state = _declared_set_for_subtask(
+                company_id, str(task_id or ""), subtask, self._task_store)
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the set of %s",
+                          str(task_id or "")[:8])
+            state = {}
+        task = None
+        try:
+            if self._task_store is not None:
+                task = self._task_store.get(str(task_id or ""))
+        except Exception:  # noqa: BLE001
+            task = None
         names: list[str] = []
         paths: list[str] = []
         for raw in missing:
@@ -2012,6 +2050,31 @@ class MessageBus:
                     path = ""
                 if path:
                     paths.append(path)
+        # The authoritative missing paths are the state's; the argument is
+        # what the caller believes. The state is what is TRUE.
+        declared_paths = [str(p) for p in (state.get("missing_paths") or [])]
+        if declared_paths:
+            paths = declared_paths
+        counts = set_nudges.counts(task)
+        plan = set_nudges.plan({"missing_paths": paths}, counts)
+        capped = plan["capped"]
+        remaining = plan["remaining"]
+        if paths and not remaining:
+            # Every file the set is missing has been asked for too often.
+            # Asking again is the loop; the kernel stops.
+            log.warning(
+                "set ask: %s has been asked for %s too often -- not asking "
+                "again (the piece is failed by the agent's force-progress "
+                "gate)", sub_id[:8], ", ".join(capped),
+            )
+            return False
+        if not remaining:
+            remaining = paths
+        if round_id and round_id in set_nudges.rounds_for(task, remaining[0]):
+            # The SECOND publisher in this round. The worker already has
+            # this ask; sending it again would charge the worker twice
+            # for one piece of information.
+            return False
         # v2.2.105. The wording is the ONE builder's.
         #
         # This ask is what the worker reads on the next wake-up, and it
@@ -2025,12 +2088,13 @@ class MessageBus:
         # produces, because both are the ONE builder.
         text = ""
         try:
-            from .tools import _declared_set_for_subtask, _one_thing_to_do
-            _state = _declared_set_for_subtask(
-                self._company_id_for(task_id)
-                or getattr(self, "_company_id", "") or "",
-                str(task_id or ""), subtask, self._task_store)
-            text = _one_thing_to_do(_state)
+            from .tools import _one_thing_to_do
+            # The capped files are dropped from the ASK: they are still
+            # missing, but the kernel has stopped naming them, and the
+            # ask must never call a file "on disk" that is not.
+            _ask_state = dict(state or {})
+            _ask_state["missing_paths"] = list(remaining)
+            text = _one_thing_to_do(_ask_state)
         except Exception:  # noqa: BLE001
             log.exception("could not build the set ask for %s",
                           str(task_id or "")[:8])
@@ -2056,6 +2120,8 @@ class MessageBus:
             "missing_files": list(names),
             "missing_paths": list(paths),
         }
+        if round_id:
+            body["round"] = str(round_id)
         try:
             await self.publish(Message.new(
                 from_role="HARNESS", to_role=role,
@@ -2066,12 +2132,18 @@ class MessageBus:
             log.exception("could not ask %s to finish its deliverable set",
                           role)
             return False
+        # v2.2.147: the ask is COUNTED, here, where it is published. One
+        # publisher, one counter, on the JOB -- so the count survives the
+        # bus being recreated.
+        set_nudges.record(self._task_store, str(task_id or ""),
+                          str(remaining[0]), role, round_id or None)
         log.info("asked %s to finish the deliverable set for %s -- missing: %s",
-                 role, sub_id[:8], ", ".join(missing))
+                 role, sub_id[:8], ", ".join(remaining))
         return True
 
     async def request_consistency_fix(self, task_id: str, subtask: Any,
-                                       problems: list[str]) -> bool:
+                                       problems: list[str],
+                                       round_id: str | None = None) -> bool:
         """Tell the worker its deliverable's files do not hang together.
 
         v2.2.68. The same shape as ``request_incomplete_set``, and for the
@@ -2123,7 +2195,8 @@ class MessageBus:
             log.info("the deliverable set of %s is not finished -- asking "
                      "for the missing files, not for a consistency fix",
                      sub_id[:8])
-            return await self.request_incomplete_set(task_id, subtask, items)
+            return await self.request_incomplete_set(task_id, subtask, items,
+                                                    round_id=round_id)
         asks = getattr(self, "_consistency_asks", None)
         if asks is None:
             asks = {}

@@ -685,6 +685,60 @@ the parent's real contract was never asked.
   names the missing file by path.
 - The story and the rule: [10.150].
 
+## v2.2.147 -- 2026-10-25
+
+**ONE PUBLISHER, ONE CAP -- AND THE CAP HAS TO BE ON THE MESSAGE THAT
+REACHES THE WORKER.**
+
+Found by the stress run, and it is a correction of the last version
+rather than a new defect: **v2.2.146 capped the wrong copy of the
+message.**
+
+There were **two** publishers of the "which file is owed" ask: the
+agent's force-progress gate, and the bus's `request_incomplete_set`.
+v2.2.146 capped the agent's. The bus's copy had only `MAX_SET_ASKS` -- a
+per-subtask counter held **in memory** on the bus instance -- and the bus
+is recreated, so the counter reset.
+
+The live proof is the same job's own message log, read again after the
+fix shipped (task `1ae2a1bb`): **1,311** asks, **1,311** of them the
+same one, every one of them from the bus, across **48 rounds** of the
+worker's time, for one file whose name was a sentence. `MAX_SET_ASKS` is
+5. The v2.2.146 run stopped because the worker finally wrote the file --
+**not** because the cap stopped the ask.
+
+And the live job on the fixed build shows the same fact from the other
+side: the roast calculator got **five** set asks for two files -- **two
+from the bus and three from the agent** -- so the worker was told one
+instruction five times.
+
+- **The bus is the ONE publisher.** The agent's force-progress gate
+  delegates to it instead of publishing its own copy. The worker is told
+  one thing, once.
+- **One counter, on the JOB** -- `agentkernel/set_nudges.py` is the only
+  reader and the only writer. Durable: a cap that lives in a process is
+  a pause, and this one paused 48 times.
+- **Counted per FILE, per ROUND.** The turn is the unit of work: the
+  live job got five messages in three rounds, so counting messages
+  charged the worker twice for one instruction. The round id is minted
+  by the agent at the start of each turn and travels with the ask, so
+  the second publisher in that round is recognised as the same ask.
+- The round is also the SAFER unit, measured on the two live deliveries:
+  the roast calculator's `app.js` was asked for in **2 rounds** and the
+  drip-arcade game's `game.js` in **2 rounds**, while the runaway needed
+  **48** for one file. So the round-counted cap of three is looser than
+  the message-counted cap of three for every delivery that worked, and
+  it cuts the runaway from 1,311 asks to three.
+- **Unchanged:** the cap is still per FILE -- a five-file set still gets
+  one ask per file -- and when every missing file has been asked for too
+  often the kernel still stops, says so, and fails the PIECE so the COO
+  re-plans.
+- `agentkernel/tests/test_v2147_one_publisher_one_cap.py` -- **6 of 9
+  checks fail on v2.2.146**. The three that pass on both trees are the
+  old cases: a complete set is still handed over, the agent's gate still
+  sends its ask, and the counter is still on the job.
+- The story and the rule: [10.151].
+
 ## v2.2.140 -- 2026-10-24
 
 **ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT.**

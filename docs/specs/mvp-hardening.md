@@ -7720,5 +7720,86 @@ The general rule, which now has fifteen instances behind it:
   twenty-five asks and one loop, and a cap on the asks would have
   failed a legitimate set.
 
+### 10.151 ONE PUBLISHER, ONE CAP (v2.2.147)
+
+The stress run on the deployed v2.2.146 build found this one, and it is
+a correction of the last version rather than a new defect: **v2.2.146
+capped the wrong copy of the message.**
+
+**The live proof.** The same Tico Coffee brew calculator (task
+`1ae2a1bb`) was read again, from its own message log, after the fix
+shipped. The log holds **1,311** "your deliverable is a SET of 5 files
+and it is not finished" asks, **1,311** of them the same ask, and every
+one of them published by the BUS. `MAX_SET_ASKS` is 5. The bus's
+counter is held **in memory** on the bus instance, the bus is
+recreated, and so the counter reset: **48 rounds** of the worker's time
+for one file whose name was a sentence.
+
+There were **two** publishers of that message all along:
+
+* the AGENT's force-progress gate (`agent.py`), which publishes to
+  itself when a turn ends with the set unfinished -- **this** is the one
+  v2.2.146 capped, per FILE, on the JOB; and
+* the BUS (`bus.py`), whose `request_incomplete_set` publishes the same
+  words to the worker -- and this one had only the in-memory cap.
+
+So the product had one instruction, two publishers, and one cap on one
+of them. The capped publisher was not the one that looped. The v2.2.146
+run stopped because the worker finally wrote the file -- **not** because
+the cap stopped the ask.
+
+The live job on the FIXED build shows the other half of the same fact.
+The roast calculator (task `27081963`) received five set asks for two
+files, and the log says where they came from: **two from the bus and
+three from the agent**, and the agent's three were the capped ones.
+The worker got one instruction five times.
+
+**The fix is three rules.**
+
+* **ONE publisher.** The bus publishes the ask; the agent's
+  force-progress gate delegates to it instead of publishing its own
+  copy. The worker is told one thing, once.
+* **ONE counter, on the JOB.** `set_nudges` is the only reader and the
+  only writer of the ask counter. It is durable: a cap that resets when
+  a process restarts is not a cap, and this one reset 48 times.
+* **Counted per FILE, per ROUND.** The turn is the unit of work. Two
+  publishers can fire in the SAME turn, and the live job got five
+  messages in three rounds -- so a counter that counted messages
+  charged the worker twice for one instruction. The round id is minted
+  by the agent at the start of each turn and travels with the ask, so
+  the second publisher in that round is recognised as the same ask.
+
+The round is the honest unit, and it is also the SAFER one. Measured on
+the two live deliveries of the v2.2.146 run: the roast calculator's
+`app.js` was asked for in **2 rounds** (5 messages) and the drip-arcade
+game's `game.js` in **2 rounds** (5 messages) -- while the runaway
+needed **48 rounds** for one file. So the round-counted cap of three is
+looser than the message-counted cap of three for every delivery that
+worked, and it cuts the runaway from 1,311 asks to three.
+
+**What it does not change.** The cap is still per FILE: a five-file set
+still gets one ask per file, and the kernel still moves on to the next
+missing file when one has been asked for too often. When every missing
+file has been asked for too often, the kernel stops, says so, and fails
+the PIECE so the COO re-plans -- the v2.2.146 behaviour, unchanged.
+
+#### Measured
+
+`agentkernel/tests/test_v2147_one_publisher_one_cap.py` -- **6 of its 9
+checks fail on the pre-fix tree (v2.2.146)**. The three that pass on
+both trees are the old cases: a complete set is still handed over, the
+agent's gate still sends its ask, and the counter is still on the job.
+
+The general rule, which now has sixteen instances behind it:
+
+* **a cap must be on the message that actually reaches the worker.** A
+  product can have one instruction, two publishers and one cap, and be
+  unbounded -- because the cap was on the copy that was not looping.
+* **count the thing the customer pays for.** The customer pays for a
+  TURN, not for a message. Two publishers in one turn are one
+  instruction, and a counter that cannot tell them apart charges the
+  customer twice for one piece of news.
+* **a cap that lives in a process is not a cap.** It is a pause.
+
 
 

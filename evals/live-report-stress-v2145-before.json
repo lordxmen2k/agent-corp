@@ -60,5 +60,6 @@
       "attached": false,
       "meta": {}
     }
-  ]
+  ],
+  "note": "The BEFORE measurement, on the deployed v2.2.145 build. One brief ran; the job burned its whole budget on an ask for a file whose NAME WAS A SENTENCE and never shipped (0.000). The run was stopped there: the second brief (a three-file game) had produced nothing in 35 minutes, which is the same defect."
 }

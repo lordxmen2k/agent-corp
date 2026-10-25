@@ -20,6 +20,7 @@ from .bus import MessageBus
 from .prompts import ROLE_TOOL_ALLOWLIST
 from .message import Message, MessageKind, OWNER
 from .meter import Meter, Usage
+from . import set_nudges
 from .model_client import (
     DEAD_PROVIDERS,
     ModelClient,
@@ -99,7 +100,11 @@ _PIECE_REDISPATCH_MAX = 2
 # that it is needed: the Tico Coffee brew calculator job was told, 229
 # times, to write a file whose NAME WAS A SENTENCE -- a name no write
 # can produce -- while the three real files sat on disk, complete.
-_SET_NUDGE_MAX = 3
+#
+# v2.2.147: the constant lives in ``set_nudges`` now, because the ask
+# that reaches the WORKER is published by the BUS, and the bus must be
+# bounded by the SAME number as the agent -- two publishers, one cap.
+_SET_NUDGE_MAX = set_nudges.MAX_SET_NUDGES
 
 
 def _same_call(a, b) -> bool:
@@ -600,6 +605,16 @@ class Agent:
     # than the draft already on disk.
     _turn_draft_attempts: dict[str, int] = field(default_factory=dict)
     _turn_draft_rejected: set[str] = field(default_factory=set)
+    # v2.2.147: the ROUND. One id for one turn of this agent, and it is
+    # what makes "one ask per file" mean one ask per TURN.
+    #
+    # Two publishers send the "which file is owed" message -- the agent's
+    # force-progress gate and the bus -- and both can fire in the SAME
+    # turn. The live job got five messages and only three rounds, so a
+    # counter that counted messages charged the worker twice for one
+    # piece of information. The round id travels with the ask, so the
+    # second publisher in that round is recognised as the same ask.
+    _turn_round: str = ""
     # v2.2.105. The actions the kernel REFUSED in this turn, and how many
     # times each one was refused.
     #
@@ -1260,6 +1275,11 @@ class Agent:
         # accepted may not.
         self._turn_draft_attempts: dict[str, int] = {}
         self._turn_draft_rejected: set[str] = set()
+        # v2.2.147: THIS turn's round id. A new one every turn, so the
+        # ask counter can tell "the same turn" from "a later turn" --
+        # and it is a uuid, so a company restart cannot make two turns
+        # look like one.
+        self._turn_round = uuid.uuid4().hex
         # v2.2.105. The refusals of THIS turn. Reset per turn, because
         # the turn is the unit: a refusal in the last turn is history,
         # and the model may act on it again after it has read the
@@ -3611,28 +3631,61 @@ class Agent:
             # file is still missing, and the ask must not call it "on
             # disk".
             state["missing_paths"] = [p for p in missing_paths if p not in capped]
-            # v2.2.105. ONE thing to do: the FIRST file that does not
-            # exist yet, by path. The wording is the ONE builder's --
-            # the same string the write refusal and the bus's ask give
-            # -- so the worker cannot be told two different things
-            # about the same set.
-            text = ""
-            try:
-                from .tools import _one_thing_to_do
-                text = _one_thing_to_do(state)
-            except Exception:  # noqa: BLE001
-                log.exception("could not build the set ask for %s",
-                              self.current_task_id[:8])
-                text = ""
-            if not text:
+            # v2.2.147: THE BUS PUBLISHES THIS ASK. There is one
+            # publisher, and it is the one that reaches the WORKER.
+            #
+            # Two publishers sent this message -- this gate and the bus's
+            # own ``request_incomplete_set`` -- and the worker got both:
+            # the live job received five messages for two files. Worse,
+            # only THIS publisher was capped (v2.2.146), so the runaway
+            # lived in the bus's copy, whose cap was in memory and reset.
+            # The bus publishes it now, once, and the bus counts it --
+            # one publisher, one counter, one cap.
+            #
+            # The bus applies the SAME drop (the capped files are not
+            # named) and the SAME cap, so the ask the worker reads is
+            # the one the counter counted.
+            #
+            # When the set could not be READ there is no path to hand
+            # the bus, and the bus would refuse an empty ask. The old
+            # wording stands in as the floor: a turn spent for nothing
+            # is the one thing that must not happen.
+            if not state.get("missing_paths"):
                 text = (
                     "Your deliverable is a SET of files and it is NOT "
                     f"finished. Still missing: {', '.join(items)}. Write these "
                     "files now (one write_file call per file), then hand the "
                     "set over to the QC.")
-            if state.get("missing_paths"):
-                self._record_set_nudge(str(state["missing_paths"][0]))
-            await self._publish_to_self(text)
+                await self._publish_to_self(text)
+                return False
+            try:
+                await self.bus.request_incomplete_set(
+                    self.current_task_id or "", sub,
+                    list(state.get("missing_paths") or []),
+                    round_id=self._turn_round or None,
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("could not ask for the missing files of %s",
+                              self.current_task_id[:8])
+                # The bus could not publish it. Fall back to telling the
+                # worker here, so the turn is not spent for nothing.
+                text = ""
+                try:
+                    from .tools import _one_thing_to_do
+                    text = _one_thing_to_do(state)
+                except Exception:  # noqa: BLE001
+                    log.exception("could not build the set ask for %s",
+                                  self.current_task_id[:8])
+                    text = ""
+                if not text:
+                    text = (
+                        "Your deliverable is a SET of files and it is NOT "
+                        f"finished. Still missing: {', '.join(items)}. Write these "
+                        "files now (one write_file call per file), then hand the "
+                        "set over to the QC.")
+                if state.get("missing_paths"):
+                    self._record_set_nudge(str(state["missing_paths"][0]))
+                await self._publish_to_self(text)
             return False
         # v2.2.70: the kernel does not hand over a set that does not
         # hang together -- the same rule the automatic hand-off applies
@@ -4072,6 +4125,9 @@ class Agent:
             # v2.2.32: keep-the-best state for this turn.
             turn_draft_attempts=self._turn_draft_attempts,
             turn_draft_rejected=self._turn_draft_rejected,
+            # v2.2.147: this turn's round id, so the ask the bus
+            # publishes is counted once per round.
+            round_id=self._turn_round or None,
         )
         available = self._available_tools()
         available_names = {t.name for t in available}
@@ -4276,45 +4332,32 @@ class Agent:
         The count is PER FILE, because a set of five files needs one
         ask per file. A counter that counted asks instead of files
         would fail every legitimate multi-file deliverable.
-        """
-        counts: dict[str, int] = {}
-        task = None
-        try:
-            if self.current_task_id:
-                task = self.tasks.get(self.current_task_id)
-        except Exception:  # noqa: BLE001
-            task = None
-        notes = getattr(task, "notes", None)
-        if not isinstance(notes, list):
-            return counts
-        for n in notes:
-            if isinstance(n, dict) and n.get("kind") == "set_nudge":
-                path = str(n.get("file") or "")
-                if path:
-                    counts[path] = counts.get(path, 0) + 1
-        return counts
 
-    def _record_set_nudge(self, path: str) -> None:
-        """Count one ask for a file, on the JOB."""
+        v2.2.147: the reader lives in ``set_nudges`` now -- one reader
+        for one contract -- and it counts ROUNDS, so the agent and the
+        bus cannot charge the worker twice for ONE ask.
+        """
         task = None
         try:
             if self.current_task_id:
                 task = self.tasks.get(self.current_task_id)
         except Exception:  # noqa: BLE001
             task = None
-        if task is None:
-            return
-        try:
-            task.notes.append({
-                "at": time.time(),
-                "by": self.config.role,
-                "kind": "set_nudge",
-                "file": str(path),
-                "text": f"the kernel asked for {path}",
-            })
-            self.tasks.save(task)
-        except Exception:  # noqa: BLE001
-            log.exception("could not record the ask for %s", path)
+        return set_nudges.counts(task)
+
+    def _record_set_nudge(self, path: str) -> bool:
+        """Count one ask for a file, on the JOB.
+
+        v2.2.147: the writer lives in ``set_nudges`` too, and it counts
+        one ask per (file, ROUND) -- the two publishers of the ask fire
+        in the same turn, and the worker must not pay for that twice.
+        """
+        if not self.current_task_id:
+            return False
+        return set_nudges.record(
+            self.tasks, self.current_task_id, path, self.config.role,
+            self._turn_round or None,
+        )
 
     def _set_was_capped(self, piece_id: str) -> bool:
         """Has the kernel already given up on THIS piece's set?
@@ -4329,21 +4372,13 @@ class Agent:
         whether the KERNEL gave up on this piece's set -- not whether
         the piece is finished.
         """
-        if not piece_id:
-            return False
         task = None
         try:
             if self.current_task_id:
                 task = self.tasks.get(self.current_task_id)
         except Exception:  # noqa: BLE001
             task = None
-        notes = getattr(task, "notes", None)
-        if not isinstance(notes, list):
-            return False
-        return any(isinstance(n, dict)
-                   and n.get("kind") == "set_capped"
-                   and str(n.get("piece") or "") == piece_id
-                   for n in notes)
+        return set_nudges.was_capped(task, piece_id)
 
     def _fail_piece_with_an_incomplete_set(self, capped: list[str]) -> None:
         """Stop asking for files the worker cannot produce, and say so.

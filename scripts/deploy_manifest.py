@@ -21,6 +21,11 @@ PAIRS: list[tuple[str, str]] = [
     ("agentkernel/agentkernel/bus.py", f"{KERNEL}/bus.py"),
     ("agentkernel/agentkernel/budgets.py", f"{KERNEL}/budgets.py"),
     ("agentkernel/agentkernel/brief.py", f"{KERNEL}/brief.py"),
+    # v2.2.147: the ASK COUNTER -- one reader, one writer, one place.
+    # The "which file is owed" ask is bounded by this cap, and a module
+    # that is not in this list does not reach the container: the live
+    # runtime would keep the old, unbounded copy.
+    ("agentkernel/agentkernel/set_nudges.py", f"{KERNEL}/set_nudges.py"),
     # v2.2.55: the deliverable PACKAGE -- the manifest, the archive
     # builder, the verifier and the "does it actually run" probe. A
     # module that is not in this list does not reach the container, and

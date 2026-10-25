@@ -420,6 +420,11 @@ class ToolContext:
     # with feedback, not the blind re-draft hole v2.2.9 closed.
     turn_draft_attempts: dict[str, int] | None = None
     turn_draft_rejected: set[str] | None = None
+    # v2.2.147: the ROUND this tool call belongs to -- one id per turn of
+    # the agent. The "which file is owed" ask is published once per round,
+    # and the cap counts rounds, so the two publishers of that message
+    # cannot charge the worker twice for one ask.
+    round_id: str | None = None
 
 
 # ---- ONE company root ------------------------------------------------------
@@ -1617,7 +1622,7 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 if _sub is not None:
                     await ctx.bus.request_incomplete_set(
                         str(getattr(_sub, "parent_id", "") or ""), _sub,
-                        list(items))
+                        list(items), round_id=getattr(ctx, "round_id", None))
             except Exception:  # noqa: BLE001
                 log.exception("could not ask %s for the missing files",
                               str(getattr(ctx, "role", "") or "")[:16])
@@ -2370,7 +2375,8 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                     # the refusal is not the end of the conversation.
                     try:
                         await ctx.bus.request_incomplete_set(
-                            str(getattr(sub, "parent_id", "") or ""), sub, _missing)
+                            str(getattr(sub, "parent_id", "") or ""), sub,
+                            _missing, round_id=getattr(ctx, "round_id", None))
                     except Exception:  # noqa: BLE001
                         log.exception("could not ask for the missing files of %s",
                                       str(getattr(sub, "id", ""))[:8])
@@ -4968,7 +4974,9 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, A
         # v2.2.59: the worker reads the note and often ends its turn
         # anyway, so the kernel asks for the missing files itself.
         try:
-            await ctx.bus.request_incomplete_set(parent_id, subtask, missing)
+            await ctx.bus.request_incomplete_set(
+                parent_id, subtask, missing,
+                round_id=getattr(ctx, "round_id", None))
         except Exception:  # noqa: BLE001
             log.exception("could not ask for the missing files of %s",
                           sub_id[:8])
@@ -5022,7 +5030,8 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, A
             log.exception("could not allow a rewrite of %s", sub_id[:8])
         try:
             await ctx.bus.request_consistency_fix(
-                parent_id, subtask, problems)
+                parent_id, subtask, problems,
+                round_id=getattr(ctx, "round_id", None))
         except Exception:  # noqa: BLE001
             log.exception("could not tell %s to fix its deliverable",
                           sub_id[:8])
