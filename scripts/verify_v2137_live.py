@@ -177,13 +177,13 @@ def _ctx(role: str = "CFO", task_id: str | None = None):
     )
 
 
-async def _probe_dead_key() -> dict:
-    """Exercise the DEPLOYED kernel with a deliberately broken key.
+async def _probe_refusal(status: int, payload: dict) -> dict:
+    """One provider refusal, measured on the wire.
 
     v2.2.141. The transport is patched, so the count of requests is
     exact and no real provider is involved. What is being measured is
-    the DEPLOYED code: does one dead-key refusal cost ONE request, and
-    is the provider blocked afterwards?
+    the DEPLOYED code: does one refusal cost ONE request, and is the
+    provider blocked afterwards?
 
     This runs in its own process (the script is exec'd into the
     container), so the registry it clears and the fake key it sets
@@ -213,15 +213,7 @@ async def _probe_dead_key() -> dict:
     async def handler(self, request, _mod=mod):
         calls.append(str(request.url))
         await request.aread()
-        return _mod.Response(
-            429,
-            json={"error": {
-                "message": "You exceeded your current quota.",
-                "type": "insufficient_quota",
-                "code": "insufficient_quota",
-            }},
-            request=request,
-        )
+        return _mod.Response(status, json=payload, request=request)
 
     saved = {k: os.environ.get(k)
              for k in ("MINIMAX_API_KEY", "MINIMAX_BASE_URL")}
@@ -264,6 +256,40 @@ async def _probe_dead_key() -> dict:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+
+async def _probe_dead_key() -> dict:
+    """BOTH refusals, measured on the wire.
+
+    v2.2.141 proved that a refused credential is flagged instead of
+    forced. v2.2.145 split the refusals, so the probe now measures both
+    of them, because they must behave IDENTICALLY on the wire:
+
+    * a refused KEY (401) -- the key does not fix itself;
+    * an exhausted WINDOW (402) -- the plan resets on its own.
+
+    One request, the provider blocked, and the second call costs
+    nothing: for both. What differs is the JOB's fate, and that is
+    proved by the park check below.
+    """
+    dead = await _probe_refusal(401, {
+        "error": {
+            "message": "Incorrect API key provided: sk-live-AAAABBBBCCCCDDDD",
+            "type": "invalid_request_error",
+            "code": "invalid_api_key",
+        },
+    })
+    periodic = await _probe_refusal(402, {
+        "type": "error",
+        "error": {
+            "type": "insufficient_balance_error",
+            "message": ("The Token Plan usage limit has been reached. To "
+                        "avoid interruption, please upgrade your plan or buy "
+                        "credits and turn on auto consumption. (2067)"),
+            "http_code": "402",
+        },
+    })
+    return {"dead": dead, "periodic": periodic}
 
 
 async def _probe_out_of_set_write() -> dict:
@@ -906,6 +932,8 @@ async def main():
         probe = await _probe_dead_key()
     except Exception as exc:  # noqa: BLE001
         probe = {"error": repr(exc)}
+    dead = probe.get("dead") or {}
+    periodic = probe.get("periodic") or {}
     try:
         import inspect
 
@@ -919,22 +947,31 @@ async def main():
         every_site_owned = False
         probe = dict(probe)
         probe["source_error"] = repr(exc)
-    ok = (probe.get("requests_first_call") == 1
-          and probe.get("requests_second_call") == 0
-          and probe.get("classified") == "dead_key"
-          and bool(probe.get("blocked_after"))
+    ok = (dead.get("requests_first_call") == 1
+          and dead.get("requests_second_call") == 0
+          and dead.get("classified") == "dead_key"
+          and dead.get("blocked_after")
+          and periodic.get("requests_first_call") == 1
+          and periodic.get("requests_second_call") == 0
+          and periodic.get("classified") == "periodic"
+          and periodic.get("blocked_after")
           and every_site_owned)
     _check(
-        "a dead key is flagged, not forced",
+        "a refused key is flagged, not forced (and so is an exhausted window)",
         ok,
-        "one refusal cost %s request(s) (was 12: the SDK retried twice and "
-        "the kernel retried four times), the second call cost %s, it is "
-        "classified %r, the provider is blocked afterwards=%s, every SDK "
-        "client is built with max_retries=0=%s"
-        % (probe.get("requests_first_call"),
-           probe.get("requests_second_call"),
-           probe.get("classified"),
-           probe.get("blocked_after"),
+        "a 401 cost %s request(s) (was 12: the SDK retried twice and the "
+        "kernel retried four times), the second call cost %s, it is classified "
+        "%r, the provider is blocked afterwards=%s; a 402 cost %s request(s), "
+        "the second call cost %s, it is classified %r, blocked afterwards=%s; "
+        "every SDK client is built with max_retries=0=%s"
+        % (dead.get("requests_first_call"),
+           dead.get("requests_second_call"),
+           dead.get("classified"),
+           dead.get("blocked_after"),
+           periodic.get("requests_first_call"),
+           periodic.get("requests_second_call"),
+           periodic.get("classified"),
+           periodic.get("blocked_after"),
            every_site_owned),
     )
 
