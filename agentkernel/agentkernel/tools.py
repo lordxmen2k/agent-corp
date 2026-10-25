@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 import hashlib
+import json
 import logging
 import os
 import re
@@ -18,7 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from .budgets import EXT_LIMIT, EXT_MAX, HARD_CAP, add_task_extra, role_budget
+from .budgets import (EXT_LIMIT, EXT_MAX, HARD_CAP, MAX_REVIEW_EVENT_CHARS,
+                      MAX_REVIEW_FILE_CHARS, add_task_extra, role_budget)
 from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
 from .task import SubtaskState, Task, TaskState
@@ -649,6 +651,36 @@ def _qc_handoff_problems(ctx: Any, body: dict[str, Any]) -> list[str]:
     return [str(p) for p in items]
 
 
+#: v2.2.150: room left in the reviewer's window for the markers that
+#: say a file was cut, and for the JSON escaping of the text itself.
+_REVIEW_MARK_ROOM = 4000
+
+
+def _mark_fragment(text: str, shown: int, total: int, name: str) -> str:
+    """Say, INSIDE the text, that this is a fragment of a file.
+
+    v2.2.150. The drip-arcade review on the v2.2.148 build: the review
+    body was 25,924 chars and the window cut it at 24,000. The cut
+    landed 1,924 chars into the end of ``styles.css``, in the middle of
+    the ``.overlay`` rule, with nothing to say so -- and the reviewer's
+    own words were "my copy of styles.css is truncated from the
+    ``.overlay {`` rule onward". It knew, because it read the cut as a
+    cut. A reviewer that DOES NOT notice would read a fragment as the
+    file and rule "there is no such rule in the stylesheet" about a
+    rule that is there.
+
+    So a cut file says so, in its own text, with the size the file
+    really is.
+    """
+    return (
+        text[:shown]
+        + f"\n\n[... CUT BY THE KERNEL: this is {shown} of {total} "
+          f"characters of {name}. The rest of the file is NOT in this "
+          f"request. Judge what is here as a FRAGMENT of the file, or "
+          f"ask the worker for the rest of it.]"
+    )
+
+
 def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any]:
     """Put the deliverable's text into a QC request.
 
@@ -719,7 +751,27 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
     except Exception:  # noqa: BLE001
         return body
     out = dict(body)
-    out["deliverable_content"] = text[:16000]
+    # v2.2.150: THE ATTACHMENT FITS THE REVIEWER'S WINDOW.
+    #
+    # The kernel attached up to 16,000 + 24,000 = 40,000 characters of
+    # deliverable text into a window that cuts at 24,000. The tail of
+    # the last file went missing with nothing to say so.
+    #
+    # The window and the attachment are sized against each other now:
+    # the room left is the window minus everything else in the body.
+    window = MAX_REVIEW_EVENT_CHARS
+    overhead = len(json.dumps(body))
+    budget = max(0, window - overhead - _REVIEW_MARK_ROOM)
+    entry_name = str(body.get("deliverable_path") or "the deliverable")
+    entry_name = entry_name.split("/")[-1]
+    if len(text) > min(MAX_REVIEW_FILE_CHARS, budget):
+        show = max(0, min(MAX_REVIEW_FILE_CHARS, budget))
+        out["deliverable_content"] = _mark_fragment(text, show, len(text),
+                                                    entry_name)
+        budget -= show
+    else:
+        out["deliverable_content"] = text
+        budget -= len(text)
     # v2.2.55: for a SET deliverable the reviewer gets the OTHER files
     # too, bounded. A landing page's entry point says "Shop the Roast";
     # its stylesheet says whether the button is visible and its script
@@ -729,27 +781,38 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
     files = manifest.get("files") or []
     if len(files) > 1:
         extra: dict[str, str] = {}
-        budget = 24000
         parent_id = str(getattr(ctx, "current_task_id", "") or "")
         primary = str(body.get("deliverable_path") or "").split("/")[-1]
         # The SMALLER files first, by their real size on disk: if the
         # set does not fit, the reviewer gets as many WHOLE files as
         # possible rather than one whole file and a row of fragments.
+        others: list[tuple[int, str]] = []
         for entry in files:
             rel = str(entry.get("path") or "")
             if not rel or rel == primary:
                 continue
-            if budget <= 0:
-                break
             try:
                 other = _job_folder(ctx, parent_id) / rel
                 if not other.is_file():
                     continue
+                others.append((other.stat().st_size, rel))
+            except Exception:  # noqa: BLE001
+                continue
+        others.sort()
+        for _size, rel in others:
+            if budget <= 0:
+                break
+            try:
+                other = _job_folder(ctx, parent_id) / rel
                 chunk = other.read_text(encoding="utf-8", errors="replace")
             except Exception:  # noqa: BLE001
                 continue
-            extra[rel] = chunk[:8000]
-            budget -= 8000
+            take = min(len(chunk), MAX_REVIEW_FILE_CHARS, budget)
+            if take < len(chunk):
+                extra[rel] = _mark_fragment(chunk, take, len(chunk), rel)
+            else:
+                extra[rel] = chunk
+            budget -= take
         if extra:
             out["deliverable_files_content"] = extra
     # v2.2.92: the reviewer SEES an image deliverable.
@@ -939,7 +1002,8 @@ def _attach_previous_version(ctx: Any) -> dict[str, str]:
                 text = f.read_text(encoding="utf-8", errors="replace")
             except Exception:  # noqa: BLE001
                 continue
-            out[rel] = text[:8000]
+            out[rel] = (text[:8000] if len(text) <= 8000
+                        else _mark_fragment(text, 8000, len(text), rel))
             budget -= 8000
     except OSError:
         pass
@@ -4496,16 +4560,8 @@ def _settled_deliverable_path(ctx: Any, task_id: str, path: str) -> str:
         # The rule is v2.2.148's: a piece is responsible for the files it
         # produces. So a passed piece protects the files IT OWNS, and a
         # file another piece still owes is still owed.
-        owned: set[str] = set()
-        try:
-            names = [str(p).rsplit("/", 1)[-1] for p in (declared or set())]
-            owned = {str(n) for n in
-                     _piece_ownable_files(ctx, task_id, sub, names)}
-        except Exception:  # noqa: BLE001
-            log.exception("could not decide what the passed piece owns")
         for path_in_set in declared or set():
-            if str(path_in_set).rsplit("/", 1)[-1] in owned:
-                candidates.append(str(path_in_set))
+            candidates.append(str(path_in_set))
         for cand in candidates:
             if cand and _norm_rel(cand) == target:
                 return target

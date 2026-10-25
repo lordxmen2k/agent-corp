@@ -883,6 +883,62 @@ wrong and asked.
   could not wipe the request.
 - The story and the rule: [10.153].
 
+## v2.2.150 -- 2026-10-25
+
+**THE REVIEWER'S VIEW HAS TO FIT IN THE REVIEWER'S WINDOW.**
+
+Found by the stress run, on the same drip-arcade review (task
+`d643bb76`), and the reviewer's own words about the file it was given:
+
+    my copy of styles.css is truncated from the `.overlay {` rule
+    onward. I have everything up to: ... gap: 10px ... and nothing
+    after that point.
+
+The reviewer was right, and **the cut was ours**. The body the kernel
+built was **25,924 chars**; the window an event body is rendered into is
+**24,000 chars**. The window cut **1,924 chars** off the end of the
+request, and it landed in the middle of the `.overlay` rule --
+byte-for-byte where the reviewer said its copy stopped. There was no
+marker at the cut either: the only sign was a `[truncated 1924 chars]` at
+the very end of the body, after the file it belonged to.
+
+Two numbers, in two modules, that have to agree and did not: the window
+(24,000, in `agent.py`) and the text the kernel attaches to a review
+(16,000 for the entry point plus 8,000 per other file, in `tools.py`).
+The per-file caps made the attachment look bounded, but they only bound
+the **non-entry** files -- and this deliverable's entry point was the
+big one (`game.js`, 14,083 chars), so the caps never bit and the body
+grew to 25,924.
+
+- **The numbers live in ONE place** (`budgets.py`, next to the token
+  budgets `agent.py` and `tools.py` already share): the general window
+  for an assignment (24,000, unchanged) and the **reviewer's window** for
+  a body that carries the deliverable (120,000). The reviewer's input IS
+  the deliverable, so its window is sized for a deliverable.
+- **`agent.event_window(body)` is the ONE answer** to "how much of this
+  body survives", and the kernel's attachment is sized against it: the
+  room left is the window minus everything else in the body.
+- **The per-file cap is a share of the window** (a third of it), not a
+  number from the old window's era -- so a 12 KB file the window has
+  room for is shown WHOLE instead of cut to 8,000.
+- **A file that does not fit says so, in its own text**, with the size
+  the file really is: "CUT BY THE KERNEL: this is N of M characters of
+  styles.css... Judge what is here as a FRAGMENT of the file." A
+  fragment that looks like a file is worse than no file -- the reviewer
+  may rule "there is no such rule in the stylesheet" about a rule that
+  IS there.
+- **The reviewer's own history keeps the deliverable.** The general
+  history is capped at 2,000 chars per message -- it is context, not
+  input -- but the most recent deliverable-carrying message keeps the
+  reviewer's window, so the files are still there on the reviewer's
+  second turn.
+- `agentkernel/tests/test_v2150_reviewer_view_fits.py` -- **6 of 8
+  checks fail on v2.2.148**, on the assertions and not on an import. The
+  two that pass on both trees are the old cases: the assignment's
+  window did not move, and the reproduction still overflows the old
+  window.
+- The story and the rule: [10.154].
+
 ## v2.2.140 -- 2026-10-24
 
 **ONLY THE OWNER OF A FILE MAY BE TOLD TO WRITE IT.**

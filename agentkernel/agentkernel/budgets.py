@@ -85,6 +85,55 @@ AUTO_EXTEND = int(os.environ.get("AGENT_BUDGET_AUTO_EXTEND", "1000000"))
 EXT_LIMIT = int(os.environ.get("AGENT_BUDGET_EXT_LIMIT", "3"))
 EXT_MAX = int(os.environ.get("AGENT_BUDGET_EXT_MAX", "2000000"))
 
+# v2.2.150: THE WINDOW AN EVENT BODY IS RENDERED INTO.
+#
+# ``_MAX_EVENT_CHARS`` used to live in agent.py, and the kernel's
+# attachment budget was a DIFFERENT number in a DIFFERENT module: the
+# kernel attached up to 40,000 characters of deliverable text into a
+# window that cuts at 24,000. The two numbers have to agree, and
+# nothing made them agree.
+#
+# They live here because budgets.py is already the one place both
+# agent.py (which RENDERS an event) and tools.py (which ATTACHES the
+# deliverable) import from -- so the window and the attachment can be
+# sized against each other instead of against each other's authors.
+#
+# The GENERAL window is for an assignment. A worker's dispatch body
+# carries the title, the spec and the subtask id, and a cap that cuts
+# it can cut the subtask id (v2.2.13, v2.2.14).
+MAX_EVENT_CHARS = int(os.environ.get("AGENT_MAX_EVENT_CHARS", "24000"))
+
+# The REVIEWER's window.
+#
+# The reviewer's input IS the deliverable, so its window is sized for a
+# deliverable and not for an assignment.
+#
+# Live proof: the drip-arcade review on the v2.2.148 build. The review
+# body was 25,924 chars and the window cut it at 24,000 -- 1,924 chars
+# off the end of styles.css, in the middle of the ``.overlay`` rule. The
+# reviewer's own words: "my copy of styles.css is truncated from the
+# ``.overlay {`` rule onward". The cut landed on exactly the byte the
+# reviewer reported, because it WAS the transport's cut.
+#
+# A cut file that does not say it is cut is worse than no file: the
+# reviewer judges a fragment as if it were the whole deliverable. So the
+# window is big enough for a real deliverable, and what still does not
+# fit is marked as a fragment (see tools._attach_deliverable_content).
+MAX_REVIEW_EVENT_CHARS = int(
+    os.environ.get("AGENT_MAX_REVIEW_EVENT_CHARS", "120000"))
+
+# The most any ONE file may take of the reviewer's window. Three files
+# can be shown whole; one file cannot eat the window.
+#
+# The old per-file caps (8,000 for a non-entry file) were sized for the
+# OLD 24,000-char window. Left alone they would cut a 12 KB file that
+# the window has room for -- and a cut file has to be marked as a
+# fragment, which costs the reviewer a round trip. So the cap is a
+# share of the window, not a number from another window's era.
+MAX_REVIEW_FILE_CHARS = int(
+    os.environ.get("AGENT_MAX_REVIEW_FILE_CHARS",
+                   str(MAX_REVIEW_EVENT_CHARS // 3)))
+
 
 def role_budget(role: str) -> int:
     """Per-run token budget for ``role``. Unknown roles fall back to

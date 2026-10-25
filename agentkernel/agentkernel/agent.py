@@ -56,6 +56,11 @@ log = logging.getLogger("agentkernel")
 # assignment (title + spec + subtask id) routinely runs past 4000
 # chars, and truncating it cut the subtask id -- the one field the
 # worker needs to update its own subtask instead of the parent task.
+#
+# v2.2.150: the number now lives in ``budgets.py``, next to the
+# attachment budget in tools.py, because the WINDOW and what is put IN
+# the window have to be sized against each other. See
+# ``budgets.MAX_EVENT_CHARS`` and ``budgets.MAX_REVIEW_EVENT_CHARS``.
 _MAX_EVENT_CHARS = 24000
 
 # v3.9: how many times ONE turn may tell the model to stop re-reading
@@ -320,6 +325,8 @@ def _read_is_inline_draft(entries, inline_paths: set[str]) -> bool:
 from .budgets import (  # noqa: E402
     AUTO_EXTEND as BUDGET_AUTO_EXTEND,
     HARD_CAP as BUDGET_HARD_CAP,
+    MAX_EVENT_CHARS,
+    MAX_REVIEW_EVENT_CHARS,
     add_task_extra,
     effective_cap,
     job_render_cap_reached,
@@ -4000,9 +4007,30 @@ class Agent:
         # task X must not see task Y's briefs -- the model picks them
         # up and answers the wrong job. See MessageBus.replay.
         recent = self.bus.replay(limit=30, task_id=self.current_task_id)
-        for m in recent[-20:]:
+        # v2.2.150: the reviewer's own HISTORY must keep the deliverable.
+        #
+        # The general history is capped at 2,000 chars per message -- it
+        # is context, not input. But the message that carries the
+        # deliverable IS the reviewer's input, and cutting it to 2,000
+        # between turns means the reviewer rules on the job with the
+        # files gone from its context. So the MOST RECENT
+        # deliverable-carrying message keeps the reviewer's window, and
+        # only that one -- otherwise a long task's history would carry
+        # twenty copies of the deliverable.
+        newest_deliverable = -1
+        for i, m in enumerate(recent):
+            if _carries_the_deliverable(m.body):
+                newest_deliverable = i
+        for i, m in enumerate(recent[-20:]):
             role = "assistant" if m.from_role == self.config.role else "user"
-            content = f"[{m.from_role} → {m.to_role}] {m.kind.value}: {json.dumps(m.body)[:2000]}"
+            raw = json.dumps(m.body)
+            if _carries_the_deliverable(m.body) and (
+                    len(recent) - 20 + i == newest_deliverable):
+                content = (f"[{m.from_role} → {m.to_role}] {m.kind.value}: "
+                           f"{raw[:MAX_REVIEW_EVENT_CHARS]}")
+            else:
+                content = (f"[{m.from_role} → {m.to_role}] {m.kind.value}: "
+                           f"{raw[:2000]}")
             msgs.append({"role": role, "content": content})
         # 3) the new event as the latest user message
         msgs.append({"role": "user", "content": _format_event(event)})
@@ -4633,6 +4661,42 @@ def _vision_message(event: Message) -> dict[str, Any] | None:
     return {"role": "user", "content": parts}
 
 
+def _carries_the_deliverable(body: Any) -> bool:
+    """True when this event body carries the deliverable itself.
+
+    v2.2.150. The general window (24,000 chars) is for an ASSIGNMENT.
+    An event that carries the deliverable is the reviewer's INPUT, and
+    a deliverable that arrives cut is a deliverable the model cannot
+    judge -- it may read a fragment as if it were the whole file and
+    rule "there is no such rule in the stylesheet" about a rule that is
+    there.
+    """
+    if not isinstance(body, dict):
+        return False
+    for key in ("deliverable_manifest", "deliverable_content",
+                "deliverable_files_content", "deliverable_previous_content",
+                "deliverable_images"):
+        if body.get(key):
+            return True
+    return False
+
+
+def event_window(body: Any) -> int:
+    """The window an event body is rendered into.
+
+    v2.2.150. The general window is for an ASSIGNMENT. An event that
+    carries the deliverable is the reviewer's INPUT, so it gets the
+    reviewer's window.
+
+    This is the ONE answer to "how much of this body survives", and
+    the kernel's attachment is sized against it (see
+    ``tools._attach_deliverable_content``).
+    """
+    if _carries_the_deliverable(body):
+        return MAX_REVIEW_EVENT_CHARS
+    return MAX_EVENT_CHARS
+
+
 def _format_event(event: Message) -> str:
     # v2.2.13: do not truncate the assignment.
     #
@@ -4644,10 +4708,19 @@ def _format_event(event: Message) -> str:
     # included in the request payload", called update_task on the PARENT
     # task instead of its subtask, and the task was delivered without
     # QC ever ruling on it.
+    #
+    # v2.2.150: and the window is the REVIEWER's window when the body
+    # carries the deliverable. The drip-arcade review was 25,924 chars
+    # and this cut it at 24,000 -- 1,924 chars off the end of
+    # styles.css, in the middle of the ``.overlay`` rule, which is
+    # exactly where the reviewer said its copy stopped. The reviewer's
+    # window is sized for a deliverable; the assignment's window is
+    # sized for an assignment.
     body = json.dumps(event.body)
-    if len(body) > _MAX_EVENT_CHARS:
-        body = (body[:_MAX_EVENT_CHARS]
-                + f" ... [truncated {len(body) - _MAX_EVENT_CHARS} chars]")
+    cap = event_window(event.body)
+    if len(body) > cap:
+        body = (body[:cap]
+                + f" ... [truncated {len(body) - cap} chars]")
     return f"[{event.from_role} → {event.to_role}] {event.kind.value}: {body}"
 
 
