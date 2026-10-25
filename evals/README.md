@@ -1,6 +1,6 @@
 # The eval set
 
-28 briefs, a deterministic rubric, a runner, and CI.
+36 briefs, a deterministic rubric, a runner, and CI.
 
 ## Why
 
@@ -13,8 +13,8 @@ number, and does not survive a rewrite of the kernel. The eval set makes
 
 | Path | What it is |
 | --- | --- |
-| `evals/briefs.json` | The 28 briefs. Each carries the brief text, the requirements, and the rubric its deliverable is judged against. |
-| `evals/expected/` | The reference deliverable for each brief. Six of them are the **real, QC-passed** deliverables from the end-to-end verification run; the other twenty-two are reference outputs written to the same standard. |
+| `evals/briefs.json` | The 36 briefs. Each carries the brief text, the requirements, the rubric its deliverable is judged against, and its own **defect** — the realistic mistake a competent-but-imperfect deliverable would make — so every one of them can fail. |
+| `evals/expected/` | The reference deliverable for each brief: 36 of them, one per brief. Six are the **real, QC-passed** deliverables from the end-to-end verification run (`docs/verification/`); the other thirty are reference outputs written to the same standard. |
 | `evals/rubric.py` | The scorer. Six dimensions, every one objectively checkable. |
 | `evals/run_eval.py` | The runner. Two modes: `fixture` and `live`. |
 | `scripts/run_eval_spread.py` | The **spread** tool: runs briefs live and reports the distribution of the scores — the mean, the minimum, the maximum, the spread and the standard deviation. A set where everything scores 1.000 is a floor check, not a benchmark; this is how you find out which one you have. |
