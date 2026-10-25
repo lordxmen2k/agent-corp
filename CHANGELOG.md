@@ -1262,6 +1262,211 @@ fixed the defect in front of it.
   not invent an answer when no link can answer one.
 - The story and the rule: [10.162].
 
+## The measurement -- v2.2.145 to v2.2.157 -- 2026-10-25
+
+**Five briefs, nine runs, and the number the product actually earns.**
+
+This is the index entry for [11.16]. The spec section is the long form:
+what each run found, which defect it was, which fix it produced, and what
+still does not work. This file is the measurement in one place.
+
+<!-- measurement:summary START -->
+| run | briefs | passed | mean | spread |
+|---|---|---|---|---|
+| v2.2.145 | 1 | 0 | 0.000 | 0.000 |
+| v2.2.146 | 5 | 3 | 0.880 | 0.300 |
+| v2.2.148 | 5 | 3 | 0.600 | 1.000 |
+| v2.2.152 | 3 | 1 | 0.333 | 1.000 |
+| v2.2.153 | 3 | 2 | 0.667 | 1.000 |
+| v2.2.154 | 1 | 0 | 0.000 | 0.000 |
+| v2.2.155 | 2 | 0 | 0.000 | 0.000 |
+| v2.2.156 | 2 | 0 | 0.000 | 0.000 |
+| v2.2.157 | -- | -- | -- | -- |
+<!-- measurement:summary END -->
+
+The v2.2.154 row is here and its report file is not: that run was stopped
+before the runner wrote the report, and a number nobody measured is not
+invented to fill a cell.
+
+<!-- measurement:status START -->
+The v2.2.157 row is empty because the final run has not been taken yet:
+the MiniMax Token Plan window is closed (`HTTP 402,
+insufficient_balance_error`), and a provider's limit is PERIODIC -- the
+key comes back on its own, and the kernel parks a job that hits it and
+resumes it by itself. The command that takes the run is in [11.16].
+<!-- measurement:status END -->
+
+<!-- measurement:final START -->
+The final run has not been taken yet, so there is no table to print. A
+number nobody measured is not written down.
+<!-- measurement:final END -->
+
+<!-- measurement:comparison START -->
+**All seven runs, brief by brief.**
+
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - |
+| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - |
+<!-- measurement:comparison END -->
+
+**What each run found, and what it shipped as.**
+
+- **v2.2.145** -- one brief, and it failed the hardest way a job can fail:
+  0.000, because the job never shipped, because the kernel told the worker
+  to write a file whose NAME WAS A SENTENCE, 229 times over. That is
+  [10.150] and [10.151].
+- **v2.2.146** -- 3 of 5, mean 0.880. Two of the failures were the RUBRIC's
+  and not the product's: one demanded an SVG element mix the brief never
+  mentioned, the other demanded a TOTAL row that contradicted the
+  assignment the worker was given. Both rubrics are fixed, and the same
+  live deliverables re-score at 4 of 5, mean 0.940.
+- **v2.2.148** -- 3 of 5, mean 0.600, spread 1.000. A WORSE mean on a
+  BETTER benchmark: the two timeouts are the two defects this run found --
+  the reviewer's view was two different things ([10.153]), the review body
+  was cut by the window it was rendered into ([10.154]), a declared file was
+  refused as "already shipped" when it had never been written ([10.155]),
+  and a dead plan locked the CEO out of its own recovery ([10.156]).
+- **v2.2.152** -- 3 briefs, 1 passed, mean 0.333. The Drip Dash brief
+  timed out, and the job's own notes say why: the Copywriter AND the
+  Designer were each asked for `styles.css` and `game.js`, because every
+  reader in the kernel looked for a piece's path in only one of the two
+  places a plan puts it. The Salt Creek brief was parked by MiniMax's own
+  Token Plan window and did not ship inside the timeout -- a provider
+  event, not a product one, and the report says so. That is [10.157].
+- **v2.2.153** -- three briefs, before the run was stopped on purpose. The
+  drip-arcade brief went from 0.000 to **1.000** -- the SAME brief, on the
+  same product, after the fix that made a piece's file visible to the
+  kernel -- and the saltcreek brief went from 0.000 (parked by the
+  provider's own quota window) to **1.000**. The roast-calculator brief
+  went the other way, and the reason was NOT the product's plan: the
+  Programmer's pieces were **BLOCKED**, because every model call that
+  failed on that job failed at exactly 60.4 seconds -- the provider's
+  gateway dropping a request that had not answered inside its window. That
+  is v2.2.154.
+- **v2.2.154** -- the run that found the NEXT defect, and the run with
+  the cleanest transport numbers in the whole series: **0 failed calls in
+  116 calls, then 0 in 109**, against 58.5 percent on v2.2.153. The
+  chat path rides the stream now, and the dead link was asked ONCE in the
+  whole company instead of once per chain walk. Then the planner ran out
+  of output tokens: `finish_reason: length`, 15,998 tokens out, a
+  **152-character answer**, **43,599 characters of reasoning**, and a
+  `submit_plan` whose arguments arrived as `{}`. The chain accepted the
+  cut-off answer as the answer, the plan was not there, and the turn went
+  hunting for files. One brief started, none finished, and the run was
+  stopped there.
+- **v2.2.155** -- the run that found the defect AFTER the cut-off rule,
+  and it is the same roast calculator again. The chain did its job: the
+  COO's planning answer was cut off at the 16,000-token cap (135.5 s,
+  `usage out: 16000`) and it carried a **complete** `submit_plan`, so
+  the chain kept it. And then the AGENT threw it away -- the truncation
+  branch ended the model iteration BEFORE the block that executes tool
+  calls, so the plan was never submitted. The turn went looking for the
+  thing it had just produced (`read_file README.md` -> file not found,
+  `jobs/` -> is a directory, and two more the same way), four errors in a
+  row ended it, and the job died in `coo_assigned` with **no pieces at
+  all**. One brief started, none finished, and the run was stopped there.
+- **v2.2.156** -- two briefs, and the fix FIRED IN THE PRODUCT: the counter
+  `cut_off_action_executed` went from 0 to 1 during the roast-calculator
+  brief, on the Programmer's turn, whose answer was cut off at the
+  16,000-token cap (147.5 s) while it was carrying a COMPLETE
+  `write_file` call. The kernel RAN the call and asked for the
+  continuation after the tool result -- on v2.2.155 that same shape
+  killed the job with no pieces at all. The brief then did what the
+  v2.2.155 build could not do at all: the plan landed, the Programmer
+  wrote files, the QC failed the piece for an honest reason ("the
+  handoff manifest lists exactly one file (index.html, file_count 1)"),
+  the CEO asked for a revision, the COO's first two revision plans were
+  refused WITH THE FIX IN THE NOTE, the model applied the correction on
+  its next attempt, three revisions were accepted and dispatched,
+  `app.js` (7,671 B) landed and `index.html` was revised three times --
+  and it still scored **0.000, a timeout**, because the deliverable did
+  not converge inside 2,400 s. The second brief, Drip Dash, got its
+  plan and its pieces and was then stopped by the PROVIDER: the account
+  ran out of quota mid-review and the job parked itself ("the minimax
+  account is out of quota for now; the job is parked and resumes by
+  itself when the provider's window resets"). It scored **0.000** too,
+  and the report says whose zero it was.
+- **v2.2.157** -- the final run is PENDING the provider's window. The fix
+  it measures is the one the v2.2.156 run found: an answer that carries
+  neither text nor a call is not an answer, so the chain moves on. The
+  build is deployed, the live proof is 17/17, and the run is one command
+  away (the command is in [11.16]). The numbers in this block are written
+  by `scripts/finalize_measurement.py`, which reads them out of the
+  report files: a run with no report is `--`, never a number, and the
+  CI checks that this file and the spec still carry the reports' numbers.
+
+<!-- measurement:findings START -->
+**What the final run found.** Not written yet: the run has not been
+taken.
+<!-- measurement:findings END -->
+
+**The fixes, and the proof that each one is the one that was needed.**
+
+- `saltcreek-teaser-package` -- the SAME job, the SAME piece, the SAME file,
+  before and after v2.2.151. Before: the write was refused. After: the file
+  is on disk and the manifest went from `file_count: 1` to `file_count: 2`.
+- `ticoshop-drip-arcade` -- the reviewer's request is now ONE body, built in
+  ONE place, and it FITS: the body that was 25,924 chars against a 24,000
+  window is now inside the window, and a file that is cut says so on its
+  face instead of pretending to be whole.
+- `cfc2db7b` -- the job whose recovery was refused twice ("plan already
+  locked", "already_exists") can now recover: a lock on a dead plan is not a
+  lock, and a duplicate guard does not fire against a corpse.
+- `ticoshop-roast-calculator` -- the brief that scored 1.000 on v2.2.152 and
+  0.000 on v2.2.153, because the pieces that write the app were BLOCKED by
+  the gateway's sixty-second limit. On v2.2.154, with the chat path riding
+  the stream, the answer came back and was cut off mid-call. On v2.2.156,
+  with the agent EXECUTING a call carried by a cut-off answer: **0.000, a
+  timeout** -- and it is a different zero from every other zero this brief
+  has scored. The plan landed, the Programmer wrote files, the QC failed the
+  piece for an honest reason ("the handoff manifest lists exactly one file
+  (index.html, file_count 1)"), the CEO asked for a revision, the COO's
+  first two revision plans were malformed and were refused WITH THE FIX IN
+  THE NOTE, the model applied the correction on its next attempt, three
+  revisions were accepted and dispatched, `app.js` (7,671 B) landed and
+  `index.html` was revised three times -- all inside the window, and not
+  shipped inside it. The work got FURTHER and still did not ship.
+- `agentkernel/tests/` -- every fix carries a test that FAILS on the tree
+  before it: 5 of 6 (v2.2.149), 6 of 8 (v2.2.150), 2 of 4 (v2.2.151), 3 of 5
+  (v2.2.152), 7 of 15 (v2.2.153), 10 of 12 (v2.2.154), 2 of 4 (v2.2.155),
+  3 of 5 (v2.2.156), 1 of 4 (v2.2.157), on the assertions and not on an
+  import.
+
+**And what the measurement still does not say.**
+
+- **THE FINAL RUN HAS NOT BEEN TAKEN.** The MiniMax Token Plan window is
+  closed (`HTTP 402, insufficient_balance_error`), so the v2.2.157 build
+  -- deployed, live proof 17/17, all image probes green -- has no
+  measurement yet. A provider's limit is PERIODIC: the key comes back on
+  its own when the window resets, and the kernel parks a job that hits
+  it and resumes it by itself. The command that takes the run is in
+  [11.16].
+- **Five briefs out of thirty-six have been run against the live
+  product.** The other thirty-one have been scored in fixture mode only
+  -- the reference deliverable against its own rubric. A spread over five
+  briefs is a spread, but it is not the whole set.
+- **A plan that puts several large files in ONE piece still runs into
+  the output cap.** The Programmer was asked for three files of working
+  code and was cut off twice at the 16,000-token cap. The TRANSPORT is
+  fixed (v2.2.154); the PLAN is not.
+- **A job that does not converge is a timeout, and nobody is told.** It
+  sits in `qc_review` waiting for a revision that is still coming.
+  **A job that is stuck should say so to the owner.**
+- **A measurement is only as clean as the machine that took it.** The
+  v2.2.156 run's first brief was contaminated by a runner from the
+  previous measurement that had never been stopped; it was found and
+  stopped, and the number is reported as it came out.
+- **The model chain is still four links to ONE provider.** Every link is
+  MiniMax and every link shares one key, so a bad minute takes all four.
+  A real fallback needs a second provider, and the owner's standing
+  decision is that the OpenAI key is out of resources and will not be
+  funded.
+- The story, the rule and the tally: [11.16], and the sections it names.
+
 ## v2.2.152 -- 2026-10-25
 
 **A GUARD AGAINST DUPLICATES MUST NOT FIRE AGAINST A CORPSE.**

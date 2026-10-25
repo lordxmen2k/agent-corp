@@ -1,0 +1,459 @@
+"""Write the measurement into the spec and the CHANGELOG -- from the reports.
+
+The measurement is a set of NUMBERS. The numbers live in report files under
+``evals/``; the prose around them is written by hand. This script owns the
+numbers and nothing else: it replaces the marked regions and leaves every
+sentence alone.
+
+    python scripts/finalize_measurement.py --check
+    python scripts/finalize_measurement.py
+
+Why it exists: a measurement is taken ONCE, on a build that is deployed, and
+the documents have to carry it afterwards. Doing that by hand means typing
+numbers into two large files, and a number nobody measured is the one
+failure mode a measurement has. So the numbers come from the reports, and
+this script refuses to write a number it cannot point at.
+
+Three rules, and they are the whole point of the script:
+
+* **A number comes from a report or it is not written.** A run whose report
+  file does not exist is rendered as ``--``, and the prose says why.
+* **The script never rewrites prose.** The regions it owns are delimited by
+  comment markers; everything outside them is untouched, including the
+  hand-written findings.
+* **Running it twice changes nothing.** The update is idempotent, so a
+  re-take cannot leave two copies of the same table behind.
+"""
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import sys
+import textwrap
+from datetime import datetime
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+SPEC = REPO / "docs" / "specs" / "mvp-hardening.md"
+CHANGELOG = REPO / "CHANGELOG.md"
+
+#: The runs, in the order they happened. The label is the version the run
+#: measured; the path is the report the runner wrote. ``None`` means the
+#: runner never wrote one -- the numbers are in ``UNREPORTED`` because they
+#: were read off the live run, and the prose says so.
+RUNS: list[tuple[str, str | None]] = [
+    ("v2.2.145", "evals/live-report-stress-v2145-before.json"),
+    ("v2.2.146", "evals/live-report-stress-v2146.json"),
+    ("v2.2.148", "evals/live-report-stress-v2148.json"),
+    ("v2.2.152", "evals/live-report-stress-v2152.json"),
+    ("v2.2.153", "evals/live-report-stress-v2153.json"),
+    ("v2.2.154", None),
+    ("v2.2.155", "evals/live-report-stress-v2155.json"),
+    ("v2.2.156", "evals/live-report-stress-v2156.json"),
+    ("v2.2.157", "evals/live-report-stress-v2157.json"),
+]
+
+#: The one run whose report the runner never wrote: the run was stopped
+#: before the report was flushed. The numbers were read off the live run.
+UNREPORTED: dict[str, dict] = {
+    "v2.2.154": {"briefs": 1, "passed": 0, "mean": 0.0, "spread": 0.0},
+}
+
+#: The run the documents are waiting for.
+FINAL_LABEL = "v2.2.157"
+FINAL_REPORT = "evals/live-report-stress-v2157.json"
+
+#: The build the final run measures.
+FINAL_BUILD = "v2.2.157"
+
+#: The provider's refusal, verbatim. It is the reason the final run has not
+#: been taken yet, and it is quoted rather than paraphrased.
+QUOTA_ERROR = (
+    'HTTP 402  insufficient_balance_error',
+    '"The Token Plan usage limit has been reached. To avoid interruption,',
+    ' please upgrade your plan or buy credits and turn on auto',
+    ' consumption. (2067)"',
+)
+
+#: The sentence that says what the final run measures. It does not change
+#: when the run is taken, but it lives in the status region because the
+#: heading above it does.
+FINAL_LEAD = (f"The final run is the same five briefs on the deployed "
+              f"**{FINAL_BUILD}** build -- the build that moves on from an "
+              f"answer that carries neither text nor a call.")
+
+#: The house wrapping is 72 columns. A generated paragraph that does not
+#: match the hand-written ones looks like it was pasted in from somewhere.
+WIDTH = 72
+
+
+def _wrap(text: str) -> str:
+    """Wrap a paragraph the way the documents wrap theirs."""
+    return textwrap.fill(text, width=WIDTH, break_long_words=False,
+                          break_on_hyphens=False)
+
+#: The marker pair that delimits a region this script owns.
+def _mark(name: str, which: str) -> str:
+    return f"<!-- measurement:{name} {which} -->"
+
+
+# --------------------------------------------------------------------------
+# the reports
+# --------------------------------------------------------------------------
+
+def load_report(rel: str | None) -> dict | None:
+    """Read one report file. ``None`` means there is no report."""
+    if not rel:
+        return None
+    path = REPO / rel
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"{rel} is not valid JSON: {exc}") from exc
+
+
+def entries(data: dict | None) -> list[dict]:
+    if not data:
+        return []
+    return list(data.get("results") or data.get("briefs") or [])
+
+
+def summary_of(label: str, rel: str | None) -> dict | None:
+    """The headline numbers for one run, or ``None`` if it was not measured."""
+    if label in UNREPORTED:
+        return dict(UNREPORTED[label])
+    data = load_report(rel)
+    if data is None:
+        return None
+    s = data.get("summary") or {}
+    return {
+        "briefs": s.get("briefs"),
+        "passed": s.get("passed"),
+        "mean": float(s.get("mean") or 0.0),
+        "spread": float(s.get("spread") or 0.0),
+    }
+
+
+def final_data() -> dict | None:
+    """The final run's report, or ``None`` while it has not been taken."""
+    return load_report(FINAL_REPORT)
+
+
+def final_date(data: dict | None, override: str | None = None) -> str:
+    """The day the final run was taken."""
+    if override:
+        return override
+    if not data:
+        return ""
+    path = REPO / FINAL_REPORT
+    stamp = datetime.fromtimestamp(path.stat().st_mtime)
+    return stamp.strftime("%Y-%m-%d")
+
+
+# --------------------------------------------------------------------------
+# the renderers
+# --------------------------------------------------------------------------
+
+def score_cell(entry: dict, with_issues: bool = False) -> str:
+    """One cell of the brief-by-brief table."""
+    total = float(entry.get("total") or 0.0)
+    if entry.get("timed_out"):
+        mark = " TIMEOUT"
+    elif entry.get("passed"):
+        mark = ""
+    else:
+        mark = " FAIL"
+    cell = f"{total:.3f}{mark}"
+    if with_issues:
+        issues = entry.get("issues") or []
+        if issues:
+            cell += f" ({len(issues)} issue{'s' if len(issues) != 1 else ''})"
+    return cell
+
+
+def summary_table() -> str:
+    """The run-by-run table: one row per run, one cell per number."""
+    lines = ["| run | briefs | passed | mean | spread |",
+             "|---|---|---|---|---|"]
+    for label, rel in RUNS:
+        s = summary_of(label, rel)
+        if s is None:
+            lines.append(f"| {label} | -- | -- | -- | -- |")
+            continue
+        lines.append(f"| {label} | {s['briefs']} | {s['passed']} | "
+                     f"{s['mean']:.3f} | {s['spread']:.3f} |")
+    return "\n".join(lines)
+
+
+def final_table(data: dict | None) -> str:
+    """The final run's table, or the sentence that says it was not taken."""
+    if data is None:
+        return _wrap(
+            "The final run has not been taken yet, so there is no table to "
+            "print. A number nobody measured is not written down.")
+    lines = ["| brief | score | what happened |", "|---|---|---|"]
+    for entry in entries(data):
+        total = float(entry.get("total") or 0.0)
+        score = f"{total:.3f}"
+        if entry.get("timed_out"):
+            score += " TIMEOUT"
+        issues = entry.get("issues") or []
+        if issues:
+            note = str(issues[0])[:200]
+        elif entry.get("passed"):
+            note = "shipped"
+        else:
+            note = "did not pass"
+        lines.append(f"| `{entry.get('id')}` | **{score}** | {note} |")
+    s = data.get("summary") or {}
+    lines.append("")
+    lines.append(f"**{s.get('briefs')} briefs, {s.get('passed')} passed, "
+                 f"mean {float(s.get('mean') or 0):.3f}, "
+                 f"spread {float(s.get('spread') or 0):.3f}.**")
+    return "\n".join(lines)
+
+
+#: The number of runs, in words, for the headings that count them.
+NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
+                6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten"}
+
+
+def _count_word(n: int) -> str:
+    return NUMBER_WORDS.get(n, str(n))
+
+
+def comparison_block(with_issues: bool, title: str) -> str:
+    """Every run that has a report, brief by brief, under a counted title."""
+    data: dict[str, dict[str, dict]] = {}
+    order: list[str] = []
+    for label, rel in RUNS:
+        report = load_report(rel)
+        if report is None:
+            continue
+        for entry in entries(report):
+            bid = entry.get("id")
+            if bid not in order:
+                order.append(bid)
+            data.setdefault(bid, {})[label] = entry
+    labels = [label for label, rel in RUNS
+              if load_report(rel) is not None
+              and any(label in v for v in data.values())]
+    lines = ["| brief | " + " | ".join(labels) + " |",
+             "| --- |" + " --- |" * len(labels)]
+    for bid in order:
+        cells = []
+        for label in labels:
+            entry = data[bid].get(label)
+            cells.append(score_cell(entry, with_issues) if entry else "-")
+        lines.append(f"| `{bid}` | " + " | ".join(cells) + " |")
+    heading = title.format(n=_count_word(len(labels)))
+    return f"{heading}\n\n" + "\n".join(lines)
+
+
+def run_bullets() -> str:
+    """One line per run, for the spec."""
+    lines = []
+    for label, rel in RUNS:
+        s = summary_of(label, rel)
+        if s is None:
+            lines.append(f"* **{label}**: not taken yet.")
+            continue
+        lines.append(f"* **{label}**: {s['briefs']} briefs, "
+                     f"{s['passed']} passed, mean {s['mean']:.3f}, "
+                     f"spread {s['spread']:.3f}.")
+    return "\n".join(lines)
+
+
+def status_text(data: dict | None, when: str, heading: bool) -> str:
+    """Whether the final run has been taken, in one paragraph."""
+    if data is None:
+        body = _wrap(
+            "It has not been taken yet, because the MiniMax Token Plan "
+            "window is closed:") + "\n\n" + "\n".join(
+                f"    {line}" for line in QUOTA_ERROR) + "\n\n" + _wrap(
+            "A provider's limit is PERIODIC: the key comes back on its own "
+            "when the window resets, the kernel parks a job that hits it "
+            "(v2.2.145) and resumes it by itself, and no fix is owed to the "
+            "product for it.")
+        title = "#### The final run: PENDING the provider's window"
+    else:
+        s = data.get("summary") or {}
+        body = _wrap(
+            f"It was taken on {when} against the deployed **{FINAL_BUILD}** "
+            f"build: {s.get('briefs')} briefs, {s.get('passed')} passed, "
+            f"mean {float(s.get('mean') or 0):.3f}, spread "
+            f"{float(s.get('spread') or 0):.3f}. What it found is in the "
+            f"findings below.")
+        title = f"#### The final run: taken on {when}"
+    if not heading:
+        return body
+    return f"{title}\n\n{_wrap(FINAL_LEAD)}\n\n{body}"
+
+
+def changelog_status(data: dict | None, when: str) -> str:
+    """The same fact, in the CHANGELOG's voice."""
+    if data is None:
+        return _wrap(
+            f"The {FINAL_LABEL} row is empty because the final run has not "
+            f"been taken yet: the MiniMax Token Plan window is closed "
+            f"(`HTTP 402, insufficient_balance_error`), and a provider's "
+            f"limit is PERIODIC -- the key comes back on its own, and the "
+            f"kernel parks a job that hits it and resumes it by itself. The "
+            f"command that takes the run is in [11.16].")
+    s = data.get("summary") or {}
+    return _wrap(
+        f"The {FINAL_LABEL} row is the final run: taken on {when} against "
+        f"the deployed **{FINAL_BUILD}** build -- {s.get('briefs')} briefs, "
+        f"{s.get('passed')} passed, mean "
+        f"{float(s.get('mean') or 0):.3f}, spread "
+        f"{float(s.get('spread') or 0):.3f}.")
+
+
+# --------------------------------------------------------------------------
+# the regions
+# --------------------------------------------------------------------------
+
+def replace_region(text: str, name: str, body: str) -> str:
+    """Swap the content of one marked region. Exactly one is required."""
+    start = _mark(name, "START")
+    end = _mark(name, "END")
+    if text.count(start) != 1:
+        raise SystemExit(f"the '{name}' region has {text.count(start)} START "
+                         f"markers -- it needs exactly one")
+    if text.count(end) != 1:
+        raise SystemExit(f"the '{name}' region has {text.count(end)} END "
+                         f"markers -- it needs exactly one")
+    head, sep, rest = text.partition(start)
+    if not sep:
+        raise SystemExit(f"the '{name}' region is not marked")
+    _, sep, tail = rest.partition(end)
+    if not sep:
+        raise SystemExit(f"the '{name}' region is not closed")
+    return f"{head}{start}\n{body.strip()}\n{end}{tail}"
+
+
+def spec_regions(data: dict | None, when: str) -> dict[str, str]:
+    return {
+        "status": status_text(data, when, heading=True),
+        "final": final_table(data),
+        "comparison": comparison_block(True, "#### All {n} runs, side by side"),
+        "runs": run_bullets(),
+    }
+
+
+def changelog_regions(data: dict | None, when: str) -> dict[str, str]:
+    return {
+        "summary": summary_table(),
+        "status": changelog_status(data, when),
+        "final": final_table(data),
+        "comparison": comparison_block(
+            False, "**All {n} runs, brief by brief.**"),
+    }
+
+
+def apply_regions(text: str, regions: dict[str, str]) -> str:
+    for name, body in regions.items():
+        text = replace_region(text, name, body)
+    return text
+
+
+def update_file(path: Path, regions: dict[str, str]) -> str:
+    """The new content of one document. The file is not touched."""
+    return apply_regions(path.read_text(encoding="utf-8"), regions)
+
+
+# --------------------------------------------------------------------------
+# the findings
+# --------------------------------------------------------------------------
+
+FINDINGS_PLACEHOLDER = "Not written yet"
+
+#: The phrase that means the documents still describe the final run as
+#: pending. Once the run has been taken, the phrase is a leftover.
+PENDING_PHRASE = "PENDING the provider's window"
+
+
+def findings_warnings() -> list[str]:
+    """What is still missing from the hand-written half of the documents."""
+    warnings: list[str] = []
+    taken = final_data() is not None
+    for doc in (SPEC, CHANGELOG):
+        if not doc.exists():
+            continue
+        text = doc.read_text(encoding="utf-8")
+        start = _mark("findings", "START")
+        end = _mark("findings", "END")
+        if start not in text or end not in text:
+            warnings.append(f"{doc.name}: the 'findings' region is not marked "
+                            f"-- nothing to check")
+            continue
+        body = text.partition(start)[2].partition(end)[0]
+        if FINDINGS_PLACEHOLDER in body:
+            warnings.append(f"{doc.name}: the findings still say "
+                            f"'{FINDINGS_PLACEHOLDER}' -- write what the "
+                            f"final run found")
+        if taken and PENDING_PHRASE in text:
+            warnings.append(f"{doc.name}: still describes the final run as "
+                            f"pending -- the run has been taken")
+    return warnings
+
+
+# --------------------------------------------------------------------------
+# the entry point
+# --------------------------------------------------------------------------
+
+def collect(args) -> list[tuple[Path, str, str]]:
+    """The documents, their new content, and their current content."""
+    data = final_data()
+    when = final_date(data, args.date)
+    out = []
+    for path, regions in ((SPEC, spec_regions(data, when)),
+                          (CHANGELOG, changelog_regions(data, when))):
+        old = path.read_text(encoding="utf-8")
+        out.append((path, update_file(path, regions), old))
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="write the measurement into the spec and the CHANGELOG")
+    parser.add_argument("--check", action="store_true",
+                        help="print what would change and fail if anything "
+                             "would (this is the CI gate)")
+    parser.add_argument("--date", default=None,
+                        help="the day the final run was taken (default: the "
+                             "report file's date)")
+    args = parser.parse_args(argv)
+
+    docs = collect(args)
+    changed = [(path, new, old) for path, new, old in docs if new != old]
+
+    if args.check:
+        if not changed:
+            print("the documents match the reports")
+        for path, new, old in changed:
+            print(f"--- {path.name} is out of date with the reports ---")
+            diff = difflib.unified_diff(old.splitlines(), new.splitlines(),
+                                        fromfile=path.name, tofile=path.name,
+                                        lineterm="")
+            print("\n".join(diff))
+        for warning in findings_warnings():
+            print(f"WARNING: {warning}")
+        return 1 if changed else 0
+
+    for path, new, old in changed:
+        with open(path, "w", encoding="utf-8", newline="\r\n") as fh:
+            fh.write(new)
+        print(f"updated {path.relative_to(REPO)}")
+    if not changed:
+        print("the documents already match the reports")
+    for warning in findings_warnings():
+        print(f"WARNING: {warning}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

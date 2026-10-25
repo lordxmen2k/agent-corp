@@ -8889,5 +8889,767 @@ The general rule, which now has thirty instances behind it:
   not answered, so the chain tries the next one. It is the same
   sentence as the cut-off rule, and it belongs to the same place.
 
+### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.157)
 
+The spread is **36 briefs** and every one of them carries an explicit
+`defect` -- a change to the reference deliverable that a reviewer would
+catch. Five of them were run against the live product, over four
+different axes, because a set where every brief is hard in the same way
+measures one thing:
 
+| brief | axis | what it stresses |
+|---|---|---|
+| `ticoshop-roast-calculator` | a working app | three files that must work when double-clicked from disk |
+| `ticoshop-drip-arcade` | a browser game | a canvas, a loop, a score, and 4 KB of real code |
+| `saltcreek-teaser-package` | a media package | a cut sheet and an .srt with timecodes |
+| `sablewood-logo-suite` | exact structure | three SVGs with the right canvas, the right inks, live text, and forbidden elements |
+| `grayling-settlement-reconciliation` | exact arithmetic | a settlement statement whose fee is the per-row floored sum, and a memo that agrees with it to the cent |
+
+**Nine runs, the last eight on the same briefs**, so they can be read side
+by side. The first one is a single brief, and it is the one that failed
+hardest. The v2.2.152 run got three of its five briefs before MiniMax's
+Token Plan window ran out and the rest of them parked; the v2.2.153 run
+got three of its five before it was stopped on purpose, for the reason
+recorded below; the v2.2.154, v2.2.155 and v2.2.156 runs got one, two
+and two, and were stopped on purpose, for the reasons recorded below.
+Those short runs are recorded rather than hidden, because a zero that
+the provider caused is not the same zero as a zero the product caused,
+and a report that cannot tell them apart is not a report.
+
+The comparison table below has **seven** columns and not nine, because
+the v2.2.154 run was stopped before the runner wrote its report file,
+and the FINAL run -- the one on the shipped build -- has not been taken
+yet (the provider's window is closed; see the last section). Those two
+runs' FINDINGS are in this section, in full; what is missing is a table
+cell, and a cell is marked as missing rather than filled in with a
+number nobody measured.
+
+#### The v2.2.145 run: the runaway
+
+The roast-calculator brief -- the one brief of that run -- scored
+**0.000** -- "the job did not ship before the 2400s timeout" -- and the
+score alone says nothing. The job's own message log says everything:
+**1,059 messages, 233 asks, 229 of them identical**. The kernel was
+telling the worker to write a file whose NAME WAS A SENTENCE, over and
+over, and the worker could not write it because it was not a file name.
+
+That is v2.2.146 (a sentence is not a file name) and v2.2.147 (one
+publisher, one cap -- because the runaway lived in the *bus's* copy of
+the ask, whose cap lived in memory and RESET every time the bus was
+recreated; the old job made **1,311 asks over 48 rounds**).
+
+#### The v2.2.146 run: a second defect, and two broken rubrics
+
+On the deployed v2.2.146 build the five briefs scored **3 of 5, mean
+0.880, spread 0.300**. Two failed, and both failures had to be traced
+before they could be called failures at all.
+
+**`grayling-settlement-reconciliation` (0.700) failed for TWO reasons at
+once -- one of them the product's.**
+
+The PRODUCT's: the job's own record says what happened. The CEO split the
+job into three pieces, and the Programmer -- which wrote the CSV --
+was told that its deliverable was "a SET of 2 files and it is NOT
+finished: Still missing: `jobs/<id>/grayling-settlement-memo.md`". That
+memo is the **Integrator's** file: it is produced two pieces later, by a
+piece that was BLOCKED waiting for the Programmer's CSV, and it is
+written from that CSV by a different role. The Programmer's spec did
+carry the shared brief, so the piece could see that the deliverable was
+a set of two files -- but its assignment and its requirements named the
+CSV and nothing else. So the ask was a **cycle**: the kernel asked the
+Programmer for a file whose only producer was waiting on the
+Programmer, and then -- after three asks -- **failed the Programmer for
+not producing it**, which blocked the two pieces that depended on it and
+left the job sitting in `in_progress` until the CEO re-planned. That is
+v2.2.148 (a piece is asked for the files it owns), and the story is in
+[10.152].
+
+The RUBRIC's: the rubric required a TOTAL row of
+`TOTAL,,148210,,739,147471` -- an empty merchant id and an empty fee
+rate -- while the assignment the worker was actually given said
+`merchant_id = "-"` and `fee_bps = 50`. And it required the memo to say
+"50 basis points", while the assignment's terminology list said "basis
+points (bps)".
+
+The deliverable was **arithmetically perfect**: 148210 gross, 739 fee,
+147471 net, with the per-row floored fee summing to 739 rather than the
+month-level 740 -- the exact thing the brief asked for -- and it was
+failed for two cosmetic mismatches. The rubric now pins the
+**arithmetic** and accepts either spelling of the fee rate.
+
+**`sablewood-logo-suite` (0.700) was a BROKEN RUBRIC.** Its rubric
+required an exact mix of SVG elements -- `<rect` twice, `<circle` once,
+`<text` twice -- that the brief never mentioned. A corpus sweep of all
+36 briefs proved it was the only brief in the set with an unstated
+structural requirement. The rubric now asks for what the brief says, and
+the brief says so.
+
+And the rubric fix is not a matter of taste: re-scoring the **same live
+deliverable** under the fixed rubric moves it from "6 issues" to "1
+issue" and leaves the score at 0.700 -- because the constraints dimension
+is binary, and one fair failure carries the whole 0.3. The one issue
+that is left is the requirement the brief states outright: "the minimum
+size the mark may be used at". The deliverable said "from 40 mm wide
+upward" and not those words.
+
+Re-scored under the fixed rubric, the **same v2.2.146 deliverables** are
+**4 of 5, mean 0.940**. That number is the honest one, and it is a
+measure of the BENCHMARK's repair, not of the product's improvement: the
+v2.2.146 build had already produced a perfect grayling deliverable.
+
+#### The v2.2.148 run: three more defects, and one job that never shipped
+
+The next run was the same five briefs on the deployed v2.2.148 build --
+and it found **three** more defects, all of them in the review, and all
+of them found by the two briefs that had already passed twice.
+
+**`ticoshop-drip-arcade` -- the reviewer's view was NOT ONE THING.**
+The piece was handed over twice: the auto hand-over sent the manifest
+and all three files, then the stall recovery sent a second request with
+the entry point and nothing else. The reviewer was judging a third of a
+three-file deliverable, over a manifest that described the package as it
+was nine minutes before the worker's last write -- so it failed the
+piece over a **stale archive** and told the worker to rebuild it.
+Rebuilding the archive is the **kernel's** job. That is v2.2.149, and
+the story is in [10.153].
+
+**The same review -- the request was CUT, and the cut was ours.** The
+body the kernel built was **25,924 chars** and the window an event body
+is rendered into is **24,000**. The cut landed 1,924 chars into the end
+of `styles.css`, and the reviewer's own words were "my copy of
+styles.css is truncated from the `.overlay {` rule onward" -- byte for
+byte where the transport cut it. That is v2.2.150, and the story is in
+[10.154].
+
+**`saltcreek-teaser-package` -- the job NEVER SHIPPED.** The deliverable
+is two files. The Copywriter wrote the `.srt` and the QC passed it; the
+Writer was told to write the cut sheet, wrote it, and the kernel
+**refused the write** -- "has already shipped: the QC passed that
+deliverable". The cut sheet had **never been written**. The job sat in
+`qc_review` for ever with one file of two: the folder held
+`saltcreek-teaser.srt` (650 B) and a manifest that said
+`file_count: 1`. That is v2.2.151, and the story is in [10.155].
+
+**`sablewood-logo-suite` -- a DIFFERENT kind of never-shipped.** The
+deliverable was COMPLETE: all four client files were on disk
+(`sablewood-mark.svg`, `sablewood-mark-reversed.svg`,
+`sablewood-favicon.svg`, `sablewood-usage-notes.md`), and the package
+was built. The job still never shipped, and the record says why: the
+first plan was **rolled back** ("a dependency could not be resolved"),
+the second plan gave a piece the WRONG file (the Designer was asked for
+a geometry specification that is not one of the client's four files, and
+it was failed for not producing it), two pieces failed, and then the
+COO -- unable to get a verdict -- went **hunting on the disk**:
+`read_file` on `stream.jsonl`, on `work/<id>.json`, on the `tmp`
+directory, on the `broadcasts` directory. Four errors in a row, and the
+stuck-on-errors guard ended the turn:
+
+    v3 stuck-on-errors: 4 consecutive error results
+
+The job sat in `qc_review` with a finished deliverable and nobody to
+rule on it. That is NOT one of the three defects above, and it is not
+fixed: the product has no "the deliverable is on disk, the QC has not
+ruled, and the pieces are all settled" path that ships the job or tells
+the owner.
+
+**What that run scored, honestly:**
+
+| brief | v2.2.148 | what happened |
+|---|---|---|
+| `ticoshop-roast-calculator` | **1.000** | shipped |
+| `ticoshop-drip-arcade` | **1.000** | shipped -- after a revision cycle the stale archive caused |
+| `saltcreek-teaser-package` | **0.000** TIMEOUT | the cut sheet could not be written (v2.2.151) |
+| `sablewood-logo-suite` | **0.000** TIMEOUT | a complete deliverable and no verdict |
+| `grayling-settlement-reconciliation` | **1.000** | shipped |
+
+**5 briefs, 3 passed, mean 0.600, spread 1.000.**
+
+That is WORSE than the v2.2.146 run's mean (0.880) and it is not
+because the product got worse: the two timeouts are the two defects
+this run found, and the score is the correct one for a job that never
+shipped. It is also a better benchmark than the run before it, because
+the spread is now the **whole range** -- 0.000 to 1.000 -- instead of
+0.700 to 1.000. A set where every brief scores 1.000 is a floor check;
+this one can fail.
+
+(One caveat, stated so the columns can be read honestly: the v2.2.146
+column below was scored with the **broken** rubrics. The v2.2.148 and
+v2.2.152 columns use the fixed ones. Re-scored under the fixed rubric,
+the v2.2.146 deliverables are 4 of 5, mean 0.940.)
+
+The saltcreek brief scored **0.000** -- "the job did not ship before the
+2400s timeout" -- and the score is the correct one. The job's own folder
+on the disk says the same thing: **one file of two**.
+
+#### What the fixes did to the jobs they were found on
+
+The best evidence a fix has is **the same job, on the same file, after
+the fix**.
+
+The Salt Creek teaser package was the clearest case. On v2.2.148 it sat
+in `qc_review` for forty minutes with **one file of two** -- the cut
+sheet had been refused because the brief *declared* it, and a declared
+file is not a shipped file (v2.2.151). When the v2.2.151 build was
+deployed, the container restart woke the stranded job, the Writer wrote
+the cut sheet it had been forbidden to write, and the manifest on disk
+went from `file_count: 1` to `file_count: 2`:
+
+    saltcreek-teaser-cut-sheet.md   1397 B   <- was never written before
+    saltcreek-teaser.srt              650 B
+    "file_count": 2
+
+Same job, same piece, same file. Before: refused. After: written.
+
+#### The fourth defect: the job could not RECOVER
+
+The v2.2.151 run found one more, and it is the one that explains why
+the stranded jobs were stranded.
+
+The Tico Coffee brew calculator (task `cfc2db7b`) had its Copywriter
+failed by the QC for a **real** content defect -- the copy contradicted
+the app it sat next to -- and the job never recovered. The CEO did
+exactly what the workflow says to do:
+
+> Revision needed.
+>
+> Please call submit_plan ONCE with a replacement subtask per failed
+> subtask: same role (Copywriter), spec.revision_of=cf15f583-...,
+> spec.qc_feedback=<QC notes verbatim below>
+
+and the kernel answered:
+
+> plan already locked for task cfc2db7b: 2 subtasks.
+> Do NOT delegate to COO again.
+
+The job sat in `qc_review` with a **complete** deliverable on disk --
+`app.js` (17,300 B), `index.html` (6,377 B), `styles.css` (5,367 B),
+`tips-copy.md` (7,337 B) -- and no way forward. That is v2.2.152, and
+the story is in [10.156].
+
+**The same failure in a different door.** The Salt Creek job's COO was
+refused with "already_exists" when it asked for the replacement piece.
+Two guards against DUPLICATES, neither of which could tell a duplicate
+from a REPLACEMENT: the plan lock, and the (role, title) idempotency
+check. Both are right about a LIVE piece and wrong about a corpse.
+
+#### The v2.2.152 run: the files of the set fell onto the wrong pieces
+
+The next run was the same five briefs on the deployed v2.2.152 build. It
+found a defect that had been sitting in the kernel the whole time, and it
+found it **twice, on two different jobs**, which is what made it
+undeniable.
+
+**The Drip Dash job (task `e7aafdc6`).** The CEO split it into four
+pieces -- the Copywriter to write `copy.md`, the Designer to write
+`design-spec.md`, the Programmer to write `build-notes.md`, and the
+Integrator to write `index.html` (the shipper) -- for a contract of
+`index.html`, `styles.css` and `game.js`. Nobody claimed `styles.css` or
+`game.js`. The job's own notes say who was asked for them:
+
+    the kernel asked for jobs/e7aafdc6-.../styles.css   (by Copywriter)
+    the kernel asked for jobs/e7aafdc6-.../styles.css   (by Designer)
+    the kernel asked for jobs/e7aafdc6-.../game.js       (by Copywriter)
+    the kernel asked for jobs/e7aafdc6-.../game.js       (by Designer)
+    the deliverable is a SET and these files could not be produced after 3 re-asks
+        (the Designer, files: ["game.js"])
+
+**TWO** pieces were each responsible for the same two files, and neither
+was the piece whose job was to build them. Nine pieces were superseded;
+the eval scored the brief **0.000** (timeout).
+
+**The Tico Coffee brew calculator (task `cfc2db7b`).** The job the
+v2.2.152 build was deployed for. It woke up, the CEO's request for a
+replacement piece reached the COO -- **the v2.2.152 fix working** -- and
+the job still died. The Copywriter's plan item had put its path in
+`spec.requirements.output_path` and the Programmer's in
+`spec.output_path`, and every reader in the kernel looked at the second
+one. So the Copywriter's claim was invisible, `styles.css` and `app.js`
+were claimed by nobody, and they fell onto the Copywriter:
+
+    write_file jobs/cfc2db7b-.../tips-copy.md -> "missing_files": ["styles.css", "app.js"]
+    write_file jobs/cfc2db7b-.../styles.css   -> "missing_files": ["app.js"]
+    write_file jobs/cfc2db7b-.../app.js       -> handed to QC
+
+The QC then failed the COPY for contradicting the app it sat next to --
+the Copywriter's own app.js. And the recovery died in the next door: the
+COO's replacement plan was refused "already_submitted" because the
+revision inference compared `spec.output_path` on both sides and both
+were empty; the refusal carried the fix with it; and the agent ended the
+turn on the same tool call that had just delivered it. The job hit the
+re-ask cap and was failed with a complete deliverable on disk.
+
+That is v2.2.153, and the story is in [10.157].
+
+#### The v2.2.153 run: the piece's file was invisible, and the answer was CUT OFF
+
+The next run was the same five briefs on the deployed v2.2.153 build --
+the build that carries the "one reader for a piece's file" fix. It got
+three briefs before it was stopped on purpose, and the three it got are
+the most telling pair of numbers in this section:
+
+| brief | v2.2.152 | v2.2.153 | what happened |
+|---|---|---|---|
+| `ticoshop-drip-arcade` | **0.000** TIMEOUT | **1.000** | the same brief, the same job, after the fix -- and it shipped |
+| `saltcreek-teaser-package` | **0.000** TIMEOUT (parked) | **1.000** | shipped |
+| `ticoshop-roast-calculator` | **1.000** | **0.000** TIMEOUT | the pieces that write the app were BLOCKED -- and the reason was not the plan |
+
+**The drip-arcade brief is the before-and-after that proves the
+v2.2.153 fix.** On v2.2.152 it scored 0.000 with nine pieces
+superseded: the Copywriter AND the Designer had each been asked for
+`styles.css` and `game.js`, because the plan put the Programmer's path
+in `spec.requirements.output_path` and no reader looked there. On
+v2.2.153 the same brief, on the same product, shipped with a score of
+**1.000**.
+
+**And the roast-calculator zero is the next defect, not a regression.**
+The brief had passed on v2.2.152 and failed on v2.2.153, which is the
+kind of number that has to be explained rather than argued about. The
+job's record says what happened: the Copywriter and the Designer
+delivered (both went to QC), and the Programmer's two pieces and the
+Engineer's piece were **BLOCKED** -- the pieces that write the app. And
+the traces say why. Every model call that failed on that job failed at
+the SAME age:
+
+    model: MiniMax-M3      duration_ms: 60458.028  APIConnectionError: Connection error.
+    model: MiniMax-M3      duration_ms: 60371.575  APIConnectionError: Connection error.
+
+60.458 seconds. 60.372 seconds. The kernel's own per-call cap is 420 s
+and its per-turn budget is 900 s, and NEITHER was set in the container.
+The request was accepted and then dropped at the provider's gateway,
+which gives up on a request that has not answered within about sixty
+seconds -- and the kernel's calls are exactly that long: thinking mode
+on, a real prompt, 16k tokens of headroom, an agent that has to produce
+a whole file.
+
+The same measurement found the second defect: the house chain carried
+`MiniMax-M3-priority`, which the provider does not serve, and it was
+asked **4,303 times over the company's life and failed 4,303 times --
+100 percent**. That is v2.2.154, and the story is in [10.158] and
+[10.159].
+
+#### The v2.2.154 run: the answer arrived, and it was cut off mid-call
+
+The next run was the same five briefs on the deployed v2.2.154 build --
+the build that carries the streaming chat path and the dead-link skip.
+It got ONE brief started, and it found the next defect. The brief is
+the same roast calculator, and this time the story is the opposite of
+the v2.2.153 run: the pieces were not blocked by a transport failure,
+they were blocked by a PLAN THAT NEVER ARRIVED.
+
+The evidence, in the order it was read:
+
+* **The transport was fixed.** Over the first minutes of that run the
+  company's model calls failed 0 times in 116 calls, and then 0 times in
+  109 calls over the next eight. On v2.2.153 the same window failed
+  58.5 percent of the time. Every failure that was left in the trace
+  belonged to a job from the PREVIOUS run, on the old build.
+* **The dead link was skipped.** The chain walked
+  `MiniMax-M3.1-Flash`, `MiniMax-M3`, `MiniMax-M3-priority`,
+  `MiniMax-M2.7`, and the priority link was asked ONCE in the whole
+  company instead of once per chain walk.
+* **And then the planner ran out of output tokens.** The COO's planning
+  turn: `finish_reason: length`, 15,998 tokens out, a **152-character
+  answer**, **43,599 characters of reasoning**, and a `submit_plan`
+  call whose arguments arrived as `{}`.
+
+The chain accepted the cut-off answer as the answer. The plan was not
+there. The turn went looking for it -- `./README.md`, `./brief.md`,
+`./status.md`, `./task.md`, all "file not found" -- four errors in a row,
+the stuck guard ended the turn, and the job sat in `coo_assigned` with
+nobody working.
+
+**That run is why there is a v2.2.155.** The story is in [10.160].
+
+#### The v2.2.155 run: the plan WAS in the answer, and the agent threw it away
+
+The next run was the same five briefs on the deployed v2.2.155 build --
+the build that carries the cut-off rule: the chain moves on from a link
+whose answer was cut off mid-call. It got ONE brief started, and it
+found the next defect. It is the SAME roast calculator, and it is the
+same story as the v2.2.154 run with one more step in it.
+
+What v2.2.155 changed: the chain no longer accepts a cut-off answer
+that carries NO usable call -- it moves on to the next link. And on this
+job, the answer DID carry a usable call. The COO's planning response was
+cut off at the provider's 16,000-token cap -- 135.5 s, `usage out:
+16000`, `finish_reason: length` -- and the `submit_plan` inside it
+arrived **WHOLE**. The chain kept it, which is exactly what the chain is
+for.
+
+And then the agent threw it away. The truncation branch ended the model
+iteration with `continue`, and it did so BEFORE the block that executes
+tool calls -- so the plan was never submitted. The turn carried on
+holding an answer with a call in it and a plan that was not in the
+kernel, and the model went looking for the thing it had just produced:
+
+    read_file tasks.json   -> ok
+    read_file README.md    -> file not found
+    read_file jobs/        -> is a directory
+    read_file broadcasts/  -> is a directory
+    read_file work/        -> is a directory
+    v3 stuck-on-errors: 4 consecutive error results
+
+Four errors in a row, the stuck guard ended the turn, and the job died in
+`coo_assigned` with **no pieces at all** -- while every other model in
+the chain was healthy. The brief scored **0.000**, and the operator
+cancelled the job that was still sitting there.
+
+**That run is why there is a v2.2.156.** The story is in [10.161].
+
+#### The v2.2.156 run: the plan landed, and the job still did not ship
+
+The next run was the same five briefs on the deployed v2.2.156 build --
+the build that EXECUTES a call carried by a cut-off answer. It got TWO
+briefs, and it found the next defect.
+
+**And the fix fired in the PRODUCT, not just in the test.** During the
+first brief the counter `cut_off_action_executed` went from 0 to 1. It
+was the Programmer's turn: its answer was cut off at the provider's
+16,000-token cap (147.5 s) while it was carrying a COMPLETE `write_file`
+call, and the kernel RAN the call and then asked for the continuation
+AFTER the tool result. On v2.2.155 that same shape killed the job with
+no pieces at all.
+
+The run also showed the two rules that came before it working in the
+same job: the chain walked past the dead `MiniMax-M3-priority` link
+(`provider_dead_model_link: 1`), and it moved on from a cut-off answer
+that carried no usable call to a link that could finish.
+
+**The first brief did what the v2.2.155 build could not do at all.** The
+roast calculator's plan landed, the Programmer wrote files, the QC ruled
+on the deliverable and FAILED it for an honest reason ("the handoff
+manifest lists exactly one file (index.html, file_count 1). styles.css
+and app.js are NOT in the deliverable"), the CEO asked for a revision,
+and the job went on to write `app.js` (7,671 B) and revise `index.html`
+three times. It did not ship inside the 2400 s window -- `the job did
+not ship before the 2400s timeout; last state: open` -- and it scored
+**0.000**.
+
+Two things are in that zero, and they are different from each other:
+
+* the **kernel's** part: the Programmer was asked for three files of
+  working code in ONE turn and ran into the provider's 16,000-token
+  output cap twice (147.5 s and 155.4 s), so `app.js` did not arrive
+  with the first hand-off;
+* and the part that is neither's fault, which is the honest one: the job
+  spent its window in a REVISION LOOP and did not converge. The first two
+  revision plans were malformed -- no `spec.revision_of`, no
+  `output_path` -- so the kernel refused them, with the fix in the note
+  (`correctable: true`, the exact subtask id, the exact
+  `output_path`). The model read the correction and the NEXT plan
+  carried it: `spec.revision_of`, `spec.qc_feedback` and the failed
+  piece's own path, and it was accepted. Three revisions were accepted
+  and dispatched (`3ef98875`, `ab8ab931`, `ddb4594d`), `app.js` landed
+  (7,671 B), `index.html` was revised three times -- and the job was
+  still revising when the window closed.
+
+So the v2.2.156 build did what the v2.2.155 build could not do at all:
+the plan landed, the work happened, the QC ruled, and the recovery
+worked. It still scored 0.000, because the deliverable did not
+converge in 2,400 seconds. **That is a different zero from every other
+zero this brief has scored**, and it is a better one: the work got
+further and still did not ship.
+
+**And one thing that belongs to the MEASUREMENT, not to the product.**
+The first brief of this run was CONTAMINATED: a runner from the
+v2.2.155 measurement had never been stopped, and it was dispatching its
+own briefs into the same company at the same time, competing for the
+same provider quota. It was found and stopped while brief 2 was
+starting, and the jobs it left behind were cancelled. Brief 2 ran with
+no competition. The number for brief 1 is reported as it came out.
+
+**The second brief was stopped by the PROVIDER.** The Drip Dash job got
+its plan and its pieces, the QC was reviewing it, and then the account
+ran out of quota -- and the job's own notes say so:
+
+    the minimax account is out of quota for now; the job is parked and
+    resumes by itself when the provider's window resets
+
+That is the correct behaviour of a PERIODIC limit (v2.2.145), and it is
+still a zero in the report, which is exactly why the report has to say
+which zero is the product's and which is the provider's. The brief
+scored **0.000** with `the job did not ship before the 2400s timeout`.
+
+#### The third defect: the planner answered with NOTHING
+
+The second brief of the v2.2.156 run found it, and it is the sibling of
+the cut-off answer.
+
+The Drip Dash job's first planning turn came back with nothing at all:
+
+    COO   MiniMax-M3.1-Flash   dur=84338.228  in=0  out=0  failed=False
+
+No text, no tool call, no usage, after 84 seconds. And the chain
+ACCEPTED it: the v2.2.155 rule is about an answer the provider CUT OFF
+(`finish_reason: length`), and this one was not cut off -- it was
+empty. The agent read it as a "respond" action, so the turn ended with
+no plan, and the job sat in `coo_assigned` for **18 minutes** -- the
+stall watchdog's threshold -- before the watchdog re-asked the COO.
+
+That is v2.2.157, and the story is in [10.162].
+
+<!-- measurement:status START -->
+#### The final run: PENDING the provider's window
+
+The final run is the same five briefs on the deployed **v2.2.157** build
+-- the build that moves on from an answer that carries neither text nor
+a call.
+
+It has not been taken yet, because the MiniMax Token Plan window is
+closed:
+
+    HTTP 402  insufficient_balance_error
+    "The Token Plan usage limit has been reached. To avoid interruption,
+     please upgrade your plan or buy credits and turn on auto
+     consumption. (2067)"
+
+A provider's limit is PERIODIC: the key comes back on its own when the
+window resets, the kernel parks a job that hits it (v2.2.145) and
+resumes it by itself, and no fix is owed to the product for it.
+<!-- measurement:status END -->
+
+The command that takes the run is:
+
+    C:\Python314\python.exe scripts\run_eval_spread.py --engine company \
+      --base-url http://127.0.0.1:8080 \
+      --brief ticoshop-roast-calculator --brief ticoshop-drip-arcade \
+      --brief saltcreek-teaser-package --brief sablewood-logo-suite \
+      --brief grayling-settlement-reconciliation \
+      --timeout 2400 --report evals/live-report-stress-v2157.json
+
+and the numbers go back into this section and into the CHANGELOG with:
+
+    C:\Python314\python.exe scripts\finalize_measurement.py
+
+The writer owns the tables and the run summary, and it refuses to write a
+number it cannot point at: a run whose report file does not exist is
+`--`, not a zero, and the update is idempotent, so a re-take cannot
+leave two copies of a table behind. The prose -- including what the run
+found -- is hand-written, and the writer never touches it.
+
+<!-- measurement:final START -->
+The final run has not been taken yet, so there is no table to print. A
+number nobody measured is not written down.
+<!-- measurement:final END -->
+
+<!-- measurement:findings START -->
+**What the run found.** Not written yet: the run has not been taken.
+<!-- measurement:findings END -->
+
+<!-- measurement:comparison START -->
+#### All seven runs, side by side
+
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - |
+| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - |
+<!-- measurement:comparison END -->
+
+<!-- measurement:runs START -->
+* **v2.2.145**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.146**: 5 briefs, 3 passed, mean 0.880, spread 0.300.
+* **v2.2.148**: 5 briefs, 3 passed, mean 0.600, spread 1.000.
+* **v2.2.152**: 3 briefs, 1 passed, mean 0.333, spread 1.000.
+* **v2.2.153**: 3 briefs, 2 passed, mean 0.667, spread 1.000.
+* **v2.2.154**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.155**: 2 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.156**: 2 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.157**: not taken yet.
+<!-- measurement:runs END -->
+
+#### What still does not work
+
+* **Five briefs out of thirty-six have been run against the live
+  product.** The other thirty-one have been scored in fixture mode only
+  -- the reference deliverable against its own rubric. A spread over five
+  briefs is a spread, but it is not the whole set, and this section says
+  so rather than letting the mean speak for thirty-six.
+* **A plan that marks no shipper leaves every piece answerable for the
+  whole set.** The shipper is the piece the plan marks `final`, and the
+  CEO is told to mark exactly one ("Mark ONLY the shippable subtask(s)
+  `final: true`: the Integrator's"). A plan that marks none makes every
+  piece a whole-set deliverer -- the gate and the QC still agree, but the
+  job is fragile. Four such jobs exist in the live company and all four
+  shipped; the shape depends on the plan being marked.
+* **The recovery from a failed piece is still the CEO's, and it is still
+  slow.** The Grayling job sat in `in_progress` for about ten minutes
+  while the CEO re-planned. v2.2.148 removes the CAUSE of that failure,
+  not the recovery path.
+* **A job that gets stuck is still stuck, and nobody is told.** The two
+  guards that refused the recovery are fixed (v2.2.152), and the two
+  readers that made the files invisible are fixed (v2.2.153), but the
+  general point stands: a job whose deliverable is on disk and whose QC
+  has not ruled has nowhere to go. The Sablewood job had a **complete**
+  deliverable and no verdict, and the COO spent its last turn making
+  failing `read_file` calls until the error cap ended it. The Tico job
+  that v2.2.153 was built for ended by being FAILED by the re-ask cap
+  with a complete deliverable on disk -- an end, but not a delivery.
+  The final run's first brief is the same shape again, but one step
+  further on: the QC failed the piece for an honest reason (the file set
+  was incomplete), the CEO asked for a revision, the COO's first two
+  revision plans were malformed and were refused WITH THE FIX IN THE
+  NOTE, the model applied the correction on its next attempt, and three
+  revisions were accepted and dispatched -- and the job was still
+  revising when the window closed. **A job that is stuck should say so
+  to the owner rather than sit in `qc_review` for ever**, and that is
+  not built.
+* **A piece that must write several large files in ONE turn runs into
+  the provider's output cap.** The plan gave the Programmer all three
+  files of the brew calculator -- `index.html`, `styles.css` and
+  `app.js` -- and the model wrote two of them and was cut off twice at
+  the 16,000-token cap (147.5 s and 155.4 s). `app.js` never arrived.
+  The QC failed the piece for an incomplete file set, which is exactly
+  what a reviewer would catch, and the recovery is where it broke. The
+  rule v2.2.158 established -- an answer that takes too long must not
+  be asked for in one piece -- is about the TRANSPORT, and the transport
+  is fixed; the PLAN still puts several files in one turn, and a
+  16,000-token budget cannot hold three files of working code.
+* **The plan may UNDER-DECLARE, and the shipper inherits the rest.** A
+  piece whose `output_path` is not one of the customer's files is an
+  intermediate -- a copy sheet, a build note, a design spec. The
+  customer's files that no piece claims belong to the shipper, and the
+  shipper is asked for all of them. The Drip Dash plan gave the
+  Programmer `build-notes.md` for a contract of `index.html`,
+  `styles.css` and `game.js`, so the Integrator -- whose job is to
+  integrate -- is the one the kernel asks for the app. That is better
+  than two pieces each being asked for the same file, and it is not the
+  same as the plan the customer asked for.
+* **A piece is only held to its own file when that file is one of the
+  customer's.** An intermediate piece (the copy, the build notes) owns
+  nothing of the declared set, so the set-completion gate has nothing to
+  ask it for; the hand-over still carries what it wrote, but nothing
+  checks that the intermediate was written at all.
+* **A provider's quota window can park a job in the middle of a
+  measurement.** The MiniMax Token Plan window ran out during the
+  v2.2.152 run; the Salt Creek job was parked with the note "the minimax
+  account is out of quota for now; the job is parked and resumes by
+  itself when the provider's window resets", and the brief scored 0.000
+  because it did not ship inside the 2400 s timeout. That is the
+  correct behaviour of a periodic limit (v2.2.145) and it is still a
+  zero in the report, so the report has to say which zero is the
+  product's and which is the provider's.
+* **The no-SDK fallback still asks for the answer in one piece.** The
+  streaming chat path needs the OpenAI SDK; the urllib path under it
+  (only reachable in an environment without the SDK) still sends the
+  one-shot request, and would still meet the gateway's limit. The
+  product image has the SDK, so this is a fallback inside a fallback,
+  and it is named here rather than left for someone to find.
+* **A model that spends the WHOLE output budget on reasoning still
+  returns an empty answer.** The live probe against the shipped image
+  asked for a production-quality single-file app with
+  `thinking_mode: always` and `max_tokens: 16000`, and the answer came
+  back in 170.0 s with `finish_reason: length`, `usage out: 16000`,
+  **0 characters of text and 0 tool calls** -- every one of the 16,000
+  tokens went into the reasoning. That is the same shape as the
+  planner's cut-off answer, and the kernel's answer to it is the chain
+  plus the cut-off rules. A smaller thinking budget would be the
+  PROVIDER's answer, and that is not in the kernel's hands: the kernel
+  cannot ask a model to think less, only to try another door.
+* **The live chain in the deployed database still carries the dead
+  link.** `MiniMax-M3-priority` is out of the catalog and out of the
+  seeded chains, but the running company's chain was not rewritten
+  under the operator: the kernel fix is what makes it harmless (one
+  question, then it is skipped), and the chain is the operator's data.
+* **The model chain is still four links to ONE provider.** Every link
+  is MiniMax, and every link shares one key. When the provider has a
+  bad minute, all four links fail with it, so the chain is four tries
+  at the same house rather than four doors. A real fallback needs a
+  second provider, and the owner's standing decision is that the
+  OpenAI key is out of resources and will not be funded, so there is
+  one house and the chain is honest about it.
+* **The rule "every subtask gets a UNIQUE output_path" is a PROMPT rule,
+  not a kernel check.** In the Sablewood plan, the Writer ("Write the
+  Sablewood logo usage notes") was given `sablewood-mark.svg` -- the
+  Programmer's file -- as its output path. v2.2.148's ownership rule
+  assumes the paths are unique, because the prompt says so. Nothing
+  checks it.
+* **A work file inside the job folder becomes part of the deliverable.**
+  The job folder IS the deliverable (v2.2.142), and the Sablewood plan
+  put its geometry spec and its validation report in `_work/` inside
+  it. The QC then judged the CLIENT's four-file set against a folder
+  that held two internal files, and failed a piece for a file the
+  client never asked for.
+* **The failure of one piece dumps its file on another.** When the
+  Sablewood Writer failed, its file became nobody's, so the Programmer
+  -- which was already building three SVGs -- was asked for four files.
+  The rule is right (a failed piece's file is nobody's, so somebody who
+  can still produce it is asked for it); the load it puts on one piece
+  is not bounded.
+* **The sablewood failure is a real failure.** The brief says "the
+  minimum size the mark may be used at"; the deliverable says "from 40 mm
+  wide upward". The rubric now checks what the brief says, and the
+  deliverable did not say it.
+* **A stress run measures the build that was deployed when it started.**
+  The kernel is baked into the image, so every number here belongs to
+  the image, not to the branch it was built from.
+
+#### The general rules, and the thirty instances behind them
+
+Every rule below was found by a live run and written down in the section
+that found it -- [10.145] through [10.161]. The tally the spec keeps --
+"the general rule, which now has N instances behind it" -- is the count of
+the instances those sections produced, and it is the honest way to say how
+much of this is evidence rather than opinion.
+
+* **a score is a question, not a verdict.** Two of the five briefs failed
+  on the RUNNER'S own furniture -- a rubric that demanded something the
+  brief never said, and a rubric that contradicted the assignment the
+  worker was given. The trace was the job's own record, not the score.
+* **a benchmark must be FAIR, not merely hard.** A requirement the
+  worker was never told is not a discriminator; a requirement that
+  CONTRADICTS what it was told is worse than one, because it fails the
+  worker for obeying.
+* **a piece is responsible for the files it produces.** A contract every
+  piece is answerable for is not a contract.
+* **one rule, one answer.** The gate and the reviewer asked the same
+  question about the same deliverable and gave it different answers.
+* **a cap does not repair a wrong instruction.** Bounding a wrong ask
+  three times is still a wrong ask three times -- and then the piece is
+  failed for it.
+* **the reviewer's view is one thing, and it fits.** Three paths built it
+  and the product could not say what the reviewer was shown; and what it
+  was shown did not fit in the window it was rendered into.
+* **a declared file is not a shipped file.** The contract says what the
+  customer will get; the guard has to ask about the deliverable.
+* **a guard against duplicates must not fire against a corpse.** A
+  duplicate is a second copy of something that is ALIVE. Two guards
+  refused the same recovery -- "plan already locked" and
+  "already_exists" -- and the job had nowhere to go.
+* **a lock on a dead plan is not a lock.** "Do not delegate again" is
+  right when the plan can still finish.
+* **a path is a path.** Where the plan typed it is not part of the
+  contract, so there is ONE reader for a piece's file. Two jobs, two
+  briefs and four wrong-role files came from one reader that looked in
+  the wrong place -- and the blind readers did not only mis-OWN the
+  files, they told a piece to write the JOB's declared file.
+* **a piece owns the files it claims.** A declared file that NOBODY
+  claimed belongs to the piece that ships the set -- not to whoever was
+  left over, and not to two pieces at once.
+* **a correction is not a dead end.** A refusal that says how to fix it
+  must be actable, or the model is told the answer and then not allowed
+  to use it.
+* **the shape of the request is part of the contract with the provider.**
+  An answer that takes too long must not be asked for in one piece. The
+  one-shot chat call met the provider's sixty-second gateway and died
+  there -- 58.5 percent of the calls on the v2.2.153 run -- and the
+  answer to that was to ride the STREAM, not to shorten the work.
+* **a link the provider does not serve is dead.** `MiniMax-M3-priority`
+  was asked 4,303 times and failed 4,303 times. A dead link is skipped
+  for the rest of the run and reported once -- and it is not a dead
+  CREDENTIAL, which is a different thing with a different consequence.
+* **a cut-off answer is not an answer.** The provider says the answer is
+  incomplete; the kernel has to treat it as the failure it is. A chain
+  exists for exactly this: a link that cannot finish the job is not the
+  link that gets to answer.
+* **a call is not half a call.** When the provider cuts the answer off,
+  the call inside it may still be whole -- and when it is, the kernel
+  runs it. The cut-off takes the TAIL of the answer, not the action in
+  it. The order is the provider's contract: assistant(tool_calls), then
+  tool(result), then the continuation.
+* **an empty answer is not an answer.** A link that returns nothing has
+  not answered, so the chain tries the next one. It is the same
+  sentence as the cut-off rule, and it belongs to the same place: the
+  chain decides whether a link answered, and it is asked once.

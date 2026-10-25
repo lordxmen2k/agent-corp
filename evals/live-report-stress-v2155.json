@@ -1,0 +1,91 @@
+{
+  "mode": "live",
+  "engine": "company",
+  "provider": "",
+  "model": "",
+  "briefs_run": 2,
+  "tokens": null,
+  "summary": {
+    "briefs": 2,
+    "scored": 2,
+    "errored": 0,
+    "error_ids": [],
+    "passed": 0,
+    "pass_rate": 0.0,
+    "mean": 0.0,
+    "minimum": 0.0,
+    "maximum": 0.0,
+    "spread": 0.0,
+    "stdev": 0.0,
+    "histogram": [
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "scores": [
+      0.0,
+      0.0
+    ]
+  },
+  "results": [
+    {
+      "id": "ticoshop-roast-calculator",
+      "title": "Build the Tico Coffee brew calculator (an interactive web app)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: cancelled)"
+      ],
+      "words": 0,
+      "state": "cancelled",
+      "thread_id": "2dcceeb5151e",
+      "task_id": "9707f4b6-df0d-455d-a0e4-6a3004eea788",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "ticoshop-drip-arcade",
+      "title": "Build Drip Dash, a browser arcade game for Tico Coffee",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: cancelled)"
+      ],
+      "words": 0,
+      "state": "cancelled",
+      "thread_id": "42eb35c09e2c",
+      "task_id": "681e5718-1e9e-48f7-9c62-b440c327beca",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    }
+  ]
+}

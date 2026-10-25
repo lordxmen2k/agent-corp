@@ -76,6 +76,13 @@ STEPS: list[tuple[str, list[str], str]] = [
                                   "scripts/backup_self_test.py"], "."),
     ("Ops self test (TLS, media briefs)", [sys.executable,
                                            "scripts/ops_self_test.py"], "."),
+    # The measurement is written into the spec and the CHANGELOG by a
+    # script, and a number that the reports do not hold is a number
+    # nobody measured. This checks the writer AND that the documents in
+    # the repo still carry the reports' numbers.
+    ("Measurement writer self test", [sys.executable,
+                                       "scripts/finalize_measurement_self_test.py"],
+     "."),
 ]
 
 
