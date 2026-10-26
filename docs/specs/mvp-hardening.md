@@ -9796,6 +9796,24 @@ are failing"*.
 That is [10.165], and it is the defect that had to be fixed before a
 measurement on that brief could mean anything.
 
+**AND THE BRIEF DELIVERED.** The runner was stopped before it could
+score brief 1 -- but the job kept running inside the container, and it
+**delivered at 06:37:13**, twenty-nine minutes after it was submitted:
+`index.html` (5,886 B), `styles.css` (4,325 B), `app.js` (8,434 B), a
+`deliverable.zip` (6,508 B) and its manifest. That is the SAME brief
+that timed out at 2400 s on the v2.2.158 build, and it shipped inside
+the budget.
+
+It was **never scored**, because the runner was stopped before it could
+score it, so it is **not** in the report and it is **not** in the
+table. It is recorded here, as what it is: an observation of the
+v2.2.159 build, not a measurement. And the honest lesson of it is
+uncomfortable and worth keeping: **the defect that stopped this run
+was found in the PREVIOUS run's records, and this run had already
+avoided it.** The fix was still right -- the copy piece really was
+being asked for the app's files, and that is exactly how a copy piece
+dies -- but the run that would have proved it was stopped by it.
+
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 

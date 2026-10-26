@@ -1600,6 +1600,16 @@ v2.2.158 run scored one brief and stopped, because that brief found the
 defect that v2.2.159 fixes, and the v2.2.159 run was stopped fourteen
 minutes in, because the same brief found the defect that v2.2.160
 fixes. The defects are in [10.164] and [10.165].
+
+**And the brief that was never scored, DELIVERED.** The v2.2.159
+run's first brief kept running inside the container after the runner was
+stopped, and it shipped at 06:37:13 -- twenty-nine minutes after it
+was submitted, well inside the 2400 s budget: `index.html` (5,886 B),
+`styles.css` (4,325 B), `app.js` (8,434 B), a `deliverable.zip`
+(6,508 B) and its manifest. That is the SAME brief that timed out on
+the v2.2.158 build. It was never scored, so it is not in the report
+and not in the table; it is recorded here as an observation, not a
+measurement.
 <!-- measurement:findings END -->
 
 **The fixes, and the proof that each one is the one that was needed.**
