@@ -1579,6 +1579,102 @@ build. One rule, four shapes.
   answer at all.
 - The story and the rule: [10.167].
 
+## v2.2.164 -- 2026-10-26
+
+**THE NEWEST JOB IS FIRST.**
+
+Found by the customer, on the deployed build: create a job, look for it at
+the top of the list, and it is not there.
+
+- **THE LIST ANSWERED THE WRONG QUESTION.** The job list was ordered by
+  `updated_at` -- the last time a job was TOUCHED -- not by when it was
+  CREATED. So a job that had just been created sank the moment an OLDER
+  job was worked on. Live proof on the deployed build: the newest job by
+  creation sat at **position 3 of 232**, because two older jobs had been
+  updated after it. And it is not a small disagreement: measured on the
+  live database, of the **195** jobs that had been touched more than five
+  minutes after they were created, the old order and the new order put
+  **188** of them in a different place.
+- **THE TWO PLACES THAT OWNED THE ORDER DISAGREED.** The API ordered
+  `pinned DESC, updated_at DESC`; the dashboard re-sorted by `updated_at`
+  alone -- which also threw the **pinning** away, so a pinned job stayed
+  on top only until the next job arrived and then sank back into the
+  list.
+- **THE FIX.**
+  - The API orders **PINNED FIRST, then NEWEST FIRST BY CREATION**:
+    `pinned DESC, created_at DESC, updated_at DESC`. The third term only
+    breaks a tie between two jobs created in the same second, and it puts
+    the one that is MOVING first.
+  - The dashboard renders that same order through ONE exported function
+    (`orderThreads`), so the order is stated once and can be asked about
+    once.
+  - The API's order is the order the PAGINATION is built on, so it has to
+    be the order the dashboard renders: otherwise page 1 holds one set of
+    jobs and the list shows another.
+- **WHAT DOES NOT CHANGE.** Pinning still comes first -- that is what
+  pinning is FOR. The tie-break still puts the moving job first. And the
+  order changes nothing about the jobs themselves: no job's state, files
+  or pieces move because the list is ordered differently.
+- `control-plane/tests/test_v2164_newest_first.py` -- **2 of 5 checks
+  fail on v2.2.162**, on the assertion and not on an import.
+  `dashboard/tests/v2-newest-first.test.ts` -- **all 6 fail on v2.2.162**,
+  on the assertion and not on a TypeError.
+- **THE RULE.** The list must answer the question the customer asked.
+  "Most recent" means most recently CREATED; an order that answers a
+  different question -- most recently DISTURBED -- puts the job you just
+  made somewhere else entirely.
+- The story and the rule: [10.168].
+
+## v2.2.165 -- 2026-10-26
+
+**A RESULT MUST ANSWER THE CALL IT FOLLOWS.**
+
+Found LIVE, on the deployed v2.2.162 build, on the customer's Neuragreet
+job `7104eb60`: the provider refused the history 183 times in one
+afternoon.
+
+- **THE REFUSAL.**
+
+      invalid params, tool call result does not follow tool call (2013)
+
+  The first occurrence was at 05:04:24 and the last at 09:58:03. This is
+  NOT the shape v2.2.162 fixed: v2.2.162 stopped the compaction
+  orphaning a tool result ("tool result's tool id(call_0_0) not found"),
+  and that shape stopped dead at the deploy -- its last occurrence was
+  09:33:47, one minute before the v2.2.162 container came up. This one
+  was still live after it.
+- **THE CAUSE.** The assistant message NAMES its tool calls
+  `call_{iteration}_{index}`, and the tool result has to answer with the
+  SAME id. The result used to find its id with
+  `f"call_{i}_{resp.tool_calls.index(tc)}"`. `.index()` returns the FIRST
+  index of an EQUAL tool call, and `ToolCall` is a dataclass -- so two
+  calls with the same name and the same arguments compare EQUAL. MiniMax
+  DOES return three IDENTICAL `read_file` calls in one response; the
+  kernel's own comment at `agent.py:1764` says so. The assistant message
+  declared `call_0_0`, `call_0_1` and `call_0_2`, and the three results
+  were all labelled `call_0_0`. The provider read the second result as
+  the answer to the first call and refused the request. The history was
+  correct in every way except the NAMES.
+- **THE FIX.**
+  - `_tool_call_id(iteration, index)` is the ONLY place a tool-call id is
+    written. The assistant message and both places that append a tool
+    result call it, so they cannot drift apart again.
+  - The index is the POSITION in the response, so it is COUNTED, never
+    searched for.
+- **WHAT DOES NOT CHANGE.** The id format is the same, so the provider's
+  contract is unchanged. A single call is still `call_0_0`. Two DIFFERENT
+  calls still get their own ids. And the v2.2.162 turn-stop guard is
+  untouched: a result refused by the guard is still refused -- it just
+  carries the right id now.
+- `agentkernel/tests/test_v2165_the_result_answers_its_call.py` -- **4 of
+  6 checks fail on v2.2.162**, on the assertion and not on an import. The
+  test drives a REAL turn and asserts against the message list the
+  PROVIDER received.
+- **THE RULE.** A name must answer for one thing. Two things that are the
+  same must not share a name, and the way to tell them apart is the
+  POSITION, not a search for equality.
+- The story and the rule: [10.169].
+
 ## The measurement -- v2.2.145 to v2.2.161 -- 2026-10-26
 
 **Five briefs, thirteen runs, and the number the product actually earns.**
@@ -1602,7 +1698,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.158 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.159 | -- | -- | -- | -- |
 | v2.2.160 | 5 | 0 | 0.000 | 0.000 |
-| v2.2.161 | 4 | 2 | 0.500 | 1.000 |
+| v2.2.161 | 5 | 2 | 0.400 | 1.000 |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -1612,7 +1708,7 @@ invented to fill a cell.
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159 rows are empty because that run was never taken.
 The v2.2.161 row is the final run: taken on 2026-10-26 against the
-deployed **v2.2.161** build -- 4 briefs, 2 passed, mean 0.500, spread
+deployed **v2.2.161** build -- 5 briefs, 2 passed, mean 0.400, spread
 1.000.
 <!-- measurement:status END -->
 
@@ -1623,8 +1719,9 @@ deployed **v2.2.161** build -- 4 briefs, 2 passed, mean 0.500, spread
 | `ticoshop-drip-arcade` | **1.000** | shipped |
 | `saltcreek-teaser-package` | **1.000** | shipped |
 | `sablewood-logo-suite` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working:delivered |
+| `grayling-settlement-reconciliation` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: open |
 
-**4 briefs, 2 passed, mean 0.500, spread 1.000.**
+**5 briefs, 2 passed, mean 0.400, spread 1.000.**
 <!-- measurement:final END -->
 
 <!-- measurement:comparison START -->
@@ -1636,7 +1733,7 @@ deployed **v2.2.161** build -- 4 briefs, 2 passed, mean 0.500, spread
 | `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 |
 | `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 |
 | `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT |
 <!-- measurement:comparison END -->
 
 **What each run found, and what it shipped as.**
@@ -1716,28 +1813,51 @@ deployed **v2.2.161** build -- 4 briefs, 2 passed, mean 0.500, spread
   account is out of quota for now; the job is parked and resumes by
   itself when the provider's window resets"). It scored **0.000** too,
   and the report says whose zero it was.
-- **v2.2.157** -- the final run is PENDING the provider's window. The fix
+- **v2.2.157** -- the run was never taken: the provider's window was closed
+  when it was due to start and it did not reopen inside the release. The fix
   it measures is the one the v2.2.156 run found: an answer that carries
   neither text nor a call is not an answer, so the chain moves on. The
-  build is deployed, the live proof is 17/17, and the run is one command
-  away (the command is in [11.16]). The numbers in this block are written
-  by `scripts/finalize_measurement.py`, which reads them out of the
-  report files: a run with no report is `--`, never a number, and the
-  CI checks that this file and the spec still carry the reports' numbers.
+  build is deployed, the live proof is 17/17, and the report file for that
+  run does not exist -- so the writer prints `--` for it and never a number.
+  The numbers in this block are written by `scripts/finalize_measurement.py`,
+  which reads them out of the report files: a run with no report is `--`,
+  never a number, and the CI checks that this file and the spec still carry
+  the reports' numbers.
 
 <!-- measurement:findings START -->
 **What the final run found.** The final run -- the five briefs on the
-deployed **v2.2.161** build -- has not been taken yet, so there is
-nothing to report and no number to print.
+deployed **v2.2.161** build -- was taken on 2026-10-26: **5 briefs, 2
+passed, mean 0.400, spread 1.000.** It is the first honest spread since
+v2.2.148, and it found the defect that v2.2.162 fixes.
 
-What the runs BEFORE it found is in the spec section, in full: the
-v2.2.158 run scored one brief and stopped, because that brief found the
-defect that v2.2.159 fixes; the v2.2.159 run was stopped fourteen
-minutes in, because the same brief found the defect that v2.2.160
-fixes; and the v2.2.160 run scored five briefs and every one of them
-was zero, because a transport error was read as a refused credential
-and ended all five jobs. The defects are in [10.164], [10.165] and
-[10.166].
+- **The FIRST brief found the defect that is now [10.167].** The Tico
+  Coffee brew calculator timed out at 2400 s with a COMPLETE and correct
+  deliverable on disk -- `index.html` (5237 B), `styles.css` (3996 B),
+  `app.js` (8386 B), `deliverable.zip` + manifest -- and the job still
+  sitting in `qc_review`. The QC's verdict had been thrown away by the
+  turn-stop guard, and the plan had never been asked for. The work was
+  DONE and the job could not say so.
+- **TWO of the three zeros are that same shape.** `sablewood-logo-suite`
+  also timed out at `working:delivered`. A timeout with the work finished
+  is not a failure to work; it is a failure to SHIP, and the report says
+  which one it was.
+- **The THIRD zero never started.** `grayling-settlement-reconciliation`
+  timed out at state `open`. It is the brief that STRADDLED the v2.2.161
+  -> v2.2.162 deploy (resumed by boot recovery, so it ran on both
+  builds), and it ran in the same company as the customer's own live
+  Neuragreet job, which was working the whole time. The measurement and
+  the customer's job were competing for one company, one agent pool and
+  one provider window. The report says so.
+- **The two briefs that DID ship are the evidence the product works.**
+  `ticoshop-drip-arcade` and `saltcreek-teaser-package` scored 1.000
+  each: a plan, pieces, files on disk, a QC verdict, a hand-off and a
+  shipped job. A spread of 1.000 means the set RANKS the good outcomes
+  above the bad ones, which is what a benchmark is for.
+
+**What it did not measure.** It measured the **v2.2.161** build, and this
+release also ships **v2.2.164** (the job list) and **v2.2.165** (a result
+that answered the wrong call). Both land AFTER it, so the run that closes
+the release is the one that follows it.
 
 **And the brief that was never scored, DELIVERED.** The v2.2.159
 run's first brief kept running inside the container after the runner was
@@ -1784,13 +1904,12 @@ measurement.
 
 **And what the measurement still does not say.**
 
-- **THE FINAL RUN HAS NOT BEEN TAKEN.** The MiniMax Token Plan window is
-  closed (`HTTP 402, insufficient_balance_error`), so the v2.2.157 build
-  -- deployed, live proof 17/17, all image probes green -- has no
-  measurement yet. A provider's limit is PERIODIC: the key comes back on
-  its own when the window resets, and the kernel parks a job that hits
-  it and resumes it by itself. The command that takes the run is in
-  [11.16].
+- **THE FINAL RUN MEASURED THE v2.2.161 BUILD.** It was taken on 2026-10-26:
+  5 briefs, 2 passed, mean 0.400, spread 1.000. This release also ships
+  **v2.2.164** (the job list) and **v2.2.165** (a result that answered the
+  wrong call), and both land after it -- so the run that closes THIS release
+  is the one that follows, and its numbers are the ones this file keeps.
+  The command that takes the run is in [11.16].
 - **Five briefs out of thirty-six have been run against the live
   product.** The other thirty-one have been scored in fixture mode only
   -- the reference deliverable against its own rubric. A spread over five

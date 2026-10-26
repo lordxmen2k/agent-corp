@@ -580,7 +580,22 @@ def list_threads(request: Request = None, limit: int = 0, offset: int = 0):
     with get_bot_session() as s:
         q = tenancy.scope_threads(s.query(Thread), principal)
         total = q.count()
-        q = q.order_by(Thread.pinned.desc(), Thread.updated_at.desc())
+        # v2.2.164. NEWEST FIRST, BY CREATION.
+        #
+        # The list used to be ordered by `updated_at` -- the last time a
+        # job was TOUCHED -- so a job that had just been created sank as
+        # soon as an older job was worked on. The customer creates a job
+        # and looks for it at the top of the list, and it was not there.
+        #
+        # Live proof on the deployed build: the newest job by creation sat
+        # at position 3 of 232, because two older jobs had been updated
+        # after it.
+        #
+        # This is the ORDER THE PAGINATION IS BUILT ON, so it has to be
+        # the order the dashboard renders too -- otherwise page 1 holds
+        # one set of jobs and the list shows another.
+        q = q.order_by(Thread.pinned.desc(), Thread.created_at.desc(),
+                       Thread.updated_at.desc())
         if limit and limit > 0:
             q = q.offset(max(0, offset)).limit(limit)
         threads = q.all()

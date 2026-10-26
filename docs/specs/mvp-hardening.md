@@ -9451,6 +9451,148 @@ The general rule, which now has thirty-six instances behind it:
   and not the way out is a dead end. And a tool result whose question
   has been dropped is not a cheaper answer -- it is no answer at all.
 
+### 10.168 THE NEWEST JOB IS FIRST (v2.2.164)
+
+**Problem.** The customer creates a job and looks for it at the top of the
+list. It was not there.
+
+The job list was ordered by `updated_at` -- the last time a job was
+TOUCHED -- and not by when it was CREATED. So a job that had just been
+created sank the moment an OLDER job was worked on, and the list answered
+"which job moved last", not "which job is newest".
+
+Live proof on the deployed build: the newest job by creation sat at
+**position 3 of 232**, because two older jobs had been updated after it.
+
+And it is not a small disagreement. Measured on the live database: of the
+**195** jobs that had been touched more than five minutes after they were
+created, the old order and the new order put **188** of them in a
+different place.
+
+The API and the dashboard disagreed about the order, and that is how the
+disagreement survived. The API ordered `pinned DESC, updated_at DESC`; the
+dashboard re-sorted by `updated_at` alone -- which also threw the
+**pinning** away, so a pinned job stayed on top only until the next job
+arrived and then sank back into the list.
+
+**The fix.** One rule, in the two places that own an order.
+
+- **The API orders PINNED FIRST, then NEWEST FIRST BY CREATION:**
+  `pinned DESC, created_at DESC, updated_at DESC`. The third term only
+  breaks a tie between two jobs created in the same second, and it puts
+  the one that is MOVING first.
+- **The dashboard renders that same order**, through ONE exported function
+  (`orderThreads`), so the order is stated once and can be asked about
+  once.
+
+The API's order is the order the PAGINATION is built on, so it has to be
+the order the dashboard renders: otherwise page 1 holds one set of jobs
+and the list shows another.
+
+**What this does NOT change.** Pinning still comes first -- that is what
+pinning is FOR, and a pinned job is still at the top of the list whatever
+else happened to it. The tie-break still puts the moving job first. And
+the order changes nothing about the jobs themselves: no job's state, files
+or pieces move because the list is ordered differently.
+
+#### Measured
+
+`control-plane/tests/test_v2164_newest_first.py` -- **2 of its 5 checks
+fail on the pre-fix tree (v2.2.162)**, on the assertion and not on an
+import: the newest job by creation is not first, and the first page of the
+pagination does not start with the newest job. Both failures print the
+order they got.
+
+The three checks that pass on both trees are the ones that must not
+change: a pinned job is still first; a brand new job is first on its own
+(a job created and touched in the same moment, so the old order happened
+to agree); and two jobs created in the same second are still ordered by
+which one is moving.
+
+`dashboard/tests/v2-newest-first.test.ts` -- **all 6 of its checks fail on
+the pre-fix tree**, on the assertion and not on a TypeError: the view did
+not expose the order it rendered. The rule now lives in ONE exported
+function, so the view can be bundled and asked what order it renders --
+and the answer is checked instead of the markup.
+
+The general rule, which now has thirty-seven instances behind it:
+
+* **the list must answer the question the customer asked.** "Most recent"
+  means most recently CREATED. An order that answers a different question
+  -- most recently DISTURBED -- is not a subtle difference: it puts the
+  job you just made somewhere else entirely. And when two places own an
+  order, one of them owns it BY NAME and the other asks for it.
+
+### 10.169 A RESULT MUST ANSWER THE CALL IT FOLLOWS (v2.2.165)
+
+**Problem.** The provider refused the history, 183 times in one afternoon.
+
+    invalid params, tool call result does not follow tool call (2013)
+
+The customer's Neuragreet job `7104eb60` hit it, and the CEO's turns
+died on it. The first occurrence was at 05:04:24 and the last at 09:58:03.
+
+This is NOT the shape v2.2.162 fixed. v2.2.162 stopped the compaction
+orphaning a tool result -- the provider's "tool result's tool id(call_0_0)
+not found" -- and that shape stopped dead at the deploy: its last
+occurrence was 09:33:47, one minute before the v2.2.162 container came
+up. This one was still live after it.
+
+**The cause.** The assistant message NAMES its tool calls
+`call_{iteration}_{index}`, and the tool result has to answer with the
+SAME id. The result used to find its id with:
+
+    f"call_{i}_{resp.tool_calls.index(tc)}"
+
+`.index()` returns the FIRST index of an EQUAL tool call. `ToolCall` is a
+dataclass, so two calls with the same name and the same arguments compare
+EQUAL -- and MiniMax DOES return three IDENTICAL `read_file` calls in one
+response. The kernel's own comment at `agent.py:1764` says so.
+
+So the assistant message declared `call_0_0`, `call_0_1` and `call_0_2`,
+and the three results were all labelled `call_0_0`. The provider read the
+second result as the answer to the first call and refused the request.
+The history was correct in every way except the NAMES.
+
+**The fix.** One name, one answer.
+
+- `_tool_call_id(iteration, index)` is the ONLY place a tool-call id is
+  written. The assistant message and both places that append a tool
+  result call it, so they cannot drift apart again.
+- The index is the POSITION in the response, so it is COUNTED, never
+  searched for. `enumerate` gives the position; a search gives the first
+  equal thing, and those are different things.
+
+**What this does NOT change.** The id format is the same
+(`call_{iteration}_{index}`), so the provider's contract is unchanged. A
+single call is still `call_0_0`. Two DIFFERENT calls still get their own
+ids. And the turn-stop guard (v2.2.162) is untouched: a result refused by
+the guard is still refused -- it just carries the right id now.
+
+#### Measured
+
+`agentkernel/tests/test_v2165_the_result_answers_its_call.py` -- **4 of
+its 6 checks fail on the pre-fix tree (v2.2.162)**, on the assertion and
+not on an import. The failure prints the ids it got:
+`['call_0_0', 'call_0_0', 'call_0_0']`, where the assistant declared
+`['call_0_0', 'call_0_1', 'call_0_2']`.
+
+The 2 that pass on both trees are the old cases that must not change: a
+single call is still `call_0_0`, and two DIFFERENT calls still get
+`call_0_0` and `call_0_1`.
+
+The test drives a REAL turn and asserts against the message list the
+PROVIDER received -- not against what the kernel believes it sent --
+because the provider's contract is about what goes on the wire.
+
+The general rule, which now has thirty-eight instances behind it:
+
+* **a name must answer for one thing.** Two things that are the same must
+  not share a name, and the way to tell them apart is the POSITION, not
+  a search for equality. MiniMax returning the same call twice is not a
+  bug in the model; it is a fact about the model, and the kernel's job
+  is to keep it straight.
+
 ### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.161)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -9484,11 +9626,10 @@ Those short runs are recorded rather than hidden, because a zero that
 the provider caused is not the same zero as a product caused, and a
 report that cannot tell them apart is not a report.
 
-The comparison table below has **nine** columns and not thirteen,
+The comparison table below has **ten** columns and not thirteen,
 because the v2.2.154 run was stopped before the runner wrote its report
-file, the v2.2.157 run was never taken, the v2.2.159 run was stopped
-before its first brief finished, and the FINAL run -- the one on the
-shipped build -- has not been taken yet (see the last section). Those
+file, the v2.2.157 run was never taken, and the v2.2.159 run was stopped
+before its first brief finished. Those
 runs' FINDINGS are in this section, in full; what is missing is a table
 cell, and a cell is marked as missing rather than filled in with a
 number nobody measured.
@@ -10067,8 +10208,8 @@ The final run is the same five briefs on the deployed **v2.2.161** build
 only for the files it OWNS, and does not mistake a transport error for a
 refused credential.
 
-It was taken on 2026-10-26 against the deployed **v2.2.161** build: 4
-briefs, 2 passed, mean 0.500, spread 1.000. What it found is in the
+It was taken on 2026-10-26 against the deployed **v2.2.161** build: 5
+briefs, 2 passed, mean 0.400, spread 1.000. What it found is in the
 findings below.
 <!-- measurement:status END -->
 
@@ -10098,23 +10239,48 @@ found -- is hand-written, and the writer never touches it.
 | `ticoshop-drip-arcade` | **1.000** | shipped |
 | `saltcreek-teaser-package` | **1.000** | shipped |
 | `sablewood-logo-suite` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working:delivered |
+| `grayling-settlement-reconciliation` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: open |
 
-**4 briefs, 2 passed, mean 0.500, spread 1.000.**
+**5 briefs, 2 passed, mean 0.400, spread 1.000.**
 <!-- measurement:final END -->
 
 <!-- measurement:findings START -->
 **What the run found.** The final run -- the five briefs on the deployed
-**v2.2.161** build -- has not been taken yet, so there is nothing to
-report and no number to print.
+**v2.2.161** build -- was taken on 2026-10-26: **5 briefs, 2 passed, mean
+0.400, spread 1.000.** It is the first honest spread since v2.2.148, and
+it found the defect that v2.2.162 fixes.
 
-What the runs BEFORE it found is in this section, in full: the
-v2.2.158 run scored one brief and stopped, because that brief found the
-defect that v2.2.159 fixes; the v2.2.159 run was stopped fourteen
-minutes in, because the same brief found the defect that v2.2.160
-fixes; and the v2.2.160 run scored five briefs and every one of them
-was zero, because a transport error was read as a refused credential
-and ended all five jobs. The defects are in [10.164], [10.165] and
-[10.166].
+- **The FIRST brief found the defect that is now [10.167].** The Tico
+  Coffee brew calculator timed out at 2400 s with a COMPLETE and correct
+  deliverable on disk -- `index.html` (5237 B), `styles.css` (3996 B),
+  `app.js` (8386 B), `deliverable.zip` + manifest -- and the job still
+  sitting in `qc_review`. The QC's verdict had been thrown away by the
+  turn-stop guard, and the plan had never been asked for. The work was
+  DONE and the job could not say so.
+- **TWO of the three zeros are that same shape.** `sablewood-logo-suite`
+  also timed out at `working:delivered`, and `ticoshop-roast-calculator`
+  is the one above. A timeout with the work finished is not a failure to
+  work; it is a failure to SHIP, and the report says which one it was.
+- **The THIRD zero never started.** `grayling-settlement-reconciliation`
+  timed out at state `open` -- it never got to work at all. Two things
+  are true about that brief and both belong in the report: it is the
+  brief that STRADDLED the v2.2.161 -> v2.2.162 deploy (it was resumed
+  by boot recovery, so it ran on both builds), and it ran in the same
+  company as the customer's own live Neuragreet job, which was working
+  the whole time. The measurement and the customer's job were competing
+  for one company, one agent pool and one provider window. This is a
+  measurement of a system under load, and the report says so.
+- **The two briefs that DID ship are the evidence the product works.**
+  `ticoshop-drip-arcade` and `saltcreek-teaser-package` scored 1.000
+  each: a plan, pieces, files on disk, a QC verdict, a hand-off and a
+  shipped job. A spread of 1.000 means the set RANKS the good outcomes
+  above the bad ones, which is what a benchmark is for.
+
+**What this run did not measure.** It measured the **v2.2.161** build, and
+this release also ships **v2.2.164** (the job list) and **v2.2.165** (a
+result that answered the wrong call). Both land AFTER this run, so this
+is not yet the measurement of the build that ships: the run that closes
+the release is the one that follows it.
 <!-- measurement:findings END -->
 
 <!-- measurement:comparison START -->
@@ -10126,7 +10292,7 @@ and ended all five jobs. The defects are in [10.164], [10.165] and
 | `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) | 1.000 |
 | `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) | 1.000 |
 | `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) |
 <!-- measurement:comparison END -->
 
 <!-- measurement:runs START -->
@@ -10142,7 +10308,7 @@ and ended all five jobs. The defects are in [10.164], [10.165] and
 * **v2.2.158**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.159**: not taken yet.
 * **v2.2.160**: 5 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.161**: 4 briefs, 2 passed, mean 0.500, spread 1.000.
+* **v2.2.161**: 5 briefs, 2 passed, mean 0.400, spread 1.000.
 <!-- measurement:runs END -->
 
 #### What still does not work
@@ -10293,10 +10459,10 @@ and ended all five jobs. The defects are in [10.164], [10.165] and
   calls, so it costs nothing and it did not affect any measurement, but
   it is a job that can never end and nobody is told.
 
-#### The general rules, and the thirty-five instances behind them
+#### The general rules, and the thirty-seven instances behind them
 
 Every rule below was found by a live run and written down in the section
-that found it -- [10.145] through [10.167]. The tally the spec keeps --
+that found it -- [10.145] through [10.169]. The tally the spec keeps --
 "the general rule, which now has N instances behind it" -- is the count of
 the instances those sections produced, and it is the honest way to say how
 much of this is evidence rather than opinion.

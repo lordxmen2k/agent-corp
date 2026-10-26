@@ -153,6 +153,31 @@ def _same_call(a, b) -> bool:
     return a[0] == b[0] and a[1] == b[1]
 
 
+def _tool_call_id(iteration: int, index: int) -> str:
+    """The id of one tool call, in ONE place.
+
+    v2.2.165. The assistant message NAMES its tool calls
+    ``call_{iteration}_{index}`` and the tool result has to answer with
+    the SAME id, or the provider refuses the whole history:
+
+        invalid params, tool call result does not follow tool call (2013)
+
+    The id used to be found with ``resp.tool_calls.index(tc)``, which
+    returns the FIRST index of an EQUAL tool call. ``ToolCall`` is a
+    dataclass, so two calls with the same name and the same arguments
+    compare equal -- and MiniMax DOES return three IDENTICAL
+    ``read_file`` calls in one response (see ``_repeat_call_detected``).
+    Every one of those results was labelled ``call_{i}_0``, while the
+    assistant message declared ``call_{i}_0``, ``call_{i}_1`` and
+    ``call_{i}_2``. The provider then read the second result as the
+    answer to the first call and refused the request.
+
+    The index is the POSITION in the response, so it is counted, never
+    searched for. One name, one answer.
+    """
+    return f"call_{iteration}_{index}"
+
+
 def _repeat_call_detected(entries, names: set[str], times: int) -> bool:
     """True when the same call repeated across SEPARATE model iterations.
 
@@ -1652,7 +1677,7 @@ class Agent:
             if resp.tool_calls:
                 assistant_msg["tool_calls"] = [
                     {
-                        "id": f"call_{i}_{idx}",
+                        "id": _tool_call_id(i, idx),
                         "type": "function",
                         "function": {
                             "name": tc.name,
@@ -1895,7 +1920,9 @@ class Agent:
                 # model from looping on the same tool.
                 tool_calls_this_turn = getattr(self, "_tool_calls_this_turn", 0)
                 max_tc = self.config.max_tool_calls_per_turn
-                for tc in resp.tool_calls:
+                # v2.2.165: the POSITION of the call in the response, so
+                # two identical calls in one response keep DIFFERENT ids.
+                for tc_idx, tc in enumerate(resp.tool_calls):
                     # v3.6: "make stop real" — if this turn is already
                     # stopped (e.g. after submit_plan or after the COO
                     # sent its reply), reject any further tool calls.
@@ -1921,7 +1948,7 @@ class Agent:
                         tool_result_content = json.dumps(out)[:8000]
                         self._append_history(ctx, {
                             "role": "tool",
-                            "tool_call_id": f"call_{i}_{resp.tool_calls.index(tc)}",
+                            "tool_call_id": _tool_call_id(i, tc_idx),
                             "content": tool_result_content,
                         })
                         # Also surface to DASHBOARD for visibility
@@ -2345,7 +2372,7 @@ class Agent:
                     tool_result_content = json.dumps(_safe(out), ensure_ascii=False)[:8000]
                     self._append_history(ctx, {
                         "role": "tool",
-                        "tool_call_id": f"call_{i}_{resp.tool_calls.index(tc)}",
+                        "tool_call_id": _tool_call_id(i, tc_idx),
                         "content": tool_result_content,
                     })
                     if isinstance(out, dict) and out.get("new_message"):

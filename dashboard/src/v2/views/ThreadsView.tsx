@@ -87,6 +87,35 @@ export function needsRelease(thread: Thread, live: any | null): boolean {
   );
 }
 
+/**
+ * The order of the job list: PINNED FIRST, then NEWEST FIRST BY CREATION.
+ *
+ * v2.2.164. The list used to be ordered by `updated_at` -- the last time
+ * a job was TOUCHED -- so a job that had just been created sank as soon
+ * as an older job was worked on. The customer creates a job and looks
+ * for it at the top of the list, and it was not there.
+ *
+ * Live proof on the deployed build: the newest job by creation sat at
+ * position 3 of 232, because two older jobs had been updated after it.
+ *
+ * Pinning still comes first -- that is what pinning is FOR. The API
+ * orders the page the same way (`pinned DESC, created_at DESC`) because
+ * the PAGINATION is built on that order.
+ */
+export function orderThreads<T extends { pinned?: boolean; created_at: number; updated_at: number }>(
+  list: T[],
+): T[] {
+  return [...list].sort((a, b) => {
+    const ap = a.pinned ? 1 : 0;
+    const bp = b.pinned ? 1 : 0;
+    if (ap !== bp) return bp - ap;
+    if (b.created_at !== a.created_at) return b.created_at - a.created_at;
+    // Two jobs created in the same second: the one touched last is the
+    // one that is moving, so it goes first.
+    return b.updated_at - a.updated_at;
+  });
+}
+
 export function ThreadsView() {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [bots, setBots] = useState<Bot[]>([]);
@@ -244,18 +273,22 @@ export function ThreadsView() {
     // sit still and the dashboard would say nothing.
     else if (filter === "waiting") list = list.filter((t) => t.state === "awaiting_user" || t.state === "parked");
     else if (filter === "done") list = list.filter((t) => t.state === "done");
-    // Pinned jobs first, then most recent. The API already orders the
-    // list that way -- `pinned DESC, updated_at DESC` -- and the
-    // pagination is built on that order, so sorting by updated_at
-    // alone here THREW THE PINNING AWAY: a pinned job stayed on top
-    // only until the next job arrived, and then it sank back into the
-    // list. Keep the API's order.
-    return list.sort((a, b) => {
-      const ap = a.pinned ? 1 : 0;
-      const bp = b.pinned ? 1 : 0;
-      if (ap !== bp) return bp - ap;
-      return b.updated_at - a.updated_at;
-    });
+    // Pinned jobs first, then NEWEST FIRST BY CREATION.
+    //
+    // v2.2.164. The list used to be ordered by `updated_at` -- the last
+    // time a job was TOUCHED -- so a job that had just been created
+    // sank as soon as an older job was worked on. The customer creates a
+    // job and looks for it at the top of the list, and it was not there.
+    //
+    // Live proof on the deployed build: the newest job by creation sat
+    // at position 3 of 232, because two older jobs had been updated
+    // after it.
+    //
+    // The API orders the page the same way (`pinned DESC, created_at
+    // DESC`) because the PAGINATION is built on that order: sorting by
+    // anything else here would render page 1 in one order and fetch it
+    // in another.
+    return orderThreads(list);
   }, [threads, filter]);
 
   const sel = threads.find((t) => t.id === selected) || null;
