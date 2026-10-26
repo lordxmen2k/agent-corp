@@ -79,6 +79,40 @@ _MAX_EVENT_CHARS = 24000
 # tool cap (30) with the change made on disk and never handed over.
 _INLINE_READ_GUIDANCE_MAX = 2
 
+# v2.2.162: the tools that RECORD a role's contribution.
+#
+# The turn-stop guard rejects every tool call once the turn has stopped,
+# and it stops a turn when the role SENDS its contribution: a
+# ``send_message(kind="response")`` to the CEO, or the COO's reply. That
+# is right -- a role that has answered must not keep working.
+#
+# But the tool that RECORDS that contribution is not another
+# contribution. It is the contribution being put on the board, and the
+# guard threw it away.
+#
+# Live proof: the Tico Coffee brew calculator (job ``122636d1``) on the
+# deployed v2.2.161 build. The QC called ``qc_verdict(verdict="pass")``
+# for the piece -- and the kernel answered::
+#
+#     turn already stopped (role contribution sent (response -> CEO));
+#     you must end your turn NOW. Do not call more tools.
+#
+# because the QC had ALSO sent a ``send_message`` to the CEO first. So
+# the verdict was announced to the CEO and never recorded on the piece:
+# the piece stayed ``in_qc`` with no verdict, and the job sat for 16.6
+# minutes until the stall watchdog re-asked the QC. The eval gave up on
+# it at its 2400 s budget with a complete, correct deliverable on disk.
+#
+# The same shape cost the COO its plan: ``submit_plan`` is the tool that
+# records the plan, and the guard rejects it too.
+#
+# Both are safe to let through. ``qc_verdict`` is idempotent -- the
+# kernel refuses a second verdict on unchanged content
+# (``duplicate_qc_verdict_blocked``) -- and ``submit_plan`` is
+# idempotent per task id (``already_submitted``). Letting the recording
+# tool run cannot produce a double verdict or a double plan.
+_RECORDING_TOOLS = frozenset({"qc_verdict", "submit_plan"})
+
 # v2.2.133: how many times, in ONE turn, the kernel may tell a worker
 # that its piece is not done because the model answered with prose.
 #
@@ -190,6 +224,44 @@ def max_history_chars() -> int:
     return 60000
 
 
+def _history_groups(history: list[dict[str, Any]]
+                    ) -> list[tuple[int, list[dict[str, Any]]]]:
+    """Split the history into the groups that must travel together.
+
+    v2.2.163. An assistant message that ASKED for a tool call and the
+    tool results that ANSWER it are ONE group. The provider's contract
+    says a tool result answers an assistant message that asked for it,
+    and it enforces that: a tool result whose assistant message is gone
+    is refused outright, and so is an assistant message whose tool
+    result is gone.
+
+    Returns ``(start_index, messages)`` pairs, so the caller can say
+    which part of the history it kept.
+    """
+    groups: list[tuple[int, list[dict[str, Any]]]] = []
+    pending_start = 0
+    pending: list[dict[str, Any]] = []
+    for idx, m in enumerate(history):
+        role = str(m.get("role") or "")
+        if role == "tool":
+            if pending:
+                # This tool result answers the assistant message before it.
+                pending.append(m)
+                continue
+            # A tool result with no assistant message before it. Keep it
+            # on its own; the caller must not start the kept history
+            # with it.
+            groups.append((idx, [m]))
+            continue
+        if pending:
+            groups.append((pending_start, pending))
+        pending_start = idx
+        pending = [m]
+    if pending:
+        groups.append((pending_start, pending))
+    return groups
+
+
 def _compact_history(history: list[dict[str, Any]],
                      max_chars: int | None = None) -> list[dict[str, Any]]:
     """Drop the OLDEST history so the context stays affordable.
@@ -218,22 +290,52 @@ def _compact_history(history: list[dict[str, Any]],
     if _history_chars(history) <= limit:
         return history
 
-    # Walk from the front and find the first index whose SUFFIX fits.
-    # The suffix must not begin with a tool result.
-    keep_from = len(history)
-    for i in range(len(history)):
-        suffix = history[i:]
+    # v2.2.163. Rule 3 above ("keep the groups intact") was in the
+    # DOCSTRING for a long time and not in the CODE. The code walked the
+    # history message by message, so it could keep a tool result and
+    # drop the assistant message that asked for it.
+    #
+    # That is not a cheaper context -- it is a BROKEN one, and the
+    # provider refuses it:
+    #
+    #   invalid params, tool result's tool id(call_0_0) not found (2013)
+    #
+    # Live proof: the user's Neuragreet job (7104eb60), on the deployed
+    # v2.2.161 build. The COO wrote a plan of 42,583 characters -- it had
+    # repeated the whole brief into every piece -- and the kernel
+    # refused the plan ("subtasks[3] requires 'assigned_to'"). That
+    # refusal was a tool result. The context was over the ceiling, the
+    # compaction kept only the LAST message -- the tool result -- and
+    # the assistant message that had declared `call_0_0` was dropped.
+    # The next model call sent a tool result nobody had asked for, and
+    # the provider refused the request five times. The COO's turn died,
+    # the four-consecutive-errors guard fired, the job auto-failed, and
+    # it has sat in `coo_assigned` with no pieces ever since.
+    #
+    # So the compaction now works in GROUPS: an assistant message and
+    # the tool results that answer it travel together, and a group is
+    # never split.
+    groups = _history_groups(history)
+
+    keep_from: int | None = None
+    for gi, (start, group) in enumerate(groups):
+        suffix = [m for _, g in groups[gi:] for m in g]
         if suffix and str(suffix[0].get("role") or "") == "tool":
             # An orphaned tool result: skip past it.
             continue
         if _history_chars(suffix) <= limit:
-            keep_from = i
+            keep_from = start
             break
-    if keep_from >= len(history):
-        # Even the last message is too big: keep the last one and let
-        # the cap do its work. A single enormous message is better than
-        # no message at all.
-        keep_from = len(history) - 1
+    if keep_from is None:
+        # Even the last GROUP is too big. Keep it WHOLE and overshoot the
+        # ceiling.
+        #
+        # The ceiling is a COST target, not a protocol limit: MiniMax's
+        # context is 512k tokens, so an overshoot of a few tens of
+        # kilobytes is affordable, while a split group is not affordable
+        # at ANY price -- it ends the turn. The old code kept the last
+        # MESSAGE, which is how a tool result ended up on its own.
+        keep_from = groups[-1][0] if groups else len(history)
 
     dropped = history[:keep_from]
     kept = history[keep_from:]
@@ -1797,7 +1899,19 @@ class Agent:
                     # v3.6: "make stop real" — if this turn is already
                     # stopped (e.g. after submit_plan or after the COO
                     # sent its reply), reject any further tool calls.
-                    if self._turn_stopped:
+                    #
+                    # v2.2.162: EXCEPT the tool that records the role's
+                    # contribution. The QC sends its verdict to the CEO
+                    # and calls ``qc_verdict`` in the same turn; the
+                    # send ends the turn, and the guard then threw the
+                    # recording away -- so the piece never got a
+                    # verdict and the job waited 16.6 minutes for the
+                    # stall watchdog to ask again. Live proof: the Tico
+                    # Coffee job ``122636d1`` on the v2.2.161 build.
+                    #
+                    # Both recording tools are idempotent, so letting
+                    # them through cannot double a verdict or a plan.
+                    if self._turn_stopped and tc.name not in _RECORDING_TOOLS:
                         out = {
                             "error": (
                                 f"turn already stopped ({self._turn_stop_reason}); "

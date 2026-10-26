@@ -3259,6 +3259,12 @@ class MessageBus:
             # rewriting a file it has, an out-of-set write is the worker
             # writing a file the deliverable does not contain.
             "out_of_set_write_refused": 0,
+            # v2.2.162. The COO called submit_plan with NO task id. The
+            # kernel knows which job the role is planning for, so the id
+            # was filled in -- and this counts how often that happened,
+            # because a model that keeps forgetting the id is a model that
+            # needs a better prompt, not a better kernel.
+            "submit_plan_task_id_filled_in": 0,
             "backward_phase_blocked": 0,     # model tried to drag a task back down the phase ladder
             "phase_write_refused": 0,        # a model tried to set a kernel-owned phase
             "stall_recovery_gave_up": 0,     # the watchdog gave up on a job with no progress

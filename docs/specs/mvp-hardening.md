@@ -9320,6 +9320,137 @@ The general rule, which now has thirty-four instances behind it:
   the other, because the cost of reading it wrong is the operator's
   key, their account and their job.
 
+### 10.167 A WAY OUT THAT IS SWALLOWED IS NOT A WAY OUT (v2.2.162)
+
+**Problem.** The v2.2.161 measurement's first brief -- the Tico Coffee
+brew calculator, job `122636d1` -- timed out at 2400 s with a
+**complete and correct deliverable on disk**: `index.html` 5237 B,
+`styles.css` 3996 B, `app.js` 8386 B, `deliverable.zip` 6246 B and its
+manifest. The job was still in `qc_review`, and the company's own log
+and messages say why. Two defects, and they cost thirty-six minutes of
+a forty-minute budget.
+
+1. **The QC's verdict was thrown away.** The QC called
+   `qc_verdict(verdict="pass")` and the kernel answered:
+
+   ```
+   turn already stopped (role contribution sent (response -> CEO));
+   you must end your turn NOW. Do not call more tools.
+   ```
+
+   The QC had ALSO sent a `send_message` to the CEO in the same turn,
+   and the send ends the turn. So the verdict was **announced** and
+   never **recorded**: the piece stayed `in_qc` with no verdict on it,
+   and the job sat for **16.6 minutes** until the stall watchdog
+   re-asked the QC. The Programmer noticed and had to ask the QC to
+   rule again; the CEO's own closing note says it: *"QC's first
+   qc_verdict call was rejected by the kernel ('turn already
+   stopped'), so the verdict was not recorded at that moment."*
+
+2. **The plan was never asked for.** The COO called `submit_plan({})`
+   and the kernel answered `submit_plan requires 'task_id'` -- which
+   names no job, no piece and no file. The COO then spent eight
+   minutes reading files that had nothing to do with the job (`TASK.md`,
+   `README.md`, a folder, **another job's** manifest), never planned,
+   and the kernel had to take the planning over on the agent's behalf
+   twenty-one minutes into the job.
+
+And then, on the next job -- **the customer's own**, the Neuragreet
+project (`7104eb60`) -- the same class of defect struck twice more, and
+this time it killed the job outright.
+
+3. **A tool result was orphaned by the compaction.** The COO wrote a
+   plan of **42,583 characters** -- it had repeated the whole brief
+   into every piece -- and the kernel refused it (`subtasks[3]
+   requires 'assigned_to'`). That refusal was a tool result. The
+   context was over the ceiling, so `_compact_context` ran before the
+   next model call -- and the compaction walked the history MESSAGE BY
+   MESSAGE. It kept the tool result and dropped the assistant message
+   that had asked for it. The provider refused the request:
+
+   ```
+   invalid params, tool result's tool id(call_0_0) not found (2013)
+   ```
+
+   five times. The COO's turn died, the four-consecutive-errors guard
+   fired, the job auto-failed, and it has sat in `coo_assigned` with
+   **no pieces** ever since.
+
+   The compaction's own docstring had said, since v2.2.131: *"Keep the
+   groups intact: an assistant message and the tool results that
+   answer it travel together."* The rule was in the DOCSTRING and not
+   in the CODE.
+
+4. **A refused piece named the piece and nothing else.**
+   `subtasks[3] requires 'assigned_to'` does not say which roles this
+   company staffs -- and the kernel knows. (The refusal for a role
+   that has no agent did name them: *"Assign one of: (none)"*.)
+
+**The fix.** One rule, four shapes. **A way out that is swallowed is
+not a way out.**
+
+- **The tool that RECORDS a role's contribution is not another
+  contribution.** The guard that stops a role doing MORE work -- it
+  fires on `send_message(kind="response")`, on the COO's reply, and on
+  a successful `submit_plan` -- must not throw the recording away.
+  `qc_verdict` and `submit_plan` are exempt, and both are idempotent
+  (`qc_verdict` refuses a second verdict on unchanged content;
+  `submit_plan` is idempotent per task id), so letting them through
+  cannot double a verdict or a double plan.
+- **A compaction never splits a group.** An assistant message that
+  ASKED for a tool call and the tool result that ANSWERS it are one
+  group, and the compaction now works in groups. When the last group
+  alone is over the ceiling, the kernel keeps it **whole** and
+  overshoots: the ceiling is a COST target, not a protocol limit
+  (MiniMax's context is 512k), while a split group is not affordable
+  at any price -- it ends the turn.
+- **A missing task id is a CORRECTION the kernel can answer.** The
+  kernel knows which job the role is planning for, so the id is filled
+  in from that, and the answer says it was filled in.
+- **A piece with no role is a CORRECTION that names the roles.** The
+  refusal carries `assignable_roles` and a note, so the COO can fix it
+  in the same turn.
+
+**What this does NOT change.** A second verdict on unchanged content is
+still refused. A plan for a job with no failed piece still gets the
+bare error -- the kernel must not invent a way out where there is none.
+A plan for **another** job is still refused, so a mis-routed plan
+cannot be laundered by the fill-in. A role that has answered still
+cannot keep working: the guard still rejects every other tool. And the
+ceiling is still a ceiling -- the old messages are still dropped.
+
+#### Measured
+
+`agentkernel/tests/test_v2162_the_recording_tool.py` -- **5 of its 7
+checks fail on the pre-fix tree (v2.2.161)**, on the assertion and not
+on an import: the QC's verdict is not recorded after the QC sends its
+answer; the guard does not exempt the recording tools; a plan with no
+task id is refused; a plan with no task id and no pieces is a dead end;
+and a plan with no task id and no current job is a dead end.
+
+`agentkernel/tests/test_v2163_the_group_travels_together.py` -- **3 of
+its 6 checks fail on the pre-fix tree**, also on assertions and not on
+imports: the assistant message does not survive the compaction with
+its tool result, a group is split at some ceilings, and a piece with
+no role is not a correction that names the roles.
+
+The checks that pass on both trees are the old cases, and they are the
+ones that must not change: a job with no failed piece still gets the
+bare error; a plan for another job is still refused; a second verdict
+on unchanged content is still refused; the kept context never starts
+with a tool result; the ceiling is still a ceiling; and a plan with
+every role assigned still lands.
+
+The general rule, which now has thirty-six instances behind it:
+
+* **announcing a contribution is not the same as recording it, and a
+  correction that never arrives is not a correction.** A role that says
+  "here is my verdict" has not judged anything until the judgment is on
+  the board. A guard that stops a role doing more work must not stop
+  the one call that puts the work down. A refusal that names the piece
+  and not the way out is a dead end. And a tool result whose question
+  has been dropped is not a cheaper answer -- it is no answer at all.
+
 ### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.161)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -9929,27 +10060,16 @@ measurement could mean anything at all: a benchmark whose five zeros
 are one bug, five times, measures the bug and nothing else.
 
 <!-- measurement:status START -->
-#### The final run: PENDING the build that ships
+#### The final run: taken on 2026-10-26
 
 The final run is the same five briefs on the deployed **v2.2.161** build
 -- the build that NAMES THE WAY OUT of a failed piece, asks every worker
 only for the files it OWNS, and does not mistake a transport error for a
 refused credential.
 
-It has not been taken yet. The run before it found a defect, the fix for
-that defect is the build this run measures, and a measurement is only
-worth taking on the build that ships.
-
-The provider is not the reason any more. Its window closed during the
-v2.2.157 run and reopened on 2026-10-26. A provider's limit is PERIODIC:
-the key comes back on its own when the window resets, the kernel parks a
-job that hits it (v2.2.145) and resumes it by itself, and no fix is owed
-to the product for it.
-
-    HTTP 402  insufficient_balance_error
-    "The Token Plan usage limit has been reached. To avoid interruption,
-     please upgrade your plan or buy credits and turn on auto
-     consumption. (2067)"
+It was taken on 2026-10-26 against the deployed **v2.2.161** build: 4
+briefs, 2 passed, mean 0.500, spread 1.000. What it found is in the
+findings below.
 <!-- measurement:status END -->
 
 The command that takes the run is:
@@ -9959,7 +10079,7 @@ The command that takes the run is:
       --brief ticoshop-roast-calculator --brief ticoshop-drip-arcade \
       --brief saltcreek-teaser-package --brief sablewood-logo-suite \
       --brief grayling-settlement-reconciliation \
-      --timeout 2400 --report evals/live-report-stress-v2158.json
+      --timeout 2400 --report evals/live-report-stress-v2161.json
 
 and the numbers go back into this section and into the CHANGELOG with:
 
@@ -9972,8 +10092,14 @@ leave two copies of a table behind. The prose -- including what the run
 found -- is hand-written, and the writer never touches it.
 
 <!-- measurement:final START -->
-The final run has not been taken yet, so there is no table to print. A
-number nobody measured is not written down.
+| brief | score | what happened |
+|---|---|---|
+| `ticoshop-roast-calculator` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working:delivered |
+| `ticoshop-drip-arcade` | **1.000** | shipped |
+| `saltcreek-teaser-package` | **1.000** | shipped |
+| `sablewood-logo-suite` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working:delivered |
+
+**4 briefs, 2 passed, mean 0.500, spread 1.000.**
 <!-- measurement:final END -->
 
 <!-- measurement:findings START -->
@@ -9992,15 +10118,15 @@ and ended all five jobs. The defects are in [10.164], [10.165] and
 <!-- measurement:findings END -->
 
 <!-- measurement:comparison START -->
-#### All nine runs, side by side
+#### All ten runs, side by side
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) |
-| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) | 1.000 |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) | 1.000 |
+| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) | - |
 <!-- measurement:comparison END -->
 
 <!-- measurement:runs START -->
@@ -10016,7 +10142,7 @@ and ended all five jobs. The defects are in [10.164], [10.165] and
 * **v2.2.158**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.159**: not taken yet.
 * **v2.2.160**: 5 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.161**: not taken yet.
+* **v2.2.161**: 4 briefs, 2 passed, mean 0.500, spread 1.000.
 <!-- measurement:runs END -->
 
 #### What still does not work
@@ -10144,11 +10270,33 @@ and ended all five jobs. The defects are in [10.164], [10.165] and
 * **A stress run measures the build that was deployed when it started.**
   The kernel is baked into the image, so every number here belongs to
   the image, not to the branch it was built from.
+* **The stall watchdog is slower than the measurement's patience.** The
+  threshold is DERIVED -- `turn_model_budget() + stall_margin()`, which is
+  900 + 180 = **1080 s** -- so that a healthy but slow role is never
+  interrupted mid-turn. That derivation is right, and the cost of it is
+  real: the v2.2.161 run's first brief waited **twice** for this watchdog
+  (the COO at 1087 s, the QC at 1089 s) and the two waits were **36
+  minutes of a 40-minute budget**. The product's own recovery mechanism
+  needs nearly half the budget to arrive.
+* **An agent can still read another job's work.** While looking for its
+  own brief, the COO on job `122636d1` read
+  `jobs/493db010-.../cutover-checklist.md` and a workspace-root file that
+  belong to **another** job. The kernel refuses a cross-job read of a
+  DECLARED file ("refusing to read index.html from another job"), but a
+  loose file that sits outside every job folder has no folder to be
+  checked against. Job folders are isolated; the workspace root is not.
+* **A job left behind by an interrupted run keeps spinning.** Job
+  `040abc72` -- the Northgate migration pack, from a run about 47 hours
+  earlier whose company process was killed by a container recreate --
+  still runs the auto-deliver loop every fifteen seconds and logs
+  "has READY/BLOCKED subtask; skipping" for ever. It makes no provider
+  calls, so it costs nothing and it did not affect any measurement, but
+  it is a job that can never end and nobody is told.
 
-#### The general rules, and the thirty instances behind them
+#### The general rules, and the thirty-five instances behind them
 
 Every rule below was found by a live run and written down in the section
-that found it -- [10.145] through [10.161]. The tally the spec keeps --
+that found it -- [10.145] through [10.167]. The tally the spec keeps --
 "the general rule, which now has N instances behind it" -- is the count of
 the instances those sections produced, and it is the honest way to say how
 much of this is evidence rather than opinion.

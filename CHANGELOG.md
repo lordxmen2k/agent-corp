@@ -1497,6 +1497,88 @@ failure, five times.
   costs the operator their key, their account and their job.
 - The story and the rule: [10.166].
 
+## v2.2.162 -- 2026-10-26
+
+**A WAY OUT THAT IS SWALLOWED IS NOT A WAY OUT.**
+
+Found by the v2.2.161 measurement and then, twice more, by the
+customer's own Neuragreet job (`7104eb60`) on the deployed v2.2.161
+build. One rule, four shapes.
+
+- **THE VERDICT WAS THROWN AWAY.** The QC called
+  `qc_verdict(verdict="pass")` and the kernel answered: *"turn already
+  stopped (role contribution sent (response -> CEO)); you must end your
+  turn NOW. Do not call more tools."* The QC had ALSO sent a
+  `send_message` to the CEO in the same turn, and the send ends the
+  turn -- so the verdict was **announced** and never **recorded**. The
+  piece stayed `in_qc` with no verdict on it and the job sat for **16.6
+  minutes** until the stall watchdog re-asked the QC. The Programmer
+  noticed and had to ask the QC to rule again; the CEO's own closing
+  note says it: *"QC's first qc_verdict call was rejected by the kernel
+  ('turn already stopped'), so the verdict was not recorded at that
+  moment."*
+- **A TOOL RESULT WAS ORPHANED BY THE COMPACTION.** The COO wrote a
+  plan of **42,583 characters** -- it had repeated the whole brief into
+  every piece -- and the kernel refused it (`subtasks[3] requires
+  'assigned_to'`). That refusal was a tool result. The context was over
+  the ceiling, so the compaction ran before the next model call -- and
+  it walked the history MESSAGE BY MESSAGE: it kept the tool result
+  and dropped the assistant message that had asked for it. The
+  provider refused the request five times: *"invalid params, tool
+  result's tool id(call_0_0) not found (2013)"*. The COO's turn died,
+  the four-consecutive-errors guard fired, the job auto-failed, and it
+  sat in `coo_assigned` with **no pieces** ever since. The compaction's
+  own docstring had said since v2.2.131: *"Keep the groups intact: an
+  assistant message and the tool results that answer it travel
+  together."* The rule was in the DOCSTRING and not in the CODE.
+- **THE PLAN WAS NEVER ASKED FOR.** The COO called `submit_plan({})`
+  and the kernel answered `submit_plan requires 'task_id'` -- naming no
+  job, no piece and no file. The COO then spent eight minutes reading
+  files that had nothing to do with the job (`TASK.md`, `README.md`, a
+  folder, **another job's** manifest), never planned, and the kernel
+  had to take the planning over on the agent's behalf twenty-one
+  minutes into the job.
+- **A REFUSED PIECE NAMED THE PIECE AND NOTHING ELSE.**
+  `subtasks[3] requires 'assigned_to'` does not say which roles this
+  company staffs -- and the kernel knows. (The refusal for a role with
+  no agent did name them: *"Assign one of: (none)"*.)
+- **THE FIX.**
+  - The tool that **records** a role's contribution is not another
+    contribution: `qc_verdict` and `submit_plan` are exempt from the
+    turn-stop guard, and both are idempotent, so letting them through
+    cannot double a verdict or a double plan.
+  - A compaction never splits a group. When the last group alone is
+    over the ceiling, the kernel keeps it **whole** and overshoots:
+    the ceiling is a COST target, not a protocol limit (MiniMax's
+    context is 512k), while a split group is not affordable at any
+    price -- it ends the turn.
+  - A missing task id is a **CORRECTION** the kernel can answer: it
+    knows which job the role is planning for, so the id is filled in
+    and the answer says so.
+  - A piece with no role is a **CORRECTION** that names the roles:
+    `assignable_roles` and a note, so the COO can fix it in the same
+    turn.
+- **WHAT DOES NOT CHANGE.** A second verdict on unchanged content is
+  still refused. A plan for a job with no failed piece still gets the
+  bare error -- the kernel must not invent a way out where there is none.
+  A plan for **another** job is still refused, so a mis-routed plan
+  cannot be laundered by the fill-in. A role that has answered still
+  cannot keep working. The kept context never starts with a tool
+  result. The ceiling is still a ceiling.
+- `agentkernel/tests/test_v2162_the_recording_tool.py` -- **5 of 7
+  checks fail on v2.2.161**, on the assertion and not on an import.
+  `agentkernel/tests/test_v2163_the_group_travels_together.py` -- **3 of
+  6 fail on v2.2.161**, also on assertions and not on imports.
+- **THE RULE.** Announcing a contribution is not the same as recording
+  it, and a correction that never arrives is not a correction. A role
+  that says "here is my verdict" has not judged anything until the
+  judgment is on the board. A guard that stops a role doing more work
+  must not stop the one call that puts the work down. A refusal that
+  names the piece and not the way out is a dead end. And a tool result
+  whose question has been dropped is not a cheaper answer -- it is no
+  answer at all.
+- The story and the rule: [10.167].
+
 ## The measurement -- v2.2.145 to v2.2.161 -- 2026-10-26
 
 **Five briefs, thirteen runs, and the number the product actually earns.**
@@ -1520,7 +1602,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.158 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.159 | -- | -- | -- | -- |
 | v2.2.160 | 5 | 0 | 0.000 | 0.000 |
-| v2.2.161 | -- | -- | -- | -- |
+| v2.2.161 | 4 | 2 | 0.500 | 1.000 |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -1528,28 +1610,33 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.161 rows are empty because that run has not
-been taken yet. The v2.2.161 row is the final run: the same five briefs
-on the deployed **v2.2.161** build -- the build that moves on from the
-defect the run before it found. A measurement is only worth taking on
-the build that ships.
+The v2.2.157, v2.2.159 rows are empty because that run was never taken.
+The v2.2.161 row is the final run: taken on 2026-10-26 against the
+deployed **v2.2.161** build -- 4 briefs, 2 passed, mean 0.500, spread
+1.000.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->
-The final run has not been taken yet, so there is no table to print. A
-number nobody measured is not written down.
+| brief | score | what happened |
+|---|---|---|
+| `ticoshop-roast-calculator` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working:delivered |
+| `ticoshop-drip-arcade` | **1.000** | shipped |
+| `saltcreek-teaser-package` | **1.000** | shipped |
+| `sablewood-logo-suite` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working:delivered |
+
+**4 briefs, 2 passed, mean 0.500, spread 1.000.**
 <!-- measurement:final END -->
 
 <!-- measurement:comparison START -->
-**All nine runs, brief by brief.**
+**All ten runs, brief by brief.**
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL |
-| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 |
+| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | - |
 <!-- measurement:comparison END -->
 
 **What each run found, and what it shipped as.**

@@ -3274,8 +3274,47 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     """
     task_id = args.get("task_id")
     plan_items = args.get("subtasks") or []
+    task_id_filled_in = False
     if not task_id:
-        return {"error": "submit_plan requires 'task_id'"}
+        # v2.2.162. The kernel KNOWS which job this role is planning for,
+        # so a missing task id is not a dead end -- it is a CORRECTION.
+        #
+        # Live proof: the Tico Coffee brew calculator (job ``122636d1``)
+        # on the deployed v2.2.161 build. The COO called::
+        #
+        #     submit_plan({})
+        #
+        # and the answer was ``submit_plan requires 'task_id'`` -- which
+        # names no job, no piece and no file. The COO then spent eight
+        # minutes reading files that had nothing to do with the job
+        # (TASK.md, README.md, a folder, another job's manifest), never
+        # planned, and the kernel had to take the planning over on the
+        # agent's behalf twenty-one minutes into the job.
+        #
+        # So the missing id is filled in from the one the kernel already
+        # knows, and the answer says what it did. The empty-plan
+        # correction (v2.2.159) then applies to the SAME call, because
+        # a plan with no pieces is the same problem one level down.
+        current = str(getattr(ctx, "current_task_id", "") or "")
+        if not current:
+            return {
+                "error": "submit_plan requires 'task_id'",
+                "correctable": True,
+                "note": (
+                    "You are not planning for any job right now, so there is "
+                    "no task id to plan for. End your turn; the HARNESS will "
+                    "route you to the job you are planning."
+                ),
+            }
+        task_id = current
+        task_id_filled_in = True
+        ctx.bus.crutch_counters["submit_plan_task_id_filled_in"] = (
+            ctx.bus.crutch_counters.get("submit_plan_task_id_filled_in", 0) + 1
+        )
+        log.warning(
+            "submit_plan: no task_id was given; using the job this role is "
+            "planning for (%s).", task_id[:8],
+        )
     if not plan_items or not isinstance(plan_items, list):
         return _empty_plan_refusal(task_id, ctx)
     # v0.8.18.2: reject if the COO's submit_plan targets a different
@@ -3478,6 +3517,17 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
 
     from .task import Subtask, SubtaskState
 
+    # v2.2.163. The roles that exist are read BEFORE the validation loop,
+    # because a refusal that names the way out needs them.
+    #
+    # Live proof: the user's Neuragreet job (7104eb60) on the deployed
+    # v2.2.161 build. The COO's plan was refused with
+    # "subtasks[3] requires 'assigned_to'" -- which names the piece and
+    # nothing else. The COO could not have known which roles this
+    # company staffs, and the kernel knows. A refusal that says how to
+    # fix it is a CORRECTION, not a dead end (v2.2.153).
+    live = _live_roles(ctx)
+
     # Phase 1: validate the whole list
     valid_items = []
     for idx, item in enumerate(plan_items):
@@ -3486,7 +3536,18 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         if not item.get("title"):
             return {"error": f"subtasks[{idx}] requires 'title'"}
         if not item.get("assigned_to"):
-            return {"error": f"subtasks[{idx}] requires 'assigned_to'"}
+            legal = role_roster.assignable_roles(live) if live else []
+            return {
+                "error": f"subtasks[{idx}] requires 'assigned_to'",
+                "correctable": True,
+                "assignable_roles": list(legal),
+                "note": (
+                    "Every piece needs a role that has an agent in this "
+                    "company. Assign subtasks[%d] to one of: %s. The brief "
+                    "is already in the job, so each piece's spec only needs "
+                    "its own instructions." % (idx, ", ".join(legal) or "(none)")
+                ),
+            }
         if item.get("spec") is None:
             return {"error": f"subtasks[{idx}] requires 'spec'"}
         valid_items.append(item)
@@ -3497,7 +3558,6 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # refusal names EVERY bad role, not the first one. Fixing them one
     # at a time would burn a turn per role, and the COO would keep
     # rediscovering the same hole.
-    live = _live_roles(ctx)
     if live:
         bad: dict[str, list[int]] = {}
         for idx, item in enumerate(valid_items):
@@ -3903,7 +3963,7 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     refused_ids = {str(r.get("subtask_id")) for r in refused}
     deferred = [s.id for s, _ in created
                 if s.id not in dispatched and s.id not in refused_ids]
-    return {
+    result = {
         "task_id": task_id,
         "submitted": True,
         "subtask_count": len(created),
@@ -3921,6 +3981,16 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             f"{len(refused)} refused."
         ),
     }
+    # v2.2.162: when the task id was FILLED IN from the job the role is
+    # planning for, the answer says so. A plan that lands on a job the
+    # model did not name must not look like a plan the model chose.
+    if task_id_filled_in:
+        result["task_id_was_filled_in"] = True
+        result["note"] = (
+            "No task_id was given; this plan was recorded against the job "
+            "you are planning for (%s). %s" % (task_id[:8], result["note"])
+        )
+    return result
 
 
 @tool(

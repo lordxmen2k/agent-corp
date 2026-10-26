@@ -94,6 +94,10 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.35
             "crutch_budget_exceeded",
             "delivery_blocked_by_budget",
+            # v2.2.162
+            # The COO called submit_plan with no task id and the kernel
+            # filled it in from the job the role was planning for.
+            "submit_plan_task_id_filled_in",
             # v2.2.44
             "stale_subtask_pin_refused",
             "terminal_subtask_pin_refused",

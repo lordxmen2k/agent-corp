@@ -215,8 +215,17 @@ def check_prose_survives() -> None:
     before = spec.partition(start)[2].partition(end)[0]
     after = updated.partition(start)[2].partition(end)[0]
     check("the findings region is byte for byte the same", before == after)
+    # v2.2.162. The canary has to live in the HAND-WRITTEN prose, not in
+    # a region the writer rewrites. It used to sit in the status region
+    # ("A provider's limit is PERIODIC"), and when that region's text was
+    # rewritten the canary walked off with it -- so the check failed on a
+    # document the writer had done nothing wrong to.
+    #
+    # §10.167 is hand-written and far from every region, so it is the
+    # canary now: if the writer ever eats the prose around the regions,
+    # this is what notices.
     check("the writer does not touch the prose around it",
-          "A provider's limit is PERIODIC" in updated)
+          "The plan was never asked for" in updated)
 
 
 def check_comparison_shape() -> None:
