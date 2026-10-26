@@ -1930,6 +1930,20 @@ v2.2.170 build: the Tico Coffee brew calculator, job `42a21ee4`, sat in
   **4 of 7 checks fail on v2.2.170**, on the assertion and not on an
   import. The whole kernel suite is green on the new tree: **1667
   passed, 5 skipped**.
+- **PROVEN LIVE, on the same job.** The deployed v2.2.171 build repaired
+  the very job that deadlocked on the build before it -- `42a21ee4`, the
+  Tico Coffee brew calculator:
+  - `plan-reconcile: task 42a21ee4 -- piece 8f7ae957 no longer waits for
+    a piece that no longer exists (1 edge(s) repaired)`
+  - `release: piece 8f7ae957 (Integrate deliverable and report
+    index.html to QC) was released -- every dependency is satisfied`
+- **And it released a job that had been stuck for 47 HOURS.** The
+  Northgate migration pack `040abc72` was released, handed to the QC and
+  **DELIVERED** at 13:11:12, with a README on it (v2.2.167) and a
+  deliverable that `GET /api/v2/threads/6d281e76bd44/deliverable`
+  returns. The limitation this release was written against -- "a job left
+  behind by an interrupted run keeps spinning" -- is now a FIXED
+  limitation.
 - **THE RULE.** A dependency is a debt, and a debt owed to a corpse is
   not a debt -- it is a lock on nothing.
 - The story and the rule: [10.175].

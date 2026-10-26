@@ -10014,6 +10014,21 @@ and a piece that is still waiting is not released.
 The whole kernel suite is green on the new tree: **1667 passed, 5
 skipped**.
 
+#### Proven LIVE, on the same job
+
+The deployed v2.2.171 build repaired the very job that deadlocked on
+the build before it -- `42a21ee4`, the Tico Coffee brew calculator:
+
+    plan-reconcile: task 42a21ee4 -- piece 8f7ae957 no longer waits for
+    a piece that no longer exists (1 edge(s) repaired)
+    release: piece 8f7ae957 (Integrate deliverable and report index.html
+    to QC) was released -- every dependency is satisfied
+
+And it released a job that had been stuck for **47 hours**: the
+Northgate migration pack `040abc72` was released, handed to the QC and
+**DELIVERED** at 13:11:12, with a README on it and a deliverable that
+`GET /api/v2/threads/6d281e76bd44/deliverable` returns.
+
 The general rule, which now has forty-four instances behind it:
 
 * **a piece must not wait for a piece that no longer exists.** A
@@ -10922,13 +10937,18 @@ that ships: the run that closes the release is taken on the deployed
   DECLARED file ("refusing to read index.html from another job"), but a
   loose file that sits outside every job folder has no folder to be
   checked against. Job folders are isolated; the workspace root is not.
-* **A job left behind by an interrupted run keeps spinning.** Job
-  `040abc72` -- the Northgate migration pack, from a run about 47 hours
-  earlier whose company process was killed by a container recreate --
-  still runs the auto-deliver loop every fifteen seconds and logs
-  "has READY/BLOCKED subtask; skipping" for ever. It makes no provider
-  calls, so it costs nothing and it did not affect any measurement, but
-  it is a job that can never end and nobody is told.
+* **A job left behind by an interrupted run kept spinning -- and the
+  v2.2.171 fix is what stopped it.** Job `040abc72` -- the Northgate
+  migration pack, from a run about 47 hours earlier whose company
+  process was killed by a container recreate -- sat with a piece that
+  waited for a dependency that could never pass, and its auto-deliver
+  loop logged "has READY/BLOCKED subtask; skipping" every fifteen
+  seconds, for ever. **On the deployed v2.2.171 build that piece was
+  RELEASED**, handed to the QC, and the job was **DELIVERED** at
+  13:11:12 -- with a README on it (v2.2.167) and a deliverable that
+  `GET /api/v2/threads/6d281e76bd44/deliverable` returns
+  (`found: true`). This limitation is now a FIXED limitation, and the
+  fix is [10.175].
 * **A job that FAILS ships no README.** The README is written at
   DELIVERY (v2.2.167), which is the only moment at which "what was done"
   is true. A job that failed -- the customer's Neuragreet job `7104eb60`
