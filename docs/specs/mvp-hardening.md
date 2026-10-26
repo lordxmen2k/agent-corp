@@ -9227,7 +9227,100 @@ The general rule, which now has thirty-three instances behind it:
   to say who ships is a plan the kernel has to finish, not a licence to
   hand everyone the whole job.
 
-### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.160)
+### 10.166 A TRANSPORT ERROR IS NOT A REFUSED CREDENTIAL (v2.2.161)
+
+**Problem.** The v2.2.160 measurement scored five briefs. Every one of
+them came back `0.000 ... the job did not ship (state: failed)`, in
+**twenty-four minutes**, with no timeouts at all. That is not five
+failures; that is one failure, five times, in ninety seconds each.
+
+The company's own log says what happened:
+
+```
+ERROR provider key refused: the minimax API key was refused
+(model MiniMax-M3): Attempted to read or stream some content, but the
+content has already been streamed. For requests, this could be due to
+passing a generator as request content, and then receiving a redirect
+response or a secondary request as part of an authentication flow. For
+responses, this could be due to attempting to stream the response
+content more than once.
+
+ERROR task 8fd60762 FAILED: the provider refused the credential; the job
+cannot run until the account is fixed
+```
+
+**The provider never refused anything.** That is an httpx error, and
+httpx's own ADVICE TEXT mentions "an authentication flow" -- and the
+classifier's list of "the key was rejected" words held the bare word
+`authentication`. So a transport failure was read as a refused
+credential, and the consequences were immediate and total:
+
+- the job **ENDED** -- five times;
+- the provider was **BLOCKED**, so the whole company stopped;
+- the **OWNER WAS TOLD THEIR KEY WAS DEAD**.
+
+And the key was fine. A probe against the same provider, in the same
+container, seconds later: *"the call answered in 2.1s ... VERDICT: the
+quota window is OPEN"*. The product accused the operator of a dead
+credential while the credential was answering.
+
+**Two defects, and the second one is why the first one was so
+expensive.**
+
+1. **The classifier read a REFUSAL out of a message that merely
+   mentioned authentication.** httpx's advice text is a sentence about
+   how a request can be re-sent; it is not the provider refusing
+   anything.
+2. **The body and the SDK's iterator are mutually exclusive.**
+   `_read_stream_frames` read the response body AND, when that came
+   back empty, went on to iterate the same stream. httpx refuses to
+   read a response it has already streamed -- so the SECOND read raised
+   the very error the FIRST read had swallowed. That is what the
+   classifier was handed.
+
+**The fix.**
+
+- **The transport question comes FIRST.** If the error says the request
+  never got there -- or that the answer was already read once -- it is
+  transient, whatever else the message says. httpx's stream errors are
+  `RuntimeError` subclasses, not httpx errors, so they are recognised
+  by name (`StreamConsumed`, `ResponseNotRead`, `ResponseClosed`).
+- **The refusal list holds REFUSALS.** The bare word `authentication` is
+  gone; `authentication_error` and `invalid authentication` remain,
+  because those are the provider's own words.
+- **The body is read OR the stream is iterated.** If the body was read
+  and it was empty, the response is consumed and the code says so
+  instead of asking httpx for content it has already given.
+
+**What this does NOT change.** A real 401 is still a dead key. A real
+402 is still a periodic limit, and the job still parks. A rate limit is
+still transient. A 400 is still permanent. The kernel can now tell the
+difference between "the provider refused the credential" and "the
+transport had a bad moment", and the difference is the difference
+between telling the operator their key is dead and trying again.
+
+#### Measured
+
+`agentkernel/tests/test_v2161_transport_is_not_a_refusal.py` -- **3 of
+its 10 checks fail on the pre-fix tree (v2.2.160)**, on the assertion and
+not on an import: the httpx stream error classifies as `dead_key`, a
+message that merely mentions authentication classifies as `dead_key`,
+and an empty body is followed by iterating the same stream. The 7 that
+pass on both trees are the old cases, and they are the ones that must
+not change: a 401 is a dead key, a 402 is periodic, a 429 is transient,
+a 400 is permanent, an unknown model is not a dead key, a real body is
+used, and a response whose body could not be read still goes to the
+SDK's own decoder.
+
+The general rule, which now has thirty-four instances behind it:
+
+* **the provider's answer and the transport's story are different
+  things.** A refusal ends the job; a hiccup is worth another try; and
+  a library's advice text is neither. The kernel must not read one as
+  the other, because the cost of reading it wrong is the operator's
+  key, their account and their job.
+
+### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.161)
 
 The spread is **36 briefs** and every one of them carries an explicit
 `defect` -- a change to the reference deliverable that a reviewer would
@@ -9243,27 +9336,29 @@ measures one thing:
 | `sablewood-logo-suite` | exact structure | three SVGs with the right canvas, the right inks, live text, and forbidden elements |
 | `grayling-settlement-reconciliation` | exact arithmetic | a settlement statement whose fee is the per-row floored sum, and a memo that agrees with it to the cent |
 
-**Twelve runs, the last eleven on the same briefs**, so they can be read
-side by side. The first one is a single brief, and it is the one that
-failed hardest. The v2.2.152 run got three of its five briefs before
-MiniMax's Token Plan window ran out and the rest of them parked; the
-v2.2.153 run got three of its five before it was stopped on purpose,
-for the reason recorded below; the v2.2.154, v2.2.155 and v2.2.156
-runs got one, two and two, and were stopped on purpose, for the reasons
-recorded below. The v2.2.158 run got ONE -- and it was stopped on
-purpose too, because its first brief found a defect (the section below
-says which). The v2.2.159 run got NONE: it was stopped fourteen
-minutes in, because the same brief had found a SECOND defect.
+**Thirteen runs, the last twelve on the same briefs**, so they can be
+read side by side. The first one is a single brief, and it is the one
+that failed hardest. The v2.2.152 run got three of its five briefs
+before MiniMax's Token Plan window ran out and the rest of them parked;
+the v2.2.153 run got three of its five before it was stopped on
+purpose, for the reason recorded below; the v2.2.154, v2.2.155 and
+v2.2.156 runs got one, two and two, and were stopped on purpose, for
+the reasons recorded below. The v2.2.158 run got ONE -- and it was
+stopped on purpose too, because its first brief found a defect (the
+section below says which). The v2.2.159 run got NONE: it was stopped
+fourteen minutes in, because the same brief had found a SECOND defect.
+The v2.2.160 run got all five -- and every one of them was zero, for
+one reason, in ninety seconds each (the section below says which).
 Those short runs are recorded rather than hidden, because a zero that
-the provider caused is not the same zero as a product caused,
-and a report that cannot tell them apart is not a report.
+the provider caused is not the same zero as a product caused, and a
+report that cannot tell them apart is not a report.
 
-The comparison table below has **eight** columns and not twelve, because
-the v2.2.154 run was stopped before the runner wrote its report file, the
-v2.2.157 run was never taken, the v2.2.159 run was stopped before its
-first brief finished, and the FINAL run -- the one on the shipped
-build -- has not been taken yet (see the last section). Those runs'
-FINDINGS are in this section, in full; what is missing is a table
+The comparison table below has **nine** columns and not thirteen,
+because the v2.2.154 run was stopped before the runner wrote its report
+file, the v2.2.157 run was never taken, the v2.2.159 run was stopped
+before its first brief finished, and the FINAL run -- the one on the
+shipped build -- has not been taken yet (see the last section). Those
+runs' FINDINGS are in this section, in full; what is missing is a table
 cell, and a cell is marked as missing rather than filled in with a
 number nobody measured.
 
@@ -9814,12 +9909,32 @@ avoided it.** The fix was still right -- the copy piece really was
 being asked for the app's files, and that is exactly how a copy piece
 dies -- but the run that would have proved it was stopped by it.
 
+**And the v2.2.160 run found the THIRD defect, and it was the worst
+one.** The run was measured on the deployed **v2.2.160** build, and it
+scored **five briefs -- and every single one was `0.000`, with the
+issue `the job did not ship (state: failed)`, in twenty-four minutes
+and with no timeout anywhere.** Five failures that were ONE failure:
+an httpx transport error whose advice text mentions "an
+authentication flow", read by the classifier as a **refused
+credential**.
+
+The consequences are the part that matters. Five live jobs **ended**.
+The provider was **blocked**, so the whole company stopped. And the
+**owner was told their key was dead** -- while the key was answering a
+probe in 2.1 seconds: *"the call answered in 2.1s ... VERDICT: the
+quota window is OPEN"*.
+
+That is [10.166], and it is the defect that had to be fixed before the
+measurement could mean anything at all: a benchmark whose five zeros
+are one bug, five times, measures the bug and nothing else.
+
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is the same five briefs on the deployed **v2.2.160** build
--- the build that NAMES THE WAY OUT of a failed piece, and that asks
-every worker only for the files it OWNS.
+The final run is the same five briefs on the deployed **v2.2.161** build
+-- the build that NAMES THE WAY OUT of a failed piece, asks every worker
+only for the files it OWNS, and does not mistake a transport error for a
+refused credential.
 
 It has not been taken yet. The run before it found a defect, the fix for
 that defect is the build this run measures, and a measurement is only
@@ -9863,26 +9978,29 @@ number nobody measured is not written down.
 
 <!-- measurement:findings START -->
 **What the run found.** The final run -- the five briefs on the deployed
-**v2.2.160** build -- has not been taken yet, so there is nothing to
+**v2.2.161** build -- has not been taken yet, so there is nothing to
 report and no number to print.
 
 What the runs BEFORE it found is in this section, in full: the
 v2.2.158 run scored one brief and stopped, because that brief found the
-defect that v2.2.159 fixes, and the v2.2.159 run was stopped fourteen
+defect that v2.2.159 fixes; the v2.2.159 run was stopped fourteen
 minutes in, because the same brief found the defect that v2.2.160
-fixes. The defects are in [10.164] and [10.165].
+fixes; and the v2.2.160 run scored five briefs and every one of them
+was zero, because a transport error was read as a refused credential
+and ended all five jobs. The defects are in [10.164], [10.165] and
+[10.166].
 <!-- measurement:findings END -->
 
 <!-- measurement:comparison START -->
-#### All eight runs, side by side
+#### All nine runs, side by side
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - |
-| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) |
+| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) |
 <!-- measurement:comparison END -->
 
 <!-- measurement:runs START -->
@@ -9897,7 +10015,8 @@ fixes. The defects are in [10.164] and [10.165].
 * **v2.2.157**: not taken yet.
 * **v2.2.158**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.159**: not taken yet.
-* **v2.2.160**: not taken yet.
+* **v2.2.160**: 5 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.161**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What still does not work

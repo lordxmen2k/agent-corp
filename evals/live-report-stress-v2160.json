@@ -1,0 +1,172 @@
+{
+  "mode": "live",
+  "engine": "company",
+  "provider": "",
+  "model": "",
+  "briefs_run": 5,
+  "tokens": null,
+  "summary": {
+    "briefs": 5,
+    "scored": 5,
+    "errored": 0,
+    "error_ids": [],
+    "passed": 0,
+    "pass_rate": 0.0,
+    "mean": 0.0,
+    "minimum": 0.0,
+    "maximum": 0.0,
+    "spread": 0.0,
+    "stdev": 0.0,
+    "histogram": [
+      5,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "scores": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "results": [
+    {
+      "id": "ticoshop-roast-calculator",
+      "title": "Build the Tico Coffee brew calculator (an interactive web app)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: failed)"
+      ],
+      "words": 0,
+      "state": "failed",
+      "thread_id": "1191a8759841",
+      "task_id": "8fd60762-7829-4a1c-a342-c8d7c515035d",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "ticoshop-drip-arcade",
+      "title": "Build Drip Dash, a browser arcade game for Tico Coffee",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: failed)"
+      ],
+      "words": 0,
+      "state": "failed",
+      "thread_id": "d68b90576b06",
+      "task_id": "70d8b659-9c1c-4211-bc27-e1bf1af575d9",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "saltcreek-teaser-package",
+      "title": "Produce the delivery package for Salt Creek Brewing Co.'s teaser video",
+      "role": "Designer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: failed)"
+      ],
+      "words": 0,
+      "state": "failed",
+      "thread_id": "5ad40ed022c8",
+      "task_id": "b6b4f1a3-b700-42be-8f70-1472ac15fff3",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "sablewood-logo-suite",
+      "title": "Design the Sablewood Furniture logo suite as openable SVGs",
+      "role": "Designer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: failed)"
+      ],
+      "words": 0,
+      "state": "failed",
+      "thread_id": "b9cb7648db6d",
+      "task_id": "d48198b9-33fe-4acf-812e-90b5c63c5d2b",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    },
+    {
+      "id": "grayling-settlement-reconciliation",
+      "title": "Reconcile Grayling Market's March settlement statement",
+      "role": "Reconciler",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship (state: failed)"
+      ],
+      "words": 0,
+      "state": "failed",
+      "thread_id": "cc48e15aa55e",
+      "task_id": "e574f374-10b1-4a0e-8754-26984708cfa8",
+      "timed_out": false,
+      "attached": false,
+      "meta": {}
+    }
+  ]
+}

@@ -455,15 +455,71 @@ QUOTA_PHRASES = (
 )
 
 #: The key itself was rejected.
+#:
+#: v2.2.161. These are REFUSALS, and a refusal has a shape. The bare
+#: word ``authentication`` was here, and httpx's own advice text says
+#: "... a secondary request as part of an authentication flow" -- so a
+#: TRANSPORT error was read as a refused credential.
+#:
+#: Live, on the deployed v2.2.160 build: httpx raised "Attempted to
+#: read or stream some content, but the content has already been
+#: streamed", the phrase ``authentication`` was in the message, and the
+#: kernel called it a DEAD KEY. That ended five live jobs in ninety
+#: seconds, blocked the provider, and told the operator their key was
+#: refused -- while the key was answering a probe in 2.1 seconds.
+#:
+#: So the phrase list now holds the provider's REFUSAL words, and the
+#: classifier asks one more question before it reads one: did the
+#: provider REFUSE, or did the request never get that far?
 INVALID_KEY_PHRASES = (
     "invalid_api_key",
     "invalid api key",
     "incorrect api key",
     "unauthorized",
-    "authentication",
+    "authentication_error",
+    "invalid authentication",
     "permission denied",
     "permissiondenied",
 )
+
+#: v2.2.161. The words a LIBRARY uses when the request never reached
+#: the provider, or when the answer was already read once. None of them
+#: is a refusal, and all of them are worth another try.
+_TRANSPORT_ERROR_PHRASES = (
+    "already been streamed",
+    "has already been read",
+    "response content is already read",
+    "stream the response content more than once",
+    "attempted to read or stream",
+    "connection reset",
+    "server disconnected",
+    "incomplete chunked read",
+    "reach the provider",
+    "did not reach",
+)
+
+#: v2.2.161. httpx's own stream errors are NOT httpx errors -- they are
+#: ``RuntimeError`` subclasses -- so they are recognised by NAME.
+#:
+#: ``StreamConsumed`` is the one the deployed v2.2.160 build hit: "the
+#: content has already been streamed". It is a bug in the CALLER (the
+#: body was read and then the same stream was iterated), never a word
+#: from the provider, and it is worth another try.
+_STREAM_ERROR_CLASS_NAMES = (
+    "streamconsumed",
+    "responsenotread",
+    "responseclosed",
+    "streamerror",
+)
+
+
+def _is_stream_error(exc: BaseException) -> bool:
+    """True when the error is httpx's "you already read this" family."""
+    for klass in type(exc).__mro__:
+        name = klass.__name__.lower()
+        if name in _STREAM_ERROR_CLASS_NAMES:
+            return True
+    return False
 
 #: Shapes that mean "try again in a moment". Used when the provider
 #: sent no status code at all, which is the case for a few SDK errors
@@ -633,6 +689,18 @@ def classify_provider_error(exc: BaseException) -> str:
         return "dead_key"
     if status in PERIODIC_LIMIT_STATUS:
         return "periodic"
+    # v2.2.161. A request that never reached the provider -- or an
+    # answer that was already read once -- is not a refusal, and the
+    # provider never said anything about the key. This question comes
+    # BEFORE the phrase lists, because a library's advice text can
+    # mention "an authentication flow" while the request never left the
+    # process.
+    if any(phrase in blob for phrase in _TRANSPORT_ERROR_PHRASES):
+        return "transient"
+    if _is_stream_error(exc):
+        return "transient"
+    if status is None and (is_connection_failure(exc) or _transport_shaped(exc)):
+        return "transient"
     if any(code in blob for code in QUOTA_ERROR_CODES):
         return "periodic"
     if any(phrase in blob for phrase in QUOTA_PHRASES):
@@ -1814,14 +1882,32 @@ class RealModelClient:
         provider twice: a second question about the same answer is a
         second bill for the customer, and it is the thing that made the
         old path lose the race with the gateway.
+
+        v2.2.161. The body and the SDK's iterator are MUTUALLY
+        EXCLUSIVE. httpx refuses to read a response it has already
+        streamed, and it says so: "Attempted to read or stream some
+        content, but the content has already been streamed". The old
+        code read the body AND, when that came back empty, went on to
+        iterate the same stream -- so the second read raised the error
+        that the first read had swallowed.
+
+        Live, on the deployed v2.2.160 build: that error was then read
+        as a REFUSED CREDENTIAL, and five live jobs died in ninety
+        seconds while the key was answering a probe in 2.1 seconds.
         """
         response = getattr(stream, "response", None)
         if response is not None:
+            body = ""
+            read_failed = False
             try:
                 raw = await response.aread()
+                body = raw.decode("utf-8", errors="replace") if raw else ""
             except Exception:  # noqa: BLE001
-                raw = b""
-            body = raw.decode("utf-8", errors="replace") if raw else ""
+                # v2.2.161: the body could not be read directly. That is
+                # NOT the same as "the body is empty" -- a response that
+                # was already streamed cannot be read again -- and the
+                # two cases must not fall through the same way.
+                read_failed = True
             if body:
                 if "data:" in body:
                     return _sse_payloads(body.splitlines())
@@ -1831,6 +1917,11 @@ class RealModelClient:
                     payload = None
                 if isinstance(payload, dict):
                     return [payload]
+            if not read_failed:
+                # The body WAS read and it was empty: the response is
+                # consumed. Iterating it now asks httpx for content it
+                # has already given, and that raises.
+                return []
         # The SDK's own SSE decoder, as a fallback for a response whose
         # body could not be read directly.
         frames: list[Any] = []

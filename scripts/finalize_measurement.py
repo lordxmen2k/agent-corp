@@ -55,6 +55,7 @@ RUNS: list[tuple[str, str | None]] = [
     ("v2.2.158", "evals/live-report-stress-v2158.json"),
     ("v2.2.159", "evals/live-report-stress-v2159.json"),
     ("v2.2.160", "evals/live-report-stress-v2160.json"),
+    ("v2.2.161", "evals/live-report-stress-v2161.json"),
 ]
 
 #: The one run whose report the runner never wrote: the run was stopped
@@ -64,11 +65,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.160"
-FINAL_REPORT = "evals/live-report-stress-v2160.json"
+FINAL_LABEL = "v2.2.161"
+FINAL_REPORT = "evals/live-report-stress-v2161.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.160"
+FINAL_BUILD = "v2.2.161"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -84,8 +85,9 @@ QUOTA_ERROR = (
 #: heading above it does.
 FINAL_LEAD = (f"The final run is the same five briefs on the deployed "
               f"**{FINAL_BUILD}** build -- the build that NAMES THE WAY OUT "
-              f"of a failed piece, and that asks every worker only for the "
-              f"files it OWNS.")
+              f"of a failed piece, asks every worker only for the files it "
+              f"OWNS, and does not mistake a transport error for a refused "
+              f"credential.")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.

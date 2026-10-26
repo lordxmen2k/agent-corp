@@ -1450,9 +1450,56 @@ calculator (`db281b55`) -- and it is what actually killed the WORKERS.
   said otherwise".
 - The story and the rule: [10.165].
 
-## The measurement -- v2.2.145 to v2.2.160 -- 2026-10-26
+## v2.2.161 -- 2026-10-26
 
-**Five briefs, twelve runs, and the number the product actually earns.**
+**A TRANSPORT ERROR IS NOT A REFUSED CREDENTIAL.**
+
+Found by the v2.2.160 measurement: five briefs, every one `0.000`, all
+of them `the job did not ship (state: failed)`, in twenty-four minutes
+with no timeouts at all. That is not five failures -- that is one
+failure, five times.
+
+- **WHAT THE LOG SAYS.** *"provider key refused: the minimax API key
+  was refused (model MiniMax-M3): Attempted to read or stream some
+  content, but the content has already been streamed. ... a secondary
+  request as part of an authentication flow."* The provider never
+  refused anything. That is an httpx error, and httpx's own advice text
+  mentions "an authentication flow" -- and the classifier's list of "the
+  key was rejected" words held the bare word `authentication`.
+- **THE CONSEQUENCES WERE IMMEDIATE AND TOTAL.** Five live jobs ENDED,
+  the provider was BLOCKED so the whole company stopped, and **the owner
+  was told their key was dead** -- while the key was answering a probe
+  in 2.1 seconds (*"VERDICT: the quota window is OPEN"*).
+- **AND THE SECOND DEFECT IS WHY THE FIRST ONE WAS SO EXPENSIVE.**
+  `_read_stream_frames` read the response body AND, when that came back
+  empty, went on to iterate the same stream. httpx refuses to read a
+  response it has already streamed, so the SECOND read raised the very
+  error the FIRST read had swallowed. That is what the classifier was
+  handed.
+- **THE FIX.** The transport question comes FIRST: if the error says the
+  request never got there, or that the answer was already read once, it
+  is transient -- whatever else the message says. httpx's stream errors
+  are `RuntimeError` subclasses, so they are recognised by name
+  (`StreamConsumed`, `ResponseNotRead`, `ResponseClosed`). The refusal
+  list holds REFUSALS: the bare word `authentication` is gone.
+  `authentication_error` and `invalid authentication` remain, because
+  those are the provider's own words. And the body is read OR the stream
+  is iterated -- never both.
+- `agentkernel/tests/test_v2161_transport_is_not_a_refusal.py` -- **3 of
+  10 checks fail on v2.2.160**, on the assertion and not on an import.
+  The 7 that pass on both trees are the old cases: a 401 is a dead key,
+  a 402 is periodic, a 429 is transient, a 400 is permanent, an unknown
+  model is not a dead key, a real body is used, and a response whose
+  body could not be read still goes to the SDK's own decoder.
+- **THE RULE.** The provider's answer and the transport's story are
+  different things. A refusal ends the job; a hiccup is worth another
+  try; and a library's advice text is neither. Reading one as the other
+  costs the operator their key, their account and their job.
+- The story and the rule: [10.166].
+
+## The measurement -- v2.2.145 to v2.2.161 -- 2026-10-26
+
+**Five briefs, thirteen runs, and the number the product actually earns.**
 
 This is the index entry for [11.16]. The spec section is the long form:
 what each run found, which defect it was, which fix it produced, and what
@@ -1472,7 +1519,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.157 | -- | -- | -- | -- |
 | v2.2.158 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.159 | -- | -- | -- | -- |
-| v2.2.160 | -- | -- | -- | -- |
+| v2.2.160 | 5 | 0 | 0.000 | 0.000 |
+| v2.2.161 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -1480,9 +1528,9 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.160 rows are empty because that run has not
-been taken yet. The v2.2.160 row is the final run: the same five briefs
-on the deployed **v2.2.160** build -- the build that moves on from the
+The v2.2.157, v2.2.159, v2.2.161 rows are empty because that run has not
+been taken yet. The v2.2.161 row is the final run: the same five briefs
+on the deployed **v2.2.161** build -- the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->
@@ -1493,15 +1541,15 @@ number nobody measured is not written down.
 <!-- measurement:final END -->
 
 <!-- measurement:comparison START -->
-**All eight runs, brief by brief.**
+**All nine runs, brief by brief.**
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - |
-| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL |
+| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL |
 <!-- measurement:comparison END -->
 
 **What each run found, and what it shipped as.**
@@ -1592,14 +1640,17 @@ number nobody measured is not written down.
 
 <!-- measurement:findings START -->
 **What the final run found.** The final run -- the five briefs on the
-deployed **v2.2.160** build -- has not been taken yet, so there is
+deployed **v2.2.161** build -- has not been taken yet, so there is
 nothing to report and no number to print.
 
 What the runs BEFORE it found is in the spec section, in full: the
 v2.2.158 run scored one brief and stopped, because that brief found the
-defect that v2.2.159 fixes, and the v2.2.159 run was stopped fourteen
+defect that v2.2.159 fixes; the v2.2.159 run was stopped fourteen
 minutes in, because the same brief found the defect that v2.2.160
-fixes. The defects are in [10.164] and [10.165].
+fixes; and the v2.2.160 run scored five briefs and every one of them
+was zero, because a transport error was read as a refused credential
+and ended all five jobs. The defects are in [10.164], [10.165] and
+[10.166].
 
 **And the brief that was never scored, DELIVERED.** The v2.2.159
 run's first brief kept running inside the container after the runner was
