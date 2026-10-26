@@ -8960,6 +8960,15 @@ readable message, because "the control plane did not answer" and "this
 deployment has no connections" are different facts and only one of them
 is an emergency.
 
+And the panel says WHICH connections it is. The dashboard already had a
+"Connections" page -- the MCP servers and plugins a bot can call -- and
+the new panel was titled "Connections" too. Two different things
+answering to one name is the same defect this project keeps meeting:
+one name, two answers. It reads "Provider Connections" now, and its
+empty state reads "No provider connections published". The wire name
+(`/api/v2/connections`) did not change: a wire name is not a label an
+operator reads.
+
 #### Measured
 
 `control-plane/tests/test_v2158_connections.py` -- **26 of its 27 checks

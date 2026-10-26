@@ -270,7 +270,7 @@ export function SettingsView() {
           <div className="text-[10px] uppercase tracking-widest text-text-dim mb-2">Advanced</div>
           <div className="rounded-lg border border-amber/30 bg-amber/5 p-3 text-xs text-text-muted">
             <strong className="text-amber">API key source priority</strong>: per-Bot keys (set in each Bot's settings)
-            beat env vars; env vars (from <code className="font-mono">config/secrets.env</code>) beat the master key.
+            beat the Provider Connections above; a key you stored there beats the env vars; env vars (from <code className="font-mono">config/secrets.env</code>) beat the master key.
             So set per-Bot keys only if you want one Bot to use a different provider or a different account than the rest.
           </div>
         </section>

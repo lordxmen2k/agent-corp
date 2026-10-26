@@ -1318,6 +1318,13 @@ operator could not point the product at a provider from the product.
   the panel draws with.
 - The kernel does not change in this version. The story and the rule:
   [10.163].
+- **AND IT SAYS WHICH "CONNECTIONS" IT IS.** The dashboard ALREADY had a
+  "Connections" page -- the MCP servers and plugins a bot can call -- and
+  the new panel was titled "Connections" too, so the operator found two
+  different things answering to one name. The panel now reads "Provider
+  Connections", and its empty state reads "No provider connections
+  published". The wire name is unchanged (`/api/v2/connections`): a wire
+  name is not a label an operator reads.
 
 ## The measurement -- v2.2.145 to v2.2.157 -- 2026-10-25
 

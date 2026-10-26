@@ -382,7 +382,12 @@ export function ConnectionsPanel() {
     <section className="mt-6 rounded-2xl border border-[var(--border)] bg-card p-5">
       <div className="flex items-center gap-2 mb-2">
         <span className="text-base">&#128279;</span>
-        <div className="font-medium">Connections</div>
+        {/* v2.2.158: the dashboard ALREADY has a "Connections" page --
+            the MCP servers and plugins a bot can call. This panel is the
+            PROVIDER connections: the model endpoints and their keys. Two
+            different things must not answer to one name, so this one
+            says which it is. */}
+        <div className="font-medium">Provider Connections</div>
         {loading ? (
           <span className="text-[10px] uppercase tracking-widest text-text-dim ml-auto">
             reading...
@@ -458,7 +463,7 @@ export function ConnectionsPanel() {
 
       {rows.length === 0 && view && !view.alarm && (
         <div className="rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2">
-          <div className="text-sm text-text-muted">No connections published</div>
+          <div className="text-sm text-text-muted">No provider connections published</div>
           <div className="text-[11px] text-text-dim mt-1">
             This control plane published no connections. That is not the same as
             every connection being ready.
