@@ -1884,9 +1884,59 @@ orders**.
   one uses.
 - The story and the rule: [10.174].
 
-## The measurement -- v2.2.145 to v2.2.170 -- 2026-10-26
+## v2.2.171 -- 2026-10-26
 
-**Five briefs, fifteen runs, and the number the product actually earns.**
+**A PIECE MUST NOT WAIT FOR A PIECE THAT NO LONGER EXISTS.**
+
+Found LIVE, by the final measurement's own first brief, on the deployed
+v2.2.170 build: the Tico Coffee brew calculator, job `42a21ee4`, sat in
+`qc_review` until the evaluation gave up on it at the 2400 s timeout.
+
+- **THE TIMELINE**, from the piece histories and the container log:
+  - 12:17:13 the plan: copy, styles, programmer (deps: copy, styles),
+    integrator (deps: copy, styles, programmer; final)
+  - 12:18:18 the QC rejected the stylesheet
+  - 12:18:37 the COO revised it. The revision was created, the old
+    stylesheet was SUPERSEDED, and the programmer's edge was redirected
+    to the revision. In the SAME moment the plan reconcile superseded
+    the PROGRAMMER -- the plan it locked named only the revision, so the
+    programmer was an orphan.
+  - 12:18:57 the revision PASSED. The programmer still waited for the
+    copy, which had not passed yet, so nothing was released.
+  - 12:20:09 the copy PASSED. The programmer's dependencies were all
+    satisfied -- but the programmer was SUPERSEDED, so there was nothing
+    left to release.
+- **THE DEADLOCK.** The INTEGRATOR -- the last owner of `index.html`,
+  kept alive by v2.2.169 -- still waited for the programmer.
+  `Subtask.is_ready` says a piece is ready when every dependency is
+  PASSED, and a SUPERSEDED piece is not PASSED and never will be. So the
+  integrator waited for a corpse for ever: the job could neither ship
+  nor fail, and the evaluation timed out.
+- **THE FIX.** Two rules, and they are the same rule as v2.2.132's,
+  applied to the path v2.2.132 did not cover.
+  - **A piece must not wait for a piece that no longer exists.** When
+    the reconcile supersedes a piece, every surviving piece that depends
+    on it gets that edge repaired: REDIRECTED to the current plan's
+    piece that owns the file the dead piece claimed, or REMOVED when
+    there is nobody to wait for.
+  - **A piece whose dependencies are all satisfied must RUN.** The
+    release used to happen only when a piece *became* PASSED. It now
+    also happens after the edges are repaired, for every blocked piece
+    of the job.
+- **WHAT DOES NOT CHANGE.** A piece that is already SUPERSEDED is a dead
+  branch, and the kernel leaves dead branches alone. A piece whose
+  dependencies are all alive is not touched.
+- `agentkernel/tests/test_v2171_the_piece_does_not_wait_for_a_corpse.py` --
+  **4 of 7 checks fail on v2.2.170**, on the assertion and not on an
+  import. The whole kernel suite is green on the new tree: **1667
+  passed, 5 skipped**.
+- **THE RULE.** A dependency is a debt, and a debt owed to a corpse is
+  not a debt -- it is a lock on nothing.
+- The story and the rule: [10.175].
+
+## The measurement -- v2.2.145 to v2.2.171 -- 2026-10-26
+
+**Five briefs, sixteen runs, and the number the product actually earns.**
 
 This is the index entry for [11.16]. The spec section is the long form:
 what each run found, which defect it was, which fix it produced, and what
@@ -1909,7 +1959,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.160 | 5 | 0 | 0.000 | 0.000 |
 | v2.2.161 | 5 | 2 | 0.400 | 1.000 |
 | v2.2.165 | 1 | 0 | 0.000 | 0.000 |
-| v2.2.170 | -- | -- | -- | -- |
+| v2.2.170 | 1 | 0 | 0.000 | 0.000 |
+| v2.2.171 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -1917,9 +1968,9 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.170 rows are empty because that run has not
-been taken yet. The v2.2.170 row is the final run: the same five briefs
-on the deployed **v2.2.170** build -- the build that moves on from the
+The v2.2.157, v2.2.159, v2.2.171 rows are empty because that run has not
+been taken yet. The v2.2.171 row is the final run: the same five briefs
+on the deployed **v2.2.171** build -- the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->
@@ -1930,15 +1981,15 @@ number nobody measured is not written down.
 <!-- measurement:final END -->
 
 <!-- measurement:comparison START -->
-**All 11 runs, brief by brief.**
+**All 12 runs, brief by brief.**
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 | - |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 | - |
-| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 | - | - |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 | - | - |
+| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - |
 <!-- measurement:comparison END -->
 
 **What each run found, and what it shipped as.**

@@ -288,6 +288,106 @@ def _plan_owners(plan: list[dict[str, Any]] | None,
     return out
 
 
+def repair_dead_edges(tasks: Any, task_id: str,
+                      plan: list[dict[str, Any]] | None) -> list[str]:
+    """A piece must not wait for a piece that no longer exists.
+
+    v2.2.171. THE DEFECT, live, on the deployed v2.2.170 build (the Tico
+    Coffee brew calculator, job ``42a21ee4``).
+
+    The plan was revised at 12:18:37 and the reconcile superseded the
+    Programmer in the same moment. The Integrator -- the last owner of
+    ``index.html`` -- still waited for it. ``Subtask.is_ready`` says a
+    piece is ready when every dependency is PASSED, and a SUPERSEDED
+    piece is not PASSED and never will be. So the Integrator waited for
+    a corpse for ever: the job could neither ship nor fail, it sat in
+    ``qc_review``, and the evaluation gave up on it at the 2400 s
+    timeout.
+
+    v2.2.132 solved this shape for a REVISED piece: the edge is
+    REDIRECTED to the revision. The plan reconcile had no answer for it,
+    because the piece it superseded was DROPPED and not replaced.
+
+    So the rule is the same one, with the same two answers:
+
+    * if the CURRENT PLAN has a piece that owns the file the dead piece
+      claimed, the edge is REDIRECTED to that piece -- the work is still
+      the job's, and somebody is going to do it;
+    * otherwise the edge is REMOVED. The piece it named is gone, and a
+      piece that waits for a piece that no longer exists waits for ever.
+
+    What this does NOT do:
+
+    * it does not touch a piece that is already SUPERSEDED -- that is a
+      dead branch, and the kernel leaves dead branches alone;
+    * it does not touch a piece whose dependencies are all alive;
+    * it does not release anything. Releasing is the dispatcher's job
+      (``tools._release_ready_dependents``), and this module does not
+      publish messages.
+
+    Returns the ids of the pieces whose edges were repaired.
+    """
+    if not tasks or not task_id:
+        return []
+    try:
+        subtasks = list(tasks.all_subtasks(parent_id=task_id))
+    except Exception:  # noqa: BLE001
+        log.exception("plan-reconcile: could not read the pieces of %s",
+                      str(task_id)[:8])
+        return []
+    by_id = {str(getattr(sub, "id", "") or ""): sub for sub in subtasks}
+    plan_ids = plan_subtask_ids(plan)
+    # the piece of the CURRENT PLAN that owns each file.
+    owner_of: dict[str, str] = {}
+    for sub in subtasks:
+        sid = str(getattr(sub, "id", "") or "")
+        if sid not in plan_ids:
+            continue
+        name = _claimed_name(sub)
+        if name and name not in owner_of:
+            owner_of[name] = sid
+
+    repaired: list[str] = []
+    for sub in subtasks:
+        sid = str(getattr(sub, "id", "") or "")
+        if not sid or _state_of(sub) == "superseded":
+            continue
+        deps = list(getattr(sub, "depends_on", None) or [])
+        if not deps:
+            continue
+        new_deps: list[str] = []
+        for dep in deps:
+            dead = by_id.get(str(dep))
+            if dead is None:
+                # The piece is not in the table at all, so it can never
+                # pass. Waiting for it is waiting for ever.
+                continue
+            if _state_of(dead) != "superseded":
+                new_deps.append(str(dep))
+                continue
+            # The piece this edge names is GONE. If the current plan has
+            # somebody who owns the file it claimed, wait for THAT one.
+            name = _claimed_name(dead)
+            target = owner_of.get(name) if name else None
+            if target and target != sid:
+                new_deps.append(target)
+        if new_deps == deps:
+            continue
+        sub.depends_on = new_deps
+        try:
+            tasks.save_subtask(sub)
+        except Exception:  # noqa: BLE001
+            log.exception("plan-reconcile: could not repair the edges of %s",
+                          sid[:8])
+            continue
+        repaired.append(sid)
+        log.info(
+            "plan-reconcile: task %s — piece %s no longer waits for a piece "
+            "that no longer exists (%d edge(s) repaired)",
+            str(task_id)[:8], sid[:8], len(deps) - len(new_deps))
+    return repaired
+
+
 def _keeps_a_declared_file(sub: Any, declared: set[str], missing: set[str],
                             plan_owners: set[str]) -> bool:
     """Does this piece own a file the job is still owed?

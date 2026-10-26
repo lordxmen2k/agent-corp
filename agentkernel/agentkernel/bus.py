@@ -851,6 +851,37 @@ class MessageBus:
                             log.exception(
                                 "auto-deliver: plan reconciliation failed for %s",
                                 t["id"][:8])
+                        # v2.2.171. A piece must not wait for a piece that
+                        # no longer exists, and a piece whose dependencies
+                        # are all satisfied must RUN.
+                        #
+                        # The reconcile is what creates the corpse: it
+                        # supersedes the pieces the current plan dropped.
+                        # The repair is what makes the graph honest again,
+                        # and the release is what makes the job move.
+                        # Live proof: the Tico Coffee brew calculator (job
+                        # 42a21ee4) sat in qc_review until the evaluation
+                        # timed out, because its Integrator -- the last
+                        # owner of index.html -- waited for a piece that
+                        # had been superseded and could never pass.
+                        try:
+                            from . import plan_reconcile as plan_reconcile
+                            plan_reconcile.repair_dead_edges(
+                                store, t["id"], self._existing_plans.get(t["id"]))
+                        except Exception:  # noqa: BLE001
+                            log.exception(
+                                "auto-deliver: the edge repair failed for %s",
+                                t["id"][:8])
+                        try:
+                            from . import tools as _tools
+                            cid = (self._company_id_for(t["id"])
+                                   or getattr(self, "_company_id", "") or "")
+                            await _tools._release_ready_dependents(
+                                _tools._DispatchCtx(store, self, cid), t["id"])
+                        except Exception:  # noqa: BLE001
+                            log.exception(
+                                "auto-deliver: the release sweep failed for %s",
+                                t["id"][:8])
                     parent_subs = subs_by_parent.get(t["id"], [])
                     # v2.2.40: the subtask guards below read subtask
                     # state, so they must read it from the single writer

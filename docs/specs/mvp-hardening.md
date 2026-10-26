@@ -9936,8 +9936,93 @@ The general rule, which now has forty-three instances behind it:
   them will answer a sort differently from one that holds none. The
   reader has to say what an absent pin MEANS, and the reader has to be
   the same one the other reader uses.
+* **a piece must not wait for a piece that no longer exists.** A
+  dependency is a debt, and a debt owed to a corpse is not a debt -- it
+  is a lock on nothing. The repair has to happen where the corpse is
+  made, and the release has to happen wherever the debt is paid, not
+  only where the payer passed.
 
-### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.170)
+### 10.175 A PIECE MUST NOT WAIT FOR A PIECE THAT NO LONGER EXISTS (v2.2.171)
+
+**Problem.** Found LIVE, by the final measurement's own first brief, on
+the deployed v2.2.170 build: the Tico Coffee brew calculator, job
+`42a21ee4`, sat in `qc_review` until the evaluation gave up on it at the
+2400 s timeout.
+
+The timeline, from the piece histories and the container log:
+
+    12:17:13  the plan: copy, styles, programmer (deps: copy, styles),
+              integrator (deps: copy, styles, programmer; final)
+    12:18:18  the QC rejected the stylesheet
+    12:18:37  the COO revised it. The revision was created, the old
+              stylesheet was SUPERSEDED, and the programmer's edge was
+              redirected to the revision. In the SAME moment the plan
+              reconcile superseded the PROGRAMMER -- the plan it locked
+              named only the revision, so the programmer was an orphan.
+    12:18:57  the revision PASSED. The programmer still waited for the
+              copy, which had not passed yet, so nothing was released.
+    12:20:09  the copy PASSED. The programmer's dependencies were all
+              satisfied -- but the programmer was SUPERSEDED, so there
+              was nothing left to release.
+
+And the INTEGRATOR -- the last owner of `index.html`, kept alive by
+[10.169] -- still waited for the programmer.
+`Subtask.is_ready` says a piece is ready when every dependency is
+PASSED, and a SUPERSEDED piece is not PASSED and never will be.
+
+**So the integrator waited for a corpse for ever.** The job could
+neither ship nor fail. It sat there, and the evaluation timed out.
+
+**The fix.** Two rules, and they are the same rule as v2.2.132's,
+applied to the path v2.2.132 did not cover.
+
+1. **A piece must not wait for a piece that no longer exists.** When
+   the reconcile supersedes a piece, every surviving piece that depends
+   on it gets that edge **repaired**:
+   - if the CURRENT PLAN has a piece that owns the file the dead piece
+     claimed, the edge is **redirected** to that piece -- the work is
+     still the job's, and somebody is going to do it;
+   - otherwise the edge is **removed**. The piece it named is gone, and
+     a piece that waits for a piece that no longer exists waits for
+     ever.
+
+2. **A piece whose dependencies are all satisfied must RUN.** The
+   release used to happen only when a piece *became* PASSED. It now
+   also happens after the edges are repaired, and it happens for every
+   blocked piece of the job -- whatever made the dependencies satisfied.
+
+**What this does NOT change.** A piece that is already SUPERSEDED is a
+dead branch, and the kernel leaves dead branches alone. A piece whose
+dependencies are all alive is not touched. The redirect does not fire
+against a corpse: v2.2.152 already said that, and it still holds.
+
+#### Measured
+
+`agentkernel/tests/test_v2171_the_piece_does_not_wait_for_a_corpse.py`
+-- **4 of its 7 checks fail on the pre-fix tree (v2.2.170)**, on the
+assertion and not on an import. The failures say what is still waiting:
+
+    AssertionError: '8d87ce5d-...' unexpectedly found in [...]
+      : the survivor still waits for the piece that was superseded: a
+      superseded piece is not PASSED and never will be, so the job can
+      never ship
+
+The 3 that pass on both trees are the old cases that must not change: a
+live dependency is not touched, a superseded piece is not rewritten,
+and a piece that is still waiting is not released.
+
+The whole kernel suite is green on the new tree: **1667 passed, 5
+skipped**.
+
+The general rule, which now has forty-four instances behind it:
+
+* **a piece must not wait for a piece that no longer exists.** A
+  dependency is a debt, and a debt owed to a corpse is not a debt --
+  it is a lock on nothing. The repair has to happen where the corpse
+  is made, and the release has to happen wherever the debt is paid,
+  not only where the payer passed.
+
+### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.171)
 
 The spread is **36 briefs** and every one of them carries an explicit
 `defect` -- a change to the reference deliverable that a reviewer would
@@ -9953,7 +10038,7 @@ measures one thing:
 | `sablewood-logo-suite` | exact structure | three SVGs with the right canvas, the right inks, live text, and forbidden elements |
 | `grayling-settlement-reconciliation` | exact arithmetic | a settlement statement whose fee is the per-row floored sum, and a memo that agrees with it to the cent |
 
-**Fifteen runs, the last fourteen on the same briefs**, so they can be
+**Sixteen runs, the last fifteen on the same briefs**, so they can be
 read side by side. The first one is a single brief, and it is the one
 that failed hardest. The v2.2.152 run got three of its five briefs
 before MiniMax's Token Plan window ran out and the rest of them parked;
@@ -9974,10 +10059,10 @@ rather than hidden, because a zero that the provider caused is not the
 same zero as a product caused, and a report that cannot tell them apart
 is not a report.
 
-The comparison table below has **eleven** columns and not fifteen,
+The comparison table below has **twelve** columns and not sixteen,
 because the v2.2.154 run was stopped before the runner wrote its report
 file, the v2.2.157 run was never taken, the v2.2.159 run was stopped
-before its first brief finished, and the v2.2.170 run -- the final one --
+before its first brief finished, and the v2.2.171 run -- the final one --
 has not been taken yet. Those
 runs' FINDINGS are in this section, in full; what is missing is a table
 cell, and a cell is marked as missing rather than filled in with a
@@ -10552,7 +10637,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is the same five briefs on the deployed **v2.2.170** build
+The final run is the same five briefs on the deployed **v2.2.171** build
 -- the build whose job list is PINNED FIRST and then NEWEST FIRST BY
 CREATION (and whose NULL pins sort with the unpinned ones), whose list
 can be searched and sorted either way, whose every shipped job carries a
@@ -10644,26 +10729,38 @@ brief and one zero, because a short run is recorded rather than hidden,
 and a benchmark that cannot tell the reader which zero is the product's
 and which is the provider's is not a benchmark.
 
+**And the v2.2.170 run found ANOTHER one.** The same shape, one version
+later: the brief still timed out at 2400 s, and the reason was in the
+piece histories. The plan was revised, the reconcile superseded the
+PROGRAMMER in the same moment, and the INTEGRATOR -- the last owner of
+`index.html`, kept alive by [10.169] -- still waited for it. A
+superseded piece is not PASSED and never will be, so the integrator
+waited for a corpse for ever and the job could neither ship nor fail.
+That is [10.175]. The run got one brief and one zero, and it was
+stopped on purpose for the same reason the v2.2.165 run was: a build
+with a known defect is not the build that ships.
+
 **What this run did not measure.** The last complete run measured the
 **v2.2.161** build, and this release ships **v2.2.164** through
-**v2.2.170** on top of it -- the job list, the README, the readable
-conversation, the orphan sweep that caused the v2.2.165 zero, and the
-NULL pin that put a seam in the middle of the list. All
+**v2.2.171** on top of it -- the job list, the README, the readable
+conversation, the orphan sweep that caused the v2.2.165 zero, the NULL
+pin that put a seam in the middle of the list, and the dead-edge repair
+that caused the v2.2.170 zero. All
 of them land AFTER that run, so it is not the measurement of the build
 that ships: the run that closes the release is taken on the deployed
-**v2.2.170** build, and it is the one the tables above are waiting for.
+**v2.2.171** build, and it is the one the tables above are waiting for.
 <!-- measurement:findings END -->
 
 <!-- measurement:comparison START -->
-#### All 11 runs, side by side
+#### All 12 runs, side by side
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) | 1.000 | - |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) | 1.000 | - |
-| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) | 1.000 | - | - |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) | 1.000 | - | - |
+| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - |
 <!-- measurement:comparison END -->
 
 <!-- measurement:runs START -->
@@ -10681,7 +10778,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.160**: 5 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.161**: 5 briefs, 2 passed, mean 0.400, spread 1.000.
 * **v2.2.165**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.170**: not taken yet.
+* **v2.2.170**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.171**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What still does not work
@@ -10858,10 +10956,10 @@ that ships: the run that closes the release is taken on the deployed
   in the budget the product promises is a real limit, and raising the
   budget would only hide it.
 
-#### The general rules, and the forty-three instances behind them
+#### The general rules, and the forty-four instances behind them
 
 Every rule below was found by a live run and written down in the section
-that found it -- [10.145] through [10.174]. The tally the spec keeps --
+that found it -- [10.145] through [10.175]. The tally the spec keeps --
 "the general rule, which now has N instances behind it" -- is the count of
 the instances those sections produced, and it is the honest way to say how
 much of this is evidence rather than opinion.
@@ -10952,3 +11050,8 @@ much of this is evidence rather than opinion.
   them will answer a sort differently from one that holds none. The
   reader has to say what an absent pin MEANS, and the reader has to be
   the same one the other reader uses.
+* **a piece must not wait for a piece that no longer exists.** A
+  dependency is a debt, and a debt owed to a corpse is not a debt -- it
+  is a lock on nothing. The repair has to happen where the corpse is
+  made, and the release has to happen wherever the debt is paid, not
+  only where the payer passed.

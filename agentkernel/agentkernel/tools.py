@@ -3961,6 +3961,24 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         log.exception("submit_plan: plan reconciliation failed for %s",
                       str(task_id)[:8])
 
+    # v2.2.171. A piece must not wait for a piece that no longer exists,
+    # and a piece whose dependencies are all satisfied must RUN.
+    #
+    # This is where the corpse is made: the reconcile above supersedes
+    # the pieces the new plan dropped. The repair makes the graph honest
+    # again, and the release makes the job move.
+    try:
+        from . import plan_reconcile as plan_reconcile
+        plan_reconcile.repair_dead_edges(ctx.tasks, task_id, plan_record)
+    except Exception:  # noqa: BLE001
+        log.exception("submit_plan: the edge repair failed for %s",
+                      str(task_id)[:8])
+    try:
+        await _release_ready_dependents(ctx, task_id)
+    except Exception:  # noqa: BLE001
+        log.exception("submit_plan: the release sweep failed for %s",
+                      str(task_id)[:8])
+
     refused_ids = {str(r.get("subtask_id")) for r in refused}
     deferred = [s.id for s, _ in created
                 if s.id not in dispatched and s.id not in refused_ids]
@@ -7944,6 +7962,85 @@ def _dispatched_spec(spec: Any) -> Any:
     out = dict(spec)
     out.pop(key, None)
     return out
+
+
+class _DispatchCtx:
+    """The little the dispatcher needs: the store, the bus, the company.
+
+    v2.2.171. The bus's own watchdog has to release a piece, and it has
+    no ``ctx`` -- it IS the bus. This is the whole of what
+    ``_dispatch`` reads, so a caller that has the three can dispatch.
+    """
+
+    def __init__(self, tasks: Any, bus: Any, company_id: str = "") -> None:
+        self.tasks = tasks
+        self.bus = bus
+        self.company_id = company_id
+
+
+async def _release_ready_dependents(ctx, task_id: str) -> list[str]:
+    """Release every BLOCKED piece whose dependencies are all PASSED.
+
+    v2.2.171. ``_release_dependents`` releases the dependents of ONE
+    piece, and only when THAT piece becomes PASSED -- so it is called
+    from the QC verdict and from the state change, and nowhere else.
+
+    That is not enough. A piece whose dependencies were satisfied by
+    something ELSE never got released, and it sat in ``blocked`` for
+    ever. THE DEFECT, live, on the deployed v2.2.170 build (the Tico
+    Coffee brew calculator, job ``42a21ee4``):
+
+    * 12:18:18 the QC rejected the Designer's stylesheet;
+    * 12:18:37 the COO revised it. The revision PASSED at 12:18:57 --
+      but the Programmer still waited for the COPY, which had not passed
+      yet, so it was not released then;
+    * 12:20:09 the copy PASSED, and the Programmer's dependencies were
+      all satisfied -- but the Programmer had been SUPERSEDED at
+      12:18:37, in the same moment the plan was revised, so nothing was
+      left to release;
+    * and the Integrator, the last owner of ``index.html``, still waited
+      for the Programmer. A SUPERSEDED piece is not PASSED and never
+      will be, so the Integrator waited for a corpse, the job could
+      neither ship nor fail, and the evaluation gave up on it at the
+      2400 s timeout.
+
+    So this is the general sweep: whatever made the dependencies
+    satisfied -- a verdict, a revision, a repaired edge -- a piece whose
+    dependencies are all PASSED now RUNS.
+
+    It never releases a piece whose dependencies are not all PASSED, and
+    it never releases the same piece twice: the piece leaves ``blocked``
+    the first time, and ``blocked`` is where it has to be to be a
+    candidate.
+    """
+    from .task import SubtaskState
+    try:
+        siblings = ctx.tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the pieces of %s", str(task_id)[:8])
+        return []
+    all_map = {s.id: s for s in siblings}
+    released: list[str] = []
+    for s in siblings:
+        if s.state != SubtaskState.BLOCKED:
+            continue
+        if not s.is_ready(all_map):
+            continue
+        s.transition(SubtaskState.READY, by="harness",
+                     note="its dependencies are satisfied")
+        try:
+            ctx.tasks.save_subtask(s)
+        except Exception:  # noqa: BLE001
+            log.exception("could not save the released piece %s", s.id[:8])
+            continue
+        released.append(s.id)
+        log.info("release: piece %s (%s) was released -- every dependency "
+                 "is satisfied", s.id[:8], s.title)
+        try:
+            await _dispatch(s, ctx)
+        except Exception:  # noqa: BLE001
+            log.exception("could not dispatch the released piece %s", s.id[:8])
+    return released
 
 
 async def _dispatch(sub, ctx) -> None:

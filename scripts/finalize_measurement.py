@@ -61,6 +61,7 @@ RUNS: list[tuple[str, str | None]] = [
     # reason it is kept is that a short run is recorded, not hidden.
     ("v2.2.165", "evals/live-report-stress-v2165.json"),
     ("v2.2.170", "evals/live-report-stress-v2170.json"),
+    ("v2.2.171", "evals/live-report-stress-v2171.json"),
 ]
 
 #: The one run whose report the runner never wrote: the run was stopped
@@ -70,11 +71,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.170"
-FINAL_REPORT = "evals/live-report-stress-v2170.json"
+FINAL_LABEL = "v2.2.171"
+FINAL_REPORT = "evals/live-report-stress-v2171.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.170"
+FINAL_BUILD = "v2.2.171"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
