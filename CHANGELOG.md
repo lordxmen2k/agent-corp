@@ -1833,7 +1833,58 @@ build: the Tico Coffee brew calculator, job `b4751f79`, timed out at
   file nobody's.
 - The story and the rule: [10.173].
 
-## The measurement -- v2.2.145 to v2.2.169 -- 2026-10-26
+## v2.2.170 -- 2026-10-26
+
+**A NULL PIN IS NOT A PIN.**
+
+Found LIVE, by the probe that v2.2.166 shipped, on the deployed build:
+the API's job list and the DASHBOARD's job list were in **different
+orders**.
+
+- **THE DEFECT.** The list is ordered by `pinned DESC`, and SQLite sorts
+  NULL **last** in a DESC order. The live database holds **226 of its
+  353** threads with `pinned = NULL` -- every legacy thread whose pin
+  was never set -- and every one of them was pushed to the **bottom** of
+  the list, below every job that had been explicitly unpinned, whatever
+  their creation dates.
+
+  So the list was not "PINNED FIRST, then NEWEST FIRST BY CREATION":
+  there was a hidden **seam** in the middle of it, at position **127 of
+  353**. The newer half of the list and the older half were in different
+  orders.
+
+  And the API and the dashboard disagreed about it -- **9 positions**
+  apart -- because the API serialises `pinned` as a bool (so a NULL
+  arrives as `False`) and the dashboard sorts on that bool, while the
+  API's SQL sorts NULLs to the bottom. The two lists were different
+  lists, and the PAGINATION is built on the API's order, so page 1 of
+  the API held one set of jobs and the dashboard rendered another.
+- **THE FIX.** One expression, in the ONE place that owns the order:
+  `COALESCE(pinned, 0) DESC`. A thread that was never pinned is
+  unpinned, and it sorts with every other unpinned thread, by creation.
+  Both orders use it -- newest and oldest.
+- **WHAT DOES NOT CHANGE.** The pin is still first in both orders, and
+  the tie-break is still "the one that is MOVING goes first". The data
+  is not touched: the legacy rows keep their NULL, because a migration
+  that rewrites 226 rows of a live customer's database is a bigger risk
+  than one expression in one query.
+- **THE TEST HAS TO BUILD THE LEGACY SCHEMA.** The current model says
+  `pinned` is `nullable=False`, so a database created today cannot hold
+  the state the live one is in -- and the test proved nothing the first
+  time it was written, because SQLAlchemy applies a column default when
+  the attribute is `None`, so `pinned=None` stored a zero. The test now
+  creates the table from the model's own DDL with the NOT NULL taken off,
+  which is what the live database actually has.
+- `control-plane/tests/test_v2170_a_null_pin_is_not_a_pin.py` -- **3 of 6
+  checks fail on v2.2.169**, on the assertion and not on an import. The
+  failures say which job came first:
+  `AssertionError: 't-unpinned' != 't-null-pinned'`.
+- **THE RULE.** An absent value is not a value. The reader has to say
+  what an absent pin MEANS, and it has to be the same reader the other
+  one uses.
+- The story and the rule: [10.174].
+
+## The measurement -- v2.2.145 to v2.2.170 -- 2026-10-26
 
 **Five briefs, fifteen runs, and the number the product actually earns.**
 
@@ -1858,7 +1909,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.160 | 5 | 0 | 0.000 | 0.000 |
 | v2.2.161 | 5 | 2 | 0.400 | 1.000 |
 | v2.2.165 | 1 | 0 | 0.000 | 0.000 |
-| v2.2.169 | -- | -- | -- | -- |
+| v2.2.170 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -1866,9 +1917,9 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.169 rows are empty because that run has not
-been taken yet. The v2.2.169 row is the final run: the same five briefs
-on the deployed **v2.2.169** build -- the build that moves on from the
+The v2.2.157, v2.2.159, v2.2.170 rows are empty because that run has not
+been taken yet. The v2.2.170 row is the final run: the same five briefs
+on the deployed **v2.2.170** build -- the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->
@@ -2021,10 +2072,11 @@ a short run is recorded rather than hidden.
 
 **What it did not measure.** The last complete run measured the
 **v2.2.161** build, and this release ships **v2.2.164** through
-**v2.2.169** on top of it -- the job list, the README, the readable
-conversation, and the orphan sweep that caused the v2.2.165 zero. All of
+**v2.2.170** on top of it -- the job list, the README, the readable
+conversation, the orphan sweep that caused the v2.2.165 zero, and the
+NULL pin that put a seam in the middle of the list. All of
 them land AFTER it, so the run that closes the release is taken on the
-deployed **v2.2.169** build, and it is the one the tables above are
+deployed **v2.2.170** build, and it is the one the tables above are
 waiting for.
 
 **And the brief that was never scored, DELIVERED.** The v2.2.159

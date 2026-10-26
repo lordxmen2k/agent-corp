@@ -60,7 +60,7 @@ RUNS: list[tuple[str, str | None]] = [
     # the defect that v2.2.169 fixes. One brief, one zero, and the
     # reason it is kept is that a short run is recorded, not hidden.
     ("v2.2.165", "evals/live-report-stress-v2165.json"),
-    ("v2.2.169", "evals/live-report-stress-v2169.json"),
+    ("v2.2.170", "evals/live-report-stress-v2170.json"),
 ]
 
 #: The one run whose report the runner never wrote: the run was stopped
@@ -70,11 +70,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.169"
-FINAL_REPORT = "evals/live-report-stress-v2169.json"
+FINAL_LABEL = "v2.2.170"
+FINAL_REPORT = "evals/live-report-stress-v2170.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.169"
+FINAL_BUILD = "v2.2.170"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -90,9 +90,10 @@ QUOTA_ERROR = (
 #: heading above it does.
 FINAL_LEAD = (f"The final run is the same five briefs on the deployed "
               f"**{FINAL_BUILD}** build -- the build whose job list is "
-              f"PINNED FIRST and then NEWEST FIRST BY CREATION, whose list "
-              f"can be searched and sorted either way, whose every shipped "
-              f"job carries a README, whose conversation is readable by a "
+              f"PINNED FIRST and then NEWEST FIRST BY CREATION (and whose "
+              f"NULL pins sort with the unpinned ones), whose list can be "
+              f"searched and sorted either way, whose every shipped job "
+              f"carries a README, whose conversation is readable by a "
               f"human, and whose plan reconcile does not orphan the last "
               f"owner of a file the job is still owed.")
 

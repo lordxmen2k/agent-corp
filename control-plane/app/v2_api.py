@@ -640,11 +640,35 @@ def list_threads(request: Request = None, limit: int = 0, offset: int = 0,
         # The TIE-BREAK is the same in both too: two jobs created in the
         # same second, the one that is MOVING goes first. A tie-break is
         # not a direction.
+        #
+        # v2.2.170. A NULL PIN IS NOT A PIN.
+        #
+        # `Thread.pinned.desc()` is `ORDER BY pinned DESC`, and SQLite
+        # sorts NULL LAST in a DESC order -- so every legacy thread whose
+        # `pinned` was never set (226 of the 353 on the live database)
+        # was pushed to the BOTTOM of the list, below every job that had
+        # been explicitly unpinned, whatever their creation dates.
+        #
+        # That broke the rule in two ways at once. The list was not
+        # "PINNED FIRST, then NEWEST FIRST BY CREATION" -- there was a
+        # hidden seam in the middle of it. And the API's order and the
+        # DASHBOARD's order disagreed, because the API serialises
+        # `pinned` as a bool (so NULL becomes False) and the dashboard
+        # sorts on that bool. The two lists differed at 9 positions on
+        # the live database -- which is the defect v2.2.164 was written
+        # to kill, back again through a different door.
+        #
+        # The fix is ONE expression, and it is in the ONE place that
+        # owns the order: COALESCE(pinned, 0). A thread that was never
+        # pinned is unpinned, and it sorts with every other unpinned
+        # thread, by creation.
+        from sqlalchemy import func
+        pin = func.coalesce(Thread.pinned, 0)
         if want_order == "oldest":
-            query = query.order_by(Thread.pinned.desc(), Thread.created_at.asc(),
+            query = query.order_by(pin.desc(), Thread.created_at.asc(),
                                    Thread.updated_at.desc())
         else:
-            query = query.order_by(Thread.pinned.desc(), Thread.created_at.desc(),
+            query = query.order_by(pin.desc(), Thread.created_at.desc(),
                                    Thread.updated_at.desc())
         if limit and limit > 0:
             query = query.offset(max(0, offset)).limit(limit)

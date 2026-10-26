@@ -9625,6 +9625,9 @@ disagree in the first place (v2.2.164).
 - **The order lives in ONE exported function** (`orderThreads`), the same
   one v2.2.164 put there, so the view can be bundled and asked what order
   it renders.
+- **The pin is COALESCE'd.** A thread that was never pinned is unpinned,
+  and it sorts with every other unpinned thread. That was a defect of
+  its own, found by the probe this section shipped, and it is [10.174].
 
 **What this does NOT change.** PINNED stays first in BOTH orders -- that
 is what pinning is FOR, and a pinned job is the one the customer wants to
@@ -9862,7 +9865,79 @@ The general rule, which now has forty-two instances behind it:
   sweep has to ask "does anybody still own this?" before it asks "is
   this piece in the plan?"
 
-### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.169)
+### 10.174 A NULL PIN IS NOT A PIN (v2.2.170)
+
+**Problem.** Found LIVE, by the probe that v2.2.166 shipped, on the
+deployed build: the API's job list and the DASHBOARD's job list were in
+**different orders**.
+
+The list is ordered by `pinned DESC`, and SQLite sorts NULL **last** in
+a DESC order. The live database holds **226 of its 353** threads with
+`pinned = NULL` -- every legacy thread whose pin was never set -- and
+every one of them was pushed to the **bottom** of the list, below every
+job that had been explicitly unpinned, whatever their creation dates.
+
+So the list was not "PINNED FIRST, then NEWEST FIRST BY CREATION". There
+was a hidden **seam** in the middle of it, at position **127 of 353**:
+the newer half of the list and the older half were in different orders.
+
+And the API and the dashboard disagreed about it -- **9 positions**
+apart. That is because the API serialises `pinned` as a bool (so a NULL
+arrives as `False`) and the dashboard sorts on that bool, while the
+API's SQL sorts NULLs to the bottom. The two lists were different
+lists, and the PAGINATION is built on the API's order, so page 1 of the
+API held one set of jobs and the dashboard rendered another. That is the
+defect v2.2.164 was written to kill, back again through a different
+door.
+
+**The fix.** One expression, in the ONE place that owns the order:
+
+    COALESCE(pinned, 0) DESC
+
+A thread that was never pinned is **unpinned**, and it sorts with every
+other unpinned thread, by creation. Both orders use it -- newest and
+oldest -- because a NULL is a NULL in either direction.
+
+**What this does NOT change.** The pin is still first in both orders, and
+the tie-break is still "the one that is MOVING goes first". A pinned
+job is still a pinned job. And the data is not touched: the legacy rows
+keep their NULL, because a migration that rewrites 226 rows of a live
+customer's database is a bigger risk than one expression in one query.
+
+**Why the test has to build the LEGACY schema.** The current model says
+`pinned` is `nullable=False`, so a database created today cannot hold
+the state the live one is in. A test that built its table from the model
+would prove nothing -- and it DID prove nothing the first time it was
+written, because SQLAlchemy applies a column default when the attribute
+is `None`, so `pinned=None` stored a zero. The test now creates the
+table from the model's own DDL with the NOT NULL taken off, which is
+what the live database actually has.
+
+#### Measured
+
+`control-plane/tests/test_v2170_a_null_pin_is_not_a_pin.py` -- **3 of
+its 6 checks fail on the pre-fix tree (v2.2.169)**, on the assertion and
+not on an import. The failures say which job came first:
+
+    AssertionError: 't-unpinned' != 't-null-pinned'
+    AssertionError: Lists differ: ['t-pinned', 't-unpinned',
+      't-null-pinned', 't-oldest'] != ['t-pinned', 't-null-pinned',
+      't-unpinned', 't-oldest']
+
+The 3 that pass on both trees are the old cases that must not change: a
+pinned job is still first, the newest job by creation is still first,
+and two jobs created in the same second are still ordered by which one
+is moving.
+
+The general rule, which now has forty-three instances behind it:
+
+* **an absent value is not a value.** A NULL is the absence of a
+  decision, not a decision of its own, and a database that holds 226 of
+  them will answer a sort differently from one that holds none. The
+  reader has to say what an absent pin MEANS, and the reader has to be
+  the same one the other reader uses.
+
+### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.170)
 
 The spread is **36 briefs** and every one of them carries an explicit
 `defect` -- a change to the reference deliverable that a reviewer would
@@ -9902,7 +9977,7 @@ is not a report.
 The comparison table below has **eleven** columns and not fifteen,
 because the v2.2.154 run was stopped before the runner wrote its report
 file, the v2.2.157 run was never taken, the v2.2.159 run was stopped
-before its first brief finished, and the v2.2.169 run -- the final one --
+before its first brief finished, and the v2.2.170 run -- the final one --
 has not been taken yet. Those
 runs' FINDINGS are in this section, in full; what is missing is a table
 cell, and a cell is marked as missing rather than filled in with a
@@ -10477,12 +10552,13 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is the same five briefs on the deployed **v2.2.169** build
+The final run is the same five briefs on the deployed **v2.2.170** build
 -- the build whose job list is PINNED FIRST and then NEWEST FIRST BY
-CREATION, whose list can be searched and sorted either way, whose every
-shipped job carries a README, whose conversation is readable by a human,
-and whose plan reconcile does not orphan the last owner of a file the
-job is still owed.
+CREATION (and whose NULL pins sort with the unpinned ones), whose list
+can be searched and sorted either way, whose every shipped job carries a
+README, whose conversation is readable by a human, and whose plan
+reconcile does not orphan the last owner of a file the job is still
+owed.
 
 It has not been taken yet. The run before it found a defect, the fix for
 that defect is the build this run measures, and a measurement is only
@@ -10570,11 +10646,12 @@ and which is the provider's is not a benchmark.
 
 **What this run did not measure.** The last complete run measured the
 **v2.2.161** build, and this release ships **v2.2.164** through
-**v2.2.169** on top of it -- the job list, the README, the readable
-conversation, and the orphan sweep that caused the v2.2.165 zero. All
+**v2.2.170** on top of it -- the job list, the README, the readable
+conversation, the orphan sweep that caused the v2.2.165 zero, and the
+NULL pin that put a seam in the middle of the list. All
 of them land AFTER that run, so it is not the measurement of the build
 that ships: the run that closes the release is taken on the deployed
-**v2.2.169** build, and it is the one the tables above are waiting for.
+**v2.2.170** build, and it is the one the tables above are waiting for.
 <!-- measurement:findings END -->
 
 <!-- measurement:comparison START -->
@@ -10604,7 +10681,7 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.160**: 5 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.161**: 5 briefs, 2 passed, mean 0.400, spread 1.000.
 * **v2.2.165**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.169**: not taken yet.
+* **v2.2.170**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What still does not work
@@ -10781,10 +10858,10 @@ that ships: the run that closes the release is taken on the deployed
   in the budget the product promises is a real limit, and raising the
   budget would only hide it.
 
-#### The general rules, and the forty-two instances behind them
+#### The general rules, and the forty-three instances behind them
 
 Every rule below was found by a live run and written down in the section
-that found it -- [10.145] through [10.173]. The tally the spec keeps --
+that found it -- [10.145] through [10.174]. The tally the spec keeps --
 "the general rule, which now has N instances behind it" -- is the count of
 the instances those sections produced, and it is the honest way to say how
 much of this is evidence rather than opinion.
@@ -10870,3 +10947,8 @@ much of this is evidence rather than opinion.
   failure lands on whichever piece happens to be working. The orphan
   sweep has to ask "does anybody still own this?" before it asks "is
   this piece in the plan?"
+* **an absent value is not a value.** A NULL is the absence of a
+  decision, not a decision of its own, and a database that holds 226 of
+  them will answer a sort differently from one that holds none. The
+  reader has to say what an absent pin MEANS, and the reader has to be
+  the same one the other reader uses.
