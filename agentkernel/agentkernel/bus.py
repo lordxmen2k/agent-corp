@@ -3256,6 +3256,16 @@ class MessageBus:
             "piece_correction_given": 0,
             "piece_redispatched": 0,
             "piece_failed_no_work": 0,
+            # v2.2.173: the hand-over of the file the QC rejected was
+            # refused three times and the worker never redid the work, so
+            # the piece was failed and the COO was told to re-plan it. It
+            # is the SAME shape as "piece_failed_no_work": the kernel
+            # stopped a loop, the job's plan changed, and the job needed
+            # a rescue. It is an INTERVENTION, so it is registered here
+            # rather than invented at the call site -- an unregistered
+            # counter is dropped by the loader and its count resets on
+            # every restart.
+            "revision_handoff_refusal_capped": 0,
             # v2.2.146: a piece was failed because the deliverable is a
             # SET and the missing files could not be produced. The
             # kernel stopped asking (the ask is capped per file) and

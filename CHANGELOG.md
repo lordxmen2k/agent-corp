@@ -1948,7 +1948,94 @@ v2.2.170 build: the Tico Coffee brew calculator, job `42a21ee4`, sat in
   not a debt -- it is a lock on nothing.
 - The story and the rule: [10.175].
 
-## The measurement -- v2.2.145 to v2.2.171 -- 2026-10-26
+## v2.2.172 -- 2026-10-26
+
+**THE QC MUST RECORD WHAT IT JUDGED.**
+
+Found LIVE, by the final measurement's own first brief, on the deployed
+v2.2.171 build: the Tico Coffee brew calculator, job `020b839b`.
+
+- **THE HOLE.** The Designer's visual spec was auto-failed by the
+  **deterministic check** at 13:20:18 --
+  `contains banned phrase: 'placeholder'; missing required section:
+  'dimensions'; missing required section: 'on-asset text'` -- and the
+  piece's `qc_content_hash` was **empty**. The piece the *model* QC had
+  passed in the same job carried one (`2d6b8e33264a03d9fa2a83d51e2f58a1`).
+- **WHY THE HASH MATTERS.** It is the answer to "did the worker redo the
+  work?". The reader that asks that question ([10.129]) compares the file
+  on disk with the hash the QC recorded. With no hash the reader had
+  nothing to compare, said "I cannot tell", and let the hand-over gate
+  hand the **rejected bytes** straight back to the QC:
+  - 13:20:18 the visual spec is auto-failed (23972 bytes on disk)
+  - 13:22:52 the revision is dispatched
+  - 13:23:07 the file is handed to the QC -- UNCHANGED, mtime 13:20:18
+  - 13:27:26 the second revision is dispatched
+  - 13:27:37 the SAME bytes are handed to the QC again
+- **THE PROOF THAT IT WAS THE HASH AND NOTHING ELSE** is on the same
+  build, in the same log, minutes apart: when the *model* QC rejected a
+  file for another job, the gate fired exactly as it should --
+  `hand-off on disk REFUSED for be537754: the file at
+  jobs/be537754-.../index.html is the version the QC REJECTED (content
+  hash b552da428ec69f51a2ff35bceb53d674)`.
+- **THE FIX.** The deterministic check is a QC too, so it records the
+  content it judged.
+  - **ONE fingerprint implementation.** `tools._qc_judged_fingerprint(ctx,
+    sub, path)` computes the fingerprint of the content a QC judged for a
+    piece. The model's QC verdict handler and the deterministic check
+    both call it, with the **same arguments** as before, so the hashes
+    already on disk stay comparable with the ones written from now on.
+  - **The auto-fail writes the hash**, before it saves the piece, exactly
+    as the model's QC does.
+- `agentkernel/tests/test_v2172_the_qc_records_what_it_judged.py` --
+  **4 of 8 checks fail on v2.2.171**, on the assertion and not on an
+  import. The 4 that pass on both trees are the old cases that must not
+  change: the deterministic check still auto-fails the piece, a revision
+  that rewrote the file still hands over, a first draft is unaffected, and
+  the model's QC still records the **same** fingerprint it recorded
+  before.
+- The story and the rule: [10.176].
+
+## v2.2.173 -- 2026-10-26
+
+**THE REFUSAL MUST BE CAPPED.**
+
+Found LIVE, in the same container log, while reading the proof for
+v2.2.172.
+
+- **THE LOOP.** The [10.129] gate refuses to hand over the file the QC
+  already rejected and tells the worker to redo the work. That is right.
+  It was also a loop: `cf04de83` was refused **734 times** over 38
+  minutes (09:54:46 -> 10:32:26, 599 distinct minutes), `be537754` 121
+  times over 22 minutes, `a1c9c5c8` 77 times over 33 minutes. Every
+  refusal is a turn, a model call and a message to a worker that was not
+  changing its mind.
+- **THE HOUSE ALREADY KNOWS THE RULE.** A correction the model ignores
+  twice is not information; it is a loop. The same is true of the
+  refusal -- and v2.2.172 would have moved the deterministic rejections
+  into this same loop.
+- **THE FIX.** The refusal is capped at **three**, and then the piece
+  FAILS.
+  - **The count lives on the PIECE**, in its notes, because the piece is
+    the thing that is being asked again: the agent is recreated per turn,
+    the piece is not. A cap that resets each turn is not a cap.
+  - **At the cap the piece fails**, with the reason in its transition
+    note, and the COO is told to re-plan it. A failed piece is a piece the
+    COO re-plans, and a job with a failed piece can still finish. A
+    refusal that repeats for ever is a job nobody is steering.
+  - **The counter is registered** (`revision_handoff_refusal_capped`), so
+    the count survives a restart. It is an INTERVENTION and not a
+    statistic -- the kernel stopped a loop and the job's plan changed --
+    so it belongs with `piece_failed_no_work`.
+- `agentkernel/tests/test_v2173_the_refusal_is_capped.py` -- **4 of 7
+  checks fail on v2.2.171**, on the assertion and not on an import. The 3
+  that pass on both trees are the old cases that must not change: a
+  revision that rewrote the file still hands over, a first draft is
+  unaffected, and the first refusal does not fail the piece.
+- The whole kernel suite is green on the new tree: **1682 passed, 5
+  skipped**.
+- The story and the rule: [10.177].
+
+## The measurement -- v2.2.145 to v2.2.172 -- 2026-10-26
 
 **Five briefs, sixteen runs, and the number the product actually earns.**
 
@@ -1974,7 +2061,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.161 | 5 | 2 | 0.400 | 1.000 |
 | v2.2.165 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.170 | 1 | 0 | 0.000 | 0.000 |
-| v2.2.171 | -- | -- | -- | -- |
+| v2.2.171 | 1 | 0 | 0.000 | 0.000 |
+| v2.2.172 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -1982,9 +2070,9 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.171 rows are empty because that run has not
-been taken yet. The v2.2.171 row is the final run: the same five briefs
-on the deployed **v2.2.171** build -- the build that moves on from the
+The v2.2.157, v2.2.159, v2.2.172 rows are empty because that run has not
+been taken yet. The v2.2.172 row is the final run: the same five briefs
+on the deployed **v2.2.172** build -- the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->
@@ -1995,15 +2083,15 @@ number nobody measured is not written down.
 <!-- measurement:final END -->
 
 <!-- measurement:comparison START -->
-**All 12 runs, brief by brief.**
+**All 13 runs, brief by brief.**
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 | - | - |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 | - | - |
-| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 | - | - | - |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 | - | - | - |
+| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - |
 <!-- measurement:comparison END -->
 
 **What each run found, and what it shipped as.**

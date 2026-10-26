@@ -157,6 +157,12 @@ class TestCrutchCounters(unittest.TestCase):
             # carried a COMPLETE call. The kernel ran that call instead of
             # throwing it away.
             "cut_off_action_executed",
+            # v2.2.173: the hand-over of the file the QC rejected was
+            # refused three times and the worker never redid the work, so
+            # the piece failed and the COO was told to re-plan it. The
+            # same shape as "piece_failed_no_work": the kernel stopped a
+            # loop and the job's plan changed.
+            "revision_handoff_refusal_capped",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

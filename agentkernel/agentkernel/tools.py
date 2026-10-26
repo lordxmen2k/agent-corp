@@ -1093,6 +1093,59 @@ def _attach_deliverable_images(body: dict[str, Any],
     return out
 
 
+def _qc_judged_fingerprint(ctx: Any, sub: Any, path: str) -> str:
+    """The fingerprint of the content a QC judged for THIS piece.
+
+    v2.2.172. ONE implementation, TWO callers.
+
+    A verdict is about a piece of content, so the piece carries the
+    fingerprint of the content it was judged on (``qc_content_hash``).
+    Two different QCs judge the same kind of thing -- the MODEL QC and
+    the DETERMINISTIC check -- and the reader that compares the two
+    ("did the worker actually redo the work?", v2.2.129) must be able to
+    compare what BOTH of them wrote.
+
+    Live proof that it could not: the deterministic check auto-failed a
+    piece and wrote NO hash, so the reader had nothing to compare and
+    the hand-over gate handed the REJECTED bytes straight back to the
+    QC. The revision never rewrote the file, the same check failed on
+    the same bytes, and the piece burned every revision it had.
+
+    The live job: ``020b839b`` (the Tico Coffee brew calculator). The
+    Designer's visual spec was auto-failed at 13:20:18 with
+    "contains banned phrase: 'placeholder'; missing required section:
+    'dimensions'; missing required section: 'on-asset text'". Its
+    ``qc_content_hash`` was EMPTY -- while the piece that the MODEL QC
+    had passed in the same job carried a hash. The revision was
+    dispatched at 13:22:52 and the rejected file was handed to the QC
+    at 13:23:07, unchanged, 23972 bytes, mtime still 13:20:18. The
+    second revision was dispatched at 13:27:26 and handed the SAME
+    bytes at 13:27:37.
+
+    So the writer and the reader must be the SAME function. The
+    arguments are the model's QC arguments, unchanged: the same
+    fingerprint for the same file, so the hashes already on disk stay
+    comparable with the ones written from now on.
+    """
+    path = str(path or "")
+    if not path:
+        return ""
+    try:
+        return _deliverable_fingerprint(
+            ctx.company_id, str(ctx.current_task_id or ""), path,
+            effective_deliverable_spec(
+                ctx.company_id,
+                str(getattr(sub, "parent_id", "") or "")
+                or str(ctx.current_task_id or ""),
+                getattr(sub, "spec", None),
+                getattr(ctx, "tasks", None)),
+            extra_job_ids=_scope_job_ids(ctx), bus=ctx.bus)
+    except Exception:  # noqa: BLE001
+        log.exception("could not fingerprint the deliverable of %s",
+                      str(getattr(sub, "id", "") or "")[:8])
+        return ""
+
+
 async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
                               deliverable_path: str, ctx: Any) -> dict[str, Any]:
     """Record a QC verdict on a subtask and release the dependents.
@@ -1135,15 +1188,10 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
     content_hash = ""
     path = str(deliverable_path or getattr(sub, "deliverable_path", "") or "")
     if path:
-        content_hash = _deliverable_fingerprint(
-            ctx.company_id, str(ctx.current_task_id or ""), path,
-            effective_deliverable_spec(
-                ctx.company_id,
-                str(getattr(sub, "parent_id", "") or "")
-                or str(ctx.current_task_id or ""),
-                getattr(sub, "spec", None),
-                getattr(ctx, "tasks", None)),
-            extra_job_ids=_scope_job_ids(ctx), bus=ctx.bus)
+        # v2.2.172: ONE fingerprint implementation, shared with the
+        # deterministic check. The arguments are unchanged, so the
+        # hashes already on disk stay comparable.
+        content_hash = _qc_judged_fingerprint(ctx, sub, path)
 
     # The verdict already stands and the file has not changed: keep it.
     #
@@ -2275,6 +2323,34 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     sub.last_verdict = "fail"
                     sub.last_notes = f"deterministic check failed: {'; '.join(failures)}"
                     sub.revision_count = (sub.revision_count or 0) + 1
+                    # v2.2.172: THE DETERMINISTIC CHECK IS A QC TOO, SO
+                    # IT RECORDS THE CONTENT IT JUDGED.
+                    #
+                    # The auto-fail below used to write NO hash. The
+                    # reader that answers "did the worker redo the
+                    # work?" (v2.2.129) compares the file on disk with
+                    # the hash the QC recorded -- so with no hash it had
+                    # nothing to compare, said "I cannot tell", and
+                    # let the hand-over gate hand the REJECTED bytes
+                    # back to the QC. The revision never rewrote the
+                    # file, the same check failed on the same bytes,
+                    # and the piece burned every revision it had.
+                    #
+                    # Live proof: the Tico Coffee job ``020b839b``. The
+                    # Designer's visual spec was auto-failed at 13:20:18
+                    # and its ``qc_content_hash`` was EMPTY, while the
+                    # piece the MODEL QC passed in the same job carried
+                    # one. The revision was dispatched at 13:22:52 and
+                    # the rejected file was handed to the QC at
+                    # 13:23:07 -- 23972 bytes, mtime still 13:20:18.
+                    # The second revision was handed the SAME bytes at
+                    # 13:27:37.
+                    #
+                    # The same function the model's QC uses, with the
+                    # same arguments: the writer and the reader cannot
+                    # disagree about what "the same content" means.
+                    sub.qc_content_hash = _qc_judged_fingerprint(
+                        ctx, sub, str(deliv))
                     ctx.tasks.save_subtask(sub)
                     # v2.2.74: a failed subtask owes a revision, HOWEVER it
                     # was failed.
