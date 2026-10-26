@@ -88,6 +88,32 @@ export interface ActivityMessage {
   to: string;
   kind: string;
   summary: string;
+  /**
+   * v2.2.168. The WHOLE of what was said.
+   *
+   * `summary` is the first line, cut at 160 characters -- right for a
+   * one-line feed, useless for a conversation a person has to read.
+   * The full text comes with it, and `text_truncated` says when even
+   * that was too long.
+   */
+  text?: string;
+  text_truncated?: boolean;
+}
+
+/**
+ * v2.2.168. One row of the DETAILED LOG: every message on the bus,
+ * including the telemetry the conversation leaves out.
+ */
+export interface ActivityLogRow {
+  id: string;
+  at: number;
+  from: string;
+  to: string;
+  kind: string;
+  summary: string;
+  tool?: string;
+  action?: string;
+  args?: string;
 }
 
 export interface ThreadActivity {
@@ -99,10 +125,16 @@ export interface ThreadActivity {
   thread_state: string;
   agents: ActivityAgent[];
   messages: ActivityMessage[];
+  /** v2.2.168. The DETAILED LOG. */
+  log?: ActivityLogRow[];
   subtasks: any[];
   scanned: number;
   matched: number;
   truncated: boolean;
+  /** v2.2.168. True when the conversation was cut at its limit. */
+  conversation_truncated?: boolean;
+  conversation_limit?: number;
+  log_limit?: number;
   note?: string;
   /** The text an agent is writing right now, and who is writing it. */
   stream?: ActivityStream | null;
@@ -759,10 +791,30 @@ export const api = {
     ),
 
   // threads
-  listThreads: (opts?: { limit?: number; offset?: number }) =>
-    http<ThreadPage>(
-      `/api/v2/threads${opts?.limit ? `?limit=${opts.limit}&offset=${opts.offset || 0}` : ""}`
-    ),
+  //
+  // v2.2.166. `limit=0` means EVERYTHING, and it is what the Threads
+  // view asks for: the customer asked for every job to be listed, not
+  // a page of twenty. `order` is "newest" (by CREATION) or "oldest",
+  // and the API sorts the PAGE on that order -- so the page the
+  // dashboard fetches is the page it renders. `q` searches the title
+  // and the brief.
+  listThreads: (opts?: {
+    limit?: number;
+    offset?: number;
+    order?: "newest" | "oldest";
+    q?: string;
+  }) => {
+    const p = new URLSearchParams();
+    // v2.2.166. `limit` is sent even when it is ZERO, because zero means
+    // "everything" and a client that leaves the parameter out is a
+    // client that hopes the server's default is the one it wants.
+    if (opts?.limit !== undefined) p.set("limit", String(opts.limit));
+    if (opts?.offset !== undefined) p.set("offset", String(opts.offset));
+    if (opts?.order) p.set("order", opts.order);
+    if (opts?.q) p.set("q", opts.q);
+    const qs = p.toString();
+    return http<ThreadPage>(`/api/v2/threads${qs ? `?${qs}` : ""}`);
+  },
   getThread: (id: string) => http<Thread>(`/api/v2/threads/${id}`),
   patchThread: (id: string, patch: Partial<Thread>) =>
     http<Thread>(`/api/v2/threads/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),

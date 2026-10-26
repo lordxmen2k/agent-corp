@@ -3955,7 +3955,8 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # superseded.
     try:
         from . import plan_reconcile as plan_reconcile
-        plan_reconcile.reconcile(ctx.tasks, task_id, plan_record)
+        plan_reconcile.reconcile(ctx.tasks, task_id, plan_record,
+                                 company_id=str(ctx.company_id or ""))
     except Exception:  # noqa: BLE001 -- bookkeeping must never break a plan
         log.exception("submit_plan: plan reconciliation failed for %s",
                       str(task_id)[:8])
@@ -6774,10 +6775,23 @@ def _ship_package(ctx: Any, task_id: str) -> None:
     it produced a version that does not exist.
     """
     try:
+        # v2.2.167. The README is written HERE, and BEFORE the package is
+        # rebuilt, so the archive the customer downloads carries it. It is
+        # written at DELIVERY rather than at hand-off on purpose: the QC
+        # rules on the package as it was handed over, and a file the
+        # customer did not ask for must not appear at the moment a rule
+        # is judging the package.
+        from . import readme as _readme
+        _readme.write_job_readme(ctx, task_id)
+    except Exception:  # noqa: BLE001
+        # A deliverable that cannot get a README still ships. The FILES
+        # are the deliverable; a missing guide is not a reason to
+        # withhold the work.
+        log.exception("could not write the README for %s", task_id[:8])
+    try:
         refresh_task_package(ctx, task_id)
     except Exception:  # noqa: BLE001
         log.exception("could not refresh the package for %s", task_id[:8])
-
 
 def ship_task(ctx: Any, task_id: str, new_state: Any, note: str = "",
               by: str = "kernel") -> dict[str, Any]:

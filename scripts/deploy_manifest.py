@@ -89,6 +89,12 @@ PAIRS: list[tuple[str, str]] = [
     # on the developer's machine.
     ("agentkernel/agentkernel/rewind.py", f"{KERNEL}/rewind.py"),
     ("agentkernel/agentkernel/tracing.py", f"{KERNEL}/tracing.py"),
+    # v2.2.167: the README every shipped job carries. Same rule as the
+    # interrupts and the tracing: a module the kernel imports at run
+    # time and the image does not carry is a README that exists only on
+    # the developer's machine -- so every job that ships from the image
+    # would ship without one.
+    ("agentkernel/agentkernel/readme.py", f"{KERNEL}/readme.py"),
     ("agentkernel/agentkernel/__init__.py", f"{KERNEL}/__init__.py"),
     # The role cards are DATA the kernel reads at import time. A card
     # that is edited on the host but not shipped means the live runtime

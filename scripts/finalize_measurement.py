@@ -56,6 +56,11 @@ RUNS: list[tuple[str, str | None]] = [
     ("v2.2.159", "evals/live-report-stress-v2159.json"),
     ("v2.2.160", "evals/live-report-stress-v2160.json"),
     ("v2.2.161", "evals/live-report-stress-v2161.json"),
+    # v2.2.165: the run that was STOPPED because its first brief found
+    # the defect that v2.2.169 fixes. One brief, one zero, and the
+    # reason it is kept is that a short run is recorded, not hidden.
+    ("v2.2.165", "evals/live-report-stress-v2165.json"),
+    ("v2.2.169", "evals/live-report-stress-v2169.json"),
 ]
 
 #: The one run whose report the runner never wrote: the run was stopped
@@ -65,11 +70,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.161"
-FINAL_REPORT = "evals/live-report-stress-v2161.json"
+FINAL_LABEL = "v2.2.169"
+FINAL_REPORT = "evals/live-report-stress-v2169.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.161"
+FINAL_BUILD = "v2.2.169"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -84,10 +89,12 @@ QUOTA_ERROR = (
 #: when the run is taken, but it lives in the status region because the
 #: heading above it does.
 FINAL_LEAD = (f"The final run is the same five briefs on the deployed "
-              f"**{FINAL_BUILD}** build -- the build that NAMES THE WAY OUT "
-              f"of a failed piece, asks every worker only for the files it "
-              f"OWNS, and does not mistake a transport error for a refused "
-              f"credential.")
+              f"**{FINAL_BUILD}** build -- the build whose job list is "
+              f"PINNED FIRST and then NEWEST FIRST BY CREATION, whose list "
+              f"can be searched and sorted either way, whose every shipped "
+              f"job carries a README, whose conversation is readable by a "
+              f"human, and whose plan reconcile does not orphan the last "
+              f"owner of a file the job is still owed.")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.

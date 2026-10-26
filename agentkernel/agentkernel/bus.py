@@ -844,7 +844,9 @@ class MessageBus:
                         try:
                             from . import plan_reconcile as plan_reconcile
                             plan_reconcile.reconcile(
-                                store, t["id"], self._existing_plans.get(t["id"]))
+                                store, t["id"], self._existing_plans.get(t["id"]),
+                                company_id=self._company_id_for(t["id"])
+                                or getattr(self, "_company_id", "") or "")
                         except Exception:  # noqa: BLE001
                             log.exception(
                                 "auto-deliver: plan reconciliation failed for %s",

@@ -1675,9 +1675,167 @@ afternoon.
   POSITION, not a search for equality.
 - The story and the rule: [10.169].
 
-## The measurement -- v2.2.145 to v2.2.161 -- 2026-10-26
+## v2.2.166 -- 2026-10-26
 
-**Five briefs, thirteen runs, and the number the product actually earns.**
+**THE LIST ANSWERS THE QUESTION.**
+
+Asked for by the customer: all the jobs listed by default, the most recent
+one at the top on every filter, a toggle to sort oldest, and a search.
+
+- **THE PROBLEM.** The list showed twenty jobs per page with no way past
+  that without paging, there was no search, and there was no way to see
+  the OLD end of the list -- where the job that has been running since
+  Tuesday lives. The order was owned by the API and re-applied by the
+  dashboard, which is the arrangement that let the two disagree (v2.2.164).
+- **THE FIX.**
+  - The API takes `order` (`newest` or `oldest`) and `q` (the search).
+    **An order nobody recognises is a 400, not a silent fallback.**
+  - The search is a SERVER search over the title, the brief AND the id:
+    the customer remembers what they ASKED for, not what they titled it.
+  - The count in the response is the count of what MATCHES, so the
+    client can say "3 of 351" and mean it.
+  - The dashboard asks for everything -- it sends `limit=0` explicitly --
+    and the twenty-per-page default and the archive pagination are gone.
+  - The order lives in ONE exported function (`orderThreads`), the same
+    one v2.2.164 put there.
+- **WHAT DOES NOT CHANGE.** PINNED stays first in BOTH orders, and the
+  tie-break stays the same in both: two jobs created in the same second,
+  the one that is MOVING goes first. A tie-break is not a direction.
+- `control-plane/tests/test_v2166_the_list_answers_the_question.py` --
+  **7 of 11 checks fail on v2.2.164**, on the assertion and not on an
+  import. `dashboard/tests/v2-list-answers-the-question.test.ts` -- 6 of 6
+  pass.
+- **THE RULE.** The list must answer the question that was asked, and say
+  when it cannot.
+- The story and the rule: [10.170].
+
+## v2.2.167 -- 2026-10-26
+
+**EVERY JOB SHIPS A README.**
+
+Asked for by the customer: every job should include a README saying what
+was done, and for code, how it works and how to use it.
+
+- **THE PROBLEM.** There was none. The job folder held the deliverable
+  and a manifest, and nothing that said what the deliverable WAS. For a
+  customer who received a zip of three files, the answer to "what do I do
+  with this" lived in a conversation nobody was in -- and for code,
+  nowhere at all.
+- **THE FIX.** The kernel writes it, from the job's own record, at
+  DELIVERY.
+  - **Written by the kernel, not by a model.** No prompt can forget to
+    write it and no model can invent work that was not done: every
+    sentence is read off the brief, the pieces and their outcomes, and
+    the files that are actually on disk.
+  - **Written at DELIVERY, not at hand-off.** The QC still rules on the
+    package it was given, and a README that described a job that then
+    failed would be a lie in a zip file.
+  - **It cannot block the ship.** A README that fails to write is logged
+    and the job ships anyway.
+  - Five sections: What was asked (the customer's own brief, quoted),
+    What was done (a row per piece), What is in this package (a row per
+    file), How to use it (the entry point, per file type), and How it
+    works (the piece-by-piece account and the totals).
+- **WHAT DOES NOT CHANGE.** The deliverable set is untouched -- the
+  README is an addition, not a replacement, and the manifest still lists
+  what the client gets. A job with a README and no `index.html` still
+  owes `index.html`.
+- `agentkernel/tests/test_v2167_the_shipped_job_says_what_was_done.py` --
+  **8 of 10 checks fail on v2.2.162**, on the assertion and not on an
+  import. The failure prints what it found instead:
+  `'README.md' not found in ['MANIFEST.txt', 'app.js', 'index.html']`.
+- **THE RULE.** The deliverable must say what it is, and the explanation
+  must come from the RECORD rather than from a model.
+- The story and the rule: [10.171].
+
+## v2.2.168 -- 2026-10-26
+
+**THE CONVERSATION IS READABLE BY A HUMAN.**
+
+Asked for by the customer: conversations a person can read, a detailed log
+AND a conversational one, and conversations that are not cut off -- or at
+least an expand button.
+
+- **THE PROBLEM.** The panel cut the conversation off in three separate
+  ways and **none of them said so**: it kept the most recent 60 messages
+  and dropped the rest; it reduced each message to a 160-character
+  summary, so a message that explained what was done lost everything
+  after its first sentence; and there was **no detailed log at all** --
+  which tool was called, with which arguments, at what moment was
+  invisible, and that is exactly what a person reads a log to find.
+- **THE FIX.**
+  - The conversation carries the WHOLE message -- the one-line `summary`
+    AND the full `text` -- and a message over 16,000 characters says so
+    (`text_truncated`) rather than pretending to be complete.
+  - The detailed log is EVERY message on the bus, including the
+    telemetry the conversation hides, with the tool, the action and the
+    arguments. Bounded at 400 entries, and it says when it is bounded.
+  - The conversation is bounded at 200 messages and the response carries
+    `conversation_truncated` and `conversation_limit`, so the cut is a
+    fact in the payload rather than a silence in the UI.
+  - The dashboard folds a long message at 420 characters behind a
+    "Show more (N more characters)" button, with "Show less" to put it
+    back, and it says so when the API cut the text.
+- **WHAT DOES NOT CHANGE.** The limits are on what the panel SHOWS, not
+  on what the bus keeps -- `messages.jsonl` still holds everything. The
+  log is a second VIEW of the same messages, not a second source. And
+  `matched` is the count before the cap, so "showing 200 of 341" is true.
+- `control-plane/tests/test_v2168_the_conversation_is_readable.py` --
+  **7 of 8 checks fail on v2.2.164**, on the assertion and not on an
+  import.
+- **THE RULE.** A cut that is not named is a lie -- and then the cut has
+  to be REVERSIBLE.
+- The story and the rule: [10.172].
+
+## v2.2.169 -- 2026-10-26
+
+**A FILE NOBODY OWNS IS NOBODY'S JOB TO PRODUCE.**
+
+Found LIVE, by the measurement's own first brief, on the deployed v2.2.165
+build: the Tico Coffee brew calculator, job `b4751f79`, timed out at
+2400 s with the job still owed `index.html`.
+
+- **THE DEFECT.**
+
+      plan-reconcile: task b4751f79 -- superseded 3 orphan piece(s):
+      caf08ef9, 51ae5435, 38daee74
+
+  One of them was the **Programmer**, and it owned `index.html` -- a file
+  the job DECLARED. The plan did not replace it. So `index.html` was a
+  file the job was still owed, it was not on disk, and **NOBODY owned it
+  any more**. The kernel then did what it always does with a file nobody
+  owns: it asked the piece that WAS working to write it.
+
+      asked Designer to finish the deliverable set for 9b554536 --
+      missing: jobs/b4751f79-d4bf-4769-9253-41a976fee407/index.html
+
+  and the Designer failed for it, three times, and then the re-ask cap
+  refused a fourth. That is the v2.2.160 disaster again -- "the
+  COPYWRITER -- whose piece was `tips.md` -- was told it still owed
+  `index.html`" -- in a path v2.2.160 did not cover, because v2.2.160
+  fixed who **SHIPS** and not who may be **ORPHANED**.
+- **THE FIX.** A piece is KEPT when all three hold: it owns a file the
+  job **DECLARED** (read by the ONE reader, `brief.contract_for`, so the
+  reconcile and the QC cannot disagree about what the job owes); that
+  file is **not on disk** (the disk is what is true); and **no piece in
+  the current plan owns that file**.
+- **WHAT DOES NOT CHANGE.** A piece whose file IS on disk is superseded
+  as before; a piece that owns a side file the job never declared is
+  superseded as before; a piece whose file the current plan owns is
+  superseded as before. The reconcile still supersedes orphans -- it now
+  asks one more question before it does.
+- `agentkernel/tests/test_v2169_the_file_nobody_owns.py` -- **1 of 4
+  checks fails on v2.2.162**, on the assertion and not on an import. The
+  other 3 are the old cases that must not change, and they are the point
+  of the change.
+- **THE RULE.** A piece that owns a file the job is still owed is the
+  LAST OWNER of that file. Dropping it does not clean up -- it makes the
+  file nobody's.
+- The story and the rule: [10.173].
+
+## The measurement -- v2.2.145 to v2.2.169 -- 2026-10-26
+
+**Five briefs, fifteen runs, and the number the product actually earns.**
 
 This is the index entry for [11.16]. The spec section is the long form:
 what each run found, which defect it was, which fix it produced, and what
@@ -1699,6 +1857,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.159 | -- | -- | -- | -- |
 | v2.2.160 | 5 | 0 | 0.000 | 0.000 |
 | v2.2.161 | 5 | 2 | 0.400 | 1.000 |
+| v2.2.165 | 1 | 0 | 0.000 | 0.000 |
+| v2.2.169 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -1706,34 +1866,28 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159 rows are empty because that run was never taken.
-The v2.2.161 row is the final run: taken on 2026-10-26 against the
-deployed **v2.2.161** build -- 5 briefs, 2 passed, mean 0.400, spread
-1.000.
+The v2.2.157, v2.2.159, v2.2.169 rows are empty because that run has not
+been taken yet. The v2.2.169 row is the final run: the same five briefs
+on the deployed **v2.2.169** build -- the build that moves on from the
+defect the run before it found. A measurement is only worth taking on
+the build that ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->
-| brief | score | what happened |
-|---|---|---|
-| `ticoshop-roast-calculator` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working:delivered |
-| `ticoshop-drip-arcade` | **1.000** | shipped |
-| `saltcreek-teaser-package` | **1.000** | shipped |
-| `sablewood-logo-suite` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working:delivered |
-| `grayling-settlement-reconciliation` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: open |
-
-**5 briefs, 2 passed, mean 0.400, spread 1.000.**
+The final run has not been taken yet, so there is no table to print. A
+number nobody measured is not written down.
 <!-- measurement:final END -->
 
 <!-- measurement:comparison START -->
-**All ten runs, brief by brief.**
+**All 11 runs, brief by brief.**
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 |
-| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 | - |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 | - |
+| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - |
 <!-- measurement:comparison END -->
 
 **What each run found, and what it shipped as.**
@@ -1825,10 +1979,10 @@ deployed **v2.2.161** build -- 5 briefs, 2 passed, mean 0.400, spread
   the reports' numbers.
 
 <!-- measurement:findings START -->
-**What the final run found.** The final run -- the five briefs on the
-deployed **v2.2.161** build -- was taken on 2026-10-26: **5 briefs, 2
-passed, mean 0.400, spread 1.000.** It is the first honest spread since
-v2.2.148, and it found the defect that v2.2.162 fixes.
+**What the last complete run found.** The last COMPLETE run -- the five
+briefs on the deployed **v2.2.161** build -- was taken on 2026-10-26: **5
+briefs, 2 passed, mean 0.400, spread 1.000.** It is the first honest
+spread since v2.2.148, and it found the defect that v2.2.162 fixes.
 
 - **The FIRST brief found the defect that is now [10.167].** The Tico
   Coffee brew calculator timed out at 2400 s with a COMPLETE and correct
@@ -1854,10 +2008,24 @@ v2.2.148, and it found the defect that v2.2.162 fixes.
   shipped job. A spread of 1.000 means the set RANKS the good outcomes
   above the bad ones, which is what a benchmark is for.
 
-**What it did not measure.** It measured the **v2.2.161** build, and this
-release also ships **v2.2.164** (the job list) and **v2.2.165** (a result
-that answered the wrong call). Both land AFTER it, so the run that closes
-the release is the one that follows it.
+**The run AFTER it found another defect, and it was stopped on purpose.**
+The **v2.2.165** run -- the same five briefs on the deployed v2.2.165
+build -- got ONE brief and was stopped, because that one brief found the
+defect that is now [10.173]: the plan reconcile superseded the piece that
+owned `index.html`, so the Tico Coffee job was left owing a file that
+NOBODY owned, and the piece that happened to be working was asked to
+write a file it had never been given. That is the v2.2.160 disaster in a
+path v2.2.160 did not cover, because v2.2.160 fixed who SHIPS and not who
+may be ORPHANED. The run is recorded with one brief and one zero, because
+a short run is recorded rather than hidden.
+
+**What it did not measure.** The last complete run measured the
+**v2.2.161** build, and this release ships **v2.2.164** through
+**v2.2.169** on top of it -- the job list, the README, the readable
+conversation, and the orphan sweep that caused the v2.2.165 zero. All of
+them land AFTER it, so the run that closes the release is taken on the
+deployed **v2.2.169** build, and it is the one the tables above are
+waiting for.
 
 **And the brief that was never scored, DELIVERED.** The v2.2.159
 run's first brief kept running inside the container after the runner was

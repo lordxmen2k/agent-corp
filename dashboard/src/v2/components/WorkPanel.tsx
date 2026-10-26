@@ -9,7 +9,7 @@
  * here is inferred from the thread state.
  */
 import React, { useEffect, useRef, useState } from "react";
-import { api, ActivityAgent, ActivityMessage, ThreadActivity } from "../lib/api";
+import { api, ActivityAgent, ActivityLogRow, ActivityMessage, ThreadActivity } from "../lib/api";
 import { BotPortrait } from "../BotPortrait";
 import { StreamPanel, isWriting } from "./StreamPanel";
 
@@ -92,9 +92,23 @@ function AgentChip({ agent }: { agent: ActivityAgent }) {
   );
 }
 
+/**
+ * How many characters of a message are shown before it is collapsed.
+ *
+ * v2.2.168. The message is NOT cut -- the whole text is here -- it is
+ * only FOLDED, and the reader can open it. A conversation that is cut
+ * off with no button is a conversation the customer cannot read.
+ */
+const COLLAPSE_AT = 420;
+
+/** One message in the conversation, written out so a person can read it. */
 function FeedRow({ m }: { m: ActivityMessage }) {
+  const [expanded, setExpanded] = useState(false);
+  const full = (m.text ?? m.summary ?? "").trim();
+  const long = full.length > COLLAPSE_AT;
+  const shown = !long || expanded ? full : full.slice(0, COLLAPSE_AT).trimEnd();
   return (
-    <div className="flex gap-3 py-2 border-b border-[var(--border)] last:border-0">
+    <div className="flex gap-3 py-2.5 border-b border-[var(--border)] last:border-0">
       <span className="mono shrink-0 w-10 pt-0.5">{clock(m.at)}</span>
       <div className="flex items-center gap-1.5 shrink-0">
         <BotPortrait role={m.from} size={18} />
@@ -106,9 +120,52 @@ function FeedRow({ m }: { m: ActivityMessage }) {
           <span className="text-[var(--text)]">{m.from}</span>
           <span className="text-[var(--text-dim)]"> to </span>
           <span className="text-[var(--text)]">{m.to}</span>
+          {m.kind && m.kind !== "response" && (
+            <span className="text-[var(--text-dim)]"> · {m.kind.replace(/_/g, " ")}</span>
+          )}
         </div>
-        <div className="text-[13px] text-[var(--text)] leading-snug break-words">{m.summary}</div>
+        <div className="text-[13px] text-[var(--text)] leading-snug break-words whitespace-pre-wrap">
+          {shown}
+        </div>
+        {long && (
+          <button
+            onClick={() => setExpanded((v) => !v)}
+            className="text-[11px] text-[var(--accent)] hover:underline mt-0.5"
+          >
+            {expanded ? "Show less" : `Show more (${full.length - COLLAPSE_AT} more characters)`}
+          </button>
+        )}
+        {m.text_truncated && (
+          <div className="text-[11px] text-[var(--text-dim)] mt-0.5">
+            this message was longer than the panel keeps -- the rest is not shown
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * One row of the DETAILED LOG.
+ *
+ * v2.2.168. Every message on the bus, including the telemetry the
+ * conversation leaves out -- which tool was called, with what
+ * arguments, at what moment. That is what a person reads when they
+ * want to know EXACTLY what happened.
+ */
+function LogRow({ r }: { r: ActivityLogRow }) {
+  return (
+    <div className="flex gap-3 py-1.5 border-b border-[var(--border)] last:border-0 mono text-[11px]">
+      <span className="shrink-0 w-10 text-[var(--text-dim)]">{clock(r.at)}</span>
+      <span className="shrink-0 w-28 text-[var(--text-muted)] truncate">{r.kind}</span>
+      <span className="shrink-0 w-40 text-[var(--text-dim)] truncate">
+        {r.from} &rarr; {r.to}
+      </span>
+      <span className="min-w-0 flex-1 text-[var(--text)] break-words">
+        {r.tool ? <span className="text-[var(--accent)]">{r.tool}</span> : null}
+        {r.tool && r.args ? " " : null}
+        {r.args || r.summary}
+      </span>
     </div>
   );
 }
@@ -127,6 +184,10 @@ export function WorkPanel({
   const [data, setData] = useState<ThreadActivity | null>(null);
   const [error, setError] = useState<string>("");
   const [open, setOpen] = useState(true);
+  // v2.2.168. The conversation, or the detailed log. The customer asked
+  // for both: the conversation to read like people talking, and the log
+  // to show exactly what happened.
+  const [tab, setTab] = useState<"conversation" | "log">("conversation");
   const alive = useRef(true);
 
   useEffect(() => {
@@ -215,22 +276,67 @@ export function WorkPanel({
           )}
 
           <div className="border-t border-[var(--border)] px-4 py-2 flex items-center justify-between">
-            <span className="text-[11px] uppercase tracking-wide text-[var(--text-dim)]">Conversation</span>
-            {data.truncated && (
-              <span className="mono">older messages are outside the scanned window</span>
+            <div className="flex items-center gap-1.5">
+              {(["conversation", "log"] as const).map((t) => (
+                <button
+                  key={t}
+                  onClick={() => setTab(t)}
+                  className={[
+                    "px-2 py-1 rounded-md text-[11px] uppercase tracking-wide transition-colors",
+                    tab === t
+                      ? "bg-accent-soft text-accent"
+                      : "text-[var(--text-dim)] hover:text-[var(--text)]",
+                  ].join(" ")}
+                >
+                  {t}
+                </button>
+              ))}
+              <span className="text-[11px] uppercase tracking-wide text-[var(--text-dim)] ml-1">
+                {tab === "conversation" ? "what the team is saying" : "every message on the bus"}
+              </span>
+            </div>
+            {tab === "conversation" ? (
+              <>
+                {data.conversation_truncated && (
+                  <span className="mono">
+                    the oldest {Math.max(0, (data.matched || 0) - (data.conversation_limit || 0))} message(s) are not shown
+                  </span>
+                )}
+                {data.truncated && (
+                  <span className="mono">older messages are outside the scanned window</span>
+                )}
+              </>
+            ) : (
+              <span className="mono">
+                {(data.log || []).length} of {(data.matched || 0)} message(s)
+              </span>
             )}
           </div>
 
-          {messages.length > 0 ? (
-            <div className="max-h-72 overflow-y-auto px-4 pb-3">
-              {messages.map((m) => (
-                <FeedRow key={m.id || `${m.at}-${m.from}-${m.to}`} m={m} />
-              ))}
-            </div>
+          {tab === "conversation" ? (
+            messages.length > 0 ? (
+              <div className="max-h-96 overflow-y-auto px-4 pb-3">
+                {messages.map((m) => (
+                  <FeedRow key={m.id || `${m.at}-${m.from}-${m.to}`} m={m} />
+                ))}
+              </div>
+            ) : (
+              <div className="px-4 pb-4 text-sm text-[var(--text-dim)]">
+                Nothing has been said on this job yet.
+              </div>
+            )
           ) : (
-            <div className="px-4 pb-4 text-sm text-[var(--text-dim)]">
-              Nothing has been said on this job yet.
-            </div>
+            (data.log || []).length > 0 ? (
+              <div className="max-h-96 overflow-y-auto px-4 pb-3">
+                {(data.log || []).map((r) => (
+                  <LogRow key={r.id || `${r.at}-${r.from}-${r.to}`} r={r} />
+                ))}
+              </div>
+            ) : (
+              <div className="px-4 pb-4 text-sm text-[var(--text-dim)]">
+                Nothing has been logged for this job yet.
+              </div>
+            )
           )}
         </div>
       )}

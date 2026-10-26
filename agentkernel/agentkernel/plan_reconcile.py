@@ -153,12 +153,73 @@ def orphan_subtasks(
     return out
 
 
-def reconcile(tasks: Any, task_id: str, plan: list[dict[str, Any]] | None) -> list[str]:
+def _declared_names(tasks: Any, task_id: str) -> set[str]:
+    """The file names the JOB declared.
+
+    v2.2.169. Read by the ONE reader, ``brief.contract_for``, from the
+    parent job's own spec -- the same contract the QC checks the
+    deliverable with, so the reconcile and the QC cannot disagree about
+    what the job owes.
+    """
+    try:
+        from . import brief as brief_contract
+        task = tasks.get(str(task_id or ""))
+        spec = getattr(task, "spec", None) or {}
+        contract = brief_contract.contract_for(spec)
+        names = contract.get("required_files") or []
+        return {str(n).strip() for n in names if str(n).strip()}
+    except Exception:  # noqa: BLE001
+        log.exception("plan-reconcile: could not read the contract of %s",
+                      str(task_id)[:8])
+        return set()
+
+
+def _claimed_name(sub: Any) -> str:
+    """The file name this piece claims, if it claims one."""
+    try:
+        from .paths import piece_output_path
+        spec = getattr(sub, "spec", None) or {}
+        path = piece_output_path(
+            spec, str(getattr(sub, "deliverable_path", "") or ""))
+    except Exception:  # noqa: BLE001
+        return ""
+    return path.rsplit("/", 1)[-1].strip() if path else ""
+
+
+def _still_missing(company_id: str, tasks: Any, task_id: str,
+                   names: set[str]) -> set[str]:
+    """Which of these declared files are NOT on disk.
+
+    v2.2.169. The DISK is what is true: a file the piece wrote is done,
+    whatever the plan says, and a piece that owns a file which is
+    already there has nothing left to prove.
+    """
+    if not company_id or not names:
+        return set()
+    try:
+        from .tools import _SetContext, _missing_declared_files
+        scoped = {"deliverable_spec": {"required_files": sorted(names)}}
+        missing = _missing_declared_files(_SetContext(company_id, tasks),
+                                          task_id, scoped)
+    except Exception:  # noqa: BLE001
+        log.exception("plan-reconcile: could not read the files of %s",
+                      str(task_id)[:8])
+        return set()
+    return {str(m).strip() for m in (missing or []) if str(m).strip()}
+
+
+def reconcile(tasks: Any, task_id: str, plan: list[dict[str, Any]] | None,
+              company_id: str = "") -> list[str]:
     """Supersede the pieces the current plan dropped.
 
     ``tasks`` is the ``TaskStore``. Returns the ids that were
     superseded. Never raises: reconciliation is bookkeeping, and a
     bookkeeping failure must not take down the runtime.
+
+    v2.2.169. A piece that owns a DECLARED file of the job -- a file the
+    job is still owed and that is not on disk -- is NOT superseded when
+    no piece in the current plan owns that file. See
+    ``_keeps_a_declared_file`` for why.
     """
     if not tasks or not task_id or not plan:
         return []
@@ -174,8 +235,15 @@ def reconcile(tasks: Any, task_id: str, plan: list[dict[str, Any]] | None) -> li
         log.exception("plan-reconcile: could not compute orphans for %s",
                       str(task_id)[:8])
         return []
+    declared = _declared_names(tasks, task_id)
+    plan_owners = _plan_owners(plan, subtasks)
+    missing = _still_missing(company_id, tasks, task_id, declared)
     superseded: list[str] = []
+    kept: list[str] = []
     for sub in orphans:
+        if _keeps_a_declared_file(sub, declared, missing, plan_owners):
+            kept.append(str(sub.id))
+            continue
         try:
             was = _state_of(sub)
             sub.state = _superseded_state()
@@ -197,7 +265,69 @@ def reconcile(tasks: Any, task_id: str, plan: list[dict[str, Any]] | None) -> li
         log.info("plan-reconcile: task %s — superseded %d orphan piece(s): %s",
                  str(task_id)[:8], len(superseded),
                  ", ".join(s[:8] for s in superseded))
+    if kept:
+        log.info(
+            "plan-reconcile: task %s — KEPT %d orphan piece(s) that own a "
+            "declared file nobody else owns: %s",
+            str(task_id)[:8], len(kept), ", ".join(s[:8] for s in kept),
+        )
     return superseded
+
+
+def _plan_owners(plan: list[dict[str, Any]] | None,
+                 subtasks: list[Any]) -> set[str]:
+    """The file names the CURRENT PLAN's pieces own."""
+    ids = plan_subtask_ids(plan)
+    out: set[str] = set()
+    for sub in subtasks:
+        if str(getattr(sub, "id", "") or "") not in ids:
+            continue
+        name = _claimed_name(sub)
+        if name:
+            out.add(name)
+    return out
+
+
+def _keeps_a_declared_file(sub: Any, declared: set[str], missing: set[str],
+                            plan_owners: set[str]) -> bool:
+    """Does this piece own a file the job is still owed?
+
+    v2.2.169. THE DEFECT, live, on the deployed v2.2.165 build (the Tico
+    Coffee brew calculator, job ``b4751f79``).
+
+    The plan reconcile superseded three orphan pieces -- and one of them
+    was the PROGRAMMER, which owned ``index.html``. The plan did not
+    replace it. So ``index.html`` was a file the job DECLARED, it was
+    not on disk, and NOBODY owned it any more.
+
+    The kernel then did what it always does with a file nobody owns: it
+    asked the piece that WAS working to write it. The Designer, whose
+    job was ``design-spec.md``, was told it still owed ``index.html``,
+    and it failed for it. That is the v2.2.160 disaster again -- "the
+    COPYWRITER -- whose piece was ``tips.md`` -- was told it still owed
+    ``index.html``" -- in a path v2.2.160 did not cover, because v2.2.160
+    fixed who SHIPS and not who may be ORPHANED.
+
+    So a piece is KEPT when all three hold:
+
+    * it owns a file the job DECLARED;
+    * that file is not on disk -- the disk is what is true;
+    * no piece in the current plan owns that file.
+
+    A piece whose file IS on disk has nothing left to prove, so it is
+    superseded as before. And a piece that owns a file nobody is owed
+    (a side file, like a copy deck) is superseded as before.
+    """
+    if not declared or not missing:
+        return False
+    name = _claimed_name(sub)
+    if not name:
+        return False
+    if name not in declared:
+        return False
+    if name not in missing:
+        return False
+    return name not in plan_owners
 
 
 def _superseded_state() -> Any:

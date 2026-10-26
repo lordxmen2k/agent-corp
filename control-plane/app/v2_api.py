@@ -563,7 +563,8 @@ def _bot_to_dict(b: Bot, full: bool = False) -> dict[str, Any]:
 # ============================================================
 
 @router.get("/threads")
-def list_threads(request: Request = None, limit: int = 0, offset: int = 0):
+def list_threads(request: Request = None, limit: int = 0, offset: int = 0,
+                 order: str = "newest", q: str = ""):
     """List Threads.
 
     The list is paged: ``limit``/``offset`` return one page, and the
@@ -575,11 +576,48 @@ def list_threads(request: Request = None, limit: int = 0, offset: int = 0):
     The list is SCOPED (v2.1.31): the operator sees every job, and a
     customer sees the jobs that customer owns. The count is the count
     of what the caller may see, not of what exists.
+
+    v2.2.166. TWO THINGS THE CUSTOMER ASKED FOR.
+
+    * ``order`` -- "newest" (the default) or "oldest". "Most recent"
+      means most recently CREATED, and the customer wants to be able to
+      see the other end of the list too. An order nobody recognises is
+      a REFUSAL, not a silent fallback: a list that quietly sorts
+      itself differently from what was asked for is the defect this
+      whole rule exists to stop.
+    * ``q`` -- a search. It matches the TITLE and the BRIEF, so "where
+      is my Tico Coffee job" finds the job even when the title does not
+      say Tico Coffee.
+
+    The count in the response is the count of what MATCHES, so the
+    client can say "3 of 351" and mean it.
     """
+    want_order = (order or "newest").strip().lower()
+    if want_order not in ("newest", "oldest"):
+        raise HTTPException(
+            400,
+            "unknown order %r: the order is 'newest' or 'oldest'" % order,
+        )
     principal = tenancy.resolve_principal(request)
     with get_bot_session() as s:
-        q = tenancy.scope_threads(s.query(Thread), principal)
-        total = q.count()
+        from sqlalchemy import or_
+        # v2.2.166. The query object is named ``query`` and not ``q``:
+        # ``q`` is the SEARCH the customer typed, and a parameter that
+        # shadows the query it is applied to is a bug waiting for a
+        # Tuesday.
+        query = tenancy.scope_threads(s.query(Thread), principal)
+        # v2.2.166. The SEARCH. It matches the title and the brief,
+        # because the customer remembers what they ASKED for, not what
+        # they titled it.
+        needle = (q or "").strip()
+        if needle:
+            like = f"%{needle}%"
+            query = query.filter(or_(
+                Thread.title.ilike(like),
+                Thread.brief.ilike(like),
+                Thread.id.ilike(like),
+            ))
+        total = query.count()
         # v2.2.164. NEWEST FIRST, BY CREATION.
         #
         # The list used to be ordered by `updated_at` -- the last time a
@@ -594,16 +632,30 @@ def list_threads(request: Request = None, limit: int = 0, offset: int = 0):
         # This is the ORDER THE PAGINATION IS BUILT ON, so it has to be
         # the order the dashboard renders too -- otherwise page 1 holds
         # one set of jobs and the list shows another.
-        q = q.order_by(Thread.pinned.desc(), Thread.created_at.desc(),
-                       Thread.updated_at.desc())
+        #
+        # v2.2.166. "oldest" is the same rule read from the other end.
+        # PINNED STAYS FIRST in both: that is what pinning is FOR, and a
+        # pinned job is the one the customer wants to keep in view.
+        #
+        # The TIE-BREAK is the same in both too: two jobs created in the
+        # same second, the one that is MOVING goes first. A tie-break is
+        # not a direction.
+        if want_order == "oldest":
+            query = query.order_by(Thread.pinned.desc(), Thread.created_at.asc(),
+                                   Thread.updated_at.desc())
+        else:
+            query = query.order_by(Thread.pinned.desc(), Thread.created_at.desc(),
+                                   Thread.updated_at.desc())
         if limit and limit > 0:
-            q = q.offset(max(0, offset)).limit(limit)
-        threads = q.all()
+            query = query.offset(max(0, offset)).limit(limit)
+        threads = query.all()
         return {
             "threads": [_thread_to_dict(t) for t in threads],
             "total": total,
             "limit": limit,
             "offset": max(0, offset),
+            "order": want_order,
+            "query": needle,
         }
 
 

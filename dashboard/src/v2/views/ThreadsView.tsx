@@ -7,9 +7,6 @@ import { ChangesPanel } from "../components/ChangesPanel";
 import { ScorePanel } from "../components/ScorePanel";
 import { AuthenticatedImage } from "../components/AuthenticatedImage";
 
-/** How many jobs one page of the list holds. The rest are the archive. */
-const PAGE_SIZE = 20;
-
 function timeAgo(t: number): string {
   const s = Math.max(0, Date.now() / 1000 - t);
   if (s < 60) return `${Math.floor(s)}s ago`;
@@ -102,14 +99,42 @@ export function needsRelease(thread: Thread, live: any | null): boolean {
  * orders the page the same way (`pinned DESC, created_at DESC`) because
  * the PAGINATION is built on that order.
  */
+export type ThreadOrder = "newest" | "oldest";
+
+/**
+ * The order the job list is rendered in.
+ *
+ * v2.2.164. The list used to be ordered by `updated_at` -- the last time
+ * a job was TOUCHED -- so a job that had just been created sank as soon
+ * as an older job was worked on. The customer creates a job and looks
+ * for it at the top of the list, and it was not there.
+ *
+ * Live proof on the deployed build: the newest job by creation sat at
+ * position 3 of 232, because two older jobs had been updated after it.
+ *
+ * v2.2.166. The customer asked for the other end of the list too, so
+ * there is a toggle. "newest" is by CREATION -- which is what "most
+ * recent" means -- and "oldest" is the same rule read from the other
+ * end. PINNED STAYS FIRST in both: that is what pinning is FOR.
+ *
+ * The API orders the page the same way (`pinned DESC, created_at
+ * DESC|ASC`) because the PAGINATION is built on that order.
+ */
 export function orderThreads<T extends { pinned?: boolean; created_at: number; updated_at: number }>(
   list: T[],
+  order: ThreadOrder = "newest",
 ): T[] {
+  // v2.2.166. The CREATION comparison flips with the order; the PIN and
+  // the tie-break do not. Pinning is what pinning is FOR, and "two jobs
+  // created in the same second: the one that is MOVING goes first" is a
+  // tie-break, not a direction -- so the moving job goes first in both
+  // orders, and only the primary order flips.
+  const sign = order === "oldest" ? -1 : 1;
   return [...list].sort((a, b) => {
     const ap = a.pinned ? 1 : 0;
     const bp = b.pinned ? 1 : 0;
     if (ap !== bp) return bp - ap;
-    if (b.created_at !== a.created_at) return b.created_at - a.created_at;
+    if (b.created_at !== a.created_at) return sign * (b.created_at - a.created_at);
     // Two jobs created in the same second: the one touched last is the
     // one that is moving, so it goes first.
     return b.updated_at - a.updated_at;
@@ -126,11 +151,25 @@ export function ThreadsView() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [filter, setFilter] = useState<"all" | "active" | "done" | "waiting">("all");
   const [searchParams, setSearchParams] = useSearchParams();
-  // The job list is paged: page 0 is the 20 most recent (pinned jobs
-  // sort to the top of it), and the rest are the archive, a page at a
-  // time. 231 jobs in one scrolling list is not a list, it is noise.
-  const [archivePage, setArchivePage] = useState(0);
+  // v2.2.166. EVERY job is listed, by default.
+  //
+  // The list used to be a page of twenty with the rest behind an
+  // archive button, and the customer asked for all of them: a job you
+  // created has to be FINDABLE, not one page away.
+  const [order, setOrder] = useState<ThreadOrder>("newest");
+  // The SEARCH. It is a SERVER search -- the rule lives in one place,
+  // and it answers the same way however many jobs there are.
+  const [searchText, setSearchText] = useState("");
+  const [query, setQuery] = useState("");
   const [total, setTotal] = useState(0);
+
+  // The search is debounced, so typing does not fire a request per
+  // keystroke -- and the request that DOES fire carries what was typed
+  // a moment ago, which is the point.
+  React.useEffect(() => {
+    const it = setTimeout(() => setQuery(searchText.trim()), 250);
+    return () => clearTimeout(it);
+  }, [searchText]);
 
   // v2.1.4: keep the URL `?thread=` in sync when the user clicks a
   // row, so the polling refresh's auto-select-from-URL logic doesn't
@@ -158,13 +197,17 @@ export function ThreadsView() {
     selectedRef.current = selected;
   }, [selected]);
 
-  // Same trick for the archive page: the 4 s poll is defined once, so
-  // it would otherwise keep fetching page 0 after the user turned the
-  // page.
-  const archivePageRef = React.useRef(0);
+  // Same trick for the order and the search: the 4 s poll is defined
+  // once, so it would otherwise keep fetching with the values it had
+  // on the first render.
+  const orderRef = React.useRef<ThreadOrder>("newest");
   React.useEffect(() => {
-    archivePageRef.current = archivePage;
-  }, [archivePage]);
+    orderRef.current = order;
+  }, [order]);
+  const queryRef = React.useRef("");
+  React.useEffect(() => {
+    queryRef.current = query;
+  }, [query]);
 
   const togglePin = async (t: Thread) => {
     const next = !t.pinned;
@@ -180,7 +223,15 @@ export function ThreadsView() {
   const refresh = async () => {
     try {
       const [t, b] = await Promise.all([
-        api.listThreads({ limit: PAGE_SIZE, offset: archivePageRef.current * PAGE_SIZE }),
+        // v2.2.166. EVERY job, in the order the customer asked for,
+        // narrowed by the search if there is one. `limit: 0` is the
+        // API's way of saying "everything".
+        api.listThreads({
+          limit: 0,
+          offset: 0,
+          order: orderRef.current,
+          q: queryRef.current,
+        }),
         api.listBots(),
       ]);
       setThreads(t.threads);
@@ -237,12 +288,12 @@ export function ThreadsView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Turning the page fetches that page immediately rather than waiting
-  // for the next poll tick.
+  // Changing the order or the search fetches immediately rather than
+  // waiting for the next poll tick.
   useEffect(() => {
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [archivePage]);
+  }, [order, query]);
 
   // Re-select from query when it changes
   useEffect(() => {
@@ -288,8 +339,13 @@ export function ThreadsView() {
     // DESC`) because the PAGINATION is built on that order: sorting by
     // anything else here would render page 1 in one order and fetch it
     // in another.
-    return orderThreads(list);
-  }, [threads, filter]);
+    //
+    // v2.2.166. The order holds on EVERY filter: the filter narrows
+    // the list, and the order says which end of it the newest job is
+    // at. And the customer asked for the other end too, so the order
+    // is a toggle.
+    return orderThreads(list, order);
+  }, [threads, filter, order]);
 
   const sel = threads.find((t) => t.id === selected) || null;
   // v2.1.4: the list endpoint returns a slim thread (no brief); the
@@ -350,6 +406,31 @@ export function ThreadsView() {
             </button>
           ))}
         </div>
+        {/* v2.2.166. The SEARCH and the ORDER.
+         *
+         * The customer asked for two things here: to find a job without
+         * scrolling for it, and to be able to look at the other end of
+         * the list. The search is a server search (the rule lives in
+         * one place), and the order is a toggle because "most recent"
+         * is only one of the two orders a person might want.
+         */}
+        <div className="px-5 py-2 border-b border-[var(--border)] flex items-center gap-2">
+          <input
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Search jobs..."
+            aria-label="Search jobs"
+            className="flex-1 px-2.5 py-1.5 rounded-md text-xs bg-[var(--bg)] border border-[var(--border)] text-text placeholder:text-text-muted focus:outline-none focus:border-[var(--accent)]"
+          />
+          <button
+            onClick={() => setOrder((o) => (o === "newest" ? "oldest" : "newest"))}
+            title={order === "newest" ? "Newest first — click for oldest first" : "Oldest first — click for newest first"}
+            aria-label="Change the order of the job list"
+            className="px-2 py-1.5 rounded-md text-xs whitespace-nowrap bg-[var(--bg)] border border-[var(--border)] text-text-muted hover:text-text transition-colors"
+          >
+            {order === "newest" ? "Newest first" : "Oldest first"}
+          </button>
+        </div>
         <div className="flex-1 overflow-y-auto">
           {sortedThreads.length === 0 && (
             <div className="p-6 text-text-muted text-sm text-center">
@@ -406,32 +487,22 @@ export function ThreadsView() {
             );
           })}
 
-          {/* The list is paged. Page 1 is the 20 most recent (pinned
-              jobs sort to the top of it); the rest live in the archive
-              and are reachable a page at a time. */}
+          {/* v2.2.166. EVERY job is listed, so there is no archive and
+              no page buttons. The count says what is on screen and what
+              the search matched. */}
           <div className="px-5 py-3 flex items-center justify-between text-[11px] text-text-dim">
             <span>
-              {total > 0 ? `Showing ${sortedThreads.length} of ${total} jobs` : "No jobs yet"}
+              {total > 0
+                ? query
+                  ? `${sortedThreads.length} of ${total} jobs match "${query}"`
+                  : `${sortedThreads.length} job${sortedThreads.length === 1 ? "" : "s"}`
+                : query
+                  ? `No jobs match "${query}"`
+                  : "No jobs yet"}
             </span>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => setArchivePage((p) => Math.max(0, p - 1))}
-                disabled={archivePage === 0}
-                className="px-2 py-1 rounded border border-[var(--border)] disabled:opacity-30 hover:bg-card"
-              >
-                ‹
-              </button>
-              <span className="px-1">
-                {archivePage === 0 ? "Latest 20" : `Archive ${archivePage + 1}`}
-              </span>
-              <button
-                onClick={() => setArchivePage((p) => p + 1)}
-                disabled={(archivePage + 1) * PAGE_SIZE >= total}
-                className="px-2 py-1 rounded border border-[var(--border)] disabled:opacity-30 hover:bg-card"
-              >
-                ›
-              </button>
-            </div>
+            <span>
+              {order === "newest" ? "Newest first" : "Oldest first"}
+            </span>
           </div>
         </div>
       </div>

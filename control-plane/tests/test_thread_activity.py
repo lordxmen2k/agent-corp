@@ -145,11 +145,22 @@ class TestThreadActivity(unittest.TestCase):
         self.assertNotIn(("CEO", "DASHBOARD"), pairs)
 
     def test_the_feed_is_newest_first_and_bounded(self) -> None:
-        from app.thread_activity import thread_activity
+        """The feed is newest first, and it is BOUNDED -- and it says so.
+
+        v2.2.168. The bound used to be 60 messages, and it was cut
+        WITHOUT SAYING SO: the customer read a conversation whose
+        beginning had been cut off and had no way to know it. The bound
+        is now 200, and the response carries ``conversation_truncated``
+        so the panel can name the cut.
+        """
+        from app.thread_activity import CONVERSATION_LIMIT, thread_activity
         a = thread_activity(THREAD_ID)
         stamps = [m["at"] for m in a["messages"]]
         self.assertEqual(stamps, sorted(stamps, reverse=True))
-        self.assertLessEqual(len(a["messages"]), 60)
+        self.assertLessEqual(len(a["messages"]), CONVERSATION_LIMIT)
+        self.assertEqual(CONVERSATION_LIMIT, 200)
+        self.assertFalse(a["conversation_truncated"],
+                         "this conversation is short, so it is not cut")
 
     def test_a_summary_is_a_line_not_a_paragraph(self) -> None:
         from app.thread_activity import thread_activity

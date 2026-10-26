@@ -62,6 +62,33 @@ ACTIVE_WINDOW_S = 120.0
 FEED_KINDS = ("request", "response", "task_event", "ping_user",
               "agent_message")
 
+# v2.2.168. HOW MUCH OF THE CONVERSATION IS KEPT.
+#
+# The panel used to keep the most recent 60 messages and cut the rest
+# WITHOUT SAYING SO -- the customer read a conversation that had a
+# beginning cut off and did not know it. 200 is enough for a whole job
+# and small enough to poll every four seconds.
+CONVERSATION_LIMIT = 200
+
+# v2.2.168. HOW MUCH OF ONE MESSAGE IS KEPT.
+#
+# A message is a model's answer, and an answer can be long. The full
+# text is kept -- the customer asked for the conversation NOT to be cut
+# off -- up to this many characters. A message longer than this says so
+# (``text_truncated``) rather than pretending to be complete.
+MESSAGE_TEXT_LIMIT = 16000
+
+# v2.2.168. HOW MANY ENTRIES THE DETAILED LOG CARRIES.
+#
+# The detailed log is EVERY message on the bus, including the telemetry
+# the conversation hides. It is what a person reads when they want to
+# know exactly what happened, so it is bounded -- and it says when it
+# is bounded.
+LOG_LIMIT = 400
+
+# v2.2.168. HOW MUCH OF A TOOL CALL'S ARGUMENTS THE LOG CARRIES.
+LOG_ARGS_LIMIT = 400
+
 # Roles that are not people: the kernel, the harness, the dashboard, the
 # owner. They are not part of the crew and get no portrait.
 NON_AGENT_ROLES = {"kernel", "harness", "dashboard", "owner", "system",
@@ -415,6 +442,74 @@ def _summarise(m: dict[str, Any]) -> str:
     return kind or "message"
 
 
+def _full_text(m: dict[str, Any]) -> tuple[str, bool]:
+    """The WHOLE of what a message said, and whether it was cut.
+
+    v2.2.168. The summary is the FIRST line, cut at 160 characters. That
+    is right for a one-line feed and useless for a conversation a person
+    has to read: a message that explains what was done is reduced to
+    its first sentence and the rest is GONE, silently.
+
+    The customer asked for the conversation to be readable by a human.
+    So the whole text comes with it, and a message that is longer than
+    the limit says so rather than pretending to be complete.
+    """
+    kind = m.get("kind")
+    body = m.get("body")
+    if not isinstance(body, dict):
+        body = {}
+    text = ""
+    if kind in ("request", "response", "agent_message"):
+        text = str(body.get("text") or "").strip()
+    elif kind == "task_event":
+        text = str(body.get("note") or "").strip()
+    elif kind == "ping_user":
+        reason = str(body.get("reason") or "").strip()
+        action = str(body.get("suggested_action") or "").strip()
+        text = f"{reason}\n\n{action}" if action else reason
+    else:
+        text = _summarise(m)
+    if len(text) > MESSAGE_TEXT_LIMIT:
+        return text[:MESSAGE_TEXT_LIMIT], True
+    return text, False
+
+
+def _log_entry(m: dict[str, Any]) -> dict[str, Any]:
+    """One row of the DETAILED LOG: every message, with what it carried.
+
+    v2.2.168. The conversation hides the bus's telemetry -- an agent
+    telling the dashboard it called a tool is noise in a feed that is
+    supposed to read like a team talking. But a person reading a log
+    wants exactly that: which tool, with which arguments, at what
+    moment. So the log keeps EVERY message and says what it carried.
+    """
+    body = m.get("body")
+    if not isinstance(body, dict):
+        body = {}
+    entry: dict[str, Any] = {
+        "id": m.get("id"),
+        "at": float(m.get("timestamp") or 0),
+        "from": str(m.get("from_role") or ""),
+        "to": str(m.get("to_role") or ""),
+        "kind": str(m.get("kind") or ""),
+        "summary": _summarise(m),
+    }
+    tool = body.get("tool")
+    if tool:
+        entry["tool"] = str(tool)
+    action = body.get("action")
+    if action:
+        entry["action"] = str(action)
+    args = body.get("args")
+    if isinstance(args, dict):
+        try:
+            shown = json.dumps(args, ensure_ascii=False, default=str)
+        except Exception:  # noqa: BLE001
+            shown = str(args)
+        entry["args"] = shown[:LOG_ARGS_LIMIT]
+    return entry
+
+
 def _agent_state(role: str, last_at: float, now: float,
                  task_state: str, subtask_state: str) -> str:
     """idle | working | active | done | blocked."""
@@ -447,8 +542,11 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
             "thread_id": thread_id, "title": thread_title,
             "legacy_company_id": "", "legacy_task_id": task_id,
             "task_state": None, "thread_state": thread_state,
-            "agents": [], "messages": [], "subtasks": [],
+            "agents": [], "messages": [], "subtasks": [], "log": [],
             "scanned": 0, "matched": 0, "truncated": False,
+            "conversation_truncated": False,
+            "conversation_limit": CONVERSATION_LIMIT,
+            "log_limit": LOG_LIMIT,
             "stream": None,
             "note": "no legacy job dispatched yet",
         }
@@ -493,6 +591,7 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
     lines = _read_log_generations(_resolve_legacy_file(legacy_id,
                                                         "messages.jsonl"))
     messages: list[dict[str, Any]] = []
+    log: list[dict[str, Any]] = []
     last_by_role: dict[str, float] = {}
     for line in lines:
         try:
@@ -511,7 +610,13 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
         for role in (frm, to):
             if role and role.lower() not in NON_AGENT_ROLES:
                 last_by_role[role] = max(last_by_role.get(role, 0.0), at)
+        # v2.2.168. The DETAILED LOG keeps EVERY message, including the
+        # telemetry the conversation leaves out.
+        log.append(_log_entry(m))
         if kind in FEED_KINDS:
+            # v2.2.168. The CONVERSATION keeps the WHOLE of what was said,
+            # and says so when one message is longer than the limit.
+            text, text_cut = _full_text(m)
             messages.append({
                 "id": m.get("id"),
                 "at": at,
@@ -519,12 +624,20 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
                 "to": to,
                 "kind": kind,
                 "summary": _summarise(m),
+                "text": text,
+                "text_truncated": text_cut,
             })
 
     # The bus logs both directions, so the feed can be long. Keep the
-    # most recent 60 for the panel.
-    messages = messages[-60:]
+    # most recent CONVERSATION_LIMIT for the panel -- and SAY SO when
+    # the cut bit, because a conversation with its beginning cut off and
+    # no mention of it is a conversation the customer cannot trust.
+    matched = len(messages)
+    conversation_truncated = matched > CONVERSATION_LIMIT
+    messages = messages[-CONVERSATION_LIMIT:]
     messages.reverse()
+    log = log[-LOG_LIMIT:]
+    log.reverse()
 
     # --- the crew ---
     # A role is on the crew if it spoke on this task OR it was assigned
@@ -567,7 +680,15 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
         "legacy_company_id": legacy_id, "legacy_task_id": task_id,
         "task_state": task_state, "thread_state": thread_state,
         "agents": agents, "messages": messages, "subtasks": subtasks,
-        "scanned": len(lines), "matched": len(messages),
+        # v2.2.168. The DETAILED LOG: every message on the bus, with
+        # what it carried.
+        "log": log,
+        "scanned": len(lines), "matched": matched,
+        # v2.2.168. Both cuts are named, so the panel can say what it is
+        # not showing instead of quietly showing less.
+        "conversation_truncated": conversation_truncated,
+        "conversation_limit": CONVERSATION_LIMIT,
+        "log_limit": LOG_LIMIT,
         "truncated": len(lines) >= TAIL_LINES,
         # The text being written right now, and who is writing it.
         "stream": read_stream(legacy_id, task_id),
