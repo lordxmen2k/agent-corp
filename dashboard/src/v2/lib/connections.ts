@@ -204,6 +204,48 @@ function kindLabel(kind: ConnectionKind): string {
   return kind === "minimax" ? "MiniMax" : "OpenAI-compatible";
 }
 
+/**
+ * What a TEST of one connection says, and how loudly.
+ *
+ * The test has TWO facts, and they are different facts:
+ *
+ *  * `ok` is the TRANSPORT -- the provider accepted the request.
+ *  * `answered` is the OTHER fact -- the provider actually said
+ *    something.
+ *
+ * A provider can accept a request and return NOTHING: the model spent
+ * the whole output budget thinking and the answer was cut off before
+ * it started (v2.2.157). The key works and the provider did not
+ * answer, so the panel says THAT -- in amber, because it is not a
+ * refusal and it is not a success either.
+ *
+ * The words live here, not in the component, for the same reason the
+ * other words live here: two of them are easy to confuse and only one
+ * of them is a fact.
+ */
+export interface ConnectionTestVerdict {
+  /** The line the operator reads. */
+  title: string;
+  /** How the panel draws it. */
+  tone: "pending" | "refused" | "empty" | "ok";
+}
+
+export function connectionTestVerdict(t: {
+  pending?: boolean;
+  ok?: boolean;
+  answered?: boolean;
+}): ConnectionTestVerdict {
+  if (t.pending) return { title: "Testing…", tone: "pending" };
+  if (!t.ok) return { title: "The provider refused", tone: "refused" };
+  if (t.answered === false) {
+    return {
+      title: "The provider accepted it and answered NOTHING",
+      tone: "empty",
+    };
+  }
+  return { title: "The provider answered", tone: "ok" };
+}
+
 /** The key, in words. Never the key itself. */
 function keyLabelFor(
   source: ConnectionKeySource,

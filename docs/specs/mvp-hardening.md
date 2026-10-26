@@ -8969,6 +8969,19 @@ empty state reads "No provider connections published". The wire name
 (`/api/v2/connections`) did not change: a wire name is not a label an
 operator reads.
 
+**And a TEST tells the two facts apart.** The panel's Test button makes
+one real call to the provider, and it reports TWO things: the
+TRANSPORT (the provider accepted the request) and the ANSWER (the
+provider actually said something). They are different facts. A provider
+can accept a request and return NOTHING -- the model spent the whole
+output budget thinking and the answer was cut off before it started
+(v2.2.157) -- and a test that reports "the provider answered" for that
+case tells the operator a falsehood. So the panel says "the provider
+accepted it and answered NOTHING" in amber, and the probe's budget is
+**64 tokens, not 8**: a model that reasons before it answers needs room
+for the reasoning, or every test of a working key reports an empty
+answer.
+
 #### Measured
 
 `control-plane/tests/test_v2158_connections.py` -- **26 of its 27 checks

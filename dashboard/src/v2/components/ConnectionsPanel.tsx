@@ -36,6 +36,7 @@ import { api, ApiError } from "../lib/api";
 import type { ConnectionKind } from "../lib/connections";
 import {
   connectionFailure,
+  connectionTestVerdict,
   summarizeConnections,
   validateConnection,
 } from "../lib/connections";
@@ -73,7 +74,10 @@ interface RowDraft {
 /** What a test of one connection said. */
 interface TestOutcome {
   pending?: boolean;
+  /** The transport worked: the provider accepted the request. */
   ok?: boolean;
+  /** The provider actually said something. */
+  answered?: boolean;
   status?: number | null;
   detail?: string;
   latency_ms?: number;
@@ -296,6 +300,7 @@ export function ConnectionsPanel() {
         ...prev,
         [provider]: {
           ok: r.ok,
+          answered: r.answered,
           status: r.status,
           detail: r.detail,
           latency_ms: r.latency_ms,
@@ -308,6 +313,7 @@ export function ConnectionsPanel() {
         ...prev,
         [provider]: {
           ok: false,
+          answered: false,
           status: null,
           detail: describeError(e),
           latency_ms: 0,
@@ -619,30 +625,33 @@ export function ConnectionsPanel() {
                 )}
 
                 {/* What the provider said about itself. */}
-                {testOutcome && (
-                  <div
-                    className={`mt-2 rounded-lg border px-2.5 py-2 text-[11px] ${
-                      testOutcome.ok
-                        ? "border-accent/30 bg-accent-soft text-accent"
-                        : "border-danger/40 bg-danger/10 text-danger"
-                    }`}
-                  >
-                    <div className="font-medium">
-                      {testOutcome.pending
-                        ? "Testing…"
-                        : testOutcome.ok
-                          ? "The provider answered"
-                          : "The provider refused"}
-                      {testOutcome.status != null ? ` · ${testOutcome.status}` : ""}
-                      {testOutcome.latency_ms ? ` · ${testOutcome.latency_ms} ms` : ""}
-                    </div>
-                    {testOutcome.detail ? (
-                      <div className="mt-0.5 whitespace-pre-wrap break-words">
-                        {testOutcome.detail}
+                {testOutcome && (() => {
+                  const verdict = connectionTestVerdict(testOutcome);
+                  const tone =
+                    verdict.tone === "pending"
+                      ? "border-[var(--border)] bg-bg-elev text-text-muted"
+                      : verdict.tone === "refused"
+                        ? "border-danger/40 bg-danger/10 text-danger"
+                        : verdict.tone === "empty"
+                          ? "border-amber/40 bg-amber/10 text-amber"
+                          : "border-accent/30 bg-accent-soft text-accent";
+                  return (
+                    <div
+                      className={`mt-2 rounded-lg border px-2.5 py-2 text-[11px] ${tone}`}
+                    >
+                      <div className="font-medium">
+                        {verdict.title}
+                        {testOutcome.status != null ? ` · ${testOutcome.status}` : ""}
+                        {testOutcome.latency_ms ? ` · ${testOutcome.latency_ms} ms` : ""}
                       </div>
-                    ) : null}
-                  </div>
-                )}
+                      {testOutcome.detail ? (
+                        <div className="mt-0.5 whitespace-pre-wrap break-words">
+                          {testOutcome.detail}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })()}
 
                 {/* What this means for a job. */}
                 <div className={`mt-1.5 text-[11px] break-words ${noteClass}`}>{row.note}</div>

@@ -1316,6 +1316,18 @@ operator could not point the product at a provider from the product.
   passes on both trees is the old case: an unknown provider is a 404.
 - `dashboard/tests/v2-connections.test.ts` -- 31 checks over the rules
   the panel draws with.
+- **AND A TEST TELLS THE TWO FACTS APART.** The Test button makes one
+  real call to the provider and reports the TRANSPORT (the provider
+  accepted the request) and the ANSWER (the provider actually said
+  something) -- two different facts. A provider can accept a request
+  and return NOTHING: the model spent the whole output budget thinking
+  and the answer was cut off before it started (v2.2.157). The live
+  proof of it was the first test of the deployed MiniMax connection:
+  HTTP 200, `finish_reason: length`, **no content**, and a panel that
+  said "The provider answered". It now says "The provider accepted it
+  and answered NOTHING", in amber -- it is neither a refusal nor a
+  success -- and the probe's budget is 64 tokens rather than 8, because
+  a model that reasons before it answers needs room for the reasoning.
 - The kernel does not change in this version. The story and the rule:
   [10.163].
 - **AND IT SAYS WHICH "CONNECTIONS" IT IS.** The dashboard ALREADY had a

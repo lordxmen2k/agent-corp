@@ -2777,12 +2777,23 @@ def delete_connection(provider: str, request: Request = None):
     return {"deleted": name}
 
 
-def _probe_provider(base_url: str, key: str, probe_model: str) -> tuple[int | None, str]:
+def _probe_provider(base_url: str, key: str, probe_model: str) -> tuple[int | None, str, bool]:
     """One tiny real call to the provider.
 
     The key goes into the Authorization header and nowhere else: it is
     never logged and never returned. The answer is the provider's own
-    status and its own message.
+    status, its own message, and whether it ANSWERED at all.
+
+    The third fact is the one v2.2.157 taught this product: a provider
+    can accept a request and return NOTHING -- the model spent the
+    whole output budget thinking and the answer was cut off before it
+    started. The transport worked; the provider did not answer. An
+    operator asking "does my key work?" must be told which of the two
+    happened, so the probe reports both.
+
+    The budget is 64 tokens rather than 8: a model that reasons before
+    it answers needs room for the reasoning, or every test of a working
+    key reports an empty answer.
     """
     import httpx
 
@@ -2797,13 +2808,56 @@ def _probe_provider(base_url: str, key: str, probe_model: str) -> tuple[int | No
             json={
                 "model": probe_model,
                 "messages": [{"role": "user", "content": "Reply with the word: ok"}],
-                "max_tokens": 8,
+                "max_tokens": 64,
             },
             timeout=30.0,
         )
     except Exception as e:  # noqa: BLE001
-        return None, f"the provider was not reachable: {type(e).__name__}"
-    return response.status_code, _provider_message(response)
+        return None, f"the provider was not reachable: {type(e).__name__}", False
+    return (response.status_code, _provider_message(response),
+            _provider_answered(response))
+
+
+def _provider_answered(response: Any) -> bool:
+    """Did the provider actually ANSWER?
+
+    An HTTP 200 is not an answer. The provider's first choice has to
+    carry content or a tool call for the answer to exist -- and when it
+    does not, the reason is the provider's own ``finish_reason``.
+    """
+    try:
+        payload = response.json()
+    except Exception:  # noqa: BLE001
+        return False
+    if not isinstance(payload, dict):
+        return False
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return False
+    first = choices[0]
+    if not isinstance(first, dict):
+        return False
+    message = first.get("message")
+    if isinstance(message, dict):
+        if str(message.get("content") or "").strip():
+            return True
+        if message.get("tool_calls"):
+            return True
+    return False
+
+
+def _provider_finish_reason(response: Any) -> str:
+    """The provider's own reason for stopping, when it gives one."""
+    try:
+        payload = response.json()
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    choices = payload.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        return str(choices[0].get("finish_reason") or "")
+    return ""
 
 
 def _provider_message(response: Any) -> str:
@@ -2833,6 +2887,14 @@ def _provider_message(response: Any) -> str:
                 message = choices[0].get("message")
                 if isinstance(message, dict):
                     text = str(message.get("content") or "")
+                if not text:
+                    # The provider answered with NOTHING. Say so in
+                    # words, and name the provider's own reason for
+                    # stopping -- a raw body dump is not an answer an
+                    # operator can read.
+                    reason = str(choices[0].get("finish_reason") or "")
+                    text = ("the provider returned no content"
+                            + (f" (finish_reason: {reason})" if reason else ""))
         if not text:
             text = str(payload.get("message") or payload.get("detail") or "")
     if not text:
@@ -2881,16 +2943,22 @@ def test_connection(provider: str, request: Request = None):
     if missing:
         return {
             "ok": False,
+            "answered": False,
             "status": None,
             "detail": "this connection cannot be tested: " + ", ".join(missing) + ".",
             "latency_ms": 0,
         }
 
     started = time.time()
-    status, detail = _probe_provider(base_url, key, probe_model)
+    status, detail, answered = _probe_provider(base_url, key, probe_model)
     latency_ms = int((time.time() - started) * 1000)
     return {
+        # ok is the TRANSPORT: the provider accepted the request.
         "ok": bool(status is not None and 200 <= status < 300),
+        # answered is the OTHER fact: the provider actually said
+        # something. A provider that accepts a request and returns
+        # nothing has a working key and no answer -- v2.2.157.
+        "answered": answered,
         "status": status,
         "detail": detail,
         "latency_ms": latency_ms,

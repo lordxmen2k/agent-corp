@@ -30,6 +30,7 @@ import {
   connectionFailure,
   connectionRow,
   connectionStatusLabel,
+  connectionTestVerdict,
   summarizeConnections,
   validateConnection,
 } from "../src/v2/lib/connections.ts";
@@ -435,4 +436,29 @@ test("the panel mounts and says what it is reading", async () => {
   assert.match(markup, /Connections/);
   // Before the first answer there is a reading line, not an empty list.
   assert.match(markup, /Reading the connections surface/);
+});
+
+test("a test that was accepted and answered NOTHING is not a success", () => {
+  // v2.2.157: a provider can take the request and return nothing. The
+  // transport worked and the provider did not answer -- two facts, and
+  // the panel must not draw the second one as the first.
+  const refused = connectionTestVerdict({ ok: false });
+  assert.equal(refused.tone, "refused");
+  assert.match(refused.title, /refused/);
+
+  const acceptedAndEmpty = connectionTestVerdict({ ok: true, answered: false });
+  assert.equal(acceptedAndEmpty.tone, "empty");
+  assert.match(acceptedAndEmpty.title, /NOTHING/);
+
+  const answered = connectionTestVerdict({ ok: true, answered: true });
+  assert.equal(answered.tone, "ok");
+  assert.match(answered.title, /answered/);
+
+  const pending = connectionTestVerdict({ pending: true });
+  assert.equal(pending.tone, "pending");
+
+  // An older control plane that does not send `answered` must not be
+  // drawn as the empty case.
+  const older = connectionTestVerdict({ ok: true });
+  assert.equal(older.tone, "ok");
 });

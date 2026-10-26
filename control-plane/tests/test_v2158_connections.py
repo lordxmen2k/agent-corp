@@ -494,14 +494,16 @@ class TestTheProbe(_ConnectionsCase):
             seen["base_url"] = base_url
             seen["key"] = key
             seen["probe_model"] = probe_model
-            return 401, "invalid api key"
+            return 401, "invalid api key", False
 
         with mock.patch.object(v2_api, "_probe_provider", fake_probe):
             r = self._client().post("/api/v2/connections/minimax/test")
         self.assertEqual(200, r.status_code, r.text[:200])
         body = r.json()
-        self.assertEqual({"ok", "status", "detail", "latency_ms"}, set(body))
+        self.assertEqual({"ok", "answered", "status", "detail", "latency_ms"},
+                         set(body))
         self.assertFalse(body["ok"])
+        self.assertFalse(body["answered"])
         self.assertEqual(401, body["status"])
         self.assertEqual("invalid api key", body["detail"])
         self.assertIsInstance(body["latency_ms"], int)
@@ -510,6 +512,61 @@ class TestTheProbe(_ConnectionsCase):
         self.assertEqual(SECRET, seen["key"])
         self.assertEqual("https://api.minimax.io/v1", seen["base_url"])
         self.assertEqual("MiniMax-M3.1-Flash", seen["probe_model"])
+
+    def test_a_provider_that_accepts_the_request_and_answers_nothing_is_told_apart(self) -> None:
+        """v2.2.157: an empty answer is not an answer.
+
+        The transport worked -- the provider took the request and said
+        HTTP 200 -- and the model returned NO content, because it spent
+        the whole output budget thinking. The operator asked "does my
+        key work?", so the answer has to say which of the two happened:
+        the key works, and the provider did not answer.
+        """
+        from app import v2_api
+
+        self._set_key("minimax")
+
+        def fake_probe(base_url, key, probe_model):
+            return 200, "the provider returned no content (finish_reason: length)", False
+
+        with mock.patch.object(v2_api, "_probe_provider", fake_probe):
+            r = self._client().post("/api/v2/connections/minimax/test")
+        self.assertEqual(200, r.status_code, r.text[:200])
+        body = r.json()
+        self.assertTrue(body["ok"], "the transport worked")
+        self.assertFalse(body["answered"], "but the provider did not answer")
+        self.assertIn("no content", body["detail"])
+
+    def test_a_provider_that_answers_is_told_from_one_that_does_not(self) -> None:
+        """The two facts are separate: the transport, and the answer."""
+        from app import v2_api
+
+        class _Response:
+            def __init__(self, payload):
+                self._payload = payload
+                self.status_code = 200
+                self.text = "{}"
+
+            def json(self):
+                return self._payload
+
+        answered = _Response({"choices": [{"finish_reason": "stop",
+                                            "message": {"content": "ok"}}]})
+        empty = _Response({"choices": [{"finish_reason": "length",
+                                         "message": {"content": "",
+                                                      "reasoning_content": "hmm"}}]})
+        with_tools = _Response({"choices": [{"finish_reason": "tool_calls",
+                                              "message": {"content": "",
+                                                          "tool_calls": [{"id": "1"}]}}]})
+
+        self.assertTrue(v2_api._provider_answered(answered))
+        self.assertFalse(v2_api._provider_answered(empty))
+        self.assertTrue(v2_api._provider_answered(with_tools),
+                        "a response that MADE a call is never empty")
+        self.assertIn("no content", v2_api._provider_message(empty))
+        self.assertIn("length", v2_api._provider_message(empty))
+        self.assertEqual("ok", v2_api._provider_message(answered))
+        self.assertEqual("length", v2_api._provider_finish_reason(empty))
 
     def test_a_connection_that_cannot_be_called_is_not_called(self) -> None:
         """No key, no endpoint, no probe model: the answer says what
@@ -520,7 +577,7 @@ class TestTheProbe(_ConnectionsCase):
 
         def fake_probe(*args, **kwargs):
             calls.append(args)
-            return 200, "ok"
+            return 200, "ok", True
 
         with mock.patch.object(v2_api, "_probe_provider", fake_probe):
             r = self._client().post("/api/v2/connections/custom/test")

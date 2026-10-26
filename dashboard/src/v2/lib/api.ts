@@ -324,7 +324,17 @@ export interface ConnectionPatch {
 
 /** What a test of one connection said. */
 export interface ConnectionTest {
+  /** The TRANSPORT: the provider accepted the request. */
   ok: boolean;
+  /**
+   * The OTHER fact: the provider actually said something.
+   *
+   * A provider can accept a request and return NOTHING -- the model
+   * spent the whole output budget thinking and the answer was cut off
+   * before it started. The key works and the provider did not answer,
+   * and an operator has to be told which of the two happened.
+   */
+  answered?: boolean;
   /** The HTTP status the provider answered with, or null when it did not answer. */
   status: number | null;
   /** The provider's own words. */
