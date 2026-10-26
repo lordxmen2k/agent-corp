@@ -253,6 +253,85 @@ export interface ProvidersPayload {
   any_provider_ready: boolean;
 }
 
+// The CONNECTIONS SURFACE of a control plane (v2.2.158).
+//
+// The kernel reads its provider credentials from the ENVIRONMENT when
+// its process starts. The control plane publishes those credentials as
+// connections, so the operator can edit them from the dashboard
+// instead of editing a file outside the product and recreating the
+// stack.
+//
+// A change applies on the NEXT company start: a company that is
+// already running keeps the connection it started with.
+export interface Connection {
+  /** The provider id: "minimax", "custom", or a name of the operator's. */
+  provider: string;
+  /** The name the operator sees. */
+  label: string;
+  /** Which provider shape this connection speaks. */
+  kind: "minimax" | "openai_compatible";
+  /** Where the requests go. */
+  base_url: string;
+  /** The operator switched it on or off. */
+  enabled: boolean;
+  /** A key is in force: stored, or taken from the environment. */
+  key_present: boolean;
+  /** Where that key comes from. */
+  key_source: "stored" | "environment" | "none";
+  /** The first 4 and the last 4 of the STORED key, or "" when there is none. */
+  key_hint: string;
+  /** The environment variable the kernel reads this connection's key from. */
+  env_key: string;
+  /** The environment variable the kernel reads this connection's base url from. */
+  env_base_url: string;
+  /** The model a test asks for. */
+  probe_model: string;
+  /** The connection is one of the two the product ships with. */
+  builtin: boolean;
+  /** When the control plane last changed this connection. */
+  updated_at: number;
+}
+
+export interface ConnectionsPayload {
+  connections: Connection[];
+  /** The control plane's own words about WHEN a change takes effect. */
+  apply: string;
+}
+
+/** The body of a NEW connection. */
+export interface ConnectionCreate {
+  provider: string;
+  label?: string;
+  kind?: "minimax" | "openai_compatible";
+  base_url?: string;
+  key?: string;
+  enabled?: boolean;
+  probe_model?: string;
+}
+
+/**
+ * The body of a change to a connection.
+ *
+ * The key is NOT here: it has its own endpoint, because it is
+ * write-only.
+ */
+export interface ConnectionPatch {
+  label?: string;
+  base_url?: string;
+  enabled?: boolean;
+  probe_model?: string;
+}
+
+/** What a test of one connection said. */
+export interface ConnectionTest {
+  ok: boolean;
+  /** The HTTP status the provider answered with, or null when it did not answer. */
+  status: number | null;
+  /** The provider's own words. */
+  detail: string;
+  latency_ms: number;
+}
+
 export interface Routine {
   id: string;
   owner_user_id: string;
@@ -715,6 +794,46 @@ export const api = {
   // deployment can route to, whether a key is present for each, and
   // which companies hold a key for what.
   providers: () => http<ProvidersPayload>("/api/v2/providers"),
+
+  // Operator only: the connections surface. Which provider
+  // connections this deployment has, what each one points at, and
+  // whether a key is in force for it. The kernel reads its credentials
+  // from the environment at process start, so a change here applies on
+  // the NEXT company start.
+  connections: () => http<ConnectionsPayload>("/api/v2/connections"),
+  createConnection: (body: ConnectionCreate) =>
+    http<Connection>("/api/v2/connections", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  patchConnection: (provider: string, body: ConnectionPatch) =>
+    http<Connection>(`/api/v2/connections/${encodeURIComponent(provider)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  // The key is write-only. The server never sends it back, and the
+  // dashboard never keeps it anywhere but the field it was typed in.
+  setConnectionKey: (provider: string, key: string) =>
+    http<Connection>(`/api/v2/connections/${encodeURIComponent(provider)}/key`, {
+      method: "PUT",
+      body: JSON.stringify({ key }),
+    }),
+  clearConnectionKey: (provider: string) =>
+    http<Connection>(`/api/v2/connections/${encodeURIComponent(provider)}/key`, {
+      method: "DELETE",
+    }),
+  // Deleting a BUILT-IN resets it: the key goes and the default base
+  // url comes back. Deleting a custom connection removes it.
+  deleteConnection: (provider: string) =>
+    http<{ deleted: string }>(`/api/v2/connections/${encodeURIComponent(provider)}`, {
+      method: "DELETE",
+    }),
+  // A test asks the provider itself. Its answer -- including its own
+  // error -- is what the operator needs to see.
+  testConnection: (provider: string) =>
+    http<ConnectionTest>(`/api/v2/connections/${encodeURIComponent(provider)}/test`, {
+      method: "POST",
+    }),
 
   // routines
   listRoutines: () => http<{ routines: Routine[] }>("/api/v2/routines"),

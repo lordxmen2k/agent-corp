@@ -52,6 +52,7 @@ RUNS: list[tuple[str, str | None]] = [
     ("v2.2.155", "evals/live-report-stress-v2155.json"),
     ("v2.2.156", "evals/live-report-stress-v2156.json"),
     ("v2.2.157", "evals/live-report-stress-v2157.json"),
+    ("v2.2.158", "evals/live-report-stress-v2158.json"),
 ]
 
 #: The one run whose report the runner never wrote: the run was stopped
@@ -61,11 +62,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.157"
-FINAL_REPORT = "evals/live-report-stress-v2157.json"
+FINAL_LABEL = "v2.2.158"
+FINAL_REPORT = "evals/live-report-stress-v2158.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.157"
+FINAL_BUILD = "v2.2.158"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -81,7 +82,9 @@ QUOTA_ERROR = (
 #: heading above it does.
 FINAL_LEAD = (f"The final run is the same five briefs on the deployed "
               f"**{FINAL_BUILD}** build -- the build that moves on from an "
-              f"answer that carries neither text nor a call.")
+              f"answer that carries neither text nor a call, and that lets "
+              f"the operator edit the provider connections from the "
+              f"dashboard.")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.
@@ -295,18 +298,24 @@ def status_text(data: dict | None, when: str, heading: bool) -> str:
 
 def changelog_status(data: dict | None, when: str) -> str:
     """The same fact, in the CHANGELOG's voice."""
+    gaps = [label for label, rel in RUNS if summary_of(label, rel) is None]
+    listed = ", ".join(gaps)
+    plural = len(gaps) > 1
+    lead = (f"The {listed} row{'s' if plural else ''} "
+            f"{'are' if plural else 'is'} empty")
     if data is None:
         return _wrap(
-            f"The {FINAL_LABEL} row is empty because the final run has not "
-            f"been taken yet: the MiniMax Token Plan window is closed "
-            f"(`HTTP 402, insufficient_balance_error`), and a provider's "
-            f"limit is PERIODIC -- the key comes back on its own, and the "
-            f"kernel parks a job that hits it and resumes it by itself. The "
+            f"{lead} because the run has not been taken yet: the MiniMax "
+            f"Token Plan window is closed (`HTTP 402, "
+            f"insufficient_balance_error`), and a provider's limit is "
+            f"PERIODIC -- the key comes back on its own, and the kernel "
+            f"parks a job that hits it and resumes it by itself. The "
             f"command that takes the run is in [11.16].")
     s = data.get("summary") or {}
     return _wrap(
-        f"The {FINAL_LABEL} row is the final run: taken on {when} against "
-        f"the deployed **{FINAL_BUILD}** build -- {s.get('briefs')} briefs, "
+        f"{lead} because that run was never taken. The {FINAL_LABEL} row is "
+        f"the final run: taken on {when} against the deployed "
+        f"**{FINAL_BUILD}** build -- {s.get('briefs')} briefs, "
         f"{s.get('passed')} passed, mean "
         f"{float(s.get('mean') or 0):.3f}, spread "
         f"{float(s.get('spread') or 0):.3f}.")

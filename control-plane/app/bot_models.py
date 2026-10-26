@@ -149,6 +149,34 @@ class BotModel(BotBase):
     bot: Mapped[Bot] = relationship(back_populates="models")
 
 
+# ---- Connection (an operator-editable provider connection) ----
+#
+# v2.2.158. The kernel speaks exactly TWO provider shapes and it reads
+# them from the environment: MINIMAX_API_KEY + MINIMAX_BASE_URL, and
+# CUSTOM_API_KEY + CUSTOM_BASE_URL. Until now those values came from
+# the deployment's environment, so an operator could not change a
+# provider's key or endpoint from the product -- the only way was to
+# edit a file outside the product and recreate the stack.
+#
+# A Connection is that value, stored where the operator can edit it.
+# The key is encrypted at rest (api_key_enc, same as every other key
+# in this product) and is never returned by any route.
+class Connection(BotBase):
+    """An operator-editable provider connection (v2.2.158)."""
+    __tablename__ = "connection"
+    # The provider name. It becomes an env var name, so it is a safe
+    # identifier -- see app.connections.
+    provider: Mapped[str] = mapped_column(String(64), primary_key=True)
+    label: Mapped[str] = mapped_column(String(128), default="")
+    kind: Mapped[str] = mapped_column(String(32), default="openai_compatible")
+    base_url: Mapped[str] = mapped_column(String(256), default="")
+    api_key_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    probe_model: Mapped[str] = mapped_column(String(128), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+    updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
+
+
 class BotCreditAccount(BotBase):
     __tablename__ = "bot_credit_account"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

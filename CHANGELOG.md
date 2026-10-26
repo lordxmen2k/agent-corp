@@ -1262,6 +1262,63 @@ fixed the defect in front of it.
   not invent an answer when no link can answer one.
 - The story and the rule: [10.162].
 
+## v2.2.158 -- 2026-10-26
+
+**THE OPERATOR'S CONNECTIONS ARE EDITABLE FROM THE INTERFACE.**
+
+Found by reading the product's own surface, not by a measurement: the
+operator could not point the product at a provider from the product.
+
+- **THE GAP, MEASURED.** `GET /api/v2/providers` is READ-ONLY -- it
+  reports which providers exist, whether a key is present and how many
+  companies route to each one, and there was no write path for a
+  provider at all. The credentials the kernel actually reads are
+  ENVIRONMENT variables (`MINIMAX_API_KEY` + `MINIMAX_BASE_URL`,
+  `CUSTOM_API_KEY` + `CUSTOM_BASE_URL`), so the only way to change a
+  key or an endpoint was to edit a file outside the product and
+  recreate the stack. And the model chain was ALREADY writable --
+  `PATCH /api/v2/bots/{id}` takes `model_chain` -- while the dashboard
+  only DISPLAYED it: a writable fact with no editor is a fact the
+  operator cannot use.
+- **THE FIX.** A `connection` row is the fact, and it lives where the
+  operator can edit it: the provider id, the label, the kind, the base
+  url, the probe model, whether it is enabled, and the key --
+  **encrypted at rest** with the master key and **never returned** by
+  any endpoint. The only part of a key that leaves the process is its
+  first four characters and its last four.
+- **THE TWO WIRES, NAMED.** The kernel speaks exactly TWO provider
+  shapes, and the surface says so: `minimax` (the house) and `custom`
+  (any OpenAI-compatible endpoint). The catalog offers about twenty
+  providers; an operator has to be able to SEE that `anthropic` is not
+  a wire this kernel has, instead of finding out when a job does not
+  run. A custom connection cannot be ENABLED without a base url --
+  there is no default for `CUSTOM_BASE_URL`.
+- **THE DELIVERY HAS AN ORDER, AND THE ORDER IS THE RULE.** A
+  company's own key beats the operator's stored key, and the operator's
+  stored key beats the deployment's environment. The operator's key
+  wins over the environment because the operator typed it into the
+  product; a company's own key still wins because it is the more
+  specific fact.
+- **WHEN IT APPLIES IS STATED, NOT GUESSED.** The kernel reads its
+  credentials at process start, so a change applies on the NEXT
+  COMPANY START. The panel says so instead of letting the operator
+  wonder why the running company still has the old key.
+- **AND THE DANGEROUS STATE IS SAID IN WORDS.** An enabled connection
+  with no key in force kills a job in a way that looks like a broken
+  agent, so the panel says it in red, and a deployment where NO
+  enabled connection holds a key gets a banner that cannot be missed.
+  The absence of an answer is never drawn as the absence of
+  connections: a 404, a 401 and a network failure each get their own
+  message.
+- `control-plane/tests/test_v2158_connections.py` -- **26 of 27 checks
+  fail on v2.2.157**, on the assertion and not on an import (the
+  surface answers 404 where the test expects a connection). The 1 that
+  passes on both trees is the old case: an unknown provider is a 404.
+- `dashboard/tests/v2-connections.test.ts` -- 31 checks over the rules
+  the panel draws with.
+- The kernel does not change in this version. The story and the rule:
+  [10.163].
+
 ## The measurement -- v2.2.145 to v2.2.157 -- 2026-10-25
 
 **Five briefs, nine runs, and the number the product actually earns.**
@@ -1282,6 +1339,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.155 | 2 | 0 | 0.000 | 0.000 |
 | v2.2.156 | 2 | 0 | 0.000 | 0.000 |
 | v2.2.157 | -- | -- | -- | -- |
+| v2.2.158 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -1289,8 +1347,8 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157 row is empty because the final run has not been taken yet:
-the MiniMax Token Plan window is closed (`HTTP 402,
+The v2.2.157, v2.2.158 rows are empty because the run has not been taken
+yet: the MiniMax Token Plan window is closed (`HTTP 402,
 insufficient_balance_error`), and a provider's limit is PERIODIC -- the
 key comes back on its own, and the kernel parks a job that hits it and
 resumes it by itself. The command that takes the run is in [11.16].

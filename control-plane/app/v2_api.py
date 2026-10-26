@@ -63,11 +63,12 @@ from fastapi.responses import Response
 
 from app import avatars
 from app import catalog as catalog_mod
+from app import connections as connections_mod
 from app import tenancy
 from app.bot_models import (
     Bot, BotCreditAccount, BotModel, BotEvent,
     Routine, Thread, Plugin, UserAccount,
-    Skill, ApprovalRequest,
+    Skill, ApprovalRequest, Connection,
     get_bot_session, make_bot_session,
 )
 
@@ -2618,4 +2619,279 @@ def _approval_to_dict(a: ApprovalRequest) -> dict[str, Any]:
         "decided_by": a.decided_by,
         "expires_at": a.expires_at,
         "created_at": a.created_at,
+    }
+
+# ============================================================
+# Connections (v2.2.158) -- the provider connection as an
+# operator-editable fact
+# ============================================================
+#
+# The kernel reads its two provider shapes from the environment, so
+# until now the only place an operator could change a provider's key
+# or endpoint was a file OUTSIDE the product. These routes make the
+# connection editable from the product: the key is stored encrypted,
+# it is never returned, and it reaches the company at spawn the same
+# way the environment reaches it today.
+#
+# The rules -- what a connection may be, when it may be enabled, and
+# where the key in force comes from -- live in app.connections. These
+# routes are the product's voice for them.
+
+
+def _stored_connection(provider: str) -> Connection | None:
+    """The stored row for a provider, or None when there is none.
+
+    A read-only look. The rules live in app.connections.
+    """
+    with get_bot_session() as s:
+        return s.query(Connection).filter_by(provider=provider).first()
+
+
+def _connection_or_404(provider: str) -> str:
+    """The provider name, checked: a safe identifier, and a provider
+    this control plane knows.
+
+    An unusable name is a 400 (the request is wrong); a name that is
+    fine but unknown is a 404 (there is nothing there).
+    """
+    try:
+        name = connections_mod.validate_provider(provider)
+    except connections_mod.InvalidConnection as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not connections_mod.known(name):
+        raise HTTPException(status_code=404, detail="no such connection")
+    return name
+
+
+@router.get("/connections")
+def list_connections(request: Request = None):
+    """Every provider connection this control plane knows.
+
+    The two built-ins come first and are always there: they are the
+    kernel's two wires, and the operator has to be able to see them on
+    a deployment that has never touched them.
+
+    A connection never carries a key. It carries ``key_present``,
+    ``key_source`` and ``key_hint``, which is all an operator needs to
+    tell "there is a key" from "there is a key and it is the one I
+    set".
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    return {
+        "connections": connections_mod.list_connections(),
+        # The registry is applied when the next company starts. A
+        # company that is already running keeps the environment it
+        # started with.
+        "apply": "next company start",
+    }
+
+
+@router.post("/connections")
+def upsert_connection(body: dict[str, Any], request: Request = None):
+    """Create a connection, or change the fields this call carries.
+
+    The fields the call does NOT carry are left alone, so setting an
+    endpoint never throws away the key that is already stored.
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    body = body or {}
+    try:
+        return connections_mod.upsert_connection(
+            body.get("provider"),
+            label=body.get("label"),
+            kind=body.get("kind"),
+            base_url=body.get("base_url"),
+            key=body.get("key"),
+            enabled=body.get("enabled"),
+            probe_model=body.get("probe_model"),
+        )
+    except connections_mod.UnknownConnection:
+        raise HTTPException(status_code=404, detail="no such connection")
+    except connections_mod.InvalidConnection as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.patch("/connections/{provider}")
+def patch_connection(provider: str, body: dict[str, Any], request: Request = None):
+    """Change a connection's label, endpoint, state or probe model.
+
+    The key is not part of a general edit: it is a credential, and it
+    has its own route.
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    name = _connection_or_404(provider)
+    body = body or {}
+    try:
+        return connections_mod.upsert_connection(
+            name,
+            label=body.get("label"),
+            base_url=body.get("base_url"),
+            enabled=body.get("enabled"),
+            probe_model=body.get("probe_model"),
+        )
+    except connections_mod.UnknownConnection:
+        raise HTTPException(status_code=404, detail="no such connection")
+    except connections_mod.InvalidConnection as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.put("/connections/{provider}/key")
+def put_connection_key(provider: str, body: dict[str, Any], request: Request = None):
+    """Store the provider's key.
+
+    The key is stored encrypted and is NOT echoed back. The response
+    is the connection, and the connection carries a hint of the key,
+    not the key.
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    name = _connection_or_404(provider)
+    body = body or {}
+    try:
+        return connections_mod.set_key(name, body.get("key"))
+    except connections_mod.InvalidConnection as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.delete("/connections/{provider}/key")
+def delete_connection_key(provider: str, request: Request = None):
+    """Forget the provider's stored key.
+
+    The deployment's env key, if there is one, is still in force:
+    clearing a stored key does not take the deployment's key away.
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    name = _connection_or_404(provider)
+    return connections_mod.clear_key(name)
+
+
+@router.delete("/connections/{provider}")
+def delete_connection(provider: str, request: Request = None):
+    """Forget a stored connection.
+
+    A custom connection is gone. A built-in one goes back to its
+    defaults: no stored key, the default endpoint, enabled again.
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    name = _connection_or_404(provider)
+    connections_mod.delete_connection(name)
+    return {"deleted": name}
+
+
+def _probe_provider(base_url: str, key: str, probe_model: str) -> tuple[int | None, str]:
+    """One tiny real call to the provider.
+
+    The key goes into the Authorization header and nowhere else: it is
+    never logged and never returned. The answer is the provider's own
+    status and its own message.
+    """
+    import httpx
+
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    try:
+        response = httpx.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": probe_model,
+                "messages": [{"role": "user", "content": "Reply with the word: ok"}],
+                "max_tokens": 8,
+            },
+            timeout=30.0,
+        )
+    except Exception as e:  # noqa: BLE001
+        return None, f"the provider was not reachable: {type(e).__name__}"
+    return response.status_code, _provider_message(response)
+
+
+def _provider_message(response: Any) -> str:
+    """What the provider said, in its own words, shortened.
+
+    A provider that refuses has usually put the reason in the body; a
+    provider that answers has put its answer in the first choice.
+    Either way it is the provider's own text, and it is never longer
+    than ~200 characters.
+    """
+    status = getattr(response, "status_code", None)
+    text = ""
+    payload: Any = None
+    try:
+        payload = response.json()
+    except Exception:  # noqa: BLE001
+        payload = None
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            text = str(error.get("message") or "")
+        elif isinstance(error, str):
+            text = error
+        if not text:
+            choices = payload.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                message = choices[0].get("message")
+                if isinstance(message, dict):
+                    text = str(message.get("content") or "")
+        if not text:
+            text = str(payload.get("message") or payload.get("detail") or "")
+    if not text:
+        try:
+            text = str(response.text or "")
+        except Exception:  # noqa: BLE001
+            text = ""
+    text = " ".join(text.split())
+    if len(text) > 200:
+        text = text[:197] + "..."
+    if not text:
+        text = f"the provider answered with HTTP {status}"
+    return text
+
+
+@router.post("/connections/{provider}/test")
+def test_connection(provider: str, request: Request = None):
+    """Make ONE tiny real call to the provider and report what happened.
+
+    The answer says whether the provider answered, what it said, and
+    how long it took. The key is in neither the answer nor a log line.
+
+    A connection that cannot be called -- no key, no endpoint, or no
+    probe model -- is not called at all: the answer says what is
+    missing.
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    name = _connection_or_404(provider)
+    conn = connections_mod.get_connection(name)
+    key = connections_mod.effective_key(name)
+    base_url = conn["base_url"]
+    probe_model = conn["probe_model"]
+
+    row = _stored_connection(name)
+    missing: list[str] = []
+    if not key:
+        missing.append("no API key")
+    if not base_url:
+        missing.append("no base URL")
+    if not probe_model:
+        # A built-in with no model of its own has none to offer; a
+        # stored connection has one waiting to be named.
+        missing.append("no probe model"
+                       if row is None
+                       else "no probe model (name one on this connection)")
+    if missing:
+        return {
+            "ok": False,
+            "status": None,
+            "detail": "this connection cannot be tested: " + ", ".join(missing) + ".",
+            "latency_ms": 0,
+        }
+
+    started = time.time()
+    status, detail = _probe_provider(base_url, key, probe_model)
+    latency_ms = int((time.time() - started) * 1000)
+    return {
+        "ok": bool(status is not None and 200 <= status < 300),
+        "status": status,
+        "detail": detail,
+        "latency_ms": latency_ms,
     }

@@ -1,5 +1,6 @@
 ﻿import React, { useEffect, useState } from "react";
 import { api, UserAccount } from "../lib/api";
+import { ConnectionsPanel } from "../components/ConnectionsPanel";
 
 const ACCENTS = [
   { id: "cyan",   label: "Cyan",   color: "#67E8F9" },
@@ -258,6 +259,11 @@ export function SettingsView() {
             </div>
           )}
         </section>
+
+        {/* Connections: the provider credentials the kernel reads at
+            process start. They are edited here, not in a file outside
+            the product. */}
+        <ConnectionsPanel />
 
         {/* Danger / reset */}
         <section className="mt-10">

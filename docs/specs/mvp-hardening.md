@@ -8889,7 +8889,99 @@ The general rule, which now has thirty instances behind it:
   not answered, so the chain tries the next one. It is the same
   sentence as the cut-off rule, and it belongs to the same place.
 
-### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.157)
+### 10.163 THE OPERATOR'S CONNECTIONS ARE EDITABLE FROM THE INTERFACE (v2.2.158)
+
+**Problem.** The product could not be pointed at a provider from the
+product itself.
+
+Measured, not assumed:
+
+- `GET /api/v2/providers` is READ-ONLY. It reports which providers
+  exist, whether a key is present, how many companies route to each one
+  and which models are enabled. There was no write path for a provider
+  at all.
+- The credentials the kernel actually reads are ENVIRONMENT variables:
+  `MINIMAX_API_KEY` + `MINIMAX_BASE_URL` for the house provider, and
+  `CUSTOM_API_KEY` + `CUSTOM_BASE_URL` for any OpenAI-compatible
+  endpoint. They came from the deployment's environment, so the only
+  way to change a key or an endpoint was to edit a file outside the
+  product and recreate the stack.
+- The model chain was ALREADY writable -- `PATCH /api/v2/bots/{id}`
+  accepts `model_chain` -- and the dashboard only DISPLAYED it. A
+  writable fact with no editor is a fact the operator cannot use.
+
+**Why.** A provider key is the first thing an operator has to set and
+the first thing that expires. A product that cannot take a new key
+without a shell is a product the operator goes around: they edit the
+deployment by hand, and the dashboard's own picture of the world stops
+being true.
+
+And the kernel speaks exactly TWO provider shapes, while the catalog
+offers about twenty providers. That difference matters: an operator has
+to be able to SEE that `anthropic` is not a wire this kernel has,
+instead of finding out when a job does not run.
+
+**The fix.** A CONNECTION is the fact, and it lives where the operator
+can edit it.
+
+- A `connection` row carries the provider id, the label, the kind
+  (`minimax` or `openai_compatible`), the base url, the probe model,
+  whether it is enabled, and the key -- ENCRYPTED at rest with the
+  master key, and never returned by any endpoint. The only part of a
+  key that leaves the process is its first four characters and its last
+  four.
+- The two BUILT-IN connections are the two shapes the kernel speaks:
+  `minimax` (the house) and `custom` (any OpenAI-compatible endpoint).
+  They are always there, even on a deployment that has never touched
+  them, and they are what the surface draws first.
+- A custom connection cannot be ENABLED without a base url: the kernel
+  reads `CUSTOM_BASE_URL` and there is no default for it.
+- And the DELIVERY has an order, and the order is the rule: **a
+  company's own key beats the operator's stored key, and the operator's
+  stored key beats the deployment's environment.** The operator's key
+  wins over the environment because the operator typed it into the
+  product; a company's own key still wins because it is the more
+  specific fact.
+- The registry reaches the company the way the environment always
+  reached it: as environment variables at process start. So a change
+  applies on the NEXT COMPANY START, and the surface says so instead of
+  letting the operator wonder why the running company still has the old
+  key.
+
+**And the surface states the dangerous state.** An ENABLED connection
+with no key in force is the state that kills a job in a way that looks
+like a broken agent, so the panel says it in words, in red, and a
+deployment where NO enabled connection has a key says so in a banner
+that cannot be missed.
+
+The panel also refuses to draw the absence of an answer as the absence
+of connections: a 404, a 401 and a network failure each get their own
+readable message, because "the control plane did not answer" and "this
+deployment has no connections" are different facts and only one of them
+is an emergency.
+
+#### Measured
+
+`control-plane/tests/test_v2158_connections.py` -- **26 of its 27 checks
+fail on the pre-fix tree (v2.2.157)**, on the assertion and not on an
+import: the surface answers `404 Not Found` where the test expects a
+connection, because on the old tree the route does not exist. The 1 that
+passes on both trees is the old case: an unknown provider is a 404 --
+and on the old tree the whole route is a 404.
+
+`dashboard/tests/v2-connections.test.ts` -- **31 checks** over the
+rules the panel draws with: the four statuses, the alarm that fires
+only when no ENABLED connection holds a key, a different message for a
+404, a 401 and a network failure, and the client-side rules that mirror
+the server's.
+
+The general rule, which now has thirty-one instances behind it:
+
+* **the operator's configuration is the operator's to change.** A fact
+  the product holds but the operator cannot edit is a fact the operator
+  has to go around the product to change.
+
+### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.158)
 
 The spread is **36 briefs** and every one of them carries an explicit
 `defect` -- a change to the reference deliverable that a reviewer would
@@ -9391,9 +9483,10 @@ That is v2.2.157, and the story is in [10.162].
 <!-- measurement:status START -->
 #### The final run: PENDING the provider's window
 
-The final run is the same five briefs on the deployed **v2.2.157** build
+The final run is the same five briefs on the deployed **v2.2.158** build
 -- the build that moves on from an answer that carries neither text nor
-a call.
+a call, and that lets the operator edit the provider connections from
+the dashboard.
 
 It has not been taken yet, because the MiniMax Token Plan window is
 closed:
@@ -9415,7 +9508,7 @@ The command that takes the run is:
       --brief ticoshop-roast-calculator --brief ticoshop-drip-arcade \
       --brief saltcreek-teaser-package --brief sablewood-logo-suite \
       --brief grayling-settlement-reconciliation \
-      --timeout 2400 --report evals/live-report-stress-v2157.json
+      --timeout 2400 --report evals/live-report-stress-v2158.json
 
 and the numbers go back into this section and into the CHANGELOG with:
 
@@ -9458,6 +9551,7 @@ number nobody measured is not written down.
 * **v2.2.155**: 2 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.156**: 2 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.157**: not taken yet.
+* **v2.2.158**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What still does not work

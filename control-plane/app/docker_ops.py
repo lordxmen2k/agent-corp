@@ -289,6 +289,10 @@ def spawn_company_container(
             for k, v in os.environ.items():
                 if k.endswith("_API_KEY") and v:
                     env[k] = v
+            # v2.2.158: the operator's provider connections, under the
+            # same rule as the subprocess path -- the connection the
+            # operator set wins over the deployment's env.
+            _apply_connection_registry(env)
             # v2.0: also tell the Bot where to find the secrets config
             # file so it can pick up keys we don't have inline.
             bot_volumes = {str(volume): {"bind": "/data", "mode": "rw"}}
@@ -320,6 +324,42 @@ def spawn_company_container(
     info = _spawn_subprocess(company_id, volume, network_alias, port)
     info.base_url = _company_url(network_alias, port, info.backend)
     return info
+
+
+def _apply_connection_registry(env: dict[str, str], company_key_vars: set[str] | None = None) -> None:
+    """Merge the operator's provider connections into the company's env.
+
+    v2.2.158. The rule, in one line:
+
+        a company's own key (providers.json)
+            > the operator's stored connection key
+            > the deployment's env
+
+    The company's own key wins, because the company asked for that key
+    by name. The operator's connection key wins over the deployment's
+    env, because that is the whole point of the feature: the operator
+    edits the connection in the product, and the company runs under
+    what the operator set -- not under whatever the deployment
+    happened to be started with.
+
+    A DISABLED connection contributes nothing at all, and a connection
+    with no endpoint never clears an env var the deployment already
+    set.
+    """
+    company_key_vars = company_key_vars or set()
+    try:
+        from app.connections import spawn_env
+
+        registry = spawn_env()
+    except Exception as e:  # noqa: BLE001
+        # The registry is an addition, not a requirement: a control
+        # plane that cannot read it still starts the company.
+        log.warning("could not read the connection registry: %s", e)
+        return
+    for env_key, value in registry.items():
+        if env_key.endswith("_API_KEY") and env_key in company_key_vars:
+            continue
+        env[env_key] = value
 
 
 def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: int) -> ContainerInfo:
@@ -367,6 +407,10 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
     except Exception:
         pass
     # Pass API keys from the volume's providers.json via env vars
+    #
+    # v2.2.158: the keys set here are the COMPANY's own keys, and they
+    # win over everything else -- see _apply_connection_registry.
+    company_key_vars: set[str] = set()
     providers_path = volume / "providers.json"
     if providers_path.exists():
         try:
@@ -375,8 +419,13 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
                 env_var = f"{prov.upper()}_API_KEY"
                 if key and not env.get(env_var):
                     env[env_var] = key
+                    company_key_vars.add(env_var)
         except Exception as e:
             log.warning("could not load providers.json: %s", e)
+    # v2.2.158: the operator's provider connections, merged under the
+    # rule above -- the company's own key first, then the connection
+    # the operator set, then the deployment's env.
+    _apply_connection_registry(env, company_key_vars)
     # Always pass through any pre-existing API key env vars (e.g. the one the
     # control plane was launched with). This is essential for the dev / sandbox
     # case where the subprocess needs to inherit keys that weren't written to
