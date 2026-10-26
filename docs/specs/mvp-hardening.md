@@ -9134,7 +9134,100 @@ The general rule, which now has thirty-two instances behind it:
   agent that needs it is a language model and it cannot guess the
   kernel's shape.
 
-### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.159)
+### 10.165 A PLAN THAT FORGOT TO SAY WHO SHIPS IS NOT A PLAN (v2.2.160)
+
+**Problem.** The same live job -- `db281b55`, the Tico Coffee brew
+calculator -- had a second defect, and this one killed the WORKERS.
+
+Measured, not assumed. The COO's plan created three pieces and marked
+**NONE** of them `final`. The kernel's rule for that case (v2.2.74) was
+"every live piece delivers the whole set", so every piece was asked for
+the job's three declared files: `index.html`, `styles.css` and
+`app.js`.
+
+The COPYWRITER's piece was `tips.md`. The log says what it was told:
+
+    auto hand-off: subtask dac8d44a is not finished yet -- 3 declared
+    file(s) still missing: index.html, styles.css, app.js
+
+**A copy piece was asked for the app's three files.** It went looking
+for them, and the first thing it did was ask for the job FOLDER:
+
+    tool read_file failed: [Errno 21] Is a directory:
+      '.../workspace/jobs/db281b55-a56f-43a6-95de-a76fb5dc03db'
+
+Four times, in a row, because the reader did not refuse a folder --
+it raised `IsADirectoryError` out of the tool. And then:
+
+    v3 stuck-on-errors: Copywriter got 4 consecutive error results.
+    Breaking the loop so the next wakeup can drive a different action.
+
+and the barrier reported:
+
+    think_and_act exited via stuck detection with no tool calls
+    completed. Auto-failing the request.
+
+The CEO saw it and said so, in the job's own messages: *"the Programmer
+agent's turn exits with ZERO tool calls completed (stuck detection)"*,
+*"Subtask 6db4d53e died the same way the Programmer runs died"*, and
+finally *"both worker roles are failing"*. It was right, and the kernel
+is what killed them.
+
+**Two defects, and both are the kernel's.**
+
+1. **"Every piece delivers the set" is not a plan.** It is a way of
+   handing every worker the WHOLE job, and a worker that is asked for
+   files it does not own will try to produce them. The v2.2.74
+   docstring said "every job that has ever shipped marks its subtasks
+   final, so their behaviour is unchanged" -- and the live job proved
+   that sentence was a claim about the past, not a rule.
+2. **A folder is not a file, and asking for one must not CRASH the
+   reader.** The kernel has a whole contract for a missing file -- it
+   names what IS in the folder and tells the agent to read one of those
+   entries instead (v2.2.137, v2.2.138). A folder hit the unguarded
+   `p.read_text()` and raised.
+
+**The fix.**
+
+- **When the plan forgot to say who ships, the shipper is decided by
+  CLAIM.** A live piece that claims a file the job DECLARED is on the
+  critical path, and the LAST such claimant ships, because the shipper
+  assembles last. A piece that claims a file the job does NOT declare
+  -- the copy piece's `tips.md` -- is not a candidate: the side file is
+  not the deliverable.
+- **And when the job declares NO files there is no set and no shipper to
+  decide**, so the old answer stands. A single-piece job, a job whose
+  plan DOES mark a piece final, and a job with no file contract all
+  behave exactly as they did.
+- **A folder is refused the way a missing file is refused**: with a note
+  that says what IS in there, so the agent reads one of those entries
+  instead of guessing another path. And the v2.2.138 escalation
+  applies to it too: ask twice and the note says to stop asking.
+
+**The rule, and it is the same rule as v2.2.153.** The v2.2.153 fix
+stopped a file that NOBODY claimed from being handed to "the last
+piece". This fix stops EVERY piece from being handed it. A worker is
+asked for the files it OWNS, and the kernel decides that by CLAIM,
+never by "nobody said otherwise".
+
+#### Measured
+
+`agentkernel/tests/test_v2160_the_shipper.py` -- **4 of its 8 checks
+fail on the pre-fix tree (v2.2.159)**, on the assertion and not on an
+import: the copy piece is asked for the app's three files, and reading
+a folder RAISES instead of refusing. The 4 that pass on both trees are
+the old cases, and they are the ones that must not change: a plan that
+marks a piece final, a job with no declared files, a single-piece job,
+and a piece that claims a declared file.
+
+The general rule, which now has thirty-three instances behind it:
+
+* **a worker is asked for the files it OWNS.** The kernel decides that
+  by CLAIM, never by "nobody said otherwise" -- and a plan that forgot
+  to say who ships is a plan the kernel has to finish, not a licence to
+  hand everyone the whole job.
+
+### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.160)
 
 The spread is **36 briefs** and every one of them carries an explicit
 `defect` -- a change to the reference deliverable that a reviewer would
@@ -9150,22 +9243,25 @@ measures one thing:
 | `sablewood-logo-suite` | exact structure | three SVGs with the right canvas, the right inks, live text, and forbidden elements |
 | `grayling-settlement-reconciliation` | exact arithmetic | a settlement statement whose fee is the per-row floored sum, and a memo that agrees with it to the cent |
 
-**Eleven runs, the last ten on the same briefs**, so they can be read side
-by side. The first one is a single brief, and it is the one that failed
-hardest. The v2.2.152 run got three of its five briefs before MiniMax's
-Token Plan window ran out and the rest of them parked; the v2.2.153 run
-got three of its five before it was stopped on purpose, for the reason
-recorded below; the v2.2.154, v2.2.155 and v2.2.156 runs got one, two
-and two, and were stopped on purpose, for the reasons recorded below.
-The v2.2.158 run got ONE -- and it was stopped on purpose too, because
-its first brief found a defect (the section below says which).
+**Twelve runs, the last eleven on the same briefs**, so they can be read
+side by side. The first one is a single brief, and it is the one that
+failed hardest. The v2.2.152 run got three of its five briefs before
+MiniMax's Token Plan window ran out and the rest of them parked; the
+v2.2.153 run got three of its five before it was stopped on purpose,
+for the reason recorded below; the v2.2.154, v2.2.155 and v2.2.156
+runs got one, two and two, and were stopped on purpose, for the reasons
+recorded below. The v2.2.158 run got ONE -- and it was stopped on
+purpose too, because its first brief found a defect (the section below
+says which). The v2.2.159 run got NONE: it was stopped fourteen
+minutes in, because the same brief had found a SECOND defect.
 Those short runs are recorded rather than hidden, because a zero that
 the provider caused is not the same zero as a product caused,
 and a report that cannot tell them apart is not a report.
 
-The comparison table below has **eight** columns and not eleven, because
+The comparison table below has **eight** columns and not twelve, because
 the v2.2.154 run was stopped before the runner wrote its report file, the
-v2.2.157 run was never taken, and the FINAL run -- the one on the shipped
+v2.2.157 run was never taken, the v2.2.159 run was stopped before its
+first brief finished, and the FINAL run -- the one on the shipped
 build -- has not been taken yet (see the last section). Those runs'
 FINDINGS are in this section, in full; what is missing is a table
 cell, and a cell is marked as missing rather than filled in with a
@@ -9682,12 +9778,30 @@ that far, because the one request it got did not carry them. **The
 product can deliver a hard brief; what it could not do was tell an
 agent how to deliver one when the first attempt was rejected.**
 
+**And the v2.2.159 run found the SECOND defect in the same brief.** The
+run was measured on the deployed **v2.2.159** build -- the one that
+names the way out of a failed piece -- and it was stopped fourteen
+minutes in, with its first brief still in flight, because that brief
+was finding something else. The same job, the same plan, the same
+workers: the COO's plan marked **no** piece `final`, so every piece
+"delivered the whole set", and the **COPYWRITER** -- whose piece was
+`tips.md` -- was told it still owed `index.html`, `styles.css` and
+`app.js`. It went looking for them, asked `read_file` for the job
+FOLDER, and the reader raised `IsADirectoryError` instead of refusing
+it -- four times, which is what the kernel's stuck-on-errors guard
+needs to end a turn. Both worker roles died with "zero tool calls
+completed", and the CEO's own report of it was: *"both worker roles
+are failing"*.
+
+That is [10.165], and it is the defect that had to be fixed before a
+measurement on that brief could mean anything.
+
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is the same five briefs on the deployed **v2.2.159** build
--- the build that NAMES THE WAY OUT of a failed piece, so the revision
-loop can converge, and ends the job with the truth when it cannot.
+The final run is the same five briefs on the deployed **v2.2.160** build
+-- the build that NAMES THE WAY OUT of a failed piece, and that asks
+every worker only for the files it OWNS.
 
 It has not been taken yet. The run before it found a defect, the fix for
 that defect is the build this run measures, and a measurement is only
@@ -9731,12 +9845,14 @@ number nobody measured is not written down.
 
 <!-- measurement:findings START -->
 **What the run found.** The final run -- the five briefs on the deployed
-**v2.2.159** build -- has not been taken yet, so there is nothing to
+**v2.2.160** build -- has not been taken yet, so there is nothing to
 report and no number to print.
 
-What the run BEFORE it found is in this section, in full: the
+What the runs BEFORE it found is in this section, in full: the
 v2.2.158 run scored one brief and stopped, because that brief found the
-defect that v2.2.159 fixes. The defect is in [10.164].
+defect that v2.2.159 fixes, and the v2.2.159 run was stopped fourteen
+minutes in, because the same brief found the defect that v2.2.160
+fixes. The defects are in [10.164] and [10.165].
 <!-- measurement:findings END -->
 
 <!-- measurement:comparison START -->
@@ -9763,6 +9879,7 @@ defect that v2.2.159 fixes. The defect is in [10.164].
 * **v2.2.157**: not taken yet.
 * **v2.2.158**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.159**: not taken yet.
+* **v2.2.160**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What still does not work

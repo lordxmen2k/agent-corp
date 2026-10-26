@@ -1405,9 +1405,54 @@ reading the code.
   jobs was that one of them had the facts it needed.
 - The story and the rule: [10.164].
 
-## The measurement -- v2.2.145 to v2.2.159 -- 2026-10-26
+## v2.2.160 -- 2026-10-26
 
-**Five briefs, eleven runs, and the number the product actually earns.**
+**A PLAN THAT FORGOT TO SAY WHO SHIPS IS NOT A PLAN.**
+
+Found in the same live job as v2.2.159 -- the Tico Coffee brew
+calculator (`db281b55`) -- and it is what actually killed the WORKERS.
+
+- **THE DEFECT, MEASURED.** The COO's plan created three pieces and
+  marked **NONE** of them `final`. The kernel's rule for that case was
+  "every live piece delivers the whole set", so every piece was asked
+  for the job's three declared files. The COPYWRITER's piece was
+  `tips.md`, and the log says what it was told: *"auto hand-off:
+  subtask dac8d44a is not finished yet -- 3 declared file(s) still
+  missing: index.html, styles.css, app.js"*.
+- **AND THEN THE READER CRASHED.** The copy piece went looking for
+  the app's files and asked for the job FOLDER. `read_file` did not
+  refuse a folder -- it raised `IsADirectoryError` out of the tool --
+  and it did that FOUR TIMES: *"v3 stuck-on-errors: Copywriter got 4
+  consecutive error results"*, and then *"think_and_act exited via
+  stuck detection with no tool calls completed"*. The CEO saw it and
+  said so in the job's own messages: *"both worker roles are failing"*.
+- **THE FIX, IN TWO PARTS.** The shipper is now decided by **CLAIM**
+  when the plan forgot to say: a live piece that claims a file the job
+  DECLARED, and the LAST such claimant, because the shipper assembles
+  last. A piece that claims a side file the job does not declare (the
+  copy piece's `tips.md`) is not a candidate. And a job that declares
+  NO files has no set and no shipper to decide, so it keeps the old
+  behaviour.
+- **AND A FOLDER IS REFUSED, NOT RAISED.** `read_file` on a folder is
+  now refused the way a missing file is refused: with a note that says
+  what IS in there, so the agent reads one of those entries instead of
+  guessing another path.
+- `agentkernel/tests/test_v2160_the_shipper.py` -- **4 of 8 checks fail
+  on v2.2.159**, on the assertion and not on an import (the copy piece
+  is asked for the app's files, and reading a folder raises instead of
+  refusing). The 4 that pass on both trees are the old cases: a plan
+  that marks a piece final, a job with no declared files, a
+  single-piece job, and a piece that claims a declared file.
+- **THE RULE IS THE v2.2.153 RULE, FINISHED.** That fix stopped a file
+  that NOBODY claimed from being handed to "the last piece". This one
+  stops EVERY piece from being handed it. A worker is asked for the
+  files it OWNS, and the kernel decides that by CLAIM, never by "nobody
+  said otherwise".
+- The story and the rule: [10.165].
+
+## The measurement -- v2.2.145 to v2.2.160 -- 2026-10-26
+
+**Five briefs, twelve runs, and the number the product actually earns.**
 
 This is the index entry for [11.16]. The spec section is the long form:
 what each run found, which defect it was, which fix it produced, and what
@@ -1427,6 +1472,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.157 | -- | -- | -- | -- |
 | v2.2.158 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.159 | -- | -- | -- | -- |
+| v2.2.160 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -1434,9 +1480,9 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159 rows are empty because that run has not been
-taken yet. The v2.2.159 row is the final run: the same five briefs on
-the deployed **v2.2.159** build -- the build that moves on from the
+The v2.2.157, v2.2.159, v2.2.160 rows are empty because that run has not
+been taken yet. The v2.2.160 row is the final run: the same five briefs
+on the deployed **v2.2.160** build -- the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->
@@ -1546,12 +1592,14 @@ number nobody measured is not written down.
 
 <!-- measurement:findings START -->
 **What the final run found.** The final run -- the five briefs on the
-deployed **v2.2.159** build -- has not been taken yet, so there is
+deployed **v2.2.160** build -- has not been taken yet, so there is
 nothing to report and no number to print.
 
-What the run BEFORE it found is in the spec section, in full: the
+What the runs BEFORE it found is in the spec section, in full: the
 v2.2.158 run scored one brief and stopped, because that brief found the
-defect that v2.2.159 fixes. The defect is in [10.164].
+defect that v2.2.159 fixes, and the v2.2.159 run was stopped fourteen
+minutes in, because the same brief found the defect that v2.2.160
+fixes. The defects are in [10.164] and [10.165].
 <!-- measurement:findings END -->
 
 **The fixes, and the proof that each one is the one that was needed.**

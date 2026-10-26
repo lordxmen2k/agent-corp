@@ -5706,7 +5706,8 @@ def missing_deliverable_files(company_id: str, task_id: str,
         return []
 
 
-def _delivers_the_whole_set(ctx: Any, sub: Any, parent_id: str) -> bool:
+def _delivers_the_whole_set(ctx: Any, sub: Any, parent_id: str,
+                             declared: list[str] | None = None) -> bool:
     """Does this subtask deliver the WHOLE declared deliverable?
 
     v2.2.74. A plan can split a job into parts: a copy deck, then the
@@ -5731,6 +5732,24 @@ def _delivers_the_whole_set(ctx: Any, sub: Any, parent_id: str) -> bool:
     A plan that marks NO subtask final is treated as before: every live
     subtask delivers the set. Every job that has ever shipped marks its
     subtasks final, so their behaviour is unchanged.
+
+    v2.2.160. That last sentence was a claim about the past, and the
+    live Tico Coffee brew calculator (job ``db281b55``) proved it is
+    not always true. The COO's plan marked NO piece final, so every
+    piece "delivered the whole set", and the COPYWRITER -- whose piece
+    was ``tips.md`` -- was told it still owed ``index.html``,
+    ``styles.css`` and ``app.js``. It went looking for them, called
+    ``read_file`` on the job FOLDER, and died with four
+    ``IsADirectoryError`` results in a row: "think_and_act exited via
+    stuck detection with no tool calls completed".
+
+    "Every piece delivers the set" is not a plan. It hands every worker
+    the WHOLE job, and a worker that is asked for files it does not own
+    will try to produce them.
+
+    So when the plan forgot to say who ships, the shipper is decided by
+    CLAIM: the live piece that claims a file the job DECLARED. And the
+    LAST such claimant ships, because the shipper assembles last.
     """
     try:
         siblings = ctx.tasks.all_subtasks(parent_id=parent_id)
@@ -5740,7 +5759,61 @@ def _delivers_the_whole_set(ctx: Any, sub: Any, parent_id: str) -> bool:
         return True
     if any(getattr(s, "final", False) for s in siblings):
         return bool(getattr(sub, "final", False))
-    return True
+    return _ships_by_claim(ctx, sub, parent_id, siblings, declared)
+
+
+def _ships_by_claim(ctx: Any, sub: Any, parent_id: str,
+                    siblings: list[Any],
+                    declared: list[str] | None) -> bool:
+    """The shipper, when the plan forgot to say who ships.
+
+    v2.2.160. The rule is CLAIM: a live piece that claims a file the
+    job DECLARED is on the critical path, and the last of them is the
+    shipper -- the shipper assembles last.
+
+    A piece that claims a file the job does NOT declare (a side file,
+    like the copy piece's ``tips.md``) is not a candidate: the side
+    file is not the deliverable.
+
+    And when NOTHING claims a declared file the old answer stands --
+    every live piece delivers the set -- because there is no claim to
+    decide by, and that is what every job that has ever shipped
+    relies on.
+    """
+    names = {str(n) for n in (declared or [])}
+    if not names:
+        try:
+            names = set(_declared_file_names(
+                _effective_set_spec(ctx, parent_id, {})))
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the declared files of %s",
+                          str(parent_id)[:8])
+            names = set()
+    if not names:
+        # The job declares NO files, so there is no set and no shipper
+        # to decide. The old answer stands, and every job that has
+        # ever shipped without a file contract keeps it.
+        return True
+    claimants: list[Any] = []
+    for piece in siblings:
+        state = getattr(piece, "state", "")
+        state = str(getattr(state, "value", state) or "")
+        if state in ("superseded", "failed"):
+            continue
+        piece_spec = getattr(piece, "spec", None) or {}
+        path = piece_output_path(
+            piece_spec, str(getattr(piece, "deliverable_path", "") or ""))
+        name = path.rsplit("/", 1)[-1].strip() if path else ""
+        if not name:
+            continue
+        if names and name not in names:
+            continue
+        claimants.append(piece)
+    if not claimants:
+        return True
+    shipper = claimants[-1]
+    return (str(getattr(shipper, "id", "") or "")
+            == str(getattr(sub, "id", "") or ""))
 
 
 def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> list[str]:
@@ -6049,7 +6122,7 @@ def _piece_ownable_files(ctx: Any, parent_id: str, sub: Any,
     if not declared:
         return []
     try:
-        if _delivers_the_whole_set(ctx, sub, parent_id):
+        if _delivers_the_whole_set(ctx, sub, parent_id, list(declared)):
             return list(declared)
     except Exception:  # noqa: BLE001
         log.exception("could not decide who ships the set of %s",
@@ -7262,6 +7335,51 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             task_id=str(getattr(ctx, "current_task_id", "") or ""),
             reads=ctx._read_counts.get(key, 1),
             role=str(getattr(ctx, "role", "") or ""))
+    # v2.2.160. A FOLDER is not a FILE, and asking for one must not
+    # CRASH the reader.
+    #
+    # Live: the Tico Coffee brew calculator (job db281b55). The
+    # Copywriter was asked for the app's three files (a defect of its
+    # own -- the other half of this version), went looking for them,
+    # and called read_file on the job FOLDER. The read raised
+    # IsADirectoryError, the tool returned an error result, and it did
+    # that FOUR TIMES: the kernel's stuck-on-errors guard broke the
+    # turn and the Copywriter died with "think_and_act exited via stuck
+    # detection with no tool calls completed".
+    #
+    # So a directory is refused the way a missing file is refused: with
+    # a note that says what IS in there, so the agent reads one of
+    # those instead of guessing another path.
+    if p.is_dir():
+        entries: list[str] = []
+        try:
+            for child in sorted(p.iterdir(), key=lambda c: c.name)[:40]:
+                try:
+                    is_dir = child.is_dir()
+                except OSError:  # pragma: no cover
+                    is_dir = False
+                entries.append(child.name + ("/" if is_dir else ""))
+        except OSError:  # pragma: no cover - unreadable mount
+            entries = []
+        reads = ctx._read_counts.get(key, 1)
+        note = (f"{path} is a FOLDER, not a file. Read one of the entries "
+                f"listed in \"available\" instead -- asking for a folder "
+                f"will not produce what is inside it.")
+        if reads > 1:
+            # v2.2.138: a repeated miss must ESCALATE. The same answer
+            # four times is not an answer -- the model keeps asking, and
+            # the kernel ends the turn on "stuck-on-errors" instead of on
+            # progress.
+            note = ("You have asked for %s %d times and it is a FOLDER. %s "
+                    "Do not ask for it again -- act on one of the entries "
+                    "above instead." % (path, reads, note))
+        return {
+            "error": f"not a file: {path} is a folder",
+            "path": str(path),
+            "folder": str(p),
+            "available": entries,
+            "note": note,
+        }
     content = p.read_text(encoding="utf-8")
     if ctx._read_counts[key] > 1:
         # v2.2.14: the hint names the NEXT action for the role. A
