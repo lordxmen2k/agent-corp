@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .message import Message, MessageKind, OWNER
-from .paths import piece_output_path
+from .paths import (failed_piece_replacements, piece_output_path,
+                    replacement_plan_payload)
 from .budgets import max_stall_reasks as _max_stall_reasks
 from . import brief as brief_contract
 from . import set_nudges
@@ -1759,6 +1760,32 @@ class MessageBus:
             return
         reason = (f"no progress: {role} never produced the file after "
                   f"{tries} re-asks (limit {_max_stall_reasks()})")
+        # v2.2.159: SAY WHICH PIECE FAILED AND WHY.
+        #
+        # The reason above is the truth for a WORKER that dropped its
+        # assignment. It is NOT the truth for the case the live Tico
+        # Coffee brew calculator (job db281b55) hit: the job owed a
+        # REVISION, the replacement was never planned, and the job
+        # would have been failed with "COO never produced the file" --
+        # which names a file nobody was asked to produce and says
+        # nothing about the deliverable that actually failed.
+        #
+        # The customer reads this reason. It has to name the piece and
+        # the notes that killed it.
+        failed_pieces = failed_piece_replacements(store, task_id)
+        if failed_pieces:
+            names = ", ".join(
+                "%s (%s)" % (r["subtask_id"][:8],
+                             r["output_path"] or (r["title"] or "no path")[:40])
+                for r in failed_pieces)
+            notes = "; ".join(
+                (r["qc_feedback"] or "no notes").strip().replace("\n", " ")[:300]
+                for r in failed_pieces)
+            reason = (
+                "the piece(s) %s failed and no replacement was planned "
+                "after %d re-asks (limit %d): %s"
+                % (names, tries, _max_stall_reasks(), notes)
+            )
         try:
             t = store.get(task_id)
         except Exception:  # noqa: BLE001
@@ -2908,6 +2935,37 @@ class MessageBus:
                     "is_revision": True,
                     "stall_recovery": True,
                 }
+                # v2.2.159: NAME THE FILE, and hand over the replacement
+                # payload.
+                #
+                # The request above says "same output_path" and never
+                # says WHICH path. The live Tico Coffee brew calculator
+                # (job db281b55) proved what that costs: the COO
+                # reported it could not work out the path ("there is no
+                # edit path to an existing subtask, so deliverable_path
+                # cannot be set"), gave up, and the job sat in
+                # qc_review with a failed deliverable until the eval
+                # gave up on it.
+                #
+                # The kernel KNOWS the path -- it is the piece's own
+                # file, read by the one reader -- so the request says
+                # it, and it carries the plan items ready to be copied
+                # into the next submit_plan call.
+                store = getattr(self, "_task_store", None)
+                replacements = failed_piece_replacements(store, task_id)
+                if replacements:
+                    paths_by_id = {
+                        r["subtask_id"]: r["output_path"] for r in replacements
+                    }
+                    named = "; ".join(
+                        "%s -> %s" % (sid[:8], p or "(no path declared)")
+                        for sid, p in paths_by_id.items())
+                    body["text"] += (
+                        " The output_path each replacement MUST reuse is: "
+                        + named + ".")
+                    body["output_paths"] = paths_by_id
+                    body["replacements"] = replacements
+                    body["subtasks"] = replacement_plan_payload(replacements)
                 await self.publish(Message.new(
                     from_role="HARNESS", to_role="COO", kind=MessageKind.REQUEST,
                     body=body, task_id=task_id,

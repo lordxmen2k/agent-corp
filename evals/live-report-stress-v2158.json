@@ -1,0 +1,64 @@
+{
+  "mode": "live",
+  "engine": "company",
+  "provider": "",
+  "model": "",
+  "briefs_run": 1,
+  "tokens": null,
+  "summary": {
+    "briefs": 1,
+    "scored": 1,
+    "errored": 0,
+    "error_ids": [],
+    "passed": 0,
+    "pass_rate": 0.0,
+    "mean": 0.0,
+    "minimum": 0.0,
+    "maximum": 0.0,
+    "spread": 0.0,
+    "stdev": 0.0,
+    "histogram": [
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "scores": [
+      0.0
+    ]
+  },
+  "results": [
+    {
+      "id": "ticoshop-roast-calculator",
+      "title": "Build the Tico Coffee brew calculator (an interactive web app)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 2400s timeout; last state: open"
+      ],
+      "words": 0,
+      "state": "open",
+      "thread_id": "8e4604981de2",
+      "task_id": "db281b55-a56f-43a6-95de-a76fb5dc03db",
+      "timed_out": true,
+      "attached": false,
+      "meta": {}
+    }
+  ]
+}

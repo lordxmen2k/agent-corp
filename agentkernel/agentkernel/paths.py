@@ -587,6 +587,92 @@ def piece_output_path(spec: Any, deliverable_path: str = "") -> str:
     return str(deliverable_path or "").strip()
 
 
+def failed_piece_replacements(tasks: Any, task_id: str) -> list[dict[str, Any]]:
+    """The replacement pieces the FAILED pieces of a job owe.
+
+    v2.2.159. ONE reader of "what does a failed piece owe a
+    replacement": its own role, its own FILE (read by
+    ``piece_output_path``, the one reader of that) and its own failure
+    note.
+
+    Why this exists. The live Tico Coffee brew calculator (job
+    ``db281b55``, measured on the v2.2.158 build) had its deliverable
+    piece failed twice. The COO is the role that plans a revision, and
+    the COO could not plan one: its ``submit_plan`` call came back with
+    a bare ``requires non-empty 'subtasks' list``, and the COO's own
+    report said it concluded there was "no edit path to an existing
+    subtask". The kernel KNEW the way out -- the failed piece's role,
+    its file and the QC notes that killed it -- and never said it out
+    loud. The job then sat in ``qc_review`` until the eval gave up on
+    it.
+
+    So the way out is now a VALUE, not a sentence the agent has to
+    reconstruct: the refusal that ends a dead plan carries this list,
+    and the agent can copy it.
+
+    A piece can be failed by the QC, by the deterministic check, by the
+    model-time budget or by the COO -- so the rule is "a FAILED piece
+    owes a revision", whatever failed it (v2.2.80).
+
+    It lives HERE, and not in ``tools`` or ``bus``, for the same reason
+    ``piece_output_path`` does: both modules need this answer, and the
+    two modules cannot import each other.
+    """
+    out: list[dict[str, Any]] = []
+    if tasks is None:
+        return out
+    try:
+        subs = tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001
+        return out
+    for s in subs:
+        state = getattr(s, "state", None)
+        state = getattr(state, "value", state)
+        if str(state) != "failed":
+            continue
+        spec = getattr(s, "spec", None) or {}
+        out.append({
+            "subtask_id": str(getattr(s, "id", "") or ""),
+            "title": str(getattr(s, "title", "") or ""),
+            "role": str(getattr(s, "assigned_to", "") or ""),
+            "output_path": piece_output_path(
+                spec, str(getattr(s, "deliverable_path", "") or "")),
+            "qc_feedback": str(getattr(s, "last_notes", "") or ""),
+            "final": bool(getattr(s, "final", False)),
+        })
+    return out
+
+
+def replacement_plan_payload(replacements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The plan items that REPLACE these failed pieces.
+
+    v2.2.159. ONE shape for a replacement piece, so the refusal that
+    ends a dead plan and the request that asks for a revision hand the
+    agent the SAME thing.
+
+    A replacement keeps the failed piece's role and its FILE (a
+    replacement that writes a different file is a different job), and
+    it carries ``spec.revision_of`` -- the piece it replaces -- and
+    ``spec.qc_feedback`` -- the notes that failed it, verbatim. Those
+    two fields are what make the plan a REVISION, and a revision is
+    accepted even when the task's plan is already locked.
+    """
+    payload: list[dict[str, Any]] = []
+    for r in replacements or []:
+        payload.append({
+            "title": r.get("title") or ("Revision of %s" %
+                                        str(r.get("subtask_id") or "")[:8]),
+            "assigned_to": r.get("role") or "",
+            "final": bool(r.get("final")),
+            "output_path": r.get("output_path") or "",
+            "spec": {
+                "revision_of": r.get("subtask_id") or "",
+                "qc_feedback": str(r.get("qc_feedback") or "")[:4000],
+            },
+        })
+    return payload
+
+
 def _same_path(left: str, right: str) -> bool:
     """Are these the same path?
 

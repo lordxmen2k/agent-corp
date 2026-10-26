@@ -23,7 +23,8 @@ from .budgets import (EXT_LIMIT, EXT_MAX, HARD_CAP, MAX_REVIEW_EVENT_CHARS,
                       MAX_REVIEW_FILE_CHARS, add_task_extra, role_budget)
 from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
-from .paths import piece_output_path
+from .paths import (failed_piece_replacements, piece_output_path,
+                    replacement_plan_payload)
 from .task import SubtaskState, Task, TaskState
 from . import brief as brief_contract
 from . import drafts
@@ -3152,6 +3153,82 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     return {"subtask_id": sub.id, "state": sub.state.value}
 
 
+def _plan_target_task(ctx: ToolContext, task_id: str) -> str:
+    """The TOP task a plan belongs to.
+
+    v2.2.159. A plan may name a SUBTASK -- the model does it, and the
+    kernel coerces it later (``parent_id_normalized``). The pieces that
+    owe a replacement belong to the TOP job, so the refusal has to
+    point at the job and not at the piece.
+    """
+    target = str(task_id or "")
+    try:
+        if ctx.tasks.get(target) is None and ctx.tasks.get_subtask(target) is not None:
+            parent = ctx.tasks.get_subtask(target)
+            target = str(getattr(parent, "parent_id", "") or "") or target
+    except Exception:  # noqa: BLE001
+        pass
+    return target
+
+
+def _empty_plan_refusal(task_id: str, ctx: ToolContext) -> dict[str, Any]:
+    """An empty plan is a CORRECTION, not a dead end.
+
+    v2.2.159. The live Tico Coffee brew calculator (job ``db281b55``)
+    is the proof.
+
+    The job's deliverable piece failed twice, so the job owed a
+    REVISION. The COO is the role that plans one, and the kernel asked
+    it to: "Call submit_plan ONCE with a replacement subtask per failed
+    subtask". The COO called ``submit_plan`` -- and the answer was::
+
+        submit_plan requires non-empty 'subtasks' list
+
+    which names no piece, no role, no file and no notes. The COO's own
+    report of what it tried says it concluded there was "no edit path to
+    an existing subtask" and gave up. The job then sat in ``qc_review``
+    with a failed deliverable and nothing moving, and the eval gave up
+    on it at its 2400 s budget.
+
+    The kernel KNEW the way out the whole time: the failed piece's
+    role, the file it owns and the notes that killed it. So the
+    refusal now carries that, ready to be copied into the next call.
+
+    This is the v2.2.153 rule applied to the refusal that had been
+    left behind: a refusal that says HOW TO FIX IT is a CORRECTION.
+    """
+    replacements = failed_piece_replacements(ctx.tasks, _plan_target_task(ctx, task_id))
+    if not replacements:
+        # Nothing has failed, so there is no revision to plan and the
+        # bare error is the whole truth. Do not invent a way out.
+        return {
+            "error": "submit_plan requires a non-empty 'subtasks' list",
+            "note": ("This task has no failed piece, so there is no "
+                     "replacement to plan. Call submit_plan with the "
+                     "pieces the brief needs."),
+        }
+    payload = replacement_plan_payload(replacements)
+    return {
+        "error": "submit_plan requires a non-empty 'subtasks' list",
+        "correctable": True,
+        "failed_subtask_ids": [r["subtask_id"] for r in replacements],
+        "replacements": replacements,
+        "subtasks": payload,
+        "note": (
+            "This task has %d failed piece(s) (%s) and each one owes a "
+            "replacement. Call submit_plan ONCE with the 'subtasks' "
+            "list below -- copy it as it is. Each replacement keeps the "
+            "same role and the same output_path, and carries "
+            "spec.revision_of (the piece it replaces) and "
+            "spec.qc_feedback (the notes that failed it, verbatim). "
+            "A plan that carries spec.revision_of is a REVISION and is "
+            "accepted even though this task's plan is already locked."
+            % (len(replacements),
+               ", ".join(r["subtask_id"] for r in replacements))
+        ),
+    }
+
+
 @tool(
     name="submit_plan",
     description=(
@@ -3200,7 +3277,7 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     if not task_id:
         return {"error": "submit_plan requires 'task_id'"}
     if not plan_items or not isinstance(plan_items, list):
-        return {"error": "submit_plan requires non-empty 'subtasks' list"}
+        return _empty_plan_refusal(task_id, ctx)
     # v0.8.18.2: reject if the COO's submit_plan targets a different
     # task than the one it's currently planning for. Without this,
     # the model can hallucinate a task_id from earlier context and
@@ -7893,6 +7970,25 @@ async def _emit_qc_failed(task_id: str, ctx) -> None:
             "limits": spec.get("limits", {}),
             "is_revision": True,
         }
+        # v2.2.159: NAME THE FILE, and hand over the replacement
+        # payload. The request says "same output_path" and never says
+        # WHICH path -- the live Tico Coffee job (db281b55) showed what
+        # that costs when the agent has to work it out. The kernel knows
+        # it: it is the failed piece's own file.
+        replacements = failed_piece_replacements(ctx.tasks, task_id)
+        if replacements:
+            paths_by_id = {
+                r["subtask_id"]: r["output_path"] for r in replacements
+            }
+            named = "; ".join(
+                "%s -> %s" % (sid[:8], p or "(no path declared)")
+                for sid, p in paths_by_id.items())
+            body["text"] += (
+                " The output_path each replacement MUST reuse is: "
+                + named + ".")
+            body["output_paths"] = paths_by_id
+            body["replacements"] = replacements
+            body["subtasks"] = replacement_plan_payload(replacements)
         await_publish = getattr(ctx.bus, "publish", None)
         if await_publish is not None:
             await await_publish(Message.new(

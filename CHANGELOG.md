@@ -1338,9 +1338,76 @@ operator could not point the product at a provider from the product.
   published". The wire name is unchanged (`/api/v2/connections`): a wire
   name is not a label an operator reads.
 
-## The measurement -- v2.2.145 to v2.2.157 -- 2026-10-25
+## v2.2.159 -- 2026-10-26
 
-**Five briefs, nine runs, and the number the product actually earns.**
+**THE WAY OUT OF A FAILED PIECE MUST BE NAMED.**
+
+Found by the final measurement on the deployed v2.2.158 build, not by
+reading the code.
+
+- **THE JOB THAT DID NOT SHIP.** The first brief of the final run -- the
+  Tico Coffee brew calculator -- timed out at its 2400 s budget. Its
+  deliverable piece was failed by the QC **twice** (four real defects:
+  the espresso grind hard-coded to 0:00, `build-app.md` contradicting
+  the code, placeholders disagreeing with the default render, and the
+  espresso fallback dropping the word "twice"), so the job owed a
+  REVISION. The COO is the role that plans one, and the kernel asked it
+  to -- and the answer to the COO's `submit_plan` call was:
+
+  ```
+  submit_plan requires non-empty 'subtasks' list
+  ```
+
+  Which names no piece, no role, no file and no notes. The COO's own
+  report says it concluded there was "no edit path to an existing
+  subtask" and gave up. The kernel's counters agree: `submit_plan_failed:
+  2`, `revision_handoff_refused: 29`, `stall_reask_count: 2`.
+- **AND THEN THE JOB SAT THERE.** The auto-deliver watchdog logged "has
+  FAILED subtask; skipping" every fifteen seconds -- correct, a job with
+  a failed deliverable must not ship -- but nothing ever ended the job.
+  The stall watchdog re-asked the COO for a revision three times, fifteen
+  minutes apart, and the eval gave up.
+- **THE FIX: THE WAY OUT IS A VALUE, NOT A SENTENCE.** `submit_plan` with
+  an empty `subtasks` list is now a **CORRECTION**: it carries the failed
+  pieces' ids, their roles, their FILES and their QC notes, and a
+  ready-to-pass `subtasks` list the agent can copy -- and it says the
+  thing that matters about the plan lock, that a plan carrying
+  `spec.revision_of` is a REVISION and is accepted even when the task's
+  plan is already locked. A task with NO failed piece still gets the bare
+  error: the kernel must not invent a way out where there is none.
+- **THE REQUEST NAMES THE FACT, NOT JUST THE RULE.** Both revision
+  requests said "same output_path" and never said WHICH path. They now
+  carry `output_paths`, the replacements and the ready-to-pass plan
+  items, and the text says which path each replacement must reuse.
+- **THE JOB'S FAILURE SAYS WHY.** When the stall watchdog gives up, the
+  reason names the piece that failed, the file it was writing and the
+  notes that killed it. The old reason -- "no progress: COO never
+  produced the file after 3 re-asks" -- named a file nobody was asked to
+  produce.
+- `agentkernel/tests/test_v2159_the_way_out.py` -- **6 of 8 checks fail on
+  v2.2.158**, on the assertion and not on an import. The 2 that pass on
+  both trees are the old cases that must not change: a task with nothing
+  failed gets the bare error, and a worker that dropped its assignment
+  keeps its reason. One of the new checks copies the payload the
+  refusal hands over into the next `submit_plan` and asserts the
+  replacement is created and supersedes the failed piece: a correction
+  that does not work is a decoration.
+- **WHAT IT DOES NOT CLAIM.** The brew calculator's job did not fail ONLY
+  because the refusal was a dead end: its Programmer's turns also died
+  with zero tool calls completed, twice, and the revision budget ran out
+  while that was happening. This fix makes the COO's half of the loop
+  survivable; it does not make a worker that cannot write write. The
+  measurement that follows says which of the two the next run hits.
+- The same live run produced a **delivered** hard brief -- "Drip Dash", a
+  browser arcade game, shipped `index.html`, `styles.css`, `game.js`
+  (16 KB), the copy set, a `deliverable.zip` and its manifest, after six
+  revisions. So the product can deliver; the difference between the two
+  jobs was that one of them had the facts it needed.
+- The story and the rule: [10.164].
+
+## The measurement -- v2.2.145 to v2.2.159 -- 2026-10-26
+
+**Five briefs, eleven runs, and the number the product actually earns.**
 
 This is the index entry for [11.16]. The spec section is the long form:
 what each run found, which defect it was, which fix it produced, and what
@@ -1358,7 +1425,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.155 | 2 | 0 | 0.000 | 0.000 |
 | v2.2.156 | 2 | 0 | 0.000 | 0.000 |
 | v2.2.157 | -- | -- | -- | -- |
-| v2.2.158 | -- | -- | -- | -- |
+| v2.2.158 | 1 | 0 | 0.000 | 0.000 |
+| v2.2.159 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -1366,11 +1434,11 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.158 rows are empty because the run has not been taken
-yet: the MiniMax Token Plan window is closed (`HTTP 402,
-insufficient_balance_error`), and a provider's limit is PERIODIC -- the
-key comes back on its own, and the kernel parks a job that hits it and
-resumes it by itself. The command that takes the run is in [11.16].
+The v2.2.157, v2.2.159 rows are empty because that run has not been
+taken yet. The v2.2.159 row is the final run: the same five briefs on
+the deployed **v2.2.159** build -- the build that moves on from the
+defect the run before it found. A measurement is only worth taking on
+the build that ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->
@@ -1379,15 +1447,15 @@ number nobody measured is not written down.
 <!-- measurement:final END -->
 
 <!-- measurement:comparison START -->
-**All seven runs, brief by brief.**
+**All eight runs, brief by brief.**
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - |
-| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - |
+| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - |
 <!-- measurement:comparison END -->
 
 **What each run found, and what it shipped as.**
@@ -1477,8 +1545,13 @@ number nobody measured is not written down.
   CI checks that this file and the spec still carry the reports' numbers.
 
 <!-- measurement:findings START -->
-**What the final run found.** Not written yet: the run has not been
-taken.
+**What the final run found.** The final run -- the five briefs on the
+deployed **v2.2.159** build -- has not been taken yet, so there is
+nothing to report and no number to print.
+
+What the run BEFORE it found is in the spec section, in full: the
+v2.2.158 run scored one brief and stopped, because that brief found the
+defect that v2.2.159 fixes. The defect is in [10.164].
 <!-- measurement:findings END -->
 
 **The fixes, and the proof that each one is the one that was needed.**

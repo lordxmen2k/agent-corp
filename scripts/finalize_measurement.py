@@ -53,6 +53,7 @@ RUNS: list[tuple[str, str | None]] = [
     ("v2.2.156", "evals/live-report-stress-v2156.json"),
     ("v2.2.157", "evals/live-report-stress-v2157.json"),
     ("v2.2.158", "evals/live-report-stress-v2158.json"),
+    ("v2.2.159", "evals/live-report-stress-v2159.json"),
 ]
 
 #: The one run whose report the runner never wrote: the run was stopped
@@ -62,11 +63,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.158"
-FINAL_REPORT = "evals/live-report-stress-v2158.json"
+FINAL_LABEL = "v2.2.159"
+FINAL_REPORT = "evals/live-report-stress-v2159.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.158"
+FINAL_BUILD = "v2.2.159"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -81,10 +82,9 @@ QUOTA_ERROR = (
 #: when the run is taken, but it lives in the status region because the
 #: heading above it does.
 FINAL_LEAD = (f"The final run is the same five briefs on the deployed "
-              f"**{FINAL_BUILD}** build -- the build that moves on from an "
-              f"answer that carries neither text nor a call, and that lets "
-              f"the operator edit the provider connections from the "
-              f"dashboard.")
+              f"**{FINAL_BUILD}** build -- the build that NAMES THE WAY OUT "
+              f"of a failed piece, so the revision loop can converge, and "
+              f"ends the job with the truth when it cannot.")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.
@@ -274,14 +274,18 @@ def status_text(data: dict | None, when: str, heading: bool) -> str:
     """Whether the final run has been taken, in one paragraph."""
     if data is None:
         body = _wrap(
-            "It has not been taken yet, because the MiniMax Token Plan "
-            "window is closed:") + "\n\n" + "\n".join(
-                f"    {line}" for line in QUOTA_ERROR) + "\n\n" + _wrap(
+            "It has not been taken yet. The run before it found a defect, "
+            "the fix for that defect is the build this run measures, and a "
+            "measurement is only worth taking on the build that ships.") \
+            + "\n\n" + _wrap(
+            "The provider is not the reason any more. Its window closed "
+            "during the v2.2.157 run and reopened on 2026-10-26. "
             "A provider's limit is PERIODIC: the key comes back on its own "
             "when the window resets, the kernel parks a job that hits it "
-            "(v2.2.145) and resumes it by itself, and no fix is owed to the "
-            "product for it.")
-        title = "#### The final run: PENDING the provider's window"
+            "(v2.2.145) and resumes it by itself, and no fix is owed to "
+            "the product for it.") + "\n\n" + "\n".join(
+                f"    {line}" for line in QUOTA_ERROR)
+        title = "#### The final run: PENDING the build that ships"
     else:
         s = data.get("summary") or {}
         body = _wrap(
@@ -305,12 +309,11 @@ def changelog_status(data: dict | None, when: str) -> str:
             f"{'are' if plural else 'is'} empty")
     if data is None:
         return _wrap(
-            f"{lead} because the run has not been taken yet: the MiniMax "
-            f"Token Plan window is closed (`HTTP 402, "
-            f"insufficient_balance_error`), and a provider's limit is "
-            f"PERIODIC -- the key comes back on its own, and the kernel "
-            f"parks a job that hits it and resumes it by itself. The "
-            f"command that takes the run is in [11.16].")
+            f"{lead} because that run has not been taken yet. The "
+            f"{FINAL_LABEL} row is the final run: the same five briefs on "
+            f"the deployed **{FINAL_BUILD}** build -- the build that moves "
+            f"on from the defect the run before it found. A measurement is "
+            f"only worth taking on the build that ships.")
     s = data.get("summary") or {}
     return _wrap(
         f"{lead} because that run was never taken. The {FINAL_LABEL} row is "

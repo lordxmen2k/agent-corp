@@ -54,6 +54,13 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
 # a sandbox: the real reports, a synthetic final one
 # --------------------------------------------------------------------------
 
+#: The writer's FINAL_REPORT, saved once. The sandbox used to hard-code a
+#: report path, which meant it stopped testing the run the documents are
+#: actually waiting for the moment that run changed -- and it left the
+#: module pointing at a report that has never existed.
+_REAL_FINAL_REPORT = fm.FINAL_REPORT
+
+
 def _sandbox(tmp: Path, final_report: dict | None) -> None:
     """Point the writer at a temporary repo copy."""
     evals = tmp / "evals"
@@ -69,14 +76,14 @@ def _sandbox(tmp: Path, final_report: dict | None) -> None:
         (tmp / fm.FINAL_REPORT).write_text(
             json.dumps(final_report, indent=2), encoding="utf-8")
     fm.REPO = tmp
-    fm.FINAL_REPORT = "evals/live-report-stress-v2157.json"
+    fm.FINAL_REPORT = _REAL_FINAL_REPORT
     fm.SPEC = tmp / "spec.md"
     fm.CHANGELOG = tmp / "CHANGELOG.md"
 
 
 def _restore() -> None:
     fm.REPO = REPO
-    fm.FINAL_REPORT = "evals/live-report-stress-v2157.json"
+    fm.FINAL_REPORT = _REAL_FINAL_REPORT
     fm.SPEC = REPO / "docs" / "specs" / "mvp-hardening.md"
     fm.CHANGELOG = REPO / "CHANGELOG.md"
 
