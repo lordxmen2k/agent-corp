@@ -10430,6 +10430,49 @@ The dashboard reads the same numbers: the score is shown as
 whether the work met it -- and an unscored job shows the bar and NO
 score, which is not the same thing as a zero.
 
+### 10.181 THE KERNEL'S OWN FILES DO NOT MAKE A JOB FINISHED (v2.2.277)
+
+**Problem.** Found LIVE, by the FINAL measurement's own first brief, on
+the build that ships -- and it is a defect that v2.2.275 introduced.
+
+The measurement opened the CUSTOMER's own brief (the Neuragreet system
+specification) and the job was DELIVERED at 385 seconds with an EMPTY
+package: zero files, and the pieces that were about to write the
+deliverable were dropped as events for a "terminal" task. The log said
+why:
+
+    auto-deliver: task 7be25224 -- no subtasks but 1 workspace file(s) found
+    auto-deliver: task 7be25224 has all 1 deliverable file(s) on disk and
+    is 385s old; CEO hasn't called update_task(delivered). Auto-delivering
+
+One file. And it was `conversation.jsonl` -- the kernel's own transcript
+of its own agents, which v2.2.275 puts in the job folder next to the
+deliverable. The plan had not landed yet (the COO submitted it EIGHT
+SECONDS later), so the job had no pieces, and the watchdog's fallback
+counted the folder.
+
+**Why it was there.** The fallback is legitimate: a job whose work is
+the parent task's own output (the Sales Yellow verdict + a COO final
+output as the task itself) has no pieces, and its file in the job folder
+IS the deliverable. What the fallback got wrong was WHAT it counted.
+
+**The fix.** The kernel's own files are not the customer's files. The
+package already knew that -- `package.EXCLUDED_NAMES` (v2.2.175) is the
+list that keeps the transcript out of the customer's archive, and it was
+written for the same reason on 2026-10-27, when the Neuragreet web-app
+job (13f6a6c9) shipped a 14 MB transcript inside its own zip. The
+watchdog was the SECOND reader of that list, and the two disagreed. So
+the watchdog now uses THAT reader: one list, one meaning, and the job
+folder's kernel bookkeeping can no longer make a job look finished.
+
+#### Measured
+
+`agentkernel/tests/test_v2277_the_kernels_own_files_do_not_make_a_job_finished.py`
+-- **2 of its 4 checks fail on the pre-fix tree**, on the assertion and
+not on an import: the old watchdog counted every file in the job folder.
+The 2 that pass on both trees are the old cases that must not change --
+a job whose own output file is on disk still ships.
+
 ### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.173)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -11463,7 +11506,7 @@ that ships: the run that closes the release is taken on the deployed
   skips it ("a subtask QC has not ruled on yet"), and the re-ask the
   stall watchdog wants to publish does not reach the worker.
 
-#### The general rules, and the forty-six instances behind them
+#### The general rules, and the forty-nine instances behind them
 
 Every rule below was found by a live run and written down in the section
 that found it -- [10.145] through [10.177]. The tally the spec keeps --
@@ -11572,3 +11615,26 @@ much of this is evidence rather than opinion.
   steering. The count belongs to the thing that is being asked again
   (the piece, not the turn), and the end of the loop must be something
   somebody can act on.
+* **one file, one owner, one piece.** A file belongs to exactly one
+  piece, and everything else follows from that: the piece carries the
+  fingerprint of the ONE file the reviewer judged, a file a running
+  piece owns is IN FLIGHT rather than owed work, "your deliverable"
+  means a file THIS piece owns, and the files nobody owns are owed and
+  go in the plan. When two pieces can both claim a file, the plan is
+  wrong before either of them is wrong.
+* **a job keeps its own conversation, and a reader that cannot read it
+  must say so.** The company's message log ROTATES, so a conversation
+  that lives only in it is a conversation that will disappear. The job
+  keeps its own copy where nothing rotates it away -- and when that
+  copy cannot be read, the answer says WHICH of the three true things
+  happened (whole, cut, or unreadable) instead of showing a silence
+  that never happened. A job that has not said anything yet is not a
+  loss, and must not be dressed as one.
+* **the bar is a promise made before the work starts.** A score is
+  judged against something, and if that something is chosen after the
+  work, it is not a promise -- it is a verdict looking for a number. The
+  bar is stored as it was chosen, it may be changed only before the job
+  is dispatched, and it travels with the work: into the spec, into the
+  delegation, into every piece's brief, and into the README. And an
+  UNSCORED job has no verdict at all, because "not scored yet" is not
+  "below the bar".

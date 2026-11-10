@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .message import Message, MessageKind, OWNER
+from .package import EXCLUDED_NAMES as _KERNEL_OWN_FILE_NAMES
 from .paths import (REJECTION_STILL_OWES, failed_piece_replacements,
                     piece_output_path, reviewer_notes_only,
                     replacement_plan_payload)
@@ -1200,8 +1201,40 @@ class MessageBus:
                         jobs_dir = workspace / "jobs" / t["id"]
                         if jobs_dir.is_dir():
                             try:
+                                # v2.2.277. THE KERNEL'S OWN FILES DO NOT
+                                # MAKE A JOB FINISHED.
+                                #
+                                # The job folder holds the customer's
+                                # deliverable AND the kernel's own
+                                # bookkeeping: the conversation (v2.2.275),
+                                # the manifest, the revisions folder. A
+                                # watchdog that counts them thinks a job
+                                # that shipped NOTHING is finished.
+                                #
+                                # Live proof -- the FINAL measurement's own
+                                # Neuragreet job (7be25224), 2026-11-10, on
+                                # the build that ships. At 15:12:09 the plan
+                                # had NOT landed yet (the COO submitted it
+                                # eight seconds later), so the job had no
+                                # pieces and the fallback below counted the
+                                # folder: one file -- ``conversation.jsonl``,
+                                # the kernel's own transcript. The job was
+                                # AUTO-DELIVERED at 385 s with an EMPTY
+                                # package, and the pieces that were about
+                                # to write the deliverable were dropped as
+                                # events for a "terminal" task.
+                                #
+                                # The package already knows which names are
+                                # the kernel's own (package.EXCLUDED_NAMES,
+                                # v2.2.175 -- it is the SAME list that
+                                # keeps the transcript out of the customer's
+                                # archive). So the watchdog uses THAT reader
+                                # and not a second one that disagrees with
+                                # it.
                                 workspace_files_for_task = [
-                                    str(p) for p in jobs_dir.iterdir() if p.is_file()
+                                    str(p) for p in jobs_dir.iterdir()
+                                    if p.is_file()
+                                    and p.name not in _KERNEL_OWN_FILE_NAMES
                                 ]
                             except Exception:
                                 workspace_files_for_task = []

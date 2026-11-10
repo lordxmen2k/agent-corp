@@ -2172,7 +2172,34 @@ acceptable if that is what is defined at the outset". [10.180]
   subtests**. The control plane's own suite: **444 passed**. CI: every
   step green.
 
-## The measurement -- v2.2.145 to v2.2.276 -- 2026-10-26
+## v2.2.277 -- 2026-11-10
+
+**THE KERNEL'S OWN FILES DO NOT MAKE A JOB FINISHED.**
+
+Found LIVE by the FINAL measurement's own first brief -- the customer's
+own Neuragreet brief -- on the build that ships. The job was DELIVERED
+at 385 seconds with an EMPTY package (zero files), and the pieces that
+were about to write the deliverable were dropped as events for a
+"terminal" task. The log said why: "no subtasks but 1 workspace file(s)
+found ... has all 1 deliverable file(s) on disk ... Auto-delivering".
+
+One file -- and it was `conversation.jsonl`, the kernel's own transcript,
+which v2.2.275 puts in the job folder next to the deliverable. The plan
+had not landed yet (the COO submitted it eight seconds later), so the job
+had no pieces and the watchdog's fallback counted the folder.
+
+The package already knew which names are the kernel's own
+(`package.EXCLUDED_NAMES`, v2.2.175 -- the list that keeps the
+transcript out of the customer's archive, written for the same reason on
+2026-10-27). The watchdog was the SECOND reader of that list, and the two
+disagreed. Now it is one list and one meaning. [10.181]
+
+`agentkernel/tests/test_v2277_the_kernels_own_files_do_not_make_a_job_finished.py`
+-- **2 of 4 checks fail on the pre-fix tree**, on the assertion and not
+on an import. The 2 that pass on both trees are the old cases: a job
+whose own output file is on disk still ships.
+
+## The measurement -- v2.2.145 to v2.2.277 -- 2026-10-26
 
 **Five briefs, sixteen runs, and the number the product actually earns.**
 

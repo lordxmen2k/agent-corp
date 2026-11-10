@@ -1,0 +1,38 @@
+{
+  "summary": {
+    "briefs": 1,
+    "passed": 0,
+    "pass_rate": 0.0,
+    "mean_total": 0.0,
+    "dimensions": {
+      "contract": 0.0,
+      "structure": 0.0,
+      "substance": 0.0,
+      "fidelity": 0.0,
+      "completeness": 0.0,
+      "constraints": 0.0
+    }
+  },
+  "results": [
+    {
+      "id": "neuragreet-system-spec",
+      "title": "Neuragreet: Project Overview & System Specification",
+      "role": "Writer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the run failed: HTTP Error 502: Bad Gateway"
+      ],
+      "words": 0
+    }
+  ]
+}
