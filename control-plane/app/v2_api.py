@@ -58,6 +58,55 @@ from urllib.parse import quote as _url_quote
 # that the release failed when it did not.
 log = logging.getLogger("agent-corp.v2")
 
+# v2.2.276: THE QUALITY BAR -- the score a job's work has to reach.
+#
+# The customer asked for it in their own words: "the quality score of a
+# job should default to 0.90 and be changeable by the user before the
+# job is submitted. A (0.60 / 1.00) for a finished job should only be
+# acceptable if that is what is defined at the outset."
+#
+# So the bar is a PROMISE made before the work starts. It defaults to
+# 0.90, the customer may set it before the job is dispatched, and the
+# finished job is read against it.
+DEFAULT_QUALITY_BAR = 0.90
+
+
+def _effective_quality_bar(value: Any) -> float:
+    """The bar in force for a job: what the customer chose, or the default.
+
+    An absent bar is NOT the same fact as a bar of 0.90 -- a job that
+    predates the feature never made a promise -- but the customer reads
+    one number, and the number is the bar the work is judged against.
+    """
+    try:
+        if value is None:
+            return DEFAULT_QUALITY_BAR
+        bar = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_QUALITY_BAR
+    if bar < 0.0:
+        return 0.0
+    if bar > 1.0:
+        return 1.0
+    return bar
+
+
+def _read_quality_bar(value: Any) -> float | None:
+    """The bar the customer chose, or None when they chose nothing.
+
+    A value that is not a number is refused rather than guessed: a bar
+    the customer did not intend is worse than no bar at all.
+    """
+    if value is None or value == "":
+        return None
+    try:
+        bar = float(value)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "quality_bar must be a number between 0 and 1")
+    if bar < 0.0 or bar > 1.0:
+        raise HTTPException(400, "quality_bar must be between 0 and 1")
+    return bar
+
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
@@ -559,6 +608,66 @@ def _bot_to_dict(b: Bot, full: bool = False) -> dict[str, Any]:
 
 
 # ============================================================
+# Backups
+# ============================================================
+
+
+@router.get("/backups")
+def list_backups(request: Request = None):
+    """Every snapshot of the customer's work on disk, newest first.
+
+    The customer asked for the work to be saved somewhere it cannot
+    die with the box, so the answer has to be READABLE: where the
+    copies are, when they were taken, and how much they hold.
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    from app import backup as backup_mod
+    return {
+        "backups": backup_mod.list_snapshots(),
+        "destinations": [str(p) for p in backup_mod.backup_destinations()],
+    }
+
+
+@router.post("/backups")
+def take_backup(request: Request = None):
+    """Take a snapshot NOW.
+
+    The timer takes one every AGENT_CORP_BACKUP_INTERVAL_SECONDS; this
+    is the operator saying "not now, now".
+    """
+    tenancy.require_operator(tenancy.resolve_principal(request))
+    from app import backup as backup_mod
+    return backup_mod.snapshot()
+
+
+# The brief, written from the customer's own files
+# ============================================================
+
+
+@router.post("/brief/auto-write")
+def auto_write_brief(body: dict[str, Any], request: Request = None):
+    """Write the brief from the files the customer attached.
+
+    The customer asked for it: "an auto-write feature, maybe as a
+    toggle, that can write the brief from the actual files I send as
+    attachments and self updates when more are added".
+
+    The files travel as bytes, because a PDF is not text: the text is
+    read on this side (app.pdf_text), where the reader lives, and the
+    brief is written from what could be read.
+
+    The answer carries what it was written from, so the customer can
+    see which file said what -- and a failure is a sentence, not a
+    blank brief.
+    """
+    from app import auto_brief
+    return auto_brief.write_brief(
+        instruction=str(body.get("instruction") or ""),
+        sources=list(body.get("sources") or []),
+        current_brief=str(body.get("current_brief") or ""),
+    )
+
+
 # Threads
 # ============================================================
 
@@ -717,6 +826,16 @@ def patch_thread(thread_id: str, body: dict[str, Any], request: Request = None):
             t.workspace_path = body["workspace_path"]
         if "pinned" in body:
             t.pinned = bool(body["pinned"])
+        # v2.2.276: the quality bar may be changed BEFORE the job is
+        # dispatched -- it is a promise made at the outset, so once the
+        # job is running the promise is the promise.
+        if "quality_bar" in body:
+            if (getattr(t, "legacy_job_id", "") or "").strip():
+                raise HTTPException(
+                    409,
+                    "this job has already started, so its quality bar is "
+                    "the one it was opened with")
+            t.quality_bar = _read_quality_bar(body.get("quality_bar"))
         t.updated_at = datetime.now().timestamp()
         s.commit()
         return _thread_to_dict(t, full=True)
@@ -763,6 +882,18 @@ def open_thread(body: dict[str, Any], request: Request = None):
     else:
         deliverable_spec = {str(k): v for k, v in deliverable_spec.items()
                             if v not in (None, "", [], {})}
+    # v2.2.276: THE QUALITY BAR. The score this job's work has to reach.
+    #
+    # The customer asked for it in their own words: "the quality score of
+    # a job should default to 0.90 and be changeable by the user before
+    # the job is submitted. A (0.60 / 1.00) for a finished job should
+    # only be acceptable if that is what is defined at the outset."
+    #
+    # So the bar is a PROMISE made before the work starts, it defaults to
+    # 0.90, and the customer may set it here, before the job is
+    # dispatched. It is stored as it was chosen -- an absent bar is not
+    # the same fact as a bar of 0.90, and the reader tells them apart.
+    quality_bar = _read_quality_bar(body.get("quality_bar"))
     # v2.1.31: the job's owner is the CALLER, not whatever the body
     # says. A customer cannot open a job in somebody else's name, and
     # the operator's own jobs keep the owner they always had.
@@ -788,6 +919,7 @@ def open_thread(body: dict[str, Any], request: Request = None):
             thinking_mode_override=body.get("thinking_mode_override", "inherit_from_bot"),
             deliverable_filename=deliverable_filename,
             deliverable_spec=deliverable_spec,
+            quality_bar=quality_bar,
             created_at=datetime.now().timestamp(),
             updated_at=datetime.now().timestamp(),
         ))
@@ -800,6 +932,9 @@ def open_thread(body: dict[str, Any], request: Request = None):
         "owner_user_id": principal.owner_user_id,
         "deliverable_filename": deliverable_filename or "",
         "deliverable_spec": deliverable_spec or {},
+        # v2.2.276: the bar as it was chosen, and the bar in force.
+        "quality_bar": quality_bar,
+        "effective_quality_bar": _effective_quality_bar(quality_bar),
     }
 
 
@@ -1314,6 +1449,35 @@ def _thread_facts(t) -> dict[str, Any]:
     }
 
 
+def _legacy_declared_files(legacy_id: str, task_id: str) -> list[str]:
+    """The files the legacy job's contract names.
+
+    v2.2.272. ONE reader: the kernel's brief reader
+    (``agentkernel.brief.contract_for``), so the dashboard's file list
+    and the archive always agree about what the customer asked for.
+
+    Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: ".env.example"
+    and the two CI workflows are in the contract, and the file list did
+    not have them because every hidden path was left out.
+    """
+    if not legacy_id or not task_id:
+        return []
+    try:
+        from app.reviews import _kernel_brief
+        with open(_resolve_legacy_file(legacy_id, "tasks.json")) as fh:
+            stored = json.load(fh)
+        tasks = stored.get("tasks") if isinstance(stored, dict) else stored
+        for t in tasks or []:
+            if str(t.get("id") or "") != str(task_id):
+                continue
+            contract = _kernel_brief().contract_for(t.get("spec") or {})
+            return [str(n).strip() for n in
+                    (contract.get("required_files") or []) if str(n).strip()]
+    except Exception:  # noqa: BLE001
+        return []
+    return []
+
+
 def _collect_thread_deliverables(facts: dict[str, Any]) -> dict[str, Any]:
     """The deliverable of a thread: its files, its package, its manifest.
 
@@ -1349,7 +1513,11 @@ def _collect_thread_deliverables(facts: dict[str, Any]) -> dict[str, Any]:
         return {"found": False, "files": [], "state": state,
                 "note": "no deliverable on disk yet"}
 
-    files = _collect_workspace_deliverables(jobs_dir)
+    # v2.2.272. The files the CONTRACT names are the deliverable, even
+    # the ones whose names are hidden.
+    files = _collect_workspace_deliverables(
+        jobs_dir, declared=_legacy_declared_files(legacy_id,
+                                                  legacy_task_id))
     package = None
     manifest: dict[str, Any] = {}
     package, manifest = _package_summary(files)
@@ -1364,14 +1532,53 @@ def _collect_thread_deliverables(facts: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _kernel_excluded_names() -> frozenset[str]:
+    """The names the KERNEL says are not part of the deliverable.
+
+    v2.2.208. The kernel's packager has the rule
+    (``agentkernel.package.EXCLUDED_NAMES``): the archive, its manifest
+    and the kernel's own transcript of its own agents are not the
+    customer's work.
+
+    The live scorer had its own, narrower rule, so it measured the
+    transcript as if it were the deliverable. Live proof: a job that had
+    shipped NOTHING scored 0.850, band "good", because
+    ``conversation.jsonl`` was the one file it judged and the five
+    dimensions with nothing to check each gave away a perfect 1.0.
+
+    So there is ONE rule now, and it is the kernel's.
+    """
+    try:
+        from agentkernel.package import EXCLUDED_NAMES
+        return frozenset(EXCLUDED_NAMES)
+    except Exception:  # noqa: BLE001
+        # The fallback is the kernel's own list. It is spelled out here
+        # so a control plane without the kernel installed still refuses
+        # to score the kernel's transcript as the customer's work.
+        return frozenset({
+            "MANIFEST.txt",
+            "manifest.json",
+            ".revisions",
+            ".tmp",
+            "conversation.jsonl",
+        })
+
+
 def _is_deliverable_file(entry: dict[str, Any]) -> bool:
     """Is this file part of the deliverable, or is it the kernel's packaging?
 
     The archive and its manifest are the kernel's sidecars, not the
-    customer's files -- the same rule the live scorer uses.
+    customer's files -- and neither is the kernel's own transcript. The
+    list is the KERNEL's (``agentkernel.package.EXCLUDED_NAMES``), so
+    the number on the dashboard is measured on the same files the
+    customer would be handed.
+
+    v2.2.208.
     """
     name = str(entry.get("name") or "")
     if not name:
+        return False
+    if name in _kernel_excluded_names():
         return False
     if name.endswith(".manifest.json"):
         return False
@@ -1474,8 +1681,117 @@ def _score_thread(facts: dict[str, Any],
                  "note": str(notes.get(name) or "")}
                 for name in mod.DIMENSIONS]
     total = round(float(result.get("total") or 0.0), 4)
-    return {"score": total, "max_score": 1.0, "band": _score_band(total),
+
+    # v2.2.210. THE BAND IS THE VERDICT, NOT THE AVERAGE.
+    #
+    # The rubric calls the first four dimensions GATES: "the kernel does
+    # not score these, it FAILS the subtask on them -- so the rubric
+    # must not score them either. A deliverable that the QC would
+    # reject cannot pass here."
+    #
+    # Live proof: the LumiGreet job shipped five of its six required
+    # files and the dashboard read "0.850, good". The average was
+    # right -- the contract gate was 0.0 and the other five dimensions
+    # had nothing to measure, so they each gave away a perfect 1.0 --
+    # but the job FAILED a gate, and a job that failed a gate has not
+    # passed.
+    #
+    # So a failed gate makes the band "poor". The number still shows,
+    # and the criteria still show WHICH gate failed, so nothing is
+    # hidden and the customer can see exactly what to fix.
+    failed_gates = [str(g) for g in (result.get("failed_gates") or [])]
+    band = _SCORE_BAND_FLOOR if failed_gates else _score_band(total)
+    return {"score": total, "max_score": 1.0, "band": band,
             "criteria": criteria, "scored": True}
+
+
+@router.post("/threads/{thread_id}/resume")
+def thread_resume(thread_id: str, request: Request = None):
+    """Carry on with a job that stopped.
+
+    The customer asked: "nothing may disappear". A job the kernel gave
+    up on used to be a job nobody could pick back up: the resume was
+    refused and the only advice was "re-submit the brief" -- the
+    customer paying twice for work the company had already done.
+
+    So this route tells the running company to carry on. The brief, the
+    contract, the files already written and the reviewer's notes all
+    stay exactly where they are; nothing is re-submitted and nothing is
+    thrown away.
+
+    v2.2.206 (the kernel) is what makes it possible: a job the kernel
+    had abandoned is no longer abandoned once the customer asks for it
+    to carry on.
+
+    Scoped (v2.1.31): a customer resumes their own job only.
+    """
+    from app.thread_activity import resolve_legacy_binding
+
+    with get_bot_session() as s:
+        principal = tenancy.resolve_principal(request)
+        tenancy.get_scoped_thread(s, thread_id, principal)
+
+    legacy_id, task_id = resolve_legacy_binding(thread_id)
+    if not legacy_id or not task_id:
+        raise HTTPException(409, "this thread has no running job to resume")
+
+    base = ""
+    try:
+        from app.db import Company, make_session
+        with make_session() as s:
+            legacy = s.query(Company).filter_by(id=legacy_id).first()
+        if legacy is not None:
+            base = (legacy.base_url
+                    or f"http://localhost:{legacy.container_port}").rstrip("/")
+    except Exception:  # noqa: BLE001
+        base = ""
+    if not base:
+        raise HTTPException(409, "this job has no running company to resume")
+
+    import httpx
+
+    try:
+        with httpx.Client(timeout=120.0) as client:
+            r = client.post("%s/api/tasks/%s/resume" % (base, task_id))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(
+            502, "the company could not be reached: %s" % e)
+
+    if r.status_code >= 400:
+        raise HTTPException(
+            r.status_code,
+            "the job could not be resumed: %s" % str(r.text)[:400])
+    try:
+        out = r.json()
+    except Exception:  # noqa: BLE001
+        out = {"resumed": True}
+    return {"thread_id": thread_id, "task_id": task_id, "resumed": True,
+            "result": out}
+
+
+@router.get("/threads/{thread_id}/reviews")
+def thread_reviews(thread_id: str, request: Request = None):
+    """The reviewer's verdicts on each file -- and what has to change.
+
+    The customer asked: "do rejections come with explanations so they
+    can be fixed?" The answer has to be ON THE JOB, not in a promise
+    somewhere else, so the dashboard can show, for every file:
+
+      * the reviewer's verdict (passed / rejected / under review);
+      * the notes the reviewer left -- in the reviewer's own words;
+      * that the work is still open, so it can be fixed.
+
+    The notes come from the KERNEL'S reader (``agentkernel.paths``), the
+    same one that tells a worker to redo a file. The customer is shown
+    the notes the worker was given.
+
+    Scoped (v2.1.31): a customer sees the reviews of their own jobs.
+    """
+    with get_bot_session() as s:
+        principal = tenancy.resolve_principal(request)
+        tenancy.get_scoped_thread(s, thread_id, principal)
+    from app.reviews import thread_reviews as _reviews
+    return _reviews(thread_id)
 
 
 @router.get("/threads/{thread_id}/score")
@@ -1500,8 +1816,16 @@ def thread_score(thread_id: str, request: Request = None):
         principal = tenancy.resolve_principal(request)
         t = tenancy.get_scoped_thread(s, thread_id, principal)
         facts = _thread_facts(t)
+        bar = _effective_quality_bar(getattr(t, "quality_bar", None))
     deliverable = _collect_thread_deliverables(facts)
-    return _score_thread(facts, deliverable)
+    result = _score_thread(facts, deliverable)
+    # v2.2.276: the score is read AGAINST the bar the customer set, and
+    # the answer says whether it met it. An unscored job has no verdict
+    # -- "not scored yet" is not "below the bar".
+    score = result.get("score")
+    result["quality_bar"] = bar
+    result["meets_bar"] = None if score is None else (float(score) >= bar)
+    return result
 
 
 def _thread_to_dict(t: Thread, full: bool = False) -> dict[str, Any]:
@@ -1523,6 +1847,13 @@ def _thread_to_dict(t: Thread, full: bool = False) -> dict[str, Any]:
         "updated_at": t.updated_at,
         "legacy_job_id": getattr(t, "legacy_job_id", "") or "",
         "pinned": bool(getattr(t, "pinned", False)),
+        # v2.2.276: the quality bar -- the bar as it was chosen (null when
+        # the customer never chose one) and the bar in force (the default
+        # when there was no choice). The reader shows the bar in force and
+        # the customer sees that it is the one they set.
+        "quality_bar": getattr(t, "quality_bar", None),
+        "effective_quality_bar": _effective_quality_bar(
+            getattr(t, "quality_bar", None)),
     }
     if full:
         out["workspace_path"] = t.workspace_path

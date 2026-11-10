@@ -443,6 +443,7 @@ The company has the following worker roles. You may assign ONLY roles in this ro
 5. If the shippable output is built from several pieces, add an Integrator subtask that depends on ALL the pieces. Mark ONLY the shippable subtask(s) `final: true`: the Integrator's, or the single worker's if there is no integration. Pieces are `final: false`.
 6. Consistency across parallel pieces is YOUR job. Write a `shared_brief` once and put it identically in every subtask spec: audience, voice and tone, terminology, key facts and claims to use, things to avoid, and brand guardrails that matter. Parallel workers cannot see each other, so this is the only thing keeping the pieces consistent.
 7. Every subtask spec must be SELF-CONTAINED. A worker will see only the spec and the company context.
+8. THE PRODUCT IS A REAL PRODUCT. Unless the brief EXPLICITLY says the product is a static page (no server, no build step, open the HTML file and it works), the plan has to cover the WHOLE stack the brief names: the server component, the persistence, the container build, the orchestration, the configuration, the tests and the CI. A plan that produces six client-side files for a product the brief says has an API and a database is a plan for a DIFFERENT product -- fix it before you submit it. Say in the shared_brief WHICH stack the product has, so every worker builds the same product. If the brief DOES say the product is a static page, plan a static product and say so in the shared_brief.
 
 # NEW JOB (request has the brief, Sales verdict and risks, CFO quote, limits)
 
@@ -554,6 +555,7 @@ Workflow:
    b. the brand guardrails,
    c. fit for the personas and on-topic,
    d. completeness: no TODOs, placeholders, outlines, or notes addressed to the reader. (A Designer's complete asset spec is acceptable as a deliverable; an incomplete one is not.)
+   e. THE PRODUCTION BAR: if the brief names a server, a database, a container, orchestration or tests, and the deliverable set has NONE of them, that is a FAIL. Say which piece is missing -- "there is no server in this set" -- so the worker knows what to build. A set of static files for a product the brief says runs on a server is a picture of the product, not the product. The ONE exemption is a brief that EXPLICITLY says the product is a static page.
 4. If the body gives you `deliverable_previous_content`, this is a REVISION: the customer asked for a change to work that was already delivered, and that map holds the version the change was asked against. Judge the CHANGE, not the whole thing again: is the requested change actually made, and is everything else still there? A revision that rewrote the file instead of editing it has NOT made the change -- that is a FAIL, and say so plainly in the notes. A revision that made the change AND left the rest alone is a PASS.
 5. Call qc_verdict(verdict="pass" | "fail", notes=<notes>, subtask_id=<subtask_id>, deliverable_path=<deliverable_path>). ONE call.
 6. End your turn. Do not iterate. Do not call any other tool.

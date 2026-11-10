@@ -1171,6 +1171,46 @@ async def retire_job(task_id: str):
     return {"retired": task_id}
 
 
+# v2.2.180. A JOB THAT CANNOT PROGRESS RESUMES IN PLACE.
+#
+# The operator's way of saying "finish this job" WITHOUT throwing away the
+# work that is already done. The job is not re-run from the top: the pieces
+# that passed keep their files, the pieces the reviewer rejected get
+# replacements that carry the reviewer's notes, and the crew does the work
+# that is left.
+#
+# Why it exists: the only recovery a stuck job had was a REWIND (the state
+# of every piece goes back) or a NEW job (every file is written again).
+# Both throw away files that are already on disk, and both cost a full run
+# of model time to fix one file. The Neuragreet web-app job (13f6a6c9) was
+# rewound twice on the deployed build for exactly this reason.
+@app.post("/api/tasks/{task_id}/resume")
+async def resume_task(task_id: str):
+    """Plan the replacement this job's failed pieces owe, and carry on."""
+    s = _state()
+    from agentkernel.task import TaskState
+    t = s.tasks.get(task_id)
+    if t is None:
+        raise HTTPException(404, "task not found")
+    if str(t.state.value) in ("delivered", "declined", "retired"):
+        raise HTTPException(409, "this job is finished; there is nothing to resume")
+    if str(t.state.value) == "failed":
+        # A job the watchdog gave up on can be resumed: it goes back to
+        # review, where the failed pieces are owed a replacement.
+        t.state = TaskState("qc_review")
+        s.tasks.save(t)
+    try:
+        resumed = await s.bus._resume_the_job_in_place(task_id, s.tasks)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"the resume failed: {e}")
+    if not resumed:
+        raise HTTPException(
+            409,
+            "the kernel could not plan a replacement for this job: it has "
+            "no failed piece to replace, or the plan was refused")
+    return {"resumed": task_id, "state": str(t.state.value)}
+
+
 # ---- v2.2.78: the CHANGES area ----
 #
 # A customer who has received a landing page and then says "the image

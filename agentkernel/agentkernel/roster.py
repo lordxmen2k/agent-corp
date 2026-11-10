@@ -161,6 +161,28 @@ def role_exists(role: str, live_roles: list[str] | tuple[str, ...] | None) -> bo
     return any(str(r or "").strip().lower() == want for r in live_roles)
 
 
+def canonical_role(role: str,
+                   live_roles: list[str] | tuple[str, ...] | None) -> str:
+    """The ROSTER's own spelling of a role, or "" when it has no agent.
+
+    v2.2.216. A role name reaches the kernel in whatever casing the model
+    wrote it in -- "designer" as often as "Designer". The roster is the
+    truth about who is staffed, and it spells the roles in canonical
+    casing; this returns that spelling, so a piece is assigned to the
+    role that will actually pick it up.
+
+    An empty ``live_roles`` means "unknown" and answers "": the kernel
+    must not rewrite a role it cannot look up.
+    """
+    want = str(role or "").strip().lower()
+    if not want:
+        return ""
+    for name in existing_roles(live_roles):
+        if str(name or "").strip().lower() == want:
+            return str(name).strip()
+    return ""
+
+
 def advisor_roles(live_roles: list[str] | tuple[str, ...] | None) -> list[str]:
     """The advisors THIS company can actually ask for a quote.
 

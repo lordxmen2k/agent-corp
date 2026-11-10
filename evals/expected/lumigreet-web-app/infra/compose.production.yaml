@@ -1,0 +1,388 @@
+# LumiGreet - the production stack.
+#
+# What runs here
+# --------------
+#   proxy     Caddy. The only service published on the host: it terminates TLS
+#             for $DOMAIN (ACME) and routes /api/* to `api`, everything else
+#             to `web`.
+#   api       Node/TypeScript API - the only service that talks to the
+#             database.
+#   worker    Background worker (push delivery, circle timers, purges).
+#   scheduler Daily scheduler (prompts, expiry sweeps, dissolution checks).
+#   web       The static PWA served by nginx (Dockerfile target `web`).
+#   migrate   One-shot schema migration runner. It runs to completion before
+#             api / worker / scheduler are allowed to start.
+#   backup    Nightly logical backup: encrypted at rest, retention limited to
+#             BACKUP_RETENTION_DAYS (seven days by default - the window that
+#             is disclosed to users).
+#   postgres  OPTIONAL local database, only with `--profile local-db`.
+#             Production uses a managed, encrypted PostgreSQL
+#             (MANAGED_DATABASE_URL).
+#
+# Deploy (from the repository root)
+# ---------------------------------
+#   cp .env.example .env                 # fill in the production values
+#   docker compose -f infra/compose.production.yaml config
+#   docker compose -f infra/compose.production.yaml pull
+#   docker compose -f infra/compose.production.yaml run --rm migrate
+#   docker compose -f infra/compose.production.yaml up -d --remove-orphans
+#
+# Notes
+# -----
+#   * Relative paths are resolved from the directory that holds this file
+#     (infra/), so the repository root is "..".
+#   * No secret is stored in this file. Every credential arrives through the
+#     environment; the deploy workflow writes .env on the host.
+#   * Requires Docker Compose v2.20+ (`depends_on.required`).
+#   * These values MUST be set for a production deployment: SESSION_SECRET
+#     (>= 32 chars), MANAGED_DATABASE_URL (or DATABASE_URL), PUBLIC_URL,
+#     RP_ID, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, DOMAIN, ACME_EMAIL and
+#     BACKUP_ENCRYPTION_PASSPHRASE. The API validates them on boot and
+#     refuses to start when they are missing or invalid, so a misconfigured
+#     deployment fails loudly instead of serving traffic.
+#   * Only the proxy publishes ports. The database, the API and the PWA are
+#     reachable on the internal network only.
+#
+# The local / staging stack lives in compose.yaml at the repository root.
+
+name: lumigreet
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# Every environment variable the application reads (backend/src/config.ts).
+# The values are placeholders with safe defaults; a production deployment
+# overrides the ones marked REQUIRED through the host .env file.
+x-app-env: &app-env
+  NODE_ENV: "production"
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  HOST: "0.0.0.0"
+  PORT: "8080"
+  # The only thing in front of the app is Caddy, so the client IP arrives in
+  # X-Forwarded-For and the rate limiter has to trust it.
+  TRUST_PROXY: "true"
+  PUBLIC_URL: ${PUBLIC_URL:-https://${DOMAIN:-lumigreet.example.invalid}}
+  ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://${DOMAIN:-lumigreet.example.invalid}}
+  RP_ID: ${RP_ID:-${DOMAIN:-lumigreet.example.invalid}}
+  RP_NAME: ${RP_NAME:-LumiGreet}
+  DOMAIN: ${DOMAIN:-lumigreet.example.invalid}
+  ACME_EMAIL: ${ACME_EMAIL:-ops@example.invalid}
+  # Managed PostgreSQL by default; an explicit DATABASE_URL wins. The DSN
+  # should carry `?sslmode=require` for a managed provider.
+  DATABASE_URL: ${DATABASE_URL:-${MANAGED_DATABASE_URL:-}}
+  DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+  DATABASE_SSL: ${DATABASE_SSL:-true}
+  # Empty on purpose: the config schema rejects a short/empty secret, so the
+  # container refuses to boot instead of falling back to a default key.
+  SESSION_SECRET: ${SESSION_SECRET:-}
+  SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-168}
+  # Production is always served over TLS, so the session cookie is Secure.
+  SESSION_COOKIE_SECURE: "true"
+  WEBAUTHN_USER_VERIFICATION: ${WEBAUTHN_USER_VERIFICATION:-required}
+  WEBAUTHN_RESIDENT_KEY: ${WEBAUTHN_RESIDENT_KEY:-required}
+  VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+  VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+  VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:hello@example.invalid}
+  DAILY_PUSH_LOCAL_HOUR: ${DAILY_PUSH_LOCAL_HOUR:-18}
+  DAILY_PUSH_JITTER_MINUTES: ${DAILY_PUSH_JITTER_MINUTES:-45}
+  MAX_CIRCLE_MEMBERS: ${MAX_CIRCLE_MEMBERS:-5}
+  MAX_POST_CHARS: ${MAX_POST_CHARS:-1000}
+  POST_TTL_HOURS: ${POST_TTL_HOURS:-24}
+  SEAT_HOLD_HOURS: ${SEAT_HOLD_HOURS:-24}
+  INVITE_TTL_HOURS: ${INVITE_TTL_HOURS:-168}
+  CIRCLE_INACTIVITY_HOURS: ${CIRCLE_INACTIVITY_HOURS:-168}
+  CIRCLE_WARNING_HOUR: ${CIRCLE_WARNING_HOUR:-120}
+  SUCCESSION_TIMEOUT_HOURS: ${SUCCESSION_TIMEOUT_HOURS:-48}
+  OWNER_RECLAIM_HOURS: ${OWNER_RECLAIM_HOURS:-24}
+  REPORT_RETENTION_DAYS: ${REPORT_RETENTION_DAYS:-30}
+  # The retention window that is disclosed to users - keep the backup job and
+  # the disclosure on the same number.
+  BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+  SIGNUP_RATE_LIMIT: ${SIGNUP_RATE_LIMIT:-5}
+  SIGNUP_RATE_WINDOW_MINUTES: ${SIGNUP_RATE_WINDOW_MINUTES:-60}
+  CIRCLE_CREATION_RATE_LIMIT: ${CIRCLE_CREATION_RATE_LIMIT:-3}
+  CIRCLE_CREATION_RATE_WINDOW_MINUTES: ${CIRCLE_CREATION_RATE_WINDOW_MINUTES:-60}
+  GLOBAL_RATE_LIMIT: ${GLOBAL_RATE_LIMIT:-300}
+  GLOBAL_RATE_WINDOW_MINUTES: ${GLOBAL_RATE_WINDOW_MINUTES:-1}
+  OPERATOR_TOKEN_HASHES: ${OPERATOR_TOKEN_HASHES:-}
+  # The test clock is a development affordance and stays off in production.
+  ALLOW_TEST_CLOCK: "false"
+  STATIC_DIR: frontend/dist
+  MIGRATIONS_DIR: backend/migrations
+
+# The three Node services (api, worker, scheduler) are the same image with a
+# different command. They share the same hardening and the same ordering
+# rules, so they are described once.
+x-app-service: &app-service
+  image: ${LUMIGREET_IMAGE:-lumigreet/app:latest}
+  build:
+    context: ..
+    dockerfile: Dockerfile
+    target: app
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 30s
+  environment:
+    <<: *app-env
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    postgres:
+      condition: service_healthy
+      required: false
+  networks: [lumigreet]
+  logging: *logging
+  security_opt:
+    - no-new-privileges:true
+  deploy:
+    resources:
+      limits:
+        memory: 512M
+
+services:
+  # The only service with published ports. TLS is terminated here (ACME) and
+  # /api/* is forwarded to the API container; everything else is the PWA.
+  proxy:
+    image: caddy:2.8-alpine
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN:-lumigreet.example.invalid}
+      ACME_EMAIL: ${ACME_EMAIL:-ops@example.invalid}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp" # HTTP/3
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks: [lumigreet]
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # The REST/JSON API. Health is checked on /healthz; the proxy waits for it
+  # before it starts serving traffic.
+  api:
+    <<: *app-service
+    command: ["node", "backend/dist/server.js"]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Push delivery, circle timers and the purge sweeps.
+  worker:
+    <<: *app-service
+    command: ["node", "backend/dist/worker.js"]
+
+  # Daily prompts, invite expiry, succession and dissolution checks.
+  scheduler:
+    <<: *app-service
+    command: ["node", "backend/dist/scheduler.js"]
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # The static PWA. Served by nginx from the `web` image; no application
+  # code runs in this container.
+  web:
+    image: ${LUMIGREET_WEB_IMAGE:-lumigreet/web:latest}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: web
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks: [lumigreet]
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+        memory: 128M
+
+  # One-shot migration runner.
+  #   docker compose -f infra/compose.production.yaml run --rm migrate
+  # It is part of the default stack as well, so `up -d` migrates the database
+  # before the API, the worker and the scheduler are allowed to start.
+  migrate:
+    image: ${LUMIGREET_IMAGE:-lumigreet/app:latest}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: app
+    init: true
+    restart: "no"
+    command: ["node", "backend/dist/db.js", "migrate"]
+    environment:
+      <<: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+    networks: [lumigreet]
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # Nightly logical backup (03:15 UTC) into the `backups` volume.
+  # The dump is encrypted with BACKUP_ENCRYPTION_PASSPHRASE and piped
+  # straight into openssl, so no unencrypted copy ever touches the disk.
+  # Dumps older than BACKUP_RETENTION_DAYS are removed. The backup is skipped
+  # - loudly - when the passphrase or the database URL is missing, so a
+  # misconfiguration never leaves plain-text dumps lying around.
+  backup:
+    image: postgres:16-alpine
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-${MANAGED_DATABASE_URL:-}}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+      BACKUP_ENCRYPTION_PASSPHRASE: ${BACKUP_ENCRYPTION_PASSPHRASE:-}
+      PGSSLMODE: ${PGSSLMODE:-require}
+    volumes:
+      - backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command: |
+      set -eu
+      # pipefail is not in every POSIX shell; enable it when it is available so
+      # a failing pg_dump cannot be masked by a successful openssl.
+      if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi
+      log() { echo "[backup] $$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
+
+      run_backup() {
+        if [ -z "$${DATABASE_URL:-}" ]; then
+          log "DATABASE_URL is not set (set MANAGED_DATABASE_URL or DATABASE_URL) - skipping"
+          return 1
+        fi
+        if [ -z "$${BACKUP_ENCRYPTION_PASSPHRASE:-}" ]; then
+          log "BACKUP_ENCRYPTION_PASSPHRASE is not set - refusing to write an unencrypted dump"
+          return 1
+        fi
+        if ! command -v openssl >/dev/null 2>&1; then
+          log "installing openssl"
+          apk add --no-cache openssl >/dev/null 2>&1 || {
+            log "openssl is unavailable and could not be installed"
+            return 1
+          }
+        fi
+        ts="$$(date -u +%Y%m%dT%H%M%SZ)"
+        out="/backups/lumigreet-$$ts.sql.gz.enc"
+        if pg_dump "$${DATABASE_URL}" --no-owner --no-privileges --format=plain --compress=6 \
+             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+                 -pass env:BACKUP_ENCRYPTION_PASSPHRASE -out "$$out"; then
+          chmod 600 "$$out"
+          log "wrote $$out"
+        else
+          rm -f "$$out"
+          log "pg_dump failed"
+          return 1
+        fi
+        find /backups -maxdepth 1 -type f -name 'lumigreet-*.sql.gz.enc' \
+          -mtime +"$${BACKUP_RETENTION_DAYS}" -exec rm -f {} +
+        log "retention window: $${BACKUP_RETENTION_DAYS} day(s)"
+      }
+
+      run_backup || true
+      while true; do
+        # Sleep until the next 03:15 UTC slot.
+        h="$$(date -u +%H)"; m="$$(date -u +%M)"; s="$$(date -u +%S)"
+        now=$$((10#$$h * 3600 + 10#$$m * 60 + 10#$$s))
+        target=$$((3 * 3600 + 15 * 60))
+        wait=$$(( (target - now + 86400) % 86400 ))
+        [ "$$wait" -lt 60 ] && wait=60
+        log "next backup in $${wait}s"
+        sleep "$$wait"
+        run_backup || true
+      done
+    healthcheck:
+      # Unhealthy when no encrypted dump exists from the last 26 hours.
+      test: ["CMD-SHELL", "find /backups -maxdepth 1 -type f -name 'lumigreet-*.sql.gz.enc' -mmin -1560 | grep -q ."]
+      interval: 1h
+      timeout: 10s
+      retries: 3
+      start_period: 10m
+    networks: [lumigreet]
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # Local PostgreSQL for environments that cannot use a managed database.
+  #   docker compose -f infra/compose.production.yaml --profile local-db up -d
+  # In that case DATABASE_URL has to point at this service, e.g.
+  #   postgres://lumigreet:<password>@postgres:5432/lumigreet
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["local-db"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lumigreet}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: ${POSTGRES_DB:-lumigreet}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks: [lumigreet]
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  lumigreet:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pgdata:
+  backups:

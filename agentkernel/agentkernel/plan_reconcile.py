@@ -208,6 +208,64 @@ def _still_missing(company_id: str, tasks: Any, task_id: str,
     return {str(m).strip() for m in (missing or []) if str(m).strip()}
 
 
+def _rejection_still_owes(sub: Any, company_id: str, task_id: str) -> bool:
+    """Was this piece REJECTED, and is its file still the rejected bytes?
+
+    v2.2.179. A PIECE THE QC REJECTED IS NOT AN ORPHAN UNTIL ITS FILE
+    CHANGES.
+
+    WHY THIS EXISTS
+
+    The reconciler drops the pieces the current plan does not name, and it
+    drops a FAILED piece because a failed piece blocks the delivery gate
+    for ever. But a failure is not always the same thing as "the work is
+    over": when the QC REJECTED a file, the file on disk is not
+    acceptable, and the plan dropping the piece does not make the file
+    acceptable. The rejection is work that is still owed.
+
+    So the rejection survives as long as the file is byte-for-byte what
+    the QC rejected. When the worker rewrites the file, the bytes differ,
+    the old piece really is history, and it can be dropped.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27. The reviewer rejected the Programmer's piece at 06:58:50
+    with three precise, correct fixes (index.html never links
+    manifest.webmanifest, the button label is not the one the brief names,
+    the sign-in notice contradicts what the app does). Fifteen seconds
+    later the reconciler logged "superseded 1 orphan piece(s): c18352de"
+    -- and the reviewer's verdict, the only record of what was wrong with
+    the deliverable, went with it. The job then had nothing left to fix
+    except three old complaints about files that had already been
+    rewritten.
+    """
+    if str(getattr(sub, "last_verdict", "") or "") != "fail":
+        return False
+    rejected = str(getattr(sub, "qc_file_hash", "") or "")
+    if not rejected or not company_id:
+        # A piece judged before v2.2.174 carries no file hash: the set
+        # hash is the only record, and it cannot say whether THIS file is
+        # still the rejected one.
+        return False
+    try:
+        from .paths import piece_output_path
+        from .tools import _file_content_hash
+        spec = getattr(sub, "spec", None) or {}
+        path = piece_output_path(
+            spec, str(getattr(sub, "deliverable_path", "") or ""))
+        if not path or path.endswith("/"):
+            # The piece owns the FOLDER, not a file: there are no bytes to
+            # compare, so there is no rejection still owed.
+            return False
+        current = _file_content_hash(company_id, str(task_id or ""), path)
+        if not current:
+            return False
+        return current == rejected
+    except Exception:  # noqa: BLE001
+        log.exception("plan-reconcile: could not compare the rejected file of %s",
+                      str(getattr(sub, "id", ""))[:8])
+        return False
+
+
 def reconcile(tasks: Any, task_id: str, plan: list[dict[str, Any]] | None,
               company_id: str = "") -> list[str]:
     """Supersede the pieces the current plan dropped.
@@ -242,6 +300,13 @@ def reconcile(tasks: Any, task_id: str, plan: list[dict[str, Any]] | None,
     kept: list[str] = []
     for sub in orphans:
         if _keeps_a_declared_file(sub, declared, missing, plan_owners):
+            kept.append(str(sub.id))
+            continue
+        if _rejection_still_owes(sub, company_id, task_id):
+            # v2.2.179: the reviewer rejected this file and the file is
+            # still the rejected bytes. The rejection is work that is
+            # still owed, so the piece stays alive and the replan must
+            # replace it -- with the reviewer's notes.
             kept.append(str(sub.id))
             continue
         try:

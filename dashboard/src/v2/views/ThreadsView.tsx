@@ -1,11 +1,103 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, Bot, Thread, ThinkingMode } from "../lib/api";
+import { DEFAULT_QUALITY_BAR, formatBar, qualityBarValue } from "../lib/score";
+import {
+  Attachment,
+  BriefAttachments,
+  attachmentsSection,
+  fileNotice,
+  prepareAttachments,
+  sectionHasMissingFile,
+  splitBrief,
+} from "../components/BriefAttachments";
 import { BotPortrait } from "../BotPortrait";
+import { AutoWriteBrief } from "../components/AutoWriteBrief";
+import {
+  DeliverableSpec,
+  briefWithContract,
+  deliverableSpec,
+  parseFileList,
+  splitContract,
+} from "../lib/contract";
 import { WorkPanel } from "../components/WorkPanel";
 import { ChangesPanel } from "../components/ChangesPanel";
 import { ScorePanel } from "../components/ScorePanel";
+import { ReviewPanel } from "../components/ReviewPanel";
 import { AuthenticatedImage } from "../components/AuthenticatedImage";
+
+/**
+ * The QUALITY BAR: the score the work has to reach.
+ *
+ * v2.2.276. The customer asked for this, in their own words:
+ *
+ *   "the quality score of a job should default to 0.90 and be
+ *    changeable by the user before the job is submitted. A (0.60 /
+ *    1.00) for a finished job should only be acceptable if that is
+ *    what is defined at the outset"
+ *
+ * So the bar is a PROMISE made at the outset. The customer sets it
+ * when the job is opened -- in the Home page's submit box or in this
+ * dialog -- it defaults to 0.90, and it can be changed BEFORE the job
+ * is submitted, which is why it lives in the create forms and not on
+ * the job page afterwards. The job page shows how the work did
+ * against the promise.
+ */
+
+/**
+ * The body the create call sends.
+ *
+ * The bar goes out WITH the job: it is only meaningful before the job
+ * is submitted, and the control plane reads it once, when the job is
+ * created.
+ */
+export function newThreadBody(fields: {
+  title: string;
+  brief: string;
+  assigned_bots: string[];
+  thinking_mode_override: ThinkingMode | "inherit_from_bot";
+  quality_bar: string | number;
+  attachments?: Attachment[];
+  deliverable_files?: string;
+}) {
+  const title = fields.title.trim();
+  const brief = fields.brief.trim();
+  // A job with a title and no brief used to fall back to the title as
+  // its brief -- that is still what happens.
+  const words = brief || title;
+  // v2.2.178. The files the customer attached travel in the brief, so
+  // the crew READS their contents and works out what the job needs.
+  const section = attachmentsSection(fields.attachments || []);
+  // v2.2.178. The contract: the FILES this job must produce.
+  //
+  // The key is the kernel's ("required_files"), and the brief carries
+  // the same contract in the kernel's own block so the crew reads it
+  // too. Without it the job has no contract, and a job with no
+  // contract can be shipped with nothing but its transcript in it.
+  const spec = deliverableSpec(parseFileList(fields.deliverable_files || ""));
+  // The contract goes on the brief BEFORE the attached files: the kernel
+  // reads the FIRST contract declaration it finds, and the attached
+  // files' contents are quoted below it.
+  const withContract = briefWithContract(words, spec);
+  const body: {
+    title: string;
+    brief: string;
+    assigned_bots: string[];
+    thinking_mode_override: ThinkingMode | "inherit_from_bot";
+    quality_bar: number;
+    deliverable_spec?: DeliverableSpec;
+    deliverable_filename?: string;
+  } = {
+    title: title || brief.slice(0, 60),
+    brief: section ? `${withContract}\n\n${section}` : withContract,
+    assigned_bots: fields.assigned_bots,
+    thinking_mode_override: fields.thinking_mode_override,
+    quality_bar: qualityBarValue(fields.quality_bar),
+  };
+  if (spec) body.deliverable_spec = spec;
+  if (spec) body.deliverable_filename = spec.entry;
+  return body;
+}
 
 function timeAgo(t: number): string {
   const s = Math.max(0, Date.now() / 1000 - t);
@@ -98,6 +190,20 @@ export function needsRelease(thread: Thread, live: any | null): boolean {
  * Pinning still comes first -- that is what pinning is FOR. The API
  * orders the page the same way (`pinned DESC, created_at DESC`) because
  * the PAGINATION is built on that order.
+ *
+ * v2.2.177. The customer looked at the DEPLOYED list -- five jobs
+ * created four days ago, all pinned, sitting at the top -- and said
+ * the plain thing: "4d old jobs show up first". Then they said the
+ * other half of it, which is the half that matters:
+ *
+ *   "if a job is pinned then its fine for it to show first, ahead of
+ *    anything else"
+ *   "any non pinned below it is fine even if recently created"
+ *
+ * So the order is EXACTLY as it was built, and it is written down here
+ * so that nobody "fixes" it by taking the pin out: a PINNED job sits
+ * ahead of everything, and a job created this morning sits below it --
+ * and that is what the customer asked for.
  */
 export type ThreadOrder = "newest" | "oldest";
 
@@ -139,6 +245,44 @@ export function orderThreads<T extends { pinned?: boolean; created_at: number; u
     // one that is moving, so it goes first.
     return b.updated_at - a.updated_at;
   });
+}
+
+/**
+ * The star that pins a job to the top of the list -- and takes it off
+ * the top again.
+ *
+ * v2.2.177. The customer asked for two things about the pin, and they
+ * are the same thing seen from both ends: a PINNED job may sit ahead
+ * of anything else, and a job must be able to come back DOWN. A pin
+ * you cannot take off is a job that is stuck at the top of the list
+ * forever, and the customer is the one who decides what the top of
+ * the list is for.
+ *
+ * So the control is a toggle and it says what it does: "Unpin" on a
+ * pinned job, "Pin to the top of the list" on one that is not.
+ */
+export function PinButton({
+  pinned,
+  onToggle,
+}: {
+  pinned: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      onClick={(e) => {
+        // The row is a button too: clicking the star must not open
+        // the job as well.
+        e.stopPropagation();
+        onToggle();
+      }}
+      className="text-text-dim hover:text-amber leading-none"
+      title={pinned ? "Unpin" : "Pin to the top of the list"}
+      aria-label={pinned ? "Unpin job" : "Pin job"}
+    >
+      {pinned ? "★" : "☆"}
+    </button>
+  );
 }
 
 export function ThreadsView() {
@@ -470,17 +614,7 @@ export function ThreadsView() {
                   <span className="truncate">{bot?.name || "Unassigned"}</span>
                   <div className="flex items-center gap-2">
                     <span>{timeAgo(t.updated_at)}</span>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        togglePin(t);
-                      }}
-                      className="text-text-dim hover:text-amber leading-none"
-                      title={t.pinned ? "Unpin" : "Pin to the top of the list"}
-                      aria-label={t.pinned ? "Unpin job" : "Pin job"}
-                    >
-                      {t.pinned ? "★" : "☆"}
-                    </button>
+                    <PinButton pinned={!!t.pinned} onToggle={() => togglePin(t)} />
                   </div>
                 </div>
               </div>
@@ -538,11 +672,19 @@ export function ThreadsView() {
 }
 
 
-function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: () => void; onCreated: (id: string) => void }) {
+export function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: () => void; onCreated: (id: string) => void }) {
   const [title, setTitle] = useState("");
   const [brief, setBrief] = useState("");
   const [assigned, setAssigned] = useState<string[]>(bots.length ? [bots[0].id] : []);
   const [thinking, setThinking] = useState<ThinkingMode | "inherit_from_bot">("inherit_from_bot");
+  // v2.2.276. The quality bar: the score the work has to reach. It
+  // is held as a STRING because a half-typed number ("0.") must not
+  // become NaN while the customer is still typing it.
+  const [qualityBar, setQualityBar] = useState(formatBar(DEFAULT_QUALITY_BAR));
+  // v2.2.178. The files the customer attached to the job.
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // v2.2.178. The files this job must produce: the contract.
+  const [deliverableFiles, setDeliverableFiles] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -553,12 +695,45 @@ function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: (
     }
     setBusy(true);
     try {
-      const r = await api.openThread({
-        title: (title.trim() || brief.trim().slice(0, 60)),
-        brief: brief.trim() || title.trim(),
-        assigned_bots: assigned,
-        thinking_mode_override: thinking,
-      });
+      // v2.2.178. The files go up BEFORE the job is opened, so a file
+      // the product cannot take is found while the customer is here.
+      //
+      // A file that did not upload is NOT a reason to refuse the job.
+      // The customer's words are a complete job on their own, and a
+      // customer whose job is refused because of a file has to do the
+      // work twice. The file is named in the brief, the crew is told
+      // it did not arrive, and the job page says so in the open --
+      // so nothing is lost quietly.
+      const prepared = await prepareAttachments(attachments, (a) =>
+        api.uploadAttachment({
+          filename: a.name,
+          contentType: a.kind,
+          bytes: a.bytes || new Uint8Array(),
+        }),
+      );
+      if (prepared.failed.length > 0) {
+        // The job is NOT refused over a file the product could not
+        // take. The customer is told here, and the job page says it
+        // in the open too -- the record is the brief, so the fact
+        // survives the reload and the crew reads it as well.
+        setErr(
+          `The product could not take ${prepared.failed
+            .map((f) => f.name)
+            .join(", ")}. The job was opened anyway — the crew will be told ` +
+            `${prepared.failed.length > 1 ? "they" : "it"} did not arrive.`,
+        );
+      }
+      const r = await api.openThread(
+        newThreadBody({
+          title,
+          brief,
+          assigned_bots: assigned,
+          thinking_mode_override: thinking,
+          quality_bar: qualityBar,
+          attachments: prepared.attachments,
+          deliverable_files: deliverableFiles,
+        }),
+      );
       onCreated(r.id);
     } catch (e: any) {
       setErr(String(e));
@@ -588,6 +763,58 @@ function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: (
         placeholder="What do you want done?"
         className="w-full rounded-md px-3 py-2 text-sm focus:outline-none mb-3"
       />
+      <BriefAttachments attachments={attachments} onChange={setAttachments} />
+      {/* v2.2.207. THE BRIEF, WRITTEN FROM THE FILES. The customer asked
+          for "an auto-write feature, maybe as a toggle, that can write
+          the brief from the actual files I send as attachments and self
+          updates when more are added". */}
+      <AutoWriteBrief
+        attachments={attachments}
+        instruction={brief}
+        currentBrief={brief}
+        onBrief={setBrief}
+      />
+      <label className="block text-xs uppercase tracking-widest text-text-muted mb-1">
+        Quality bar
+      </label>
+      <div className="flex items-center gap-3 mb-1">
+        <input
+          type="number"
+          min={0}
+          max={1}
+          step={0.05}
+          value={qualityBar}
+          onChange={(e) => setQualityBar(e.target.value)}
+          aria-label="Quality bar"
+          className="w-28 rounded-md px-3 py-2 text-sm focus:outline-none"
+        />
+        <span className="text-[11px] text-text-dim">
+          — the score the work has to reach (0.00–1.00)
+        </span>
+      </div>
+      <div className="text-[11px] text-text-dim mb-4">
+        Defaults to 0.90. You can change it before the job is submitted; the
+        finished job is judged against the bar you set here.
+      </div>
+      {/* v2.2.178. The contract: the FILES this job must produce.
+          A document needs no contract; a landing page, an app or a game
+          does, and without one the job can be shipped with nothing in
+          it but its own transcript. */}
+      <label className="block text-xs uppercase tracking-widest text-text-muted mb-1">
+        Deliverable files
+      </label>
+      <input
+        value={deliverableFiles}
+        onChange={(e) => setDeliverableFiles(e.target.value)}
+        placeholder="index.html, app.js, styles.css"
+        aria-label="Deliverable files"
+        className="w-full rounded-md px-3 py-2 text-sm focus:outline-none mb-1"
+      />
+      <div className="text-[11px] text-text-dim mb-4">
+        Optional. Name the files the work has to produce, separated by
+        commas — the job will not be delivered until they are all there.
+        Leave it empty for a document.
+      </div>
       <label className="block text-xs uppercase tracking-widest text-text-muted mb-1">Assigned bots</label>
       <div className="space-y-1.5 mb-4">
         {bots.map((b) => (
@@ -639,7 +866,14 @@ function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onClose: (
 }
 
 
-function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refresh }: {
+/**
+ * The job page: one job, everything the customer needs to see about it.
+ *
+ * Exported so the page itself can be rendered and checked -- the
+ * brief, the attached files, and the notice that says a file did not
+ * reach the crew are the parts that must never be quietly wrong.
+ */
+export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refresh }: {
   thread: Thread;
   bots: Bot[];
   live: any | null;
@@ -652,15 +886,39 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
   const [crewCount, setCrewCount] = useState(0);
   const [pinned, setPinned] = useState(!!thread.pinned);
   const [releasing, setReleasing] = useState(false);
+  const [resuming, setResuming] = useState(false);
 
   const bot_ = bots.find((b) => thread.assigned_bots.includes(b.id));
   const hs = humanState(thread, live);
+  // v2.2.178. The customer's own words, and the files they gave to
+  // work from, are two things -- so they are split once, here.
+  const briefParts = splitBrief(thread.brief || "");
+  // v2.2.178. The contract is a third thing on the page: what the
+  // customer asked for, what the work must produce, and what they gave
+  // to work from.
+  const contractParts = splitContract(briefParts.brief);
 
   // A job can be parked waiting for a human: the Report Writer's card
   // requires sign-off, or the quality-budget gate refused to ship it
   // unattended. Releasing it used to mean calling the company
   // runtime's API by hand.
   const showRelease = needsRelease(thread, live);
+
+  // v2.2.210. A job that STOPPED can be carried on.
+  //
+  // The kernel gives up on a job when its fan-out barrier times out
+  // three times in a row, and it used to be the end of the road: the
+  // resume was refused, and the only advice the product gave was
+  // "re-submit the brief" -- the customer paying twice for work the
+  // company had already done.
+  //
+  // So a failed or abandoned job gets the same way out: a button that
+  // says carry on, and keeps the brief, the contract, the files
+  // already written and the reviewer's notes exactly where they are.
+  const stopped =
+    thread.state === "abandoned" ||
+    (!!live && ["failed", "abandoned"].includes(String(live.state || "")));
+  const showResume = stopped && !!live?.legacy_job_id;
 
   // The legacy company that ran this job. The thread carries it in
   // assigned_bots as "legacy:<company_id>"; the live view knows it too.
@@ -701,6 +959,19 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
   // runtime's API by hand, which is exactly the kind of thing an
   // operator should never have to know. The control plane does it in
   // one call; this is the button.
+  const carryOn = async () => {
+    setResuming(true);
+    setErr(null);
+    try {
+      await api.resumeThread(thread.id);
+      await refresh();
+    } catch (e: any) {
+      setErr(String(e));
+    } finally {
+      setResuming(false);
+    }
+  };
+
   const release = async () => {
     setReleasing(true);
     setErr(null);
@@ -761,13 +1032,48 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
         </div>
       )}
 
-      {/* Brief */}
+      {/* Brief. v2.2.178. When the job was opened with files, the brief
+          carries their CONTENTS, and the customer's own words and the
+          files are shown as the two things they are: what they asked
+          for, and what they gave to work from. */}
       {thread.brief && (
         <div className="mt-5">
           <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1.5">Brief</div>
           <div className="rounded-lg border border-[var(--border)] bg-bg-elev p-3 text-sm whitespace-pre-wrap">
-            {thread.brief}
+            {contractParts.brief}
           </div>
+          {contractParts.contract && (
+            <div className="mt-2 rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2 text-xs whitespace-pre-wrap text-text-dim">
+              <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1">
+                Deliverable contract — the files the work must produce
+              </div>
+              {contractParts.contract}
+            </div>
+          )}
+          {briefParts.section && (
+            <>
+              {/* v2.2.178. A file the product could not take is never
+                  lost quietly: the job was opened anyway, the brief
+                  names the file, and the fact is said HERE, in the
+                  open, where the customer is already looking. */}
+              {fileNotice(briefParts.section) && (
+                <div className="mt-2 rounded-lg border border-amber/40 bg-amber/10 px-3 py-2 text-xs text-amber">
+                  {fileNotice(briefParts.section)}
+                </div>
+              )}
+              <details
+                className="mt-2 rounded-lg border border-[var(--border)] bg-bg-elev"
+                open={sectionHasMissingFile(briefParts.section)}
+              >
+                <summary className="cursor-pointer px-3 py-2 text-xs text-text-muted">
+                  Attached files — the crew read these
+                </summary>
+                <div className="px-3 pb-3 text-xs whitespace-pre-wrap text-text-dim">
+                  {briefParts.section}
+                </div>
+              </details>
+            </>
+          )}
         </div>
       )}
 
@@ -897,6 +1203,13 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
           it, with the criteria it was judged on. */}
       <ScorePanel threadId={thread.id} />
 
+      {/* v2.2.205. THE REVIEWER'S VERDICTS.
+          The customer asked: "do rejections come with explanations so
+          they can be fixed?" So the verdict on each file is shown, with
+          the reviewer's own notes -- the same notes the worker was
+          given, read by the kernel's one reader. */}
+      <ReviewPanel threadId={thread.id} />
+
       {/* v2.2.78: THE CHANGES AREA.
           A job that has shipped can still be changed. The customer
           asks here instead of opening a new job from scratch; the
@@ -910,6 +1223,16 @@ function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refre
 
       {/* Actions */}
       <div className="mt-6 flex flex-wrap items-center gap-2">
+        {showResume && (
+          <button
+            disabled={resuming}
+            onClick={carryOn}
+            className="px-4 py-2 rounded-md bg-accent text-bg font-medium text-sm hover:bg-accent/90 disabled:opacity-50"
+            title="Carry on with this job — the brief, the files and the reviewer's notes all stay"
+          >
+            {resuming ? "Carrying on…" : "Carry on with this job"}
+          </button>
+        )}
         {showRelease && (
           <button
             disabled={releasing}

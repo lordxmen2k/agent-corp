@@ -341,6 +341,16 @@ def dispatch_thread_via_bot(thread_id: str) -> dict:
                 deliverable_spec = {}
         if isinstance(deliverable_spec, dict) and deliverable_spec:
             job_spec["deliverable_spec"] = deliverable_spec
+        # v2.2.276: carry the QUALITY BAR into the job spec, so the bar
+        # the customer set travels with the work instead of living only
+        # in the dashboard. The kernel puts it in the brief the CEO and
+        # the reviewer read, and the job's README states it.
+        quality_bar = getattr(t, "quality_bar", None)
+        if quality_bar is not None:
+            try:
+                job_spec["quality_bar"] = float(quality_bar)
+            except (TypeError, ValueError):
+                pass
         body["spec"] = job_spec
 
         url = f"{base}/api/jobs"
@@ -483,11 +493,26 @@ def _package_summary(files: list[dict[str, Any]]) -> tuple[dict | None, dict]:
     return package, manifest
 
 
-def _collect_workspace_deliverables(jobs_dir: str) -> list[dict[str, Any]]:
+def _collect_workspace_deliverables(jobs_dir: str,
+                                     declared: Any = ()) -> list[dict[str, Any]]:
     """List files inside a legacy task's jobs/<task_id> directory,
     newest first, with content inlined as a UTF-8 string. Used by the
     dashboard to surface actual deliverables even when the legacy
     orchestrator hasn't formally transitioned the task to DELIVERED.
+
+    v2.2.272. THE FILE LIST IS THE DELIVERABLE.
+
+    Live proof -- the LumiGreet job (8d350c8a), 2026-10-29. The list
+    held 8,507 files, and 8,331 of them came from ``node_modules`` --
+    the customer's file list was the dependency tree. And the three
+    files the contract named with a HIDDEN name (".env.example",
+    ".github/workflows/ci.yml", ".github/workflows/deploy.yml") were not
+    in it at all, because the collector left out every hidden path.
+
+    So the collector follows the KERNEL's rules: the kernel's own names
+    are not the deliverable (``agentkernel.package.EXCLUDED_NAMES``), and
+    a file the CONTRACT names is the deliverable whatever its name
+    looks like.
 
     v2.2.55: this RECURSES now. It used to walk one level, on the
     assumption that a worker writes one file at the top of the job
@@ -500,6 +525,17 @@ def _collect_workspace_deliverables(jobs_dir: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if not os.path.isdir(jobs_dir):
         return out
+    # v2.2.272. The kernel's rule, read from the kernel.
+    try:
+        from agentkernel.package import EXCLUDED_NAMES
+        excluded = {str(e) for e in EXCLUDED_NAMES}
+    except Exception:  # noqa: BLE001
+        excluded = {"MANIFEST.txt", "manifest.json", ".revisions", ".tmp",
+                    "conversation.jsonl", "node_modules"}
+    declared_paths = {str(d).replace("\\", "/").strip("/")
+                      for d in (declared or ()) if str(d or "").strip()}
+    declared_dirs = {p.split("/")[0] for p in declared_paths
+                     if "/" in p}
     # Recurse, newest first so the dashboard can show the latest
     # deliverable at the top.
     entries: list[tuple[str, float]] = []
@@ -519,11 +555,22 @@ def _collect_workspace_deliverables(jobs_dir: str) -> list[dict[str, Any]]:
             # that returns "nothing" on an error is indistinguishable
             # from "not delivered yet", and that is exactly the
             # difference between a bug and a mystery.
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            # v2.2.272. The kernel's own names are not the deliverable
+            # ("node_modules" is the dependency tree), and a hidden
+            # DIRECTORY is kept when a declared file lives under it
+            # (".github/workflows/ci.yml").
+            dirs[:] = [d for d in dirs
+                       if d not in excluded
+                       and (not d.startswith(".") or d in declared_dirs)]
             for n in names:
-                if n.startswith("."):
-                    continue
                 full = os.path.join(root, n)
+                rel = os.path.relpath(full, jobs_dir).replace(os.sep, "/")
+                # A DECLARED file is the deliverable whatever its name
+                # looks like (".env.example").
+                if n.startswith(".") and rel not in declared_paths:
+                    continue
+                if rel in excluded or rel.split("/")[0] in excluded:
+                    continue
                 try:
                     entries.append((full, os.path.getmtime(full)))
                 except OSError:
@@ -754,6 +801,29 @@ def poll_thread(thread_id: str) -> dict:
                             state = f"working:{recent_to}"
                             derived_from = "task_event"
                             break
+        # v2.2.265. A JOB THAT IS NOT WAITING FOR THE PROVIDER IS NOT
+        # "PARKED".
+        #
+        # "parked" means one thing: the job is waiting for the provider's
+        # plan window to reset, and the kernel resumes it by itself (the
+        # v2.2.145 rule, and the v2.2.252 rule that the provider's wait
+        # is not the job's time).
+        #
+        # The thread's state COLUMN is where that parked state was
+        # written, and it stayed there. The job carried on -- the kernel
+        # ran it, the workers wrote the files, the QC ruled on them --
+        # and the dashboard kept saying "parked" because there was no
+        # task_event to derive a fresher state from.
+        #
+        # Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: the
+        # thread read "parked" while the job had 21 pieces RUNNING, 30 of
+        # 30 contract files on disk, and the QC working through them.
+        #
+        # So: when the legacy job is NOT parked, the thread is not
+        # parked either. The job's own state is the truth.
+        if state == "parked" and (legacy_task_state or "").strip() != "parked":
+            state = "working"
+            derived_from = "legacy_task_state"
 
     # v2.1: keep the v2 Thread row in sync. The dashboard reads
     # `state` from the row, so we need to write the actual state

@@ -1,0 +1,46 @@
+# LumiGreet - edge proxy.
+#
+# The proxy is the only service that publishes a port. It terminates TLS for
+# the real domain and keeps the PWA and the API same-origin, so the session
+# cookie always stays first-party.
+#
+# `DOMAIN` decides the behaviour:
+#   DOMAIN=:80          -> plain HTTP (local stack, compose.yaml)
+#   DOMAIN=example.com  -> automatic HTTPS via ACME (staging / production)
+
+{
+	email {$ACME_EMAIL:ops@example.invalid}
+	# Caddy must not try to redirect :80 to https when there is no domain.
+	auto_https disable_redirects
+}
+
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "geolocation=(), camera=(), microphone=(), interest-cohort=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		-Server
+	}
+
+	# The API is same-origin; the session cookie is a first-party cookie.
+	handle /api/* {
+		reverse_proxy api:8080 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	handle /healthz {
+		reverse_proxy api:8080
+	}
+
+	# Everything else is the PWA (static container).
+	handle {
+		reverse_proxy web:80
+	}
+}

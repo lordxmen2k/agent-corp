@@ -41,7 +41,18 @@ def load_secrets(verbose: bool = True) -> int:
         if not path.is_file():
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            # v2.2.230. THE FILE MAY START WITH A BOM.
+            #
+            # Live proof -- the deployment's own ``config/secrets.env``
+            # starts with a UTF-8 BOM, and the loader read it as UTF-8,
+            # so the FIRST key's name came out as "\ufeffMINIMAX_API_KEY"
+            # -- a name nothing looks up. Every key after it loaded; the
+            # first one never did, and the product said "there is no key
+            # for minimax" while the key was sitting in the file.
+            #
+            # "utf-8-sig" strips the BOM when there is one and reads the
+            # file exactly as it is when there is not.
+            text = path.read_text(encoding="utf-8-sig")
         except Exception as e:
             log.warning("secrets: cannot read %s: %s", path, e)
             continue

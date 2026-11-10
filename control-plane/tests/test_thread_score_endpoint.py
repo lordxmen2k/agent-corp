@@ -229,7 +229,10 @@ class TestTheScoreEndpoint(unittest.TestCase):
 
     def test_the_shape_is_the_contract(self) -> None:
         data = self._score(THREAD_SCORED).json()
-        self.assertEqual({"score", "max_score", "band", "criteria", "scored"},
+        # v2.2.276. The QUALITY BAR is part of the answer now: the bar
+        # the customer set, and whether the score reached it.
+        self.assertEqual({"score", "max_score", "band", "criteria",
+                          "scored", "quality_bar", "meets_bar"},
                          set(data))
         self.assertIsInstance(data["criteria"], list)
         for criterion in data["criteria"]:

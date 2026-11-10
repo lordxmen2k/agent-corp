@@ -1,0 +1,177 @@
+# LumiGreet - the local / staging stack.
+#
+#   docker compose up -d          # db + migrate + api + worker + scheduler + web + proxy
+#   docker compose logs -f api
+#   docker compose down -v        # stop and drop the database volume
+#
+# The proxy is the only service that publishes a port on the host, so the PWA
+# and the API are always same-origin and the session cookie stays first-party.
+# Everything else talks over the internal compose network.
+#
+# Secrets come from the environment: copy .env.example to .env and fill it in.
+# Nothing sensitive is committed to this file.
+
+name: lumigreet
+
+x-app-env: &app-env
+  NODE_ENV: ${NODE_ENV:-production}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  HOST: 0.0.0.0
+  PORT: "8080"
+  TRUST_PROXY: "true"
+  PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+  RP_ID: ${RP_ID:-localhost}
+  RP_NAME: ${RP_NAME:-LumiGreet}
+  ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:8080,http://localhost:5173}
+  SESSION_SECRET: ${SESSION_SECRET:-local-only-session-secret-change-me-0123456789}
+  SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-168}
+  SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+  DATABASE_URL: postgres://${POSTGRES_USER:-lumigreet}:${POSTGRES_PASSWORD:-change-me-local-only}@db:5432/${POSTGRES_DB:-lumigreet}
+  DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+  DATABASE_SSL: "false"
+  MIGRATIONS_DIR: backend/migrations
+  STATIC_DIR: frontend/dist
+  ALLOW_TEST_CLOCK: "false"
+  VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+  VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+  VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:hello@example.invalid}
+  DAILY_PUSH_LOCAL_HOUR: ${DAILY_PUSH_LOCAL_HOUR:-18}
+  DAILY_PUSH_JITTER_MINUTES: ${DAILY_PUSH_JITTER_MINUTES:-45}
+  MAX_CIRCLE_MEMBERS: ${MAX_CIRCLE_MEMBERS:-5}
+  MAX_POST_CHARS: ${MAX_POST_CHARS:-1000}
+  POST_TTL_HOURS: ${POST_TTL_HOURS:-24}
+  SEAT_HOLD_HOURS: ${SEAT_HOLD_HOURS:-24}
+  INVITE_TTL_HOURS: ${INVITE_TTL_HOURS:-168}
+  CIRCLE_INACTIVITY_HOURS: ${CIRCLE_INACTIVITY_HOURS:-168}
+  CIRCLE_WARNING_HOUR: ${CIRCLE_WARNING_HOUR:-120}
+  SUCCESSION_TIMEOUT_HOURS: ${SUCCESSION_TIMEOUT_HOURS:-48}
+  OWNER_RECLAIM_HOURS: ${OWNER_RECLAIM_HOURS:-24}
+  REPORT_RETENTION_DAYS: ${REPORT_RETENTION_DAYS:-30}
+  OPERATOR_TOKEN_HASHES: ${OPERATOR_TOKEN_HASHES:-}
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lumigreet}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local-only}
+      POSTGRES_DB: ${POSTGRES_DB:-lumigreet}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # Host access for the integration tests and for psql.
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks: [lumigreet]
+
+  migrate:
+    build:
+      context: .
+      target: app
+    image: lumigreet/app:local
+    command: ["node", "backend/dist/db.js", "migrate"]
+    environment: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    networks: [lumigreet]
+
+  api:
+    build:
+      context: .
+      target: app
+    image: lumigreet/app:local
+    command: ["node", "backend/dist/server.js"]
+    environment: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks: [lumigreet]
+
+  worker:
+    build:
+      context: .
+      target: app
+    image: lumigreet/app:local
+    command: ["node", "backend/dist/worker.js"]
+    environment: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks: [lumigreet]
+
+  scheduler:
+    build:
+      context: .
+      target: app
+    image: lumigreet/app:local
+    command: ["node", "backend/dist/scheduler.js"]
+    environment: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks: [lumigreet]
+
+  web:
+    build:
+      context: .
+      target: web
+    image: lumigreet/web:local
+    restart: unless-stopped
+    networks: [lumigreet]
+
+  proxy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_started
+      web:
+        condition: service_started
+    environment:
+      # ":80" is plain HTTP for local work; set DOMAIN=example.com for real
+      # HTTPS (Caddy then obtains a certificate over ACME).
+      DOMAIN: ${DOMAIN:-:80}
+      ACME_EMAIL: ${ACME_EMAIL:-ops@example.invalid}
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [lumigreet]
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
+
+networks:
+  lumigreet:
+    driver: bridge

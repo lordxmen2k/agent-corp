@@ -16,6 +16,20 @@
  * API orders the page the same way, because the PAGINATION is built on
  * that order.
  *
+ * v2.2.177. The customer looked at the DEPLOYED list -- five jobs
+ * created four days ago, all pinned, sitting at the top -- and said
+ * the plain thing: "4d old jobs show up first". Then they said the
+ * other half, which is the half that matters:
+ *
+ *   "if a job is pinned then its fine for it to show first, ahead of
+ *    anything else"
+ *   "any non pinned below it is fine even if recently created"
+ *
+ * So the rule is unchanged, and the tests below now say it in the
+ * customer's words: a PINNED job is ahead of everything, and a job
+ * created this morning sits below it. Nobody is to "fix" this by
+ * taking the pin out.
+ *
  * The rules live in the view, so the view is bundled with esbuild
  * (vite's own bundler, already installed) and loaded from Node.
  */
@@ -140,6 +154,36 @@ test("the order does not throw the pin away", async () => {
   const ordered = orderThreads(list).map((t: any) => t.id);
   assert.equal(ordered[0], "pinned-old");
   assert.equal(ordered[ordered.length - 1], "newer");
+});
+
+test("a pinned job is ahead of a job created this morning", async () => {
+  const orderThreads = await loadOrder();
+  const list = [
+    job("recent-unpinned", 9000, 9000),
+    job("pinned-four-days-old", 1000, 1000, true),
+  ];
+  const ordered = orderThreads(list).map((t: any) => t.id);
+  assert.deepEqual(
+    ordered,
+    ["pinned-four-days-old", "recent-unpinned"],
+    "a pinned job is ahead of everything: that is the customer's rule",
+  );
+});
+
+test("the unpinned jobs are newest-created first, pin or no pin", async () => {
+  const orderThreads = await loadOrder();
+  const list = [
+    job("oldest", 1000, 1000),
+    job("newest", 3000, 3000),
+    job("middle", 2000, 2000),
+    job("pinned-old", 500, 500, true),
+  ];
+  const ordered = orderThreads(list).map((t: any) => t.id);
+  assert.deepEqual(
+    ordered,
+    ["pinned-old", "newest", "middle", "oldest"],
+    "the pinned job leads, and the rest are newest-created first",
+  );
 });
 
 test("two jobs created in the same second: the moving one goes first", async () => {

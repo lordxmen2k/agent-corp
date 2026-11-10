@@ -1,6 +1,6 @@
 # The eval set
 
-36 briefs, a deterministic rubric, a runner, and CI.
+38 briefs, a deterministic rubric, a runner, and CI.
 
 ## Why
 
@@ -13,8 +13,8 @@ number, and does not survive a rewrite of the kernel. The eval set makes
 
 | Path | What it is |
 | --- | --- |
-| `evals/briefs.json` | The 36 briefs. Each carries the brief text, the requirements, the rubric its deliverable is judged against, and its own **defect** — the realistic mistake a competent-but-imperfect deliverable would make — so every one of them can fail. |
-| `evals/expected/` | The reference deliverable for each brief: 36 of them, one per brief. Six are the **real, QC-passed** deliverables from the end-to-end verification run (`docs/verification/`); the other thirty are reference outputs written to the same standard. |
+| `evals/briefs.json` | The 38 briefs. Each carries the brief text, the requirements, the rubric its deliverable is judged against, and its own **defect** — the realistic mistake a competent-but-imperfect deliverable would make — so every one of them can fail. |
+| `evals/expected/` | The reference deliverable for each brief: 38 of them -- 37 documents and one folder -- one per brief. Seven are the **real, QC-passed** deliverables (six from the end-to-end verification run in `docs/verification/`, and the LumiGreet web app from the live job `8d350c8a`); the other thirty-one are reference outputs written to the same standard. |
 | `evals/rubric.py` | The scorer. Six dimensions, every one objectively checkable. |
 | `evals/run_eval.py` | The runner. Two modes: `fixture` and `live`. |
 | `scripts/run_eval_spread.py` | The **spread** tool: runs briefs live and reports the distribution of the scores — the mean, the minimum, the maximum, the spread and the standard deviation. A set where everything scores 1.000 is a floor check, not a benchmark; this is how you find out which one you have. |
@@ -154,7 +154,7 @@ company runtime is not the runner's subordinate. A brief the runner
 scored as "did not ship" may well ship an hour later. This scorer reads
 the company's own state, so it reports what actually happened.
 
-## The 36 briefs
+## The 38 briefs
 
 | Brief | Role | Deliverable |
 | --- | --- | --- |
@@ -194,6 +194,8 @@ the company's own state, so it reports what actually happened.
 | `pinegrove-incident-runbook` | Engineer | pinegrove-incident-runbook.md |
 | `tidewater-event-dictionary` | Programmer | tidewater-events.csv, tidewater-data-dictionary.md |
 | `grayling-settlement-reconciliation` | Reconciler | grayling-settlement-memo.md, grayling-settlement.csv |
+| `neuragreet-system-spec` | Writer | neuragreet-system-spec.md |
+| `lumigreet-web-app` | Programmer | the whole 30-file deliverable: PWA, API, database, worker, CI, tests, orchestration |
 
 ## Adding a brief
 

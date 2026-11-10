@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -167,6 +168,34 @@ class TestTheRefusalIsCapped(unittest.TestCase):
         ag.current_subtask_id = revision.id
         return ag
 
+    def _age_the_refusals(self, revision: Subtask) -> None:
+        """Make the refusals OLD enough to count as separate attempts.
+
+        v2.2.226. A BURST OF REFUSALS IS ONE REFUSAL.
+
+        The Programmer role is a POOL: three instances of it were live on
+        the LumiGreet job, and each one that picked the piece up found
+        the file unchanged and refused the hand-over. THREE REFUSALS
+        LANDED INSIDE SEVENTEEN SECONDS and the cap fired, so the piece
+        failed -- not because the worker had refused three times over
+        three attempts, but because three instances of the same worker
+        had refused at once.
+
+        So the cap counts refusals that are at least
+        ``_REVISION_REFUSAL_WINDOW`` seconds apart. A test that wants to
+        reach the cap has to let that time pass.
+        """
+        piece = self.store.get_subtask(revision.id)
+        notes = getattr(piece, "notes", None) or []
+        refusals = [n for n in notes
+                    if isinstance(n, dict)
+                    and n.get("kind") == "revision_handoff_refused"]
+        now = time.time()
+        for i, n in enumerate(refusals):
+            n["at"] = now - 300.0 * (len(refusals) - i)
+        piece.notes = notes
+        self.store.save_subtask(piece)
+
     def _refuse_once(self, revision: Subtask):
         """One turn of the worker that does NOT redo the work.
 
@@ -207,6 +236,8 @@ class TestTheRefusalIsCapped(unittest.TestCase):
         """THE FIX: three refusals, then the piece fails."""
         revision = self._revision()
         for attempt in range(self.MAX):
+            # v2.2.226. The refusals are APART: a burst is one refusal.
+            self._age_the_refusals(revision)
             handed, sent, _ = self._refuse_once(revision)
             self.assertFalse(
                 handed,
@@ -242,7 +273,10 @@ class TestTheRefusalIsCapped(unittest.TestCase):
         revision = self._revision()
         published: list = []
         for _ in range(self.MAX):
+            # v2.2.226. The refusals are APART: a burst is one refusal.
+            self._age_the_refusals(revision)
             _, _, published = self._refuse_once(revision)
+        self._age_the_refusals(revision)
         _, _, published = self._refuse_once(revision)
         to_coo = [m for m in published
                   if str(getattr(m, "to_role", "")) == "COO"]
@@ -258,6 +292,8 @@ class TestTheRefusalIsCapped(unittest.TestCase):
         """A cap that resets each turn is not a cap."""
         revision = self._revision()
         for _ in range(self.MAX - 1):
+            # v2.2.226. The refusals are APART: a burst is one refusal.
+            self._age_the_refusals(revision)
             self._refuse_once(revision)
         # A brand new agent, a brand new turn: the count is still there.
         ag = self._agent(revision)
@@ -282,6 +318,10 @@ class TestTheRefusalIsCapped(unittest.TestCase):
             self.store.get_subtask(revision.id).state, SubtaskState.RUNNING,
             "the last refusal before the cap must still be a refusal",
         )
+        # v2.2.226. The refusals are APART: a burst is one refusal. The
+        # refusal before this one landed in the same second, so it is
+        # aged before the cap is measured.
+        self._age_the_refusals(revision)
         handed, sent, _ = self._refuse_once(revision)
         self.assertFalse(handed)
         self.assertEqual(

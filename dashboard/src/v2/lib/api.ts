@@ -1,6 +1,12 @@
 // API client for the v2 Bot-first surface (v2.0).
 // Endpoints mounted by the control plane under /api/v2/.
 
+// TYPE ONLY, and deliberately so: this import is erased at compile
+// time, so the api client stays a module with no runtime dependency of
+// its own. (A value import would leave Node unable to resolve it when
+// this file is loaded directly.)
+import type { DeliverableSpec } from "./contract";
+
 export type ThinkingMode = "auto" | "always" | "off";
 export type BotKind = "chief_of_staff" | "worker";
 export type BotStatus = "starting" | "running" | "paused" | "error" | "superseded";
@@ -53,6 +59,17 @@ export interface Thread {
   state: ThreadState;
   workspace_path: string;
   thinking_mode_override: ThinkingMode | "inherit_from_bot";
+  // v2.2.276. The QUALITY BAR: the score the work has to reach.
+  //
+  // `quality_bar` is the bar AS THE CUSTOMER CHOSE it -- null when
+  // they chose none, because "no bar" and "a bar of 0.90" are not
+  // the same fact -- and `effective_quality_bar` is the bar IN
+  // FORCE: the one they set, or 0.90 when they set none.
+  //
+  // The SCORE response carries the bar in force as `quality_bar`,
+  // and that is what the score panel reads.
+  quality_bar?: number | null;
+  effective_quality_bar?: number;
   created_at: number;
   updated_at: number;
   // Pinned jobs stay at the top of the job list however old they are.
@@ -135,6 +152,21 @@ export interface ThreadActivity {
   conversation_truncated?: boolean;
   conversation_limit?: number;
   log_limit?: number;
+  /**
+   * v2.2.275. False when the conversation could not be read IN FULL.
+   *
+   * The company's message log is rotated, so an old job's
+   * conversation is gone -- the conversation WAS there, the product
+   * just cannot show it any more.
+   */
+  conversation_available?: boolean;
+  /**
+   * v2.2.275. The server's own words about what is missing.
+   *
+   * e.g. "This job's conversation is older than the message log the
+   * product keeps. The work is still here." When this is present the
+   * panel says THIS instead of claiming nothing was ever said.
+   */
   note?: string;
   /** The text an agent is writing right now, and who is writing it. */
   stream?: ActivityStream | null;
@@ -241,6 +273,69 @@ export interface ThreadScore {
    * job nobody has looked at is not a bad job, it is an unscored one.
    */
   scored: boolean;
+  /**
+   * v2.2.276. The QUALITY BAR: the score the work has to reach.
+   *
+   * The bar the customer set when the job was opened, or 0.90 when
+   * they set none. It is the number the score is READ AGAINST, so a
+   * finished job reads "0.60 / 0.90" and not "0.60 / 1.00".
+   */
+  quality_bar?: number;
+  /**
+   * v2.2.276. Whether the work met the bar.
+   *
+   * null when the job has not been scored yet -- an unscored job has
+   * not met the bar and has not missed it either.
+   */
+  meets_bar?: boolean | null;
+}
+
+// The REVIEWER'S VERDICTS on each file of a job, and the notes that
+// explain them.
+//
+// The customer asked: "do rejections come with explanations so they can
+// be fixed?" These types are that answer, on the job.
+export interface ReviewFile {
+  /** The file the verdict is about. */
+  file: string;
+  /**
+   * passed | rejected | under review | being written | replaced.
+   *
+   * These are the customer's words, not the kernel's states.
+   */
+  verdict: string;
+  /** The kernel's own state for the piece that owns the file. */
+  state: string;
+  /** The agent that wrote it. */
+  role: string;
+  /** How many times the file was sent back for rework. */
+  revisions: number;
+  /**
+   * The reviewer's notes, in the reviewer's own words.
+   *
+   * Empty when the reviewer left none -- and `has_notes` then says so,
+   * because "no notes" and "no verdict" are different facts.
+   */
+  notes: string;
+  /** False when the file was rejected without any notes. */
+  has_notes: boolean;
+  /** When the verdict was written, as a unix timestamp. */
+  updated_at: number;
+}
+
+export interface ThreadReviews {
+  thread_id: string;
+  /** The kernel's task id for this job, when there is one. */
+  legacy_job_id: string;
+  files: ReviewFile[];
+  /** How many files the reviewer accepted. */
+  passed: number;
+  /** How many files the reviewer rejected. */
+  rejected: number;
+  /** How many files are still open. */
+  open: number;
+  /** Why there is nothing to show, when there is nothing to show. */
+  note?: string;
 }
 
 /** Whether the control plane's API is behind a key. */
@@ -818,13 +913,56 @@ export const api = {
   getThread: (id: string) => http<Thread>(`/api/v2/threads/${id}`),
   patchThread: (id: string, patch: Partial<Thread>) =>
     http<Thread>(`/api/v2/threads/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
-  openThread: (body: { title: string; brief?: string; assigned_bots?: string[]; thinking_mode_override?: ThinkingMode | "inherit_from_bot" }) =>
+  // v2.2.276. `quality_bar` is the score the work has to reach: the
+  // customer sets it when the job is opened, and the finished job is
+  // judged against it. The bar is only meaningful BEFORE the job is
+  // submitted, so it is not here after creation.
+  /**
+   * v2.2.178. Upload ONE file the customer attached to a job.
+   *
+   * The bytes go up RAW, the way an avatar does -- the server decides
+   * what the file is from its bytes, not from what the browser claims.
+   * The product stages it where the crew's tools can reach it, so the
+   * crew can READ it: a document with read_file, a picture with the
+   * model's eyes.
+   *
+   * This is the upload half of "the brief accepts files". The other
+   * half -- a text file's CONTENTS travelling in the brief, so the
+   * crew can read them even before this endpoint exists -- is in the
+   * dashboard's own brief builder.
+   */
+  uploadAttachment: (body: { filename: string; contentType: string; bytes: Uint8Array }) =>
+    http<{ id: string; name: string; size: number }>("/api/v2/attachments", {
+      method: "POST",
+      headers: {
+        "Content-Type": body.contentType || "application/octet-stream",
+        "X-Filename": encodeURIComponent(body.filename),
+      },
+      body: body.bytes as unknown as BodyInit,
+    }),
+  openThread: (body: { title: string; brief?: string; assigned_bots?: string[]; thinking_mode?: ThinkingMode | "inherit_from_bot"; quality_bar?: number; deliverable_filename?: string; deliverable_spec?: DeliverableSpec }) =>
     http<{ id: string; title: string; brief: string; assigned_bots: string[] }>("/api/v2/threads", { method: "POST", body: JSON.stringify(body) }),
+  // v2.2.207. THE BRIEF, WRITTEN FROM THE CUSTOMER'S OWN FILES.
+  //
+  // The customer asked for "an auto-write feature, maybe as a toggle,
+  // that can write the brief from the actual files I send as attachments
+  // and self updates when more are added". The files travel as BYTES,
+  // because a PDF is not text: the product reads it.
+  autoWriteBrief: (body: { instruction: string; current_brief: string; sources: { name: string; text?: string; content_base64?: string }[] }) =>
+    http<{ brief: string; error: string; model?: string; sources?: { name: string; chars: number; readable: boolean }[] }>("/api/v2/brief/auto-write", { method: "POST", body: JSON.stringify(body) }),
   dispatchThread: (id: string) => http<{ legacy_job_id: string; thread_id: string }>(`/api/v2/threads/${id}/dispatch`, { method: "POST" }),
   threadLive: (id: string) => http<any>(`/api/v2/threads/${id}/live`),
   threadActivity: (id: string) => http<ThreadActivity>(`/api/v2/threads/${id}/activity`),
   // The trace of a job: one span per model call, one per tool call.
   threadTrace: (id: string) => http<ThreadTrace>(`/api/v2/threads/${id}/trace`),
+  // v2.2.210. "Carry on" with a job that stopped. The brief, the
+  // contract, the files already written and the reviewer's notes all
+  // stay where they are -- this is not a re-submit.
+  resumeThread: (id: string) =>
+    http<{ thread_id: string; task_id: string; resumed: boolean }>(
+      `/api/v2/threads/${id}/resume`,
+      { method: "POST" },
+    ),
   releaseThread: (id: string, body?: { state?: string; note?: string }) =>
     http<{ thread_id: string; from: string; to: string; released: boolean }>(
       `/api/v2/threads/${id}/release`,
@@ -847,6 +985,10 @@ export const api = {
   // The quality score of a job: the product's own measure of the work,
   // with the criteria it was judged on.
   threadScore: (id: string) => http<ThreadScore>(`/api/v2/threads/${id}/score`),
+
+  // The reviewer's verdicts on each file of a job, and the notes that
+  // explain a rejection -- so a rejection can be fixed.
+  threadReviews: (id: string) => http<ThreadReviews>(`/api/v2/threads/${id}/reviews`),
 
   // Operator only: whether this control plane's API is behind a key,
   // and the key itself so the operator can copy it.

@@ -106,6 +106,7 @@ __all__ = [
     "errors_of",
     "handoff_problems",
     "new_findings",
+    "production_findings",
 ]
 
 
@@ -897,7 +898,8 @@ def _split_kind(name: str) -> str:
 # --------------------------------------------------------------------------
 
 
-def check_web_set(files: dict[str, str]) -> list[Finding]:
+def check_web_set(files: dict[str, str],
+                   extra_names: set[str] | None = None) -> list[Finding]:
     """Check a web deliverable SET for internal consistency.
 
     ``files`` maps a file NAME (as the deliverable declares it) to its
@@ -954,7 +956,15 @@ def check_web_set(files: dict[str, str]) -> list[Finding]:
         return []
 
     findings: list[Finding] = []
-    names = set(files)
+    # v2.2.268. THE DELIVERABLE IS WHAT SHIPS.
+    #
+    # ``files`` is the DECLARED set -- the files the brief named. The
+    # deliverable is bigger than that: the customer's archive is built
+    # from the job folder, so a file the folder carries IS in the
+    # deliverable even when the brief never named it.
+    # ``extra_names`` carries those names, and a page that links to one
+    # of them is not a 404.
+    names = set(files) | set(extra_names or ())
 
     # The stylesheet, read once: the rules, the selectors they compile
     # to, and the class names those selectors name.
@@ -1071,6 +1081,31 @@ def check_web_set(files: dict[str, str]) -> list[Finding]:
                 continue
             if rel in names:
                 continue
+            # v2.2.260. A ROOT-ABSOLUTE LINK NAMES A FILE IN THE SERVED
+            # ROOT, AND THE SOURCE LAYOUT IS NOT THE SERVED LAYOUT.
+            #
+            # The page is at frontend/index.html and the manifest at
+            # frontend/public/manifest.webmanifest. After the build both
+            # are served from the same root, so "/manifest.webmanifest"
+            # IS the file the deliverable declares. The checker looked
+            # for "manifest.webmanifest" at the ROOT, did not find it,
+            # and refused the hand-over with "that file is not part of
+            # the deliverable" -- for a file that is part of it.
+            #
+            # Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: the
+            # hand-over of frontend/index.html was refused over and over
+            # with "the page loads '/manifest.webmanifest' with <link> but
+            # that file is not part of the deliverable, so the browser gets
+            # a 404".
+            #
+            # A root-absolute link therefore matches a declared file by
+            # its NAME. A link to a file the deliverable does not declare
+            # at all -- "/icon.svg" -- is still a real 404, and still an
+            # error.
+            if rel.startswith("/"):
+                leaf = rel.rsplit("/", 1)[-1]
+                if leaf and any(n.rsplit("/", 1)[-1] == leaf for n in names):
+                    continue
             findings.append(Finding(
                 kind="missing_asset",
                 severity="error",
@@ -1235,7 +1270,8 @@ def format_findings(findings: list[Finding], limit: int = 20) -> str:
 
 
 def new_findings(files: dict[str, str],
-                 baseline: dict[str, str] | None = None) -> list[Finding]:
+                 baseline: dict[str, str] | None = None,
+                 extra_names: set[str] | None = None) -> list[Finding]:
     """The findings of ``files``, minus the ones the baseline already had.
 
     With no ``baseline``, this is EVERY finding of ``check_web_set(files)``
@@ -1254,12 +1290,53 @@ def new_findings(files: dict[str, str],
     The order is the order of ``files``' own findings, so the revision
     still reads its problems in the order they should be fixed.
     """
-    findings = check_web_set(files)
+    findings = check_web_set(files, extra_names)
     if baseline is None:
         return list(findings)
-    known = {f.detail for f in errors_of(check_web_set(baseline))}
+    known = {f.detail for f in errors_of(check_web_set(baseline, extra_names))}
     return [f for f in findings
             if not (f.severity == "error" and f.detail in known)]
+
+
+def production_findings(files: dict[str, str],
+                         brief_text: str,
+                         extra_names: set[str] | None = None) -> list[Finding]:
+    """The findings about a set that is a PICTURE of the product.
+
+    v2.2.223. THE DETERMINISTIC HALF OF THE PRODUCTION BAR.
+
+    The prompt half (``production.PRODUCTION_RULE``) tells the worker and
+    the reviewer what a production product is. This is the half that does
+    not need a model: the brief says what the product is made of, and the
+    FILES say whether they are made of it.
+
+    Live proof -- the LumiGreet job (69d124c5), measured on the v2.2.223
+    build. The customer's plan names an API server, PostgreSQL, a
+    scheduler, hosting, CI and end-to-end tests. The brief that came out
+    of the documents named six CLIENT-SIDE files, and the crew built six
+    client-side files: a page that calls an API nobody wrote. Nothing in
+    the kernel said "that is not the product", because the rule lived
+    nowhere a checker could reach it.
+
+    ONE deciding place: ``production.production_findings`` holds the rule
+    and this only shapes its sentences as findings. The hand-off gate
+    (``tools._deliverable_consistency``) asks this one, so the worker that
+    hands the set over and the reviewer that reads it get the same
+    answer.
+
+    Empty for a job whose brief says the product is a static page, and
+    empty for a brief that names nothing this check can judge -- the
+    check never invents a contract the customer did not ask for.
+
+    v2.2.273. ``extra_names`` are the names of the files the DELIVERABLE
+    ships. A Dockerfile that ships is proof of a container build, whatever
+    the contract's file list says.
+    """
+    from .production import production_findings as _details
+    return [
+        Finding(kind="not_a_product", severity="error", detail=detail)
+        for detail in _details(files, brief_text, extra_names)
+    ]
 
 
 def handoff_problems(files: dict[str, str],

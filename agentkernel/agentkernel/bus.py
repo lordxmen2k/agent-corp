@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .message import Message, MessageKind, OWNER
-from .paths import (failed_piece_replacements, piece_output_path,
+from .paths import (REJECTION_STILL_OWES, failed_piece_replacements,
+                    piece_output_path, reviewer_notes_only,
                     replacement_plan_payload)
 from .budgets import max_stall_reasks as _max_stall_reasks
 from . import brief as brief_contract
@@ -33,6 +34,22 @@ from . import task_flow
 # in scope and raised `NameError: name 'log' is not defined`, which killed
 # the company subprocess the first time the log hit the rotation cap.
 log = logging.getLogger("agentkernel.bus")
+
+# v2.2.275: the file a JOB's conversation is kept in, next to its
+# deliverable, and the cap on that file.
+#
+# The company's message log rotates, and a rotated-away conversation is a
+# conversation the customer can never read -- which is what happened:
+# 358 of 359 jobs read as "nothing has been said on this job yet". The
+# job's own folder does not rotate, so the conversation lives there.
+JOB_CONVERSATION_NAME = "conversation.jsonl"
+
+#: The cap on ONE job's conversation. A single busy job can write tens of
+#: megabytes of messages (the live one wrote 4581 messages in seven
+#: minutes), so the cap is generous -- and when it is reached the
+#: reader is told the conversation was cut, because a cut that is named
+#: is honest and a file that quietly stops is not.
+JOB_CONVERSATION_MAX_BYTES = 32 * 1024 * 1024
 
 
 def _failure_reason(sub: Any) -> str:
@@ -72,6 +89,175 @@ def _failure_reason(sub: Any) -> str:
             by = str(h.get("by") or "").strip()
             return ("%s: %s" % (by, note) if by else note)[:4000]
     return "the subtask was failed (no reason was recorded)"
+
+
+def _piece_file_name(sub: Any) -> str:
+    """The file a piece owns, by name.
+
+    v2.2.174. ONE reader for "which file is this piece about?", so the
+    reader that says "this failed piece was replaced" and the reader that
+    says "this piece owns the stylesheet" cannot disagree.
+    """
+    def _get(name: str, default: Any = "") -> Any:
+        if isinstance(sub, dict):
+            return sub.get(name, default)
+        return getattr(sub, name, default)
+
+    path = str(_get("deliverable_path", "") or "")
+    if not path:
+        spec = _get("spec", None)
+        if isinstance(spec, dict):
+            path = str(spec.get("output_path") or "")
+    name = path.rsplit("/", 1)[-1].strip() if path else ""
+    if not name or "." not in name:
+        # A piece that owns a FOLDER (the packaging piece) owns no single
+        # file, so it can never be the replacement of a file's piece.
+        return ""
+    return name
+
+
+def _piece_owns_a_folder(sub: Any) -> bool:
+    """Does this piece deliver a FOLDER instead of a file?
+
+    v2.2.182. A PIECE THAT OWNS A FOLDER CANNOT PASS, SO IT MUST NOT
+    BLOCK.
+
+    The packaging piece of a job owns the JOB FOLDER: there is no file
+    to write, and the kernel builds the package itself when the job
+    ships. Handed to a worker, the piece can only fail -- "file not
+    found: jobs/<task>/" -- and a failed piece blocks the ship gate for
+    ever.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27. The packaging piece failed with "file not found:
+    jobs/13f6a6c9-28f1-4211-82da-9377e943441a/", the kernel's own
+    rescue replaced it with the same impossible piece, and the gate
+    logged "auto-deliver: task 13f6a6c9 has FAILED subtask; skipping"
+    every fifteen seconds while the six required files sat on disk,
+    complete and correct.
+
+    So a piece that delivers a FOLDER is not a blocker: it is a piece
+    no worker can do. (v2.2.178 is the other half of this rule: a
+    piece that owns NO file at all is a CHECK, and a check still has to
+    pass.)
+    """
+    def _get(name: str, default: Any = "") -> Any:
+        if isinstance(sub, dict):
+            return sub.get(name, default)
+        return getattr(sub, name, default)
+
+    path = str(_get("deliverable_path", "") or "")
+    if not path:
+        spec = _get("spec", None)
+        if isinstance(spec, dict):
+            path = str(spec.get("output_path") or "")
+    if not path:
+        return False
+    name = path.rsplit("/", 1)[-1].strip()
+    return path.endswith("/") or (bool(name) and "." not in name)
+
+
+def _failed_piece_is_still_owed(company_id: str, task_id: str,
+                                 failed: Any) -> bool:
+    """Is this FAILED piece's rejection STILL owed?
+
+    v2.2.235. THE FILE ON DISK IS THE TRUTH.
+
+    A failed piece blocks the ship gate while its file is still the
+    version the reviewer rejected. When the file has been REWRITTEN --
+    the bytes are not the ones that were rejected -- the work was done:
+    the old rejection is history, and it must not hold the job for ever.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), measured on
+    the v2.2.223 build. The Programmer did the work the reviewer asked
+    for: the file on disk no longer carries the active-state hook the
+    reviewer rejected. The two revisions of that piece FAILED anyway --
+    they were handed over before the rewrite landed -- and the gate
+    logged "auto-deliver: task 13f6a6c9 has FAILED subtask; skipping"
+    every fifteen seconds, with six correct files on disk and no way
+    out.
+
+    The reconciler already knows this rule (v2.2.174): "a rejection
+    survives as long as the file is byte-for-byte what the reviewer
+    rejected". The gate now asks the same question with the same reader
+    (``tools._file_content_hash``), so the two cannot disagree.
+
+    A piece with no recorded hash, or a file that cannot be read, is
+    still owed: the gate never ships a job on a guess.
+    """
+    def _get(name: str, default: Any = "") -> Any:
+        if isinstance(failed, dict):
+            return failed.get(name, default)
+        return getattr(failed, name, default)
+
+    if str(_get("last_verdict", "") or "") != "fail":
+        # It was not the reviewer who failed it: the deterministic check,
+        # the model-time budget or the COO was. Those are not a rejection
+        # of a file, so this rule does not apply.
+        return True
+    rejected = str(_get("qc_file_hash", "") or "")
+    if not rejected or not company_id or not task_id:
+        return True
+    try:
+        from .paths import piece_output_path
+        from .tools import _file_content_hash
+        spec = _get("spec", None) or {}
+        path = piece_output_path(
+            spec, str(_get("deliverable_path", "") or ""))
+        if not path or path.endswith("/"):
+            return True
+        current = _file_content_hash(company_id, str(task_id), str(path))
+    except Exception:  # noqa: BLE001
+        log.exception("auto-deliver: could not read the file of a failed "
+                      "piece")
+        return True
+    if not current:
+        # The file is gone: the work is still owed.
+        return True
+    return current == rejected
+
+
+def _failed_piece_was_replaced(parent_subs: list[Any], failed: Any) -> bool:
+    """Was this FAILED piece replaced by a LATER piece for the same file?
+
+    v2.2.174. A FAILED PIECE THAT WAS REPLACED IS NOT A BLOCKER.
+
+    A failed piece blocks the ship gate while its file is still owed.
+    Once a LATER piece owns the same file, the failed piece is a dead
+    branch -- the same idea as v2.2.103's closed change request -- and
+    the replacement is the piece the QC must rule on.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27. Four pieces failed (the stylesheet, the script, the
+    README and the packaging piece) and the kernel replaced them. The
+    watchdog then logged "auto-deliver: task 13f6a6c9 has FAILED subtask;
+    skipping" every fifteen seconds for the rest of the job: the
+    deliverable was on disk and complete, and the gate refused to ship it
+    because the pieces it had already replaced were still FAILED.
+    """
+    failed_name = _piece_file_name(failed)
+    if not failed_name:
+        return False
+    def _get(name: str, default: Any = "") -> Any:
+        if isinstance(failed, dict):
+            return failed.get(name, default)
+        return getattr(failed, name, default)
+
+    failed_at = float(_get("created_at", 0) or 0)
+    for other in parent_subs:
+        if other is failed:
+            continue
+        state = str((other.get("state") if isinstance(other, dict)
+                     else getattr(other, "state", "")) or "")
+        if state in ("failed", "superseded"):
+            continue
+        created = float((other.get("created_at") if isinstance(other, dict)
+                         else getattr(other, "created_at", 0)) or 0)
+        if created <= failed_at:
+            continue
+        if _piece_file_name(other) == failed_name:
+            return True
+    return False
 
 
 def _trim_log_file(path: os.PathLike[str] | str, keep_bytes: int) -> bool:
@@ -316,6 +502,16 @@ STATISTIC_COUNTERS = frozenset({
     # leaving unfinished. It re-asked the worker -- the kernel doing
     # its job, not the job being at risk.
     "piece_redispatched",
+    # v2.2.246: the kernel told the worker, inside its own turn, that
+    # the file it owns was still not on disk. The model had spent the
+    # turn running scripts and printing their output instead of writing
+    # the file. The kernel caught it BEFORE the reviewer, so the job was
+    # never at risk: the same shape as "piece_correction_given".
+    "piece_file_missing",
+    # v2.2.247: the kernel refused a script, because a script cannot
+    # produce the file the piece owes. The model had already been told
+    # the file was not there and chose to look at the project instead.
+    "explore_instead_of_write",
 })
 
 
@@ -579,6 +775,43 @@ class _DeliverableContext:
 
 
 class MessageBus:
+    def _hash_reader(self, task_id: str = "") -> Any:
+        """The reader that answers "are these the same bytes?".
+
+        v2.2.237. ONE reader, ``tools._file_content_hash``, so the hash the
+        reviewer recorded and the hash the notes are compared against are
+        the same kind of hash of the same file.
+        """
+        company_id = str(getattr(self, "_company_id", "") or "")
+        tid = str(task_id or "")
+
+        def _reader(rel_path: str) -> str:
+            if not company_id or not rel_path:
+                return ""
+            try:
+                from .tools import _file_content_hash
+                return _file_content_hash(company_id, tid, str(rel_path))
+            except Exception:  # noqa: BLE001
+                return ""
+
+        return _reader
+
+    def _current_file_hash(self, task_id: str, sub: Any) -> str:
+        """The hash of the file a piece owns, right now."""
+        path = ""
+        try:
+            spec = getattr(sub, "spec", None) or {}
+            path = str(getattr(sub, "deliverable_path", "") or "") or str(
+                spec.get("output_path") or "")
+        except Exception:  # noqa: BLE001
+            path = ""
+        if not path:
+            return ""
+        try:
+            return str(self._hash_reader(task_id)(path) or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
     def _dead_branch_revisions(self, task_id: str, parent_subs: list[dict],
                                company_id: str = "") -> dict[str, str]:
         """The failed revisions of this job that are DEAD BRANCHES.
@@ -770,12 +1003,20 @@ class MessageBus:
                     # ship either. It is waiting for a decision, and
                     # the decision is the operator's -- the whole point
                     # of parking it was to stop it shipping unattended.
+                    # v2.2.244. AWAITING_USER_APPROVAL IS NOT A HOLD.
+                    #
+                    # The state used to mean "a person must decide", and
+                    # the watchdog skipped the job while it sat there --
+                    # so a job could never ship unattended. Zero human in
+                    # the loop: the decision is the CEO's, and a complete
+                    # and working project is the goal. A job in this
+                    # state is judged like any other: if its deliverable
+                    # is ready, it ships.
                     if state in (
                         TaskState.DELIVERED.value,
                         TaskState.DECLINED.value,
                         TaskState.RETIRED.value,
                         TaskState.FAILED.value,
-                        TaskState.AWAITING_USER_APPROVAL.value,
                         # v2.2.145: a job PARKED on the provider's plan
                         # limit is not ours to ship either. It is waiting
                         # for the provider's window to reset, and the
@@ -980,8 +1221,71 @@ class MessageBus:
                             t["id"][:8], t.get("title", "")[:30],
                             t.get("state"), len(parent_subs),
                         )
+                    # v2.2.184. THE CONTRACT IS CHECKED ON THE FILES
+                    # THAT ARE ON DISK.
+                    #
+                    # The gate below asks "is every piece's file on
+                    # disk?" and the contract check asks "is every file
+                    # the customer asked for on disk?". Neither asks
+                    # whether the file on disk BREAKS the contract, and a
+                    # contract that is only checked when a file is
+                    # handed to the QC is not a contract at all: a file
+                    # that was judged once and then went stale is never
+                    # judged again.
+                    #
+                    # Live proof -- the Neuragreet web-app job
+                    # (13f6a6c9), deployed 2026-10-27. The
+                    # Copywriter's piece wrote README.md and handed over
+                    # SHIP_HYGIENE.md; the QC judged SHIP_HYGIENE.md and
+                    # the piece passed, while README.md still said
+                    # "placeholder", which the job's own
+                    # deliverable_spec bans.
+                    #
+                    # So the gate checks the contract's own rules against
+                    # the files on disk, and a file that breaks them
+                    # sends the piece that OWNS it back for revision --
+                    # the same path a QC rejection takes.
+                    try:
+                        breaks = self._contract_breaks_on_disk(
+                            t, workspace, task_id=str(t.get("id") or ""))
+                    except Exception:  # noqa: BLE001
+                        log.exception(
+                            "auto-deliver: the contract check failed for %s",
+                            t["id"][:8])
+                        breaks = []
+                    if breaks:
+                        for _name, _why in breaks:
+                            log.info(
+                                "auto-deliver: task %s file %s breaks the "
+                                "deliverable contract (%s)",
+                                t["id"][:8], _name, _why)
+                        reopened = self._reopen_the_owner_of_a_break(
+                            t["id"], parent_subs, breaks)
+                        if reopened:
+                            log.info(
+                                "auto-deliver: task %s sent %d piece(s) back "
+                                "for revision", t["id"][:8], len(reopened))
+                        continue
                     # Check that no subtask is in FAILED state
-                    if any(s.get("state") == SubtaskState.FAILED.value for s in parent_subs):
+                    #
+                    # v2.2.174: a FAILED piece that a LATER piece has
+                    # already replaced is a dead branch, not a blocker --
+                    # the replacement is the piece the QC must rule on.
+                    # Without this the job could never ship: the pieces it
+                    # replaced stayed FAILED for ever.
+                    failed_subs = [s for s in parent_subs
+                                   if s.get("state") == SubtaskState.FAILED.value]
+                    # v2.2.235. A failed piece whose file has been
+                    # REWRITTEN is not a blocker: the work was done, the
+                    # old rejection is history, and the job is free to
+                    # ship what is on disk.
+                    blocking_failed = [s for s in failed_subs
+                                       if not _failed_piece_was_replaced(
+                                           parent_subs, s)
+                                       and not _piece_owns_a_folder(s)
+                                       and _failed_piece_is_still_owed(
+                                           cid, str(t.get("id") or ""), s)]
+                    if blocking_failed:
                         log.info("auto-deliver: task %s has FAILED subtask; skipping", t["id"][:8])
                         continue
                     # v2.2.8: do NOT ship while QC has not ruled yet.
@@ -1015,9 +1319,32 @@ class MessageBus:
                     for s in parent_subs:
                         dp = s.get("deliverable_path") or s.get("spec", {}).get("output_path", "")
                         if not dp:
-                            all_files_exist = False
-                            missing_files.append(f"no path: {s.get('title', '?')[:30]}")
-                            break
+                            # v2.2.178. A PIECE THAT OWNS NO FILE IS NOT A
+                            # BLOCKER.
+                            #
+                            # The check below asks one question: "is the file
+                            # this piece delivered on disk?". A piece that
+                            # owns NO file -- the final-assembly piece, the
+                            # piece that CHECKS the set -- has no file to be
+                            # on disk, so it cannot fail that question. It
+                            # still has to PASS: the checks above rule out
+                            # failed, running, in-qc, ready and blocked, and
+                            # the contract check below makes sure that every
+                            # file the customer asked for IS on disk.
+                            #
+                            # Live proof -- the Neuragreet web-app job
+                            # (13f6a6c9), deployed 2026-10-27. Its plan
+                            # ended with "Final assembly and delivery check",
+                            # a piece that owns no file, and the gate logged
+                            # "missing files: ['no path: Final assembly and
+                            # delivery check']" on every tick, for ever: the
+                            # deliverable was complete and correct on disk
+                            # and the job could not ship.
+                            log.info(
+                                "auto-deliver: task %s piece %s owns no file; "
+                                "it is a check, not a deliverable",
+                                t["id"][:8], s.get("id", "?")[:8])
+                            continue
                         # v0.8.2: the Copywriter may have written to an
                         # absolute path (e.g. /tmp/verdant-health/ig-captions.md)
                         # rather than the workspace-relative path. Check
@@ -1107,62 +1434,61 @@ class MessageBus:
                                 "(%s); not shipping it unattended",
                                 t["id"][:8], detail,
                             )
-                        # v2.2.41: PARK the job for the human.
+                        # v2.2.244. ZERO HUMAN IN THE LOOP. THE CEO
+                        # DECIDES, AND THE CEO MAY NOT STOP THE JOB.
                         #
-                        # Before this, the job stayed in whatever phase it
-                        # was in, the owner got a ping, and the release
-                        # was a manual API call nobody knew about. The
-                        # task now parks in awaiting_user_approval, the
-                        # dashboard shows "Waiting on you" with a release
-                        # button, and the watchdog skips it from here on
-                        # -- so parking it actually stops the job from
-                        # shipping unattended.
-                        if store is not None and task_obj is not None:
+                        # "all jobs and decisions are to be fully automated
+                        # and decisions made by the bots" ... "ZERO HUMAN
+                        # IN THE LOOP EVER" ... "the CEO is the ultimate
+                        # boss ... he does not get to stop the completion
+                        # of the project, that is the ultimate goal, to
+                        # deliver a complete and working project, nothing
+                        # else matters more than that"
+                        #
+                        # v2.2.41 parked the job in awaiting_user_approval
+                        # so a PERSON would release it, and the watchdog
+                        # skipped it from then on -- so the job could not
+                        # ship unattended, ever. That is a human in the
+                        # loop, and the loop had nobody in it: the
+                        # LumiGreet job (8d350c8a) sat in
+                        # awaiting_user_approval with twenty-one pieces
+                        # still running, and it only moved when a person
+                        # pressed a button -- which shipped a set with
+                        # fourteen of its twenty-eight files missing.
+                        #
+                        # So: nobody is parked, nobody is pinged, and the
+                        # job SHIPS. The deliverable was judged by the QC
+                        # -- a bot -- and the QC's verdict is what the
+                        # product ships on. The CEO is told, because the
+                        # CEO is the boss and may direct a fix; but the
+                        # CEO's decision may NOT stop the completion,
+                        # because a complete and working project is the
+                        # goal and nothing outranks it.
+                        if first:
                             try:
-                                if (task_obj.state not in TaskState.terminal()
-                                        and task_obj.state
-                                        != TaskState.AWAITING_USER_APPROVAL):
-                                    task_obj.transition(
-                                        TaskState.AWAITING_USER_APPROVAL,
-                                        by="kernel",
-                                        note=("parked for human approval: "
-                                              "quality budget exceeded"),
-                                    )
-                                    store.save(task_obj)
-                                    t["state"] = (
-                                        TaskState.AWAITING_USER_APPROVAL.value)
+                                await self.publish(Message.new(
+                                    from_role="kernel",
+                                    to_role="CEO",
+                                    kind=MessageKind.REQUEST,
+                                    body={
+                                        "reason": "quality budget exceeded",
+                                        "task_id": t["id"],
+                                        "detail": detail,
+                                        "suggested_action": (
+                                            "This job needed unusually many "
+                                            "kernel interventions. The QC "
+                                            "judged the deliverable and the "
+                                            "job is shipping. You are the "
+                                            "decider: review it and direct a "
+                                            "fix if you disagree -- but the "
+                                            "job is not held for you and "
+                                            "nothing stops the completion."
+                                        ),
+                                    },
+                                    task_id=t["id"],
+                                ))
                             except Exception:  # noqa: BLE001
-                                log.exception(
-                                    "auto-deliver: could not park task %s",
-                                    t["id"][:8],
-                                )
-                        if not first:
-                            # The owner was told on the first breach. A
-                            # second one is the same message, so it is not
-                            # sent again -- the job stays parked either way.
-                            continue
-                        try:
-                            await self.publish(Message.new(
-                                from_role="kernel",
-                                to_role=OWNER,
-                                kind=MessageKind.PING_USER,
-                                body={
-                                    "reason": "quality budget exceeded",
-                                    "task_id": t["id"],
-                                    "detail": detail,
-                                    "suggested_action": (
-                                        "The kernel had to intervene unusually "
-                                        "often on this job, so it will not ship "
-                                        "unattended. Review the deliverable in "
-                                        "the dashboard, then release the job "
-                                        "with the Approve button."
-                                    ),
-                                },
-                                task_id=t["id"],
-                            ))
-                        except Exception:  # noqa: BLE001
-                            pass
-                        continue
+                                pass
                     # Auto-deliver!
                     self.count_crutch("auto_delivered_slow_ceo", t["id"])
                     log.warning(
@@ -1520,6 +1846,29 @@ class MessageBus:
                     # the wrong thing.
                     tries = self._stall_reask_count.get(task_id, 0)
                     if tries >= _max_stall_reasks():
+                        # v2.2.200. THE GIVE-UP PATH HAD NO BACKOFF.
+                        #
+                        # Every other recovery is spaced by
+                        # AGENT_STALL_REASK_SECONDS. This one was not:
+                        # once a job had spent its re-asks, EVERY tick
+                        # of the watchdog ran the give-up path again --
+                        # and since v2.2.180 the give-up path RESUMES
+                        # the job in place, so every thirty seconds the
+                        # job wrote a new plan, superseded the piece
+                        # the worker was running, and started again.
+                        #
+                        # Live proof -- the Neuragreet web-app job
+                        # (13f6a6c9): 412 pieces in one afternoon, six
+                        # new pieces every thirty seconds, and not one
+                        # file changed. The customer's words: "This
+                        # system cant be wasting computational resources
+                        # the whole point is to save tokens not waste
+                        # more."
+                        #
+                        # A resume is a re-ask like any other: it gets
+                        # the same window, so the worker that was
+                        # superseded has time to finish its work.
+                        self._stall_reasked[task_id] = _time.time()
                         await self._fail_stalled_task(task_id, role, tries)
                         continue
                     published = False
@@ -1607,14 +1956,17 @@ class MessageBus:
             # The file changed (or cannot be hashed): the worker has
             # written a new version.
             return None
-        return (
-            "This is a REVISION. The file at that path is the version the "
-            "QC REJECTED -- it has not changed since the QC ruled on it. "
-            "Redo the work: address every point in the QC's feedback, write "
-            "the file again, and only then send it to the QC. Do not hand "
-            "over the file that is already there; it is the one that was "
-            "rejected."
-        )
+        # v2.2.204. THE NOTES ARE IN THE MESSAGE.
+        #
+        # The message used to tell the worker to "address every point in
+        # the QC's feedback" and carry no feedback. A worker cannot act
+        # on notes it cannot see, so it looked for them and wrote
+        # nothing.
+        from .paths import piece_redo_notes, revision_redo_note
+        notes = piece_redo_notes(
+            self._task_store, task_id, str(getattr(sub, "id", "") or ""),
+            current_hash=self._current_file_hash(task_id, sub))
+        return revision_redo_note(notes)
 
     def deliverable_set_action(self, task_id: str, sub: Any) -> tuple[str, list[str]]:
         """What the worker must do next about this deliverable SET.
@@ -1688,7 +2040,8 @@ class MessageBus:
         the watchdog must not invent a problem.
         """
         try:
-            from .tools import _deliverable_consistency
+            from .tools import (_declared_file_names, _deliverable_consistency,
+                                piece_owned_files, problems_for_owned_files)
             spec = getattr(sub, "spec", None)
             spec = spec if isinstance(spec, dict) else {}
             # The company is the one the bus itself was built with: that
@@ -1702,6 +2055,54 @@ class MessageBus:
                 str(task_id or ""))
             _findings, problems, _judged = _deliverable_consistency(
                 ctx, str(task_id or ""), spec)
+            # v2.2.174. ONLY THE FILES THIS PIECE OWNS.
+            #
+            # The set is checked as a whole, so the findings cover every
+            # file of the deliverable. The worker that is told about them
+            # is the worker of ONE piece, and a piece owns ONE file (or
+            # the folder). Telling it about the whole set is how the
+            # Copywriter of the Neuragreet README was told about
+            # twenty-six dead rules in the stylesheet, and rewrote its
+            # README thirty-one times while the job shipped nothing.
+            try:
+                owned = piece_owned_files(ctx, str(task_id or ""), spec, sub)
+                declared = _declared_file_names(ctx, str(task_id or ""), spec)
+                problems = problems_for_owned_files(
+                    _findings, owned, declared)
+            except Exception:  # noqa: BLE001
+                log.exception("could not scope the problems of %s",
+                              str(task_id)[:8])
+            # v2.2.189. THE CONTRACT'S RULES TOO.
+            #
+            # The reader above answers ONE question: do the files hang
+            # together? The deliverable contract asks a second one -- may
+            # these files contain "placeholder"? -- and only the QC asked
+            # it, on the file the worker handed over.
+            #
+            # So a worker whose file breaks the contract was told "your
+            # file is already written, send it to the QC now", and handed
+            # over the file the reviewer had already refused. The
+            # refusal came back, the piece failed, and the round cost a
+            # full turn of model time for nothing.
+            #
+            # Live proof -- the Neuragreet web-app job (13f6a6c9),
+            # deployed 2026-10-27: the Copywriter's README was revived
+            # because it breaks the contract, the file was still on disk,
+            # and the watchdog told the Copywriter to send the stale
+            # README to the QC instead of fixing it.
+            try:
+                from . import brief as brief_contract
+                from .tools import _banned_phrases_in_owned_files
+                file_checks = brief_contract.contract_file_checks(
+                    brief_contract.contract_for(spec))
+                if file_checks:
+                    problems = list(problems) + list(
+                        _banned_phrases_in_owned_files(
+                            ctx, str(task_id or ""), sub, spec, file_checks,
+                            ""))
+            except Exception:  # noqa: BLE001
+                log.exception("could not read the contract rules of %s",
+                              str(task_id)[:8])
             if not problems:
                 return ""
             return "; ".join(str(p) for p in problems[:4])
@@ -1746,6 +2147,473 @@ class MessageBus:
                 company_id, task_id, rel_path, effective)
         except Exception:  # noqa: BLE001
             return ""
+
+    def _contract_breaks_on_disk(
+            self, task: Any, workspace: Any,
+            task_id: str = "") -> list[tuple[str, str]]:
+        """The files ON DISK that break the job's deliverable contract.
+
+        v2.2.184. THE CONTRACT IS CHECKED ON THE FILES THAT EXIST.
+
+        The gate asks "is every file the customer asked for on disk?" and
+        the QC asks "is this file clean?". Neither asks whether a file
+        that was judged ONCE and then went stale still breaks the
+        contract -- and a contract that is only checked at the moment a
+        file is handed over is not a contract at all.
+
+        Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+        2026-10-27. The Copywriter's piece wrote README.md and handed
+        over SHIP_HYGIENE.md; the QC judged SHIP_HYGIENE.md and the
+        piece passed, while README.md -- the file the customer reads
+        first -- still said "placeholder", which the job's own
+        deliverable_spec bans. The customer would have received a README
+        one word away from failing their acceptance test, and nothing in
+        the system would ever have said so.
+
+        Returns a list of (file name, why) pairs.
+        """
+        try:
+            from . import brief as brief_contract
+            from . import drafts
+        except Exception:  # noqa: BLE001
+            log.exception("could not load the contract readers")
+            return []
+        # v2.2.188c. THE READER READS A TASK, NOT A DICT.
+        #
+        # The task store hands out TASK OBJECTS, so reading the spec as a
+        # dict found no contract at all: the gate and the resume both saw
+        # a clean set and the broken file went unnoticed.
+        if isinstance(task, dict):
+            spec = task.get("spec")
+            task_id = task_id or str(task.get("id") or "")
+        else:
+            spec = getattr(task, "spec", None)
+            task_id = task_id or str(getattr(task, "id", "") or "")
+        contract = brief_contract.contract_for(spec)
+        banned = brief_contract.contract_file_checks(
+            contract).get("no_banned_phrases") or []
+        if not banned:
+            return []
+        required = [str(n) for n in (contract.get("required_files") or [])]
+        if not required:
+            return []
+        folder = workspace / "jobs" / str(task_id or "")
+        out: list[tuple[str, str]] = []
+        for name in required:
+            try:
+                path = folder / name
+                if not path.exists() or not path.is_file():
+                    continue
+                content = path.read_text(encoding="utf-8", errors="ignore")
+            except Exception:  # noqa: BLE001
+                continue
+            try:
+                problems = drafts.check_text(
+                    content, {"no_banned_phrases": list(banned)}, path=name)
+            except Exception:  # noqa: BLE001
+                log.exception("could not check %s", name)
+                continue
+            for problem in problems or []:
+                out.append((name, str(problem)))
+        return out
+
+    def _reopen_the_owner_of_a_break(
+            self, task_id: str, parent_subs: list[Any],
+            breaks: list[tuple[str, str]]) -> list[str]:
+        """Send the piece that OWNS a broken file back for revision.
+
+        v2.2.184. A FILE THAT BREAKS THE CONTRACT IS THE OWNER'S DEBT.
+
+        The piece that wrote the file is the one that owes the fix, and
+        a piece that already PASSED cannot be told to do anything -- so
+        it is re-opened, with the machine's own verdict as the note, and
+        the kernel's replacement planner takes it from there: the SAME
+        path a QC rejection takes.
+
+        Only a piece that has PASSED is re-opened. A piece that is
+        running, waiting for the QC or ready to start is already on its
+        way to be judged, and the QC path (v2.2.183) judges it there.
+        """
+        store = getattr(self, "_task_store", None)
+        if store is None:
+            return []
+        from .task import SubtaskState
+        reopened: list[str] = []
+        for name, why in breaks:
+            owner_id = ""
+            for s in parent_subs:
+                path = str(s.get("deliverable_path") or "")
+                if not path:
+                    spec = s.get("spec") or {}
+                    path = str(spec.get("output_path") or "")
+                if path.rsplit("/", 1)[-1] == name:
+                    owner_id = str(s.get("id") or "")
+            if not owner_id:
+                continue
+            try:
+                sub = store.get_subtask(owner_id)
+            except Exception:  # noqa: BLE001
+                sub = None
+            if sub is None:
+                continue
+            state = str(getattr(sub.state, "value", sub.state))
+            if state != SubtaskState.PASSED.value:
+                continue
+            note = "the deliverable contract is broken: %s" % why
+            sub.transition(SubtaskState.FAILED, by="kernel", note=note,
+                           force=True)
+            sub.last_verdict = "fail"
+            sub.last_notes = note
+            try:
+                store.save_subtask(sub)
+            except Exception:  # noqa: BLE001
+                log.exception("could not save the reopened piece %s",
+                              owner_id[:8])
+                continue
+            reopened.append(owner_id)
+        return reopened
+
+    def _revive_the_pieces_the_job_still_owes(
+            self, ctx: Any, task_id: str, store: Any) -> int:
+        """The pieces the job still OWES, brought back to life.
+
+        v2.2.188. A RESUME PLANS THE WORK THE JOB STILL OWES.
+
+        The rescue planner replaces the FAILED pieces. But a job that owes
+        work can have NO failed piece:
+
+        * a piece the reviewer REJECTED and whose file on disk is still
+          the rejected bytes is still owed (v2.2.179 answers that
+          question), and the plan reconciler may have SUPERSEDED it;
+        * a piece that PASSED and whose file breaks the deliverable
+          contract is also owed (v2.2.184 answers that question), and a
+          passed piece is not failed.
+
+        Either way the resume found nothing to replace, planned nothing,
+        and the job stayed dead with the work still owed.
+
+        Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+        2026-10-27. Every piece of the job had been superseded by a
+        plan that dispatched nothing, so the resume found no failed
+        piece, no plan and no work -- with index.html, app.js and
+        README.md still the versions the reviewer rejected.
+
+        So the resume takes the job's debts back: every file the job
+        still owes gets ONE piece brought back to life, with the
+        reviewer's notes, and the rescue planner replaces it like any
+        other owed piece.
+        """
+        from .task import SubtaskState
+        try:
+            from .plan_reconcile import _rejection_still_owes
+        except Exception:  # noqa: BLE001
+            log.exception("could not load the rejection reader")
+            return 0
+        company_id = str(getattr(ctx, "company_id", "") or "")
+        breaks: dict[str, str] = {}
+        try:
+            task = store.get(task_id)
+            from . import tools as kernel_tools
+            folder = kernel_tools._job_folder(ctx, task_id)
+            if task is not None and folder is not None:
+                for name, why in self._contract_breaks_on_disk(
+                        task, folder.parent.parent, task_id=task_id):
+                    breaks[str(name)] = str(why)
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the contract of %s", task_id[:8])
+        candidates: dict[str, list[Any]] = {}
+        try:
+            subs = list(store.all_subtasks(parent_id=task_id))
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the pieces of %s", task_id[:8])
+            return 0
+        # v2.2.194. A TITLE THAT IS ALREADY OWED STAYS OWED.
+        #
+        # A failed piece is already in the plan the rescue planner
+        # builds. Reviving a piece with the SAME title asks for the same
+        # work twice under the same name -- and the plan that names
+        # both is REFUSED ("duplicate title"), so the job cannot move at
+        # all.
+        #
+        # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+        # 2026-10-27: the revive brought back the piece the QC rejected
+        # while its FAILED replacement -- the same file, the same title
+        # -- was still in the plan, and the whole resume was refused.
+        owed_titles: set[str] = set()
+        for sub in subs:
+            if str(getattr(sub.state, "value", sub.state)) == "failed":
+                owed_titles.add(str(getattr(sub, "title", "") or ""))
+        for sub in subs:
+            state = str(getattr(sub.state, "value", sub.state))
+            if state not in (SubtaskState.SUPERSEDED.value,
+                             SubtaskState.PASSED.value):
+                continue
+            names = set()
+            for raw in (str(getattr(sub, "deliverable_path", "") or ""),
+                        str((getattr(sub, "spec", None) or {}).get(
+                            "output_path") or "")):
+                name = raw.rsplit("/", 1)[-1].strip()
+                if name and "." in name:
+                    names.add(name)
+            if not names:
+                continue
+            # The title is already owed by a failed piece: the plan will
+            # name that one, and a second piece with the same title makes
+            # the plan unsubmittable.
+            if str(getattr(sub, "title", "") or "") in owed_titles:
+                continue
+            why = ""
+            if state == SubtaskState.SUPERSEDED.value:
+                if not _rejection_still_owes(sub, company_id, task_id):
+                    continue
+                why = REJECTION_STILL_OWES
+            else:
+                why = ""
+                for name in names:
+                    if name in breaks:
+                        why = breaks[name]
+                        break
+                if not why:
+                    continue
+            for name in names:
+                candidates.setdefault(name, []).append((sub, why))
+        revived = 0
+        for name, entries in candidates.items():
+            # ONE piece per file. The live job had three pieces pointing
+            # at index.html and two at app.js; a plan that replaced all
+            # of them would pay for the same fix twice.
+            # The OLDEST piece that carries the reviewer's notes comes
+            # back: it is the one the reviewer actually talked about,
+            # and its notes travel with the replacement.
+            entries.sort(key=lambda pair: (
+                0 if str(getattr(pair[0], "last_notes", "") or "") else 1,
+                float(getattr(pair[0], "created_at", 0) or 0)))
+            sub, why = entries[0]
+            # v2.2.258. THE REVIEWER'S NOTES ARE THE REVIEWER'S NOTES.
+            #
+            # The note carried forward used to be the WHOLE of the piece's
+            # last note -- which, after one revive, is the kernel's own
+            # sentence wrapped around the reviewer's notes. So every round
+            # added a level, and the worker was asked to "address EVERY
+            # point in the QC feedback" where the feedback was the
+            # kernel's sentence and the real defects were at the bottom.
+            #
+            # Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: the
+            # notes for backend/src/routes.ts read "the reviewer rejected
+            # this file and the file on disk is still the version that
+            # was rejected" twice, and then the real verdict.
+            notes = reviewer_notes_only(
+                str(getattr(sub, "last_notes", "") or ""))
+            note = why
+            if notes and notes not in why:
+                note = "%s\n\nThe reviewer's notes on the last version:\n%s" % (
+                    why, notes)
+            try:
+                sub.transition(SubtaskState.FAILED, by="kernel", note=note,
+                               force=True)
+                sub.last_verdict = "fail"
+                # v2.2.258. THE NOTE IS THE SAME NOTE, EVERY ROUND.
+                #
+                # The piece kept the WHOLE note -- the kernel's own
+                # sentence wrapped around the reviewer's notes -- and the
+                # next round wrapped that again, so the note grew a level
+                # per round and the worker was asked to "address EVERY
+                # point in the QC feedback" where the feedback was the
+                # kernel talking to itself.
+                #
+                # So the note is rebuilt from two things that do not
+                # change: the kernel's fact about the FILE, and the
+                # reviewer's notes -- read OUT of the previous note, so
+                # the wrapper is never carried forward.
+                sub.last_notes = note
+                store.save_subtask(sub)
+            except Exception:  # noqa: BLE001
+                log.exception("could not revive the piece %s",
+                              str(getattr(sub, "id", ""))[:8])
+                continue
+            revived += 1
+        return revived
+
+    async def _hand_the_piece_to_the_reviewer(self, task_id: str,
+                                               sub: Any) -> bool:
+        """Put a piece with the reviewer that was never told.
+
+        v2.2.191. A PIECE WITH A REVIEWER THAT WAS NEVER TOLD.
+
+        The worker said "delivered"; the piece moved to in_qc. The
+        reviewer was never told, so no verdict came, so the piece sat in
+        in_qc for ever -- the ship gate waits for a verdict nobody is
+        going to give, and the job can neither ship nor fail.
+
+        Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+        2026-10-27: the Programmer wrote the new app.js at 16:14:31,
+        the piece went to in_qc, the QC's inbox stayed empty, and the
+        job sat there.
+
+        The file is already on disk and the machine checks ran when it
+        was written, so the piece only needs the REVIEWER now.
+        """
+        path = str(getattr(sub, "deliverable_path", "") or "")
+        if not path:
+            try:
+                spec = getattr(sub, "spec", None) or {}
+                path = piece_output_path(
+                    spec if isinstance(spec, dict) else {})
+            except Exception:  # noqa: BLE001
+                path = ""
+        if not path:
+            return False
+        body = {
+            "text": "Deliverable ready for review.",
+            "deliverable_path": path,
+            "subtask_id": str(getattr(sub, "id", "") or ""),
+            "role": "HARNESS",
+            "is_final": bool(getattr(sub, "final", False)),
+        }
+        try:
+            await self.publish(Message.new(
+                from_role="HARNESS", to_role="QC", kind=MessageKind.REQUEST,
+                body=body, task_id=task_id,
+                company_id=self._company_id_for(task_id) or "",
+            ))
+        except Exception:  # noqa: BLE001
+            log.exception("could not publish the review request for %s",
+                          str(getattr(sub, "id", ""))[:8])
+            return False
+        try:
+            sub.deliverable_path = path
+            self._task_store.save_subtask(sub)
+        except Exception:  # noqa: BLE001
+            log.exception("could not record the hand-over of %s",
+                          str(getattr(sub, "id", ""))[:8])
+        return True
+
+    async def _resume_the_job_in_place(self, task_id: str, store: Any) -> bool:
+        """Plan the replacement the failed pieces owe, and carry on.
+
+        v2.2.180. A JOB THAT CANNOT PROGRESS RESUMES IN PLACE.
+
+        The kernel already knows how to build a replacement: the failed
+        piece's role, its own FILE and the notes that killed it
+        (``failed_piece_replacements`` -- the ONE reader). It submits that
+        plan through the kernel's OWN ``submit_plan``, so the pieces are
+        created, dispatched and locked exactly as a plan the COO wrote
+        would be. The work is still done by workers and still judged by
+        the QC; the kernel is only doing the planning the model could not.
+
+        Returns True when the job was resumed (a plan went through).
+        """
+        # v2.2.206. THE CUSTOMER'S RESUME LIFTS THE ABANDONMENT.
+        #
+        # The kernel marks a task abandoned when the CEO's fan-out
+        # barrier times out three times in a row -- the "no progress"
+        # loop. That break is right, and it stays. But it used to be the
+        # LAST word: the flag refused every tool call on the task, so
+        # the resume -- which is a tool call -- could not plan the
+        # replacement, and the customer was told to re-submit the brief.
+        # Live proof: the Neuragreet job 13f6a6c9 was abandoned after
+        # 815 pieces of real work and could not be resumed at all.
+        #
+        # The customer asking for the job to carry on IS the answer to
+        # "should this job be given up on". So the resume clears the
+        # flag -- and the counter with it, because the counter is what
+        # abandoned the job, and a job abandoned at three would be
+        # abandoned again by the next slow advisor.
+        abandoned = getattr(self, "_task_abandoned", None)
+        if abandoned is not None and abandoned.pop(task_id, None):
+            counters = getattr(self, "_barrier_timeout_count", None)
+            if counters is not None:
+                counters[task_id] = 0
+            save = getattr(self, "_save_state", None)
+            if callable(save):
+                save()
+            log.info("the resume of %s lifted the abandonment: the customer "
+                     "asked for this job to carry on", task_id[:8])
+        try:
+            from .agent import _replacement_rescue_plan
+            from .tools import ToolContext, _submit_plan
+        except Exception:  # noqa: BLE001
+            log.exception("could not load the replacement planner")
+            return False
+        company_id = (self._company_id_for(task_id)
+                      or getattr(self, "_company_id", "") or "")
+        try:
+            async def _no_ping(reason: str, suggested: str) -> None:
+                return None
+
+            ctx = ToolContext(
+                role="COO",
+                company_id=company_id,
+                bus=self,
+                tasks=store,
+                state={},
+                meter=getattr(self, "_meter", None),
+                on_ping_user=_no_ping,
+                current_task_id=task_id,
+            )
+        except Exception:  # noqa: BLE001
+            log.exception("could not build the context of %s", task_id[:8])
+            return False
+        # v2.2.188. THE JOB OWNS MORE THAN ITS FAILED PIECES.
+        #
+        # A piece the reviewer rejected whose file on disk is still the
+        # rejected bytes is still owed, and so is a passed piece whose
+        # file breaks the deliverable contract. Neither is FAILED, so the
+        # planner below found nothing to replace and the resume produced
+        # an empty plan -- with the work still owed.
+        try:
+            revived = self._revive_the_pieces_the_job_still_owes(
+                ctx, task_id, store)
+        except Exception:  # noqa: BLE001
+            log.exception("could not revive the owed pieces of %s",
+                          task_id[:8])
+            revived = 0
+        if revived:
+            log.info("the resume of %s took back %d piece(s) the job still "
+                     "owes", task_id[:8], revived)
+        try:
+            plan = _replacement_rescue_plan(store, task_id)
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the failed pieces of %s", task_id[:8])
+            return False
+        if not plan:
+            return False
+        try:
+            out = await _submit_plan.fn(
+                {"task_id": task_id, "subtasks": plan}, ctx)
+        except Exception:  # noqa: BLE001
+            log.exception("could not plan the replacement for %s", task_id[:8])
+            return False
+        if isinstance(out, dict) and out.get("error"):
+            log.warning("the kernel could not plan the replacement for %s: %s",
+                        task_id[:8], str(out.get("error"))[:200])
+            return False
+        # v2.2.187. A RESUME THAT DISPATCHES NOTHING IS NOT A RESUME.
+        #
+        # The plan can go through and still dispatch NO piece: the piece
+        # it wanted to revive had already passed, so the READY
+        # transition was refused and the plan created work for nobody.
+        # The resume then said "the job resumes in place", the job sat
+        # in in_progress with nothing to do, and nothing could fail it
+        # either -- a job that hangs for ever.
+        #
+        # Live proof -- the kernel's own stall test, 2026-10-27: the
+        # rescue plan named a piece that had already passed, the plan
+        # dispatched nothing, and the job was still in_progress when
+        # the test ended. An ordinary job on the stall path must still
+        # FAIL.
+        dispatched = list(out.get("dispatched") or []) if isinstance(out, dict) else []
+        deferred = list(out.get("deferred") or []) if isinstance(out, dict) else []
+        if not dispatched and not deferred:
+            refused = out.get("refused") if isinstance(out, dict) else None
+            log.warning(
+                "the replacement plan for %s dispatched nothing (%s): the "
+                "job cannot resume in place",
+                task_id[:8],
+                ", ".join(str(r.get("subtask_id") or "")[:8]
+                          for r in (refused or [])) or "no pieces")
+            return False
+        return True
 
     async def _fail_stalled_task(self, task_id: str, role: str,
                                  tries: int) -> None:
@@ -1805,7 +2673,8 @@ class MessageBus:
         #
         # The customer reads this reason. It has to name the piece and
         # the notes that killed it.
-        failed_pieces = failed_piece_replacements(store, task_id)
+        failed_pieces = failed_piece_replacements(
+            store, task_id, hash_reader=self._hash_reader(task_id))
         if failed_pieces:
             names = ", ".join(
                 "%s (%s)" % (r["subtask_id"][:8],
@@ -1863,8 +2732,8 @@ class MessageBus:
                 try:
                     await self.publish(Message.new(
                         from_role="kernel",
-                        to_role=OWNER,
-                        kind=MessageKind.PING_USER,
+                        to_role="CEO",
+                        kind=MessageKind.REQUEST,
                         body={
                             "reason": "the change did not go through",
                             "task_id": task_id,
@@ -1881,6 +2750,35 @@ class MessageBus:
                                   "owner about the failed change on %s",
                                   task_id[:8])
                 return
+        # v2.2.180. THE JOB RESUMES IN PLACE.
+        #
+        # The job is not given up on: the kernel PLANS the replacement the
+        # failed pieces owe, and the job carries on. The pieces that passed
+        # keep their work, the failed pieces get replacements that carry the
+        # reviewer's notes, and the crew does the work it was asked to do.
+        #
+        # Why this matters -- the cost of NOT having it. A job whose pieces
+        # failed could only be recovered by rewinding the whole job (the
+        # state of every piece goes back) or by starting a new one (every
+        # file is written again). Both throw away work that is already on
+        # disk, and both cost the customer a full run of model time to fix
+        # one file. The Neuragreet web-app job (13f6a6c9) was rewound
+        # twice on the deployed build for exactly this reason, and it was
+        # nearly lost: the crew was locked on another job while the
+        # watchdog spent its three re-asks, and the job was failed at
+        # 07:10:16 with six files already on disk.
+        #
+        # The kernel can plan this replacement itself -- it already builds
+        # it for the force-progress rescue (``_replacement_rescue_plan``),
+        # and it is the SAME plan, through the SAME submit_plan, that the
+        # COO would have submitted.
+        if await self._resume_the_job_in_place(task_id, store):
+            # The counter is NOT charged: it counts the jobs the watchdog
+            # gave up on, and this job was not given up on.
+            log.warning("stall watchdog: task %s could not be planned by the "
+                        "crew, so the kernel planned the replacement itself "
+                        "-- the job resumes in place", task_id[:8])
+            return
         try:
             t.transition(TaskState.FAILED, by="kernel", note=reason)
             store.save(t)
@@ -1890,11 +2788,14 @@ class MessageBus:
         self.count_crutch("stall_recovery_gave_up", task_id)
         log.warning("stall watchdog: giving up on task %s -- %s",
                     task_id[:8], reason)
+        # v2.2.244. ZERO HUMAN IN THE LOOP: the CEO is asked, not a
+        # person. The job is marked failed rather than left hanging, and
+        # the CEO -- the boss -- is the one who carries it on.
         try:
             await self.publish(Message.new(
                 from_role="kernel",
-                to_role=OWNER,
-                kind=MessageKind.PING_USER,
+                to_role="CEO",
+                kind=MessageKind.REQUEST,
                 body={
                     "reason": "no progress",
                     "task_id": task_id,
@@ -2587,6 +3488,40 @@ class MessageBus:
                                   "for %s", task_id[:8])
                     plan_ids = None
                     plan_cutoff = 0.0
+            # v2.2.191. A PIECE WITH A REVIEWER THAT WAS NEVER TOLD.
+            #
+            # A piece can reach "in_qc" without the reviewer ever being
+            # told: the worker called update_task(status="delivered") and
+            # ended its turn. The piece then sat in in_qc for ever -- the
+            # ship gate waits for a verdict nobody is going to give, and
+            # the job can neither ship nor fail.
+            #
+            # The evidence is on the piece: a piece that was REALLY handed
+            # over has its deliverable_path recorded, because the kernel
+            # sets it when the hand-over is made. A piece in in_qc with
+            # NO deliverable_path was never handed over.
+            #
+            # Live proof -- the Neuragreet web-app job (13f6a6c9),
+            # deployed 2026-10-27: the Programmer wrote the new app.js at
+            # 16:14:31 and the piece went to in_qc; the QC's inbox stayed
+            # empty and the job sat there.
+            for s in all_subs:
+                if str(getattr(s.state, "value", s.state)) != "in_qc":
+                    continue
+                if str(getattr(s, "deliverable_path", "") or ""):
+                    continue
+                try:
+                    handed = await self._hand_the_piece_to_the_reviewer(
+                        task_id, s)
+                except Exception:  # noqa: BLE001
+                    log.exception("stall watchdog: could not put %s with "
+                                  "the reviewer", str(s.id)[:8])
+                    continue
+                if handed:
+                    log.warning(
+                        "stall watchdog: piece %s was with a reviewer that "
+                        "was never told -- handing it over now",
+                        str(s.id)[:8])
             published = False
             for s in all_subs:
                 # v2.2.81: a READY subtask can be re-dispatched too.
@@ -2985,7 +3920,8 @@ class MessageBus:
                 # it, and it carries the plan items ready to be copied
                 # into the next submit_plan call.
                 store = getattr(self, "_task_store", None)
-                replacements = failed_piece_replacements(store, task_id)
+                replacements = failed_piece_replacements(
+                    store, task_id, hash_reader=self._hash_reader(task_id))
                 if replacements:
                     paths_by_id = {
                         r["subtask_id"]: r["output_path"] for r in replacements
@@ -3235,6 +4171,16 @@ class MessageBus:
             "task_abandoned_barrier_cap": 0,  # task abandoned after N barrier timeouts
             "repeat_prone_guard": 0,         # same read tool called 3x in a row; turn stopped
             "duplicate_fanout_blocked": 0,    # CEO re-asked an advisor that already replied
+            # v2.2.209: the plan handed a piece to an ORCHESTRATOR -- the
+            # reviewer. That is a deadlock (the piece waits for a verdict
+            # on itself), so the plan is refused. Live: the LumiGreet job
+            # 8205de8f, whose QC piece killed the job.
+            "orchestrator_assignment_refused": 0,
+            # v2.2.213: the plan handed ONE piece four of the job's
+            # files. A piece that owns that much cannot be finished
+            # inside a turn, and the job dies with nothing to show.
+            # Live: the LumiGreet job 6c9ecc95, twice.
+            "piece_too_broad_refused": 0,
             "ceo_fanout_turn_end": 0,        # CEO turn ended after asking Sales+CFO
             # v2.2.125: the kernel watched the declared deliverable and
             # counted the times the worker replaced it.
@@ -3255,6 +4201,15 @@ class MessageBus:
             # count resets on every restart.
             "piece_correction_given": 0,
             "piece_redispatched": 0,
+            # v2.2.246: a tool call that left the piece's file exactly
+            # as it was. The kernel said so in the tool result and the
+            # turn no longer counted as progress. REGISTERED here: an
+            # unregistered counter is dropped by the loader and its count
+            # resets on every restart.
+            "piece_file_missing": 0,
+            # v2.2.247: a script refused because the piece's file was
+            # still not on disk.
+            "explore_instead_of_write": 0,
             "piece_failed_no_work": 0,
             # v2.2.173: the hand-over of the file the QC rejected was
             # refused three times and the worker never redid the work, so
@@ -3670,6 +4625,47 @@ class MessageBus:
         # than an AttributeError on None.
         self._log_fp = None  # type: ignore[assignment]
 
+    def _write_job_conversation(self, msg: Message) -> None:
+        """Write this message into the JOB's own conversation file.
+
+        v2.2.275. The company's message log rotates, and a rotated-away
+        conversation is a conversation the customer can never read. The
+        job's folder does not rotate: it IS the job's record, and the
+        README (v2.2.167) already lives there. So the conversation lives
+        there too -- one JSON line per message, the same shape the log
+        uses, so the reader has ONE format to understand.
+
+        It never blocks the bus: a failure here is a missing line in a
+        record, never a failed publish.
+        """
+        task_id = str(getattr(msg, "task_id", "") or "").strip()
+        if not task_id:
+            return
+        company_id = (str(getattr(msg, "company_id", "") or "").strip()
+                      or self._company_id_for(task_id)
+                      or str(getattr(self, "_company_id", "") or "").strip())
+        if not company_id:
+            return
+        try:
+            from .paths import job_dir
+            folder = job_dir(company_id, task_id)
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / JOB_CONVERSATION_NAME
+            try:
+                if path.exists() and path.stat().st_size >= JOB_CONVERSATION_MAX_BYTES:
+                    # The conversation is cut, and the reader is told so
+                    # (the endpoint compares the size with the cap). A
+                    # cut that is named is honest; a file that quietly
+                    # stops is not.
+                    return
+            except OSError:
+                pass
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(msg.to_jsonl() + "\n")
+        except Exception:  # noqa: BLE001
+            log.warning("could not write the conversation of task %s",
+                        task_id[:8])
+
     async def publish(self, msg: Message) -> None:
         # v2.2.4: a publish that lands after close() must not raise.
         # The bus schedules follow-up publishes with asyncio.ensure_future
@@ -3704,6 +4700,28 @@ class MessageBus:
         # noise, and the bound is exact instead of approximate.
         self._log_writes_since_check += 1
         self._maybe_rotate_log()
+        # v2.2.275: THE CONVERSATION BELONGS TO THE JOB.
+        #
+        # The company's message log is a ROTATING log: it is capped, and
+        # when it is full the oldest generation is overwritten. The
+        # customer then opens a finished job and the conversation is
+        # GONE -- and the panel says "Nothing has been said on this job
+        # yet", which is a lie: the job said plenty.
+        #
+        # Live proof on the deployed product. The company's
+        # messages.jsonl is 37 MB and its previous generation 65 MB, and
+        # BOTH of them hold one job's messages (cf48e821, 4581 lines).
+        # The rotation had already eaten every other job: the endpoint
+        # scanned 1172 lines and matched NONE of them, so 358 of 359
+        # jobs read as "nothing has been said". The endpoint's own
+        # docstring promised "the response says so rather than
+        # pretending" -- and it did not: the response carried no note
+        # at all.
+        #
+        # So the job keeps its OWN conversation, next to its
+        # deliverable, where nothing rotates it away. One line per
+        # message, in the job's folder.
+        self._write_job_conversation(msg)
         # 2) barrier fan-in: if this message is a reply to a barrier,
         # record it and emit a wake-up event if the barrier is now complete.
         suppressed_for_barrier = self._record_barrier_reply(msg)
@@ -3722,6 +4740,29 @@ class MessageBus:
                 targets.extend(queues)
         else:
             queues = list(self._subscribers.get(msg.to_role, []))
+            # v2.2.216. THE ROLE IS SPELLED THE WAY THE ROSTER SPELLS IT.
+            #
+            # A subscription is keyed by the EXACT role name, so a
+            # message addressed to "designer" finds no subscriber and is
+            # dropped -- the piece it was for sits in READY with nobody
+            # working on it. Live proof: the LumiGreet job (69d124c5),
+            # 2026-10-27, where three pieces were assigned to
+            # "designer"/"programmer" and were never picked up.
+            #
+            # So when the name has no subscriber but the company HAS the
+            # role under another spelling, the message goes to the role
+            # that exists. The correction is logged, so a mismatch stays
+            # visible instead of being silently swallowed.
+            if not queues and msg.to_role and msg.to_role != "*":
+                want = str(msg.to_role).strip().lower()
+                for name, subs in list(self._subscribers.items()):
+                    if subs and str(name).strip().lower() == want:
+                        queues = list(subs)
+                        log.info(
+                            "put: role '%s' is staffed as '%s' -- the "
+                            "message goes to the role that exists",
+                            msg.to_role, name)
+                        break
             if msg.to_role == OWNER:
                 # OWNER's inbox always gets a copy (tests subscribe
                 # directly; in production the WS server registers a
@@ -4228,6 +5269,31 @@ class MessageBus:
                     f" The kernel will pack them into one "
                     f"{contract['package_format']} archive."
                 )
+        # v2.2.276: THE QUALITY BAR. The score this job's work has to
+        # reach, chosen by the customer before the job was dispatched.
+        #
+        # The customer asked for it: "the quality score of a job should
+        # default to 0.90 and be changeable by the user before the job
+        # is submitted. A (0.60 / 1.00) for a finished job should only be
+        # acceptable if that is what is defined at the outset."
+        #
+        # So the bar is a PROMISE, and the COO is the one who turns a
+        # promise into work: it goes into the delegation so it ends up in
+        # the brief every piece is measured against.
+        quality_bar = None
+        if isinstance(spec, dict):
+            try:
+                quality_bar = float(spec.get("quality_bar"))
+            except (TypeError, ValueError):
+                quality_bar = None
+        if quality_bar is not None:
+            text += (
+                f"\n\nQUALITY BAR: {quality_bar:.2f}. The customer set this "
+                f"before the job started, and the work is judged against it: "
+                f"aim for a deliverable that would score at least "
+                f"{quality_bar:.2f} out of 1.00, and put the bar in the brief "
+                f"of every piece that contributes to the deliverable."
+            )
 
         return {
             "text": text,
@@ -4239,6 +5305,7 @@ class MessageBus:
             "cfo_quote": cfo_quote,
             "limits": limits,
             "deliverable_filename": deliverable_filename,
+            "quality_bar": quality_bar,
             "barrier_id": barrier_id,
             "reason": reason,
             "auto_delegated": True,

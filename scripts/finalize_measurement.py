@@ -66,22 +66,35 @@ RUNS: list[tuple[str, str | None]] = [
     # fingerprint of the content it judged). One brief, one zero, and
     # the reason it is kept is that a short run is recorded, not hidden.
     ("v2.2.171", "evals/live-report-stress-v2171.json"),
-    # v2.2.172: the final run, on the build that ships.
-    ("v2.2.172", "evals/live-report-stress-v2172.json"),
+    # v2.2.172: the run that was STOPPED because the build it measured was
+    # about to change. Its report was never flushed, so its numbers are in
+    # UNREPORTED -- read off the live run, not invented.
+    ("v2.2.172", None),
+    # v2.2.276: the FINAL run, on the build that ships: the recovered
+    # v2.2.174-v2.2.274 batch, the job's own conversation (v2.2.275) and
+    # the quality bar (v2.2.276).
+    ("v2.2.276", "evals/live-report-stress-v2276.json"),
 ]
 
-#: The one run whose report the runner never wrote: the run was stopped
+#: The runs whose report the runner never wrote: the run was stopped
 #: before the report was flushed. The numbers were read off the live run.
 UNREPORTED: dict[str, dict] = {
     "v2.2.154": {"briefs": 1, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.172: the run that was started on the deployed v2.2.172 build and
+    # STOPPED, because the build it measured was about to change. Its first
+    # brief (the Tico Coffee brew calculator) scored 0.000 TIMEOUT -- the
+    # job did not ship inside the 2400 s budget -- and the runner was
+    # killed before it flushed the report. The number was read off the
+    # live run; the report file does not exist.
+    "v2.2.172": {"briefs": 1, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.172"
-FINAL_REPORT = "evals/live-report-stress-v2172.json"
+FINAL_LABEL = "v2.2.276"
+FINAL_REPORT = "evals/live-report-stress-v2276.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.172"
+FINAL_BUILD = "v2.2.276"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -95,17 +108,18 @@ QUOTA_ERROR = (
 #: The sentence that says what the final run measures. It does not change
 #: when the run is taken, but it lives in the status region because the
 #: heading above it does.
-FINAL_LEAD = (f"The final run is the same five briefs on the deployed "
+FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"**{FINAL_BUILD}** build -- the build whose job list is "
               f"PINNED FIRST and then NEWEST FIRST BY CREATION (and whose "
               f"NULL pins sort with the unpinned ones), whose list can be "
               f"searched and sorted either way, whose every shipped job "
               f"carries a README, whose conversation is readable by a "
-              f"human, whose plan reconcile does not orphan the last "
-              f"owner of a file the job is still owed, whose QC records "
-              f"the content it judged (so a rejected file is never handed "
-              f"over again), and whose refusal to hand over a rejected "
-              f"file is capped.")
+              f"human and is kept by the JOB itself (so a rotated log "
+              f"cannot take it away), whose quality bar is a promise the "
+              f"customer makes before the work starts and the finished "
+              f"job is read against, whose plan reconcile gives every file "
+              f"exactly ONE owner, whose QC records the content it judged, "
+              f"and whose refusal to hand over a rejected file is capped.")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.

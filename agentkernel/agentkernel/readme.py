@@ -181,7 +181,8 @@ def _how_it_works(pieces: list[Any], files: list[Any],
 
 
 def render_readme(*, title: str, brief: str, pieces: list[Any],
-                  files: list[Any], contract: dict[str, Any]) -> str:
+                  files: list[Any], contract: dict[str, Any],
+                  quality_bar: float | None = None) -> str:
     """The README text for one shipped job."""
     out: list[str] = []
     out.append(f"# {title or 'This deliverable'}")
@@ -205,6 +206,15 @@ def render_readme(*, title: str, brief: str, pieces: list[Any],
     else:
         out.append("The job carried no brief text.")
     out.append("")
+    # v2.2.276: THE QUALITY BAR, with the promise it is. The customer
+    # chose this number before the job started, so it belongs next to
+    # the brief it was chosen for.
+    bar = quality_bar
+    if bar is not None:
+        out.append(f"**The quality bar for this job was {float(bar):.2f} "
+                   f"out of 1.00.** It was set when the job was opened, and "
+                   f"the work was judged against it.")
+        out.append("")
 
     out.append("## What was done")
     out.append("")
@@ -278,12 +288,20 @@ def write_job_readme(ctx: Any, task_id: str) -> str:
                 if contract:
                     break
         files = _pkg.collect_files(folder)
+        bar = None
+        try:
+            raw_bar = spec.get("quality_bar")
+            if raw_bar is not None:
+                bar = float(raw_bar)
+        except (TypeError, ValueError):
+            bar = None
         text = render_readme(
             title=_text(getattr(task, "title", "")),
             brief=brief,
             pieces=pieces,
             files=files,
             contract=contract if isinstance(contract, dict) else {},
+            quality_bar=bar,
         )
         path = folder / README_NAME
         path.write_text(text, encoding="utf-8")

@@ -7,6 +7,28 @@
  * All of it comes from one endpoint, /threads/{id}/activity, which
  * reconstructs the crew and the conversation from the legacy bus. Nothing
  * here is inferred from the thread state.
+ *
+ * And the panel must not say a job was SILENT when it was not.
+ *
+ * v2.2.275. For every finished job it used to read:
+ *
+ *   "Nothing has been said on this job yet."
+ *
+ * That was a lie. The conversation WAS there -- the company's message
+ * log is ROTATED, so the old messages are gone and the endpoint cannot
+ * find them any more. The work is still here; the conversation is not.
+ * "We cannot show you the conversation" and "nobody said anything" are
+ * different facts, and the customer has to be told the true one.
+ *
+ * So the server says what happened, in its own words:
+ *
+ *   "This job's conversation is older than the message log the product
+ *    keeps. The work is still here."
+ *
+ * and that NOTE is what the panel shows instead of the false line --
+ * in the conversation, in the log, and above a feed that is only
+ * partly there. When there is no note and no messages, the old line
+ * stays: then the job really was silent.
  */
 import React, { useEffect, useRef, useState } from "react";
 import { api, ActivityAgent, ActivityLogRow, ActivityMessage, ThreadActivity } from "../lib/api";
@@ -170,6 +192,113 @@ function LogRow({ r }: { r: ActivityLogRow }) {
   );
 }
 
+/**
+ * The server's note about the conversation.
+ *
+ * v2.2.275. The message log is rotated, so an old job's conversation
+ * cannot be read any more. The server says so in its own words, and
+ * this is that sentence -- drawn as a small line above the feed, in
+ * the muted style the panel already uses for secondary text.
+ */
+function ActivityNote({ note }: { note: string }) {
+  return (
+    <div className="text-[11px] text-[var(--text-dim)] mt-1 mb-2 break-words">
+      {note}
+    </div>
+  );
+}
+
+/**
+ * What a feed says when there is nothing in it.
+ *
+ * The NOTE wins: the server knows why the conversation is not there,
+ * and its sentence is more useful than anything this panel could
+ * write. Without a note the old line stays -- a job that really was
+ * silent.
+ *
+ * The one exception is a response that says the conversation could
+ * NOT be read (`conversation_available: false`) and carries no note:
+ * then "nothing has been said" would be a lie, so the panel says the
+ * history could not be read instead.
+ */
+export function emptyFeedText(opts: {
+  note?: string;
+  /** The line that is true when the job really was silent. */
+  empty: string;
+  /** The line for a history that could not be read. */
+  unreadable?: string;
+  conversationAvailable?: boolean;
+}): string {
+  const note = (opts.note || "").trim();
+  if (note) return note;
+  if (opts.conversationAvailable === false) {
+    return opts.unreadable || "This job's conversation could not be read in full.";
+  }
+  return opts.empty;
+}
+
+/**
+ * The feed: the conversation, or the detailed log.
+ *
+ * v2.2.275. It is a component of its own so that what it SAYS can be
+ * read without a running job: the rules here are the point, and they
+ * have to be testable.
+ */
+export function ActivityFeed({
+  data,
+  tab,
+}: {
+  data: ThreadActivity;
+  tab: "conversation" | "log";
+}) {
+  const note = (data.note || "").trim();
+  const messages = data.messages || [];
+  const log = data.log || [];
+
+  if (tab === "conversation") {
+    if (messages.length === 0) {
+      return (
+        <div className="px-4 pb-4 text-sm text-[var(--text-dim)]">
+          {emptyFeedText({
+            note,
+            empty: "Nothing has been said on this job yet.",
+            conversationAvailable: data.conversation_available,
+          })}
+        </div>
+      );
+    }
+    return (
+      <div className="max-h-96 overflow-y-auto px-4 pb-3">
+        {note && <ActivityNote note={note} />}
+        {messages.map((m) => (
+          <FeedRow key={m.id || `${m.at}-${m.from}-${m.to}`} m={m} />
+        ))}
+      </div>
+    );
+  }
+
+  if (log.length === 0) {
+    return (
+      <div className="px-4 pb-4 text-sm text-[var(--text-dim)]">
+        {emptyFeedText({
+          note,
+          empty: "Nothing has been logged for this job yet.",
+          unreadable: "This job's log could not be read in full.",
+          conversationAvailable: data.conversation_available,
+        })}
+      </div>
+    );
+  }
+  return (
+    <div className="max-h-96 overflow-y-auto px-4 pb-3">
+      {note && <ActivityNote note={note} />}
+      {log.map((r) => (
+        <LogRow key={r.id || `${r.at}-${r.from}-${r.to}`} r={r} />
+      ))}
+    </div>
+  );
+}
+
 export function WorkPanel({
   threadId,
   threadState,
@@ -239,7 +368,6 @@ export function WorkPanel({
   }
 
   const agents = data.agents || [];
-  const messages = data.messages || [];
   const running = !FINISHED.includes(threadState);
 
   return (
@@ -313,31 +441,7 @@ export function WorkPanel({
             )}
           </div>
 
-          {tab === "conversation" ? (
-            messages.length > 0 ? (
-              <div className="max-h-96 overflow-y-auto px-4 pb-3">
-                {messages.map((m) => (
-                  <FeedRow key={m.id || `${m.at}-${m.from}-${m.to}`} m={m} />
-                ))}
-              </div>
-            ) : (
-              <div className="px-4 pb-4 text-sm text-[var(--text-dim)]">
-                Nothing has been said on this job yet.
-              </div>
-            )
-          ) : (
-            (data.log || []).length > 0 ? (
-              <div className="max-h-96 overflow-y-auto px-4 pb-3">
-                {(data.log || []).map((r) => (
-                  <LogRow key={r.id || `${r.at}-${r.from}-${r.to}`} r={r} />
-                ))}
-              </div>
-            ) : (
-              <div className="px-4 pb-4 text-sm text-[var(--text-dim)]">
-                Nothing has been logged for this job yet.
-              </div>
-            )
-          )}
+          <ActivityFeed data={data} tab={tab} />
         </div>
       )}
     </div>

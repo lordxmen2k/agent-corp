@@ -34,6 +34,26 @@ from app.bot_models import Thread, get_bot_session, make_bot_session
 from app.db import Company, make_session
 from app.log_tail import TAIL_BYTES, TAIL_LINES, read_log_generations
 
+
+def _kernel_paths():
+    """The kernel's readers -- the same ones the kernel itself uses.
+
+    v2.2.266. The control plane reads the job's pieces through the
+    KERNEL's reader, so the customer is shown what the kernel saw and
+    a piece whose spec is not a dict cannot take a panel down.
+    """
+    try:
+        from agentkernel import paths
+        return paths
+    except Exception:  # noqa: BLE001
+        import sys
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[2] / "agentkernel"
+        if root.exists() and str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from agentkernel import paths
+        return paths
+
 log = logging.getLogger("agent-corp.thread-activity")
 
 # How much of the message log to scan for one task's conversation.
@@ -348,6 +368,91 @@ def _read_log_generations(path: str | os.PathLike[str],
     return lines
 
 
+#: The file a JOB keeps its own conversation in, and the cap the kernel
+#: writes it under.
+JOB_CONVERSATION_NAME = "conversation.jsonl"
+JOB_CONVERSATION_MAX_BYTES = 32 * 1024 * 1024
+
+#: The kernel's terminal task states -- the job is over.
+TERMINAL_TASK_STATES = ("delivered", "declined", "retired", "failed")
+
+#: The control plane's terminal thread states -- the job is over.
+TERMINAL_THREAD_STATES = ("done", "abandoned")
+
+
+def _job_conversation_file(legacy_id: str, task_id: str) -> str | None:
+    """The job's OWN conversation file, if it has one.
+
+    v2.2.275. The company's message log ROTATES: at 64 MB the oldest
+    generation is overwritten, and a rotated-away conversation is a
+    conversation the customer can never read. The live proof on the
+    deployed product: the company's log was 37 MB with a 65 MB retained
+    generation, and BOTH held one job's messages -- so 358 of 359 jobs
+    read as "nothing has been said on this job yet".
+
+    The job keeps its own conversation next to its deliverable, where
+    nothing rotates it away. This is the reader for it.
+    """
+    if not legacy_id or not task_id:
+        return None
+    for base in _legacy_dirs(legacy_id):
+        candidate = os.path.join(base, "workspace", "jobs", task_id,
+                                 JOB_CONVERSATION_NAME)
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def _read_job_conversation(path: str) -> list[str]:
+    """Every line of the job's own conversation file."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return [line for line in fh.read().splitlines() if line.strip()]
+    except OSError:
+        return []
+
+
+def _conversation_cut(path: str) -> bool:
+    """Was this job's conversation cut at the cap?"""
+    try:
+        return os.path.getsize(path) >= JOB_CONVERSATION_MAX_BYTES
+    except OSError:
+        return False
+
+
+def _merge_by_time(durable: list[str], logged: list[str]) -> list[dict[str, Any]]:
+    """Merge two message sources into ONE publish-ordered list.
+
+    v2.2.275. The job's own conversation file and the company's message
+    log OVERLAP -- the kernel writes both -- and they do not arrive in
+    the same order: the job's file is complete and ordered, the log
+    tail is partial and its retained generation is OLDER.
+
+    So the merged list is ordered by the time each message was
+    published, and the duplicates are dropped by the message id when
+    the caller walks it. A conversation the customer reads has to be in
+    the order it happened.
+    """
+    out: list[tuple[float, int, dict[str, Any]]] = []
+    seq = 0
+    for source in (durable, logged):
+        for line in source:
+            seq += 1
+            try:
+                m = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(m, dict):
+                continue
+            try:
+                at = float(m.get("timestamp") or 0)
+            except (TypeError, ValueError):
+                at = 0.0
+            out.append((at, seq, m))
+    out.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in out]
+
+
 def resolve_legacy_binding(thread_id: str) -> tuple[str, str]:
     """Return (legacy_company_id, legacy_task_id) for a thread.
 
@@ -367,6 +472,7 @@ def resolve_legacy_binding(thread_id: str) -> tuple[str, str]:
         recorded_task = (getattr(t, "legacy_job_id", "") or "").strip()
         title = (t.title or "").strip()
         brief = (getattr(t, "brief", "") or "").strip()
+        thread_created = float(getattr(t, "created_at", 0) or 0)
 
     if not legacy_id:
         return "", recorded_task
@@ -385,6 +491,25 @@ def resolve_legacy_binding(thread_id: str) -> tuple[str, str]:
     candidates = []
     for task in (tk.get("tasks") or []):
         if task.get("created_by") != "v2-bridge":
+            continue
+        # v2.2.178. A job can only be THIS thread's job if the job was
+        # created when the thread already existed.
+        #
+        # The live proof is the Neuragreet web app, re-dispatched on
+        # 2026-10-27 with a brief that opens the same way as the
+        # earlier job's. The fallback matched the OLD job -- which had
+        # already shipped -- so the new thread inherited its binding
+        # and its terminal state, and the new job could never be
+        # dispatched at all: "thread ... is done; a finished job is not
+        # dispatched again". A customer who ran the same job twice got
+        # a job that was born finished.
+        #
+        # The rule holds for the legacy fallback too: a thread
+        # dispatched before the column existed had its job created
+        # AFTER the thread, so it still binds. It is the stale
+        # direction -- a job older than the thread -- that was wrong.
+        created = float(task.get("created_at") or 0)
+        if created and thread_created and created < thread_created:
             continue
         spec = task.get("spec") or {}
         spec_text = ((spec.get("text") or "").strip()
@@ -548,6 +673,7 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
             "conversation_limit": CONVERSATION_LIMIT,
             "log_limit": LOG_LIMIT,
             "stream": None,
+            "conversation_available": True,
             "note": "no legacy job dispatched yet",
         }
 
@@ -572,7 +698,17 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
             sd = json.load(f)
         for sub in (sd.get("subtasks") or []):
             if task_id and sub.get("parent_id") == task_id:
-                spec = sub.get("spec") or {}
+                # v2.2.266. One reader, and it never raises.
+                #
+                # A piece whose spec is a STRING used to take the live
+                # work panel down with "'str' object has no attribute
+                # 'get'", so the customer read:
+                #
+                #     Live work is unavailable: 500 Internal Server
+                #     Error: 'str' object has no attribute 'get'
+                #
+                # Live proof -- the LumiGreet job (8d350c8a), 2026-10-29.
+                spec = _kernel_paths().piece_spec(sub)
                 subtasks.append({
                     "id": sub.get("id"),
                     "role": sub.get("assigned_to") or "",
@@ -588,18 +724,35 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
     #
     # v2.2.62: the retained generation is read too, so a rotation
     # boundary cannot hide a running job's conversation.
-    lines = _read_log_generations(_resolve_legacy_file(legacy_id,
-                                                        "messages.jsonl"))
+    #
+    # v2.2.275: the JOB's OWN conversation is read FIRST, because the
+    # company log rotates and a rotated-away conversation is gone for
+    # ever. The log tail is still read, for the messages that are newer
+    # than the job's file and for the jobs that predate it.
+    #
+    # And when the conversation cannot be read in full, the response SAYS
+    # so. The endpoint's own docstring promised "the response says so
+    # rather than pretending" -- and on the deployed product it did not:
+    # the response carried no note, so the panel told the customer
+    # "Nothing has been said on this job yet" for 358 of 359 jobs, and
+    # the truth was that the log had been rotated away.
+    job_file = _job_conversation_file(legacy_id, task_id)
+    durable_lines = _read_job_conversation(job_file) if job_file else []
+    logged_lines = _read_log_generations(
+        _resolve_legacy_file(legacy_id, "messages.jsonl"))
+    messages_in = _merge_by_time(durable_lines, logged_lines)
     messages: list[dict[str, Any]] = []
     log: list[dict[str, Any]] = []
     last_by_role: dict[str, float] = {}
-    for line in lines:
-        try:
-            m = json.loads(line)
-        except Exception:
-            continue
+    seen_ids: set[str] = set()
+    for m in messages_in:
         if task_id and m.get("task_id") != task_id:
             continue
+        mid = str(m.get("id") or "")
+        if mid and mid in seen_ids:
+            continue
+        if mid:
+            seen_ids.add(mid)
         kind = m.get("kind")
         frm = str(m.get("from_role") or "")
         to = str(m.get("to_role") or "")
@@ -675,6 +828,53 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
         agents.append(entry)
     agents.sort(key=lambda a: (-(a["last_at"] or 0), a["role"]))
 
+    # v2.2.275: IS THE CONVERSATION COMPLETE?
+    #
+    # The job's own conversation file is the durable record: if it is
+    # there, the conversation is whole (unless it was cut at the cap).
+    # If it is NOT there, the log tail is all there is, and the log
+    # rotates -- so the conversation is either partial or gone.
+    #
+    # A job that has just started has no file and no messages, and that
+    # is not a loss: it is a job that has not talked yet. A job that has
+    # FINISHED with no file and no messages IS a loss -- the log was
+    # rotated away, and the customer is owed the truth about it.
+    #
+    # THREE honest answers, and no fourth:
+    #
+    #  * the job has its own conversation file and it was not cut: the
+    #    conversation is WHOLE, and there is nothing to say;
+    #  * the file was cut at the cap: the beginning of the conversation
+    #    is gone, and the customer is told so;
+    #  * the job has NO file of its own -- it predates the fix, or the
+    #    write failed. Then the log tail is all there is, and the log
+    #    ROTATES, so the conversation is partial at best.
+    #
+    # And a job that has not said anything yet is NOT a loss. It has
+    # said nothing, and that is the truth -- so there is no note, and
+    # the panel says so plainly instead of inventing a loss.
+    cut = bool(job_file) and _conversation_cut(job_file)
+    terminal = ((task_state or "") in TERMINAL_TASK_STATES
+                or (thread_state or "") in TERMINAL_THREAD_STATES)
+    conversation_available = True
+    note = ""
+    if not job_file:
+        if messages or log:
+            conversation_available = False
+            note = ("Only the most recent messages are still in the "
+                    "company's message log, so this job's earlier "
+                    "conversation cannot be shown.")
+        elif terminal:
+            conversation_available = False
+            note = ("This job's conversation is older than the message log "
+                    "the product keeps, so it cannot be shown here. The "
+                    "work itself is still on this job.")
+    elif cut:
+        conversation_available = False
+        note = ("This job's conversation was cut at %d MB, so its "
+                "beginning cannot be shown."
+                % (JOB_CONVERSATION_MAX_BYTES // (1024 * 1024)))
+
     return {
         "thread_id": thread_id, "title": thread_title,
         "legacy_company_id": legacy_id, "legacy_task_id": task_id,
@@ -683,13 +883,18 @@ def thread_activity(thread_id: str) -> dict[str, Any]:
         # v2.2.168. The DETAILED LOG: every message on the bus, with
         # what it carried.
         "log": log,
-        "scanned": len(lines), "matched": matched,
+        "scanned": len(messages_in), "matched": matched,
         # v2.2.168. Both cuts are named, so the panel can say what it is
         # not showing instead of quietly showing less.
         "conversation_truncated": conversation_truncated,
         "conversation_limit": CONVERSATION_LIMIT,
         "log_limit": LOG_LIMIT,
-        "truncated": len(lines) >= TAIL_LINES,
+        "truncated": len(messages_in) >= TAIL_LINES,
+        # v2.2.275. Whether the conversation could be read in full, and
+        # what to tell the customer when it could not. The panel must
+        # never say "nothing has been said" about a job that said plenty.
+        "conversation_available": conversation_available,
+        "note": note,
         # The text being written right now, and who is writing it.
         "stream": read_stream(legacy_id, task_id),
     }

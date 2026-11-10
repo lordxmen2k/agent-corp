@@ -273,7 +273,11 @@ class TestTheScoreEndpoint(unittest.TestCase):
         a key; none may go."""
         with _FakeRubricFixture(FAKE_RESULT):
             data = self._score().json()
-        self.assertEqual({"score", "max_score", "band", "criteria", "scored"},
+        # v2.2.276. The QUALITY BAR is part of the answer now: the bar
+        # the customer set, and whether the score reached it. A score
+        # without them cannot be read against the bar.
+        self.assertEqual({"score", "max_score", "band", "criteria", "scored",
+                          "quality_bar", "meets_bar"},
                          set(data))
         for criterion in data["criteria"]:
             self.assertEqual({"name", "score", "max", "note"}, set(criterion))

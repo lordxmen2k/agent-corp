@@ -1,7 +1,85 @@
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, Bot, Thread, ThinkingMode, Skill, Approval } from "../lib/api";
+import { DEFAULT_QUALITY_BAR, formatBar, qualityBarValue } from "../lib/score";
+import {
+  Attachment,
+  BriefAttachments,
+  attachmentsSection,
+  prepareAttachments,
+} from "../components/BriefAttachments";
 import { BotPortrait } from "../BotPortrait";
+import { AutoWriteBrief } from "../components/AutoWriteBrief";
+import {
+  DeliverableSpec,
+  briefWithContract,
+  deliverableSpec,
+  parseFileList,
+} from "../lib/contract";
+
+/**
+ * The body the Home page sends when the customer sends a job.
+ *
+ * v2.2.276. The bar travels WITH the job: it is a promise made at the
+ * outset, and the finished job is judged against it.
+ *
+ * The Home page is where most jobs are opened -- the Jobs page's
+ * new-thread dialog even says "or just use the Home page" -- so the
+ * bar is asked for HERE too. A customer who opens a job from the
+ * friendly box must be able to set the bar the same way a power user
+ * can, or the promise is only offered to some of them.
+ */
+export function homeJobBody(fields: {
+  title: string;
+  brief: string;
+  assignedTo: string;
+  thinking: ThinkingMode | "auto";
+  qualityBar: string | number;
+  attachments?: Attachment[];
+  deliverableFiles?: string;
+}): {
+  title: string;
+  brief: string;
+  assigned_bots?: string[];
+  thinking_mode_override?: ThinkingMode;
+  quality_bar: number;
+  deliverable_spec?: DeliverableSpec;
+  deliverable_filename?: string;
+} {
+  const section = attachmentsSection(fields.attachments || []);
+  // v2.2.178. The contract: the FILES this job must produce.
+  //
+  // The key is the kernel's ("required_files"), and the brief carries
+  // the same contract in the kernel's own block so the crew reads it
+  // too. Without it the job has no contract, and a job with no
+  // contract can be shipped with nothing but its transcript in it.
+  const spec = deliverableSpec(parseFileList(fields.deliverableFiles || ""));
+  // The contract goes on the brief BEFORE the attached files: the kernel
+  // reads the FIRST contract declaration it finds, and the attached
+  // files' contents are quoted below it.
+  const withContract = briefWithContract(fields.brief.trim(), spec);
+  const words = section ? `${withContract}\n\n${section}` : withContract;
+  const body: {
+    title: string;
+    brief: string;
+    assigned_bots?: string[];
+    thinking_mode_override?: ThinkingMode;
+    quality_bar: number;
+    deliverable_spec?: DeliverableSpec;
+    deliverable_filename?: string;
+  } = {
+    title: fields.title,
+    brief: words,
+    quality_bar: qualityBarValue(fields.qualityBar),
+  };
+  if (spec) {
+    body.deliverable_spec = spec;
+    body.deliverable_filename = spec.entry;
+  }
+  if (fields.assignedTo) body.assigned_bots = [fields.assignedTo];
+  if (fields.thinking !== "auto") body.thinking_mode_override = fields.thinking;
+  return body;
+}
 
 const QUICK_PROMPTS = [
   { icon: "✍", title: "Write a blog post", brief: "Write a 600-word blog post intro about [topic]. Audience: [who]. Tone: honest, no hype." },
@@ -62,6 +140,16 @@ export function HomeView() {
   const [brief, setBrief] = useState("");
   const [assignedTo, setAssignedTo] = useState<string>("");  // "" = Chief of Staff auto-route
   const [thinking, setThinking] = useState<ThinkingMode | "auto">("auto");
+  // v2.2.276. The quality bar: the score the work has to reach. It is
+  // held as a STRING because a half-typed number ("0.") must not
+  // become NaN while the customer is still typing it.
+  const [qualityBar, setQualityBar] = useState(formatBar(DEFAULT_QUALITY_BAR));
+  // v2.2.178. The files the customer attached to the job. Their
+  // CONTENTS travel in the brief, so the crew can read them and work
+  // out what the job needs.
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // v2.2.178. The files this job must produce: the contract.
+  const [deliverableFiles, setDeliverableFiles] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [skills, setSkills] = useState<Skill[]>([]);
@@ -143,12 +231,42 @@ export function HomeView() {
     setBusy(true);
     setErr(null);
     try {
+      // v2.2.178. The files go up BEFORE the job is opened. A file the
+      // product cannot take is found while the customer is still here,
+      // not after a job has been opened without it.
+      const prepared = await prepareAttachments(attachments, (a) =>
+        api.uploadAttachment({
+          filename: a.name,
+          contentType: a.kind,
+          bytes: a.bytes || new Uint8Array(),
+        }),
+      );
+      if (prepared.failed.length > 0) {
+        // v2.2.178. The job is NOT refused over a file the product
+        // could not take: the customer's prompt is a complete job on
+        // its own, and the crew is told in the brief exactly which
+        // file did not arrive. The customer sees the same fact on the
+        // job page. A job that quietly ignores a file is the thing
+        // this must never be -- and this is not quiet.
+        setErr(
+          `The product could not take ${prepared.failed
+            .map((f) => f.name)
+            .join(", ")}. The job was opened without ${prepared.failed.length > 1 ? "them" : "it"} ` +
+            `— the crew will be told ${prepared.failed.length > 1 ? "they" : "it"} did not arrive.`,
+        );
+      }
       // First sentence as the title; everything as the brief
       const firstSentence = text.split(/[.\n!?]/, 1)[0].trim().slice(0, 120);
       const title = firstSentence || text.slice(0, 80);
-      const body: any = { title, brief: text };
-      if (assignedTo) body.assigned_bots = [assignedTo];
-      if (thinking !== "auto") body.thinking_mode_override = thinking;
+      const body = homeJobBody({
+        title,
+        brief: text,
+        assignedTo,
+        thinking,
+        qualityBar,
+        attachments: prepared.attachments,
+        deliverableFiles,
+      });
       const r = await api.openThread(body);
       // Auto-dispatch
       try {
@@ -157,6 +275,8 @@ export function HomeView() {
         // dispatch can fail (no legacy company up yet) — user can retry from Work
       }
       setBrief("");
+      // v2.2.178. The files go with the job, not with the next one.
+      setAttachments([]);
       nav("/v2/work?thread=" + r.id);
     } catch (e: any) {
       setErr(String(e));
@@ -272,8 +392,24 @@ export function HomeView() {
 
         {err && <div className="mb-4 text-danger text-sm">{err}</div>}
 
+        {/* v2.2.178. The files the customer gives the job to work from.
+            They go in the BRIEF, so the crew reads their contents and
+            works out what the job needs. */}
+        <BriefAttachments attachments={attachments} onChange={setAttachments} />
+
+        {/* v2.2.207. THE BRIEF, WRITTEN FROM THE FILES.
+            The customer asked for "an auto-write feature, maybe as a
+            toggle, that can write the brief from the actual files I send
+            as attachments and self updates when more are added". */}
+        <AutoWriteBrief
+          attachments={attachments}
+          instruction={brief}
+          currentBrief={brief}
+          onBrief={setBrief}
+        />
+
         {/* Assign + thinking */}
-        <div className="grid grid-cols-2 gap-3 mb-8">
+        <div className="grid grid-cols-2 gap-3 mb-3">
           <div>
             <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1.5">Assign to</div>
             <select
@@ -310,6 +446,55 @@ export function HomeView() {
                 </button>
               ))}
             </div>
+          </div>
+        </div>
+
+        {/* v2.2.276. The QUALITY BAR: the score the work has to reach.
+            It is asked for here, BEFORE the job is sent, because that
+            is the only moment it means anything: the promise is made
+            at the outset and the finished job is judged against it. */}
+        <div className="mb-8">
+          <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1.5">
+            Quality bar
+          </div>
+          <div className="flex items-center gap-3">
+            <input
+              type="number"
+              min={0}
+              max={1}
+              step={0.05}
+              value={qualityBar}
+              onChange={(e) => setQualityBar(e.target.value)}
+              aria-label="Quality bar"
+              title="The score the work has to reach (0.00–1.00)"
+              className="rounded-md px-3 py-2 text-sm focus:outline-none w-28"
+            />
+            <span className="text-[11px] text-text-dim">
+              — the score the work has to reach (0.00–1.00). Defaults to 0.90.
+            </span>
+          </div>
+        </div>
+
+        {/* v2.2.178. The contract: the FILES this job must produce.
+            A document needs no contract; a landing page, an app or a
+            game does, and without one the job can be delivered with
+            nothing in it but its own transcript. */}
+        <div className="mb-8">
+          <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1.5">
+            Deliverable files
+          </div>
+          <input
+            value={deliverableFiles}
+            onChange={(e) => setDeliverableFiles(e.target.value)}
+            placeholder="index.html, app.js, styles.css"
+            aria-label="Deliverable files"
+            title="Optional: the files the work has to produce"
+            className="w-full rounded-md px-3 py-2 text-sm focus:outline-none"
+          />
+          <div className="text-[11px] text-text-dim mt-1">
+            Optional. Name the files the work has to produce, separated by
+            commas — the job is not delivered until they are all there.
+            Leave it empty for a document.
           </div>
         </div>
 

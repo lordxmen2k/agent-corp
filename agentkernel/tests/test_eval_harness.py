@@ -154,10 +154,19 @@ class TestTheEvalSet(unittest.TestCase):
         for b in self.briefs:
             is_set = bool(b["rubric"].get("required_files"))
             if is_set:
-                # v2.2.55: a set deliverable's reference is a FOLDER,
-                # and the entry point is the first file it names.
-                self.assertEqual(rubric.expected_path(b).name,
-                                 b["rubric"]["required_files"][0])
+                # v2.2.55: a set deliverable's reference is a FOLDER.
+                #
+                # v2.2.256. And the entry point of the reference is the
+                # file the CONTRACT NAMES as its entry -- ``output_path``
+                # -- and it is one of the contract's own files. It used
+                # to be "the first file in the list", which for the
+                # LumiGreet contract is package.json while the
+                # contract's entry is compose.yaml.
+                want = Path(str(b.get("output_path") or "")).name
+                self.assertTrue(want, f"{b['id']} names no output path")
+                self.assertEqual(rubric.expected_path(b).name, want)
+                self.assertIn(want, b["rubric"]["required_files"],
+                              f"{b['id']}: the entry is not in the contract")
                 self.assertEqual(
                     rubric.expected_path(b).parent.name, b["id"])
                 continue

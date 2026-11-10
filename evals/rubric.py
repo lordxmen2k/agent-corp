@@ -119,7 +119,7 @@ CONSTRAINT_KEYS = (
 # ---- briefs -------------------------------------------------------------
 
 def load_briefs(path: Path | str | None = None) -> list[dict[str, Any]]:
-    """The eval set: 36 briefs, every one of them able to fail."""
+    """The eval set: 38 briefs, every one of them able to fail."""
     p = Path(path) if path else BRIEFS_PATH
     data = json.loads(p.read_text(encoding="utf-8"))
     briefs = data["briefs"] if isinstance(data, dict) else data
@@ -140,10 +140,36 @@ def expected_path(brief: dict[str, Any]) -> Path:
     v2.2.55: a brief that names the files of a SET deliverable has a
     reference FOLDER -- ``evals/expected/<id>/index.html`` and friends
     -- not a single ``<id>.md``.
+
+    v2.2.256. THE ENTRY POINT IS THE FILE THE BRIEF NAMED.
+
+    The entry used to be "the first file in ``required_files``". For
+    every set brief in the set that was also the file the brief named
+    in ``output_path`` -- until the LumiGreet brief arrived, whose
+    ``output_path`` is ``compose.yaml`` and whose ``required_files``
+    list -- the CUSTOMER'S contract, in the order the customer wrote
+    it -- starts with ``package.json``.
+
+    The rubric judges the entry file against ``output_path``, so the
+    reference deliverable of a delivered job came back with "the file
+    is named package.json, the brief asked for compose.yaml", and the
+    fixture sat at 37 of 38. The order of a contract is not the
+    contract's entry point, and the fix belongs in the one place that
+    reads the brief -- not in the customer's file list, whose order
+    means something else.
     """
     names = (brief.get("rubric") or {}).get("required_files") or []
     if names:
-        return EXPECTED_DIR / str(brief["id"]) / str(names[0])
+        clean = [str(n).lstrip("./") for n in names]
+        wanted = Path(str(brief.get("output_path") or "")).name
+        if wanted:
+            for name in clean:
+                if name == wanted:
+                    return EXPECTED_DIR / str(brief["id"]) / name
+            for name in clean:
+                if Path(name).name == wanted:
+                    return EXPECTED_DIR / str(brief["id"]) / name
+        return EXPECTED_DIR / str(brief["id"]) / clean[0]
     return EXPECTED_DIR / f"{brief['id']}.md"
 
 

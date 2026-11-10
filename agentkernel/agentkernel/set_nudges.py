@@ -58,14 +58,14 @@ from typing import Any
 MAX_SET_NUDGES = 3
 
 
-def _rounds_by_file(task: Any) -> dict[str, set[str]]:
+def _rounds_by_file(task: Any, kind: str = "set_nudge") -> dict[str, set[str]]:
     """The rounds in which each file was asked for, from the JOB's notes."""
     out: dict[str, set[str]] = {}
     notes = getattr(task, "notes", None)
     if not isinstance(notes, list):
         return out
     for n in notes:
-        if not isinstance(n, dict) or n.get("kind") != "set_nudge":
+        if not isinstance(n, dict) or n.get("kind") != kind:
             continue
         path = str(n.get("file") or "")
         if not path:
@@ -77,9 +77,68 @@ def _rounds_by_file(task: Any) -> dict[str, set[str]]:
     return out
 
 
+#: v2.2.253. How many ROUNDS the kernel may ask for a REDO of one file.
+#:
+#: The redo ask is the same kind of thing as the "which file is owed"
+#: ask: it is an instruction to a worker, it starts a turn, and it
+#: costs the customer money. So it is counted the same way -- on the
+#: JOB, per file, per round.
+MAX_REDO_ASKS = 3
+
+
 def counts(task: Any) -> dict[str, int]:
     """How many ROUNDS the kernel has asked for each file, on this JOB."""
     return {path: len(rounds) for path, rounds in _rounds_by_file(task).items()}
+
+
+def redo_counts(task: Any) -> dict[str, int]:
+    """How many ROUNDS the kernel has asked for a REDO of each file."""
+    return {path: len(rounds) for path, rounds in
+            _rounds_by_file(task, "redo_nudge").items()}
+
+
+def redo_rounds_for(task: Any, path: str) -> set[str]:
+    """The rounds in which a redo of this file was asked for."""
+    return set(_rounds_by_file(task, "redo_nudge").get(str(path), set()))
+
+
+def redo_record(store: Any, task_id: str, path: str, role: str,
+                round_id: str | None = None) -> bool:
+    """Count one redo ask for a file, on the JOB.
+
+    v2.2.253. One ask per (FILE, ROUND): the second refusal in the same
+    turn is the SAME ask, and the worker must not pay for it twice. And
+    the count lives on the JOB, so it survives the agent being recreated
+    -- which it is, every turn.
+    """
+    if not task_id or not path:
+        return False
+    try:
+        task = store.get(task_id)
+    except Exception:  # noqa: BLE001
+        return False
+    if task is None:
+        return False
+    rnd = str(round_id or "")
+    try:
+        if rnd and rnd in redo_rounds_for(task, path):
+            return False
+        notes = getattr(task, "notes", None)
+        if not isinstance(notes, list):
+            notes = []
+            task.notes = notes
+        notes.append({
+            "at": time.time(),
+            "by": role,
+            "kind": "redo_nudge",
+            "file": str(path),
+            "round": rnd,
+            "text": f"the kernel asked for a redo of {path}",
+        })
+        store.save(task)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def rounds_for(task: Any, path: str) -> set[str]:

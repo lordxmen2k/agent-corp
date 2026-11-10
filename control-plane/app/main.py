@@ -185,6 +185,47 @@ async def _supervisor_loop() -> None:
         await asyncio.sleep(_SUPERVISOR_INTERVAL_SECONDS)
 
 
+# v2.2.205: THE CUSTOMER'S WORK, ON A TIMER.
+#
+# The customer: "you need a separate data volume on a container that
+# cant just die without being saved somewhere and survives anything".
+#
+# The volume protects the data from the CONTAINER dying. This protects
+# it from the VOLUME dying: a copy lands on the volume, and a copy
+# lands on the host's disk when one is mounted in (AGENT_CORP_BACKUP_DIR).
+_BACKUP_INTERVAL_SECONDS = float(
+    os.environ.get("AGENT_CORP_BACKUP_INTERVAL_SECONDS", "900"))
+
+
+async def _backup_loop():
+    """Take a snapshot of the customer's work, on a timer.
+
+    One at boot -- a deployment that has just come up has not had a
+    copy yet -- and then every interval. The snapshot itself is in a
+    thread: it copies a database and tars the workspaces, and the event
+    loop is where the requests are served.
+    """
+    from app import backup as backup_mod
+    while True:
+        try:
+            summary = await asyncio.to_thread(backup_mod.snapshot)
+            if summary.get("error"):
+                log.warning("backup: %s", summary["error"])
+            else:
+                log.info("backup: snapshot %s written to %d place(s) "
+                         "(%d threads)", summary.get("name"),
+                         len(summary.get("copies") or []),
+                         summary.get("threads") or 0)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.warning("backup tick failed: %s", e)
+        try:
+            await asyncio.sleep(_BACKUP_INTERVAL_SECONDS)
+        except asyncio.CancelledError:
+            raise
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     get_engine()
@@ -242,6 +283,8 @@ async def lifespan(app: FastAPI):
         log.error("supervisor boot failed: %s", e)
 
     supervisor_task = asyncio.create_task(_supervisor_loop())
+    # v2.2.205: the snapshot loop.
+    backup_task = asyncio.create_task(_backup_loop())
     # v2.2.132: the notification outbox flusher.
     notify_task = asyncio.create_task(_notify_loop())
     # v2 plugins: hydrate the plugin manager from DB and start enabled ones.
@@ -261,6 +304,14 @@ async def lifespan(app: FastAPI):
             pass
         except Exception as e:
             log.warning("supervisor shutdown error: %s", e)
+        # v2.2.205: and the snapshot loop.
+        backup_task.cancel()
+        try:
+            await backup_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            log.warning("backup loop shutdown error: %s", e)
         # v2.2.132: and the notification flusher.
         notify_task.cancel()
         try:
@@ -401,7 +452,14 @@ except Exception as _secrets_err:
         ]:
             if not str(p) or not p.is_file():
                 continue
-            for raw in p.read_text(encoding="utf-8").splitlines():
+            # v2.2.230. THE FILE MAY START WITH A BOM.
+            #
+            # Live proof -- the deployment's own ``config/secrets.env``
+            # starts with a UTF-8 BOM, so the FIRST key's name came out
+            # as "\ufeffMINIMAX_API_KEY" and the product said "there is
+            # no key for minimax" while the key was in the file.
+            # "utf-8-sig" strips the BOM when there is one.
+            for raw in p.read_text(encoding="utf-8-sig").splitlines():
                 line = raw.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue

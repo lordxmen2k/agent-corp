@@ -38,6 +38,11 @@ PAIRS: list[tuple[str, str]] = [
     # container, and the live runtime would keep shipping pages whose
     # files disagree with each other.
     ("agentkernel/agentkernel/static_check.py", f"{KERNEL}/static_check.py"),
+    # v2.2.275: the PRODUCTION findings. ``static_check.py`` imports it
+    # (``from .production import production_findings``), so a kernel
+    # image without it dies on the import the moment the static check
+    # asks a question the production module answers.
+    ("agentkernel/agentkernel/production.py", f"{KERNEL}/production.py"),
     # v2.2.57: the plan RECONCILER -- the piece the COO replaced must
     # stop being the job. A module that is not in this list does not
     # reach the container, and the live runtime would quietly keep the
@@ -127,6 +132,27 @@ PAIRS: list[tuple[str, str]] = [
     ("control-plane/app/bot_models.py", "/app/app/bot_models.py"),
     ("control-plane/app/avatars.py", "/app/app/avatars.py"),
     ("control-plane/app/docker_ops.py", "/app/app/docker_ops.py"),
+    # v2.2.275: the modules the CONTROL PLANE imports at run time and the
+    # image does not carry.
+    #
+    # The same rule as the kernel's modules, and the same bug: a module
+    # that is not in this list does not reach the container, so the live
+    # runtime imports the OLD tree -- or nothing at all.
+    #
+    # ``backup.py`` is imported by main.py's backup loop AND by the
+    # backup route in v2_api.py: without it the loop fails every tick.
+    # ``auto_brief.py`` is imported by the new-job route, and it imports
+    # ``pdf_text.py`` itself -- so a job opened from a PDF brief dies on
+    # an ImportError with the brief in the customer's hands.
+    # ``reviews.py`` is the review record the dashboard reads.
+    #
+    # The drift check only scans the KERNEL package for missing modules,
+    # which is why these four slipped through it: the check could not
+    # see them. They are here now, and the check is widened below.
+    ("control-plane/app/backup.py", "/app/app/backup.py"),
+    ("control-plane/app/auto_brief.py", "/app/app/auto_brief.py"),
+    ("control-plane/app/pdf_text.py", "/app/app/pdf_text.py"),
+    ("control-plane/app/reviews.py", "/app/app/reviews.py"),
     # The EVAL RUBRIC and the eval set. The control plane scores a
     # live job with the SAME module the eval uses -- not a copy of
     # it -- so both have to reach the container. Without them the

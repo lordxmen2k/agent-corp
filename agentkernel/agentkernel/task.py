@@ -262,7 +262,31 @@ class Subtask:
     # on. A verdict is final for the content it judged: the QC may
     # rule again only when the file actually changed (a revision).
     qc_content_hash: str = ""
+    # v2.2.174: the hash of the ONE FILE the QC judged, when the piece
+    # owns one file inside a larger set.
+    #
+    # ``qc_content_hash`` is the hash of the WHOLE SET when the piece
+    # declares one (v2.2.121), so it answers "did the SET change?" and not
+    # "did the file the QC rejected change?". The reader that asks "did the
+    # worker redo the work?" needs the second answer, or it hands the
+    # REJECTED bytes back to the reviewer because a DIFFERENT file of the
+    # set moved.
+    qc_file_hash: str = ""
     history: list[dict[str, Any]] = field(default_factory=list)
+    # v2.2.233. THE PIECE'S NOTES ARE A FIELD.
+    #
+    # The refused hand-off (v2.2.173) and the per-piece rescue count
+    # (v2.2.227) were attached to the piece as a DYNAMIC attribute. The
+    # store writes the piece with ``asdict``, which writes only the
+    # DECLARED fields -- so the notes were never written, and
+    # ``from_dict`` would have refused a record that carried them. The
+    # count lived in one process's memory and was reset by the next save:
+    # a cap that resets on the next save is not a cap.
+    #
+    # Live proof -- the LumiGreet job (69d124c5), measured on the
+    # v2.2.223 build: the piece refused a hand-over, the piece was
+    # saved, and the count was gone.
+    notes: list[dict[str, Any]] = field(default_factory=list)
 
     @staticmethod
     def new(parent_id: str, assigned_to: str, title: str, spec: dict[str, Any],

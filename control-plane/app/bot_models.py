@@ -226,6 +226,19 @@ class Thread(BotBase):
     # The kernel enforces it: every named file must exist, and the
     # entry point must actually load.
     deliverable_spec: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # v2.2.276: THE QUALITY BAR -- the score this job's work has to reach.
+    #
+    # The customer asked for it in their own words: "the quality score of
+    # a job should default to 0.90 and be changeable by the user before
+    # the job is submitted. A (0.60 / 1.00) for a finished job should
+    # only be acceptable if that is what is defined at the outset."
+    #
+    # So the bar is a PROMISE made before the work starts, and the
+    # finished job is read against it. It is nullable on purpose: a row
+    # that predates the bar has NOT made one, and the reader turns that
+    # into the default rather than into a number the customer never
+    # chose.
+    quality_bar: Mapped[float | None] = mapped_column(Float, nullable=True)
     thinking_mode_override: Mapped[str] = mapped_column(String(32), default="inherit_from_bot")
     # If this Thread was created by running a Skill, store the Skill id
     # here so the Work page can surface "Run by skill: X" and so verifications

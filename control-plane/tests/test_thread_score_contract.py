@@ -499,6 +499,26 @@ class TestTheContractAndTheEntry(unittest.TestCase):
         self.assertNotIn("styles.css", spy.issues())
         self.assertNotIn("app.js", spy.issues())
 
+    def test_a_failed_gate_does_not_read_as_good(self) -> None:
+        """v2.2.210. THE BAND IS THE VERDICT, NOT THE AVERAGE.
+
+        The contract is a GATE: a job that did not ship every file it
+        promised has not passed, whatever the average of the other five
+        dimensions says. The number still shows and the criteria still
+        show which one failed -- but the label does not say "good".
+        """
+        data = self._score(THREAD_MISSING_ENTRY).json()
+        self.assertTrue(data["scored"])
+        self.assertEqual(0.0, self._criterion(data, "contract"))
+        self.assertEqual("poor", data["band"],
+                         "a job that failed its contract reads as good")
+
+    def test_a_job_that_meets_its_contract_is_banded_on_the_score(self) -> None:
+        """The band still comes from the number when nothing failed."""
+        data = self._score(THREAD_CONTAINS_OK).json()
+        self.assertTrue(data["scored"])
+        self.assertNotEqual("poor", data["band"])
+
     def test_a_missing_entry_is_not_scored_as_another_file(self) -> None:
         """The scorer must not hand the rubric some other file of the
         set and call it the deliverable."""
@@ -541,7 +561,10 @@ class TestTheContractAndTheEntry(unittest.TestCase):
 
     def test_the_response_shape_is_the_contract(self) -> None:
         data = self._score(THREAD_SET).json()
-        self.assertEqual({"score", "max_score", "band", "criteria", "scored"},
+        # v2.2.276. The QUALITY BAR is part of the answer now: the bar
+        # the customer set, and whether the score reached it.
+        self.assertEqual({"score", "max_score", "band", "criteria",
+                          "scored", "quality_bar", "meets_bar"},
                          set(data))
         for criterion in data["criteria"]:
             # "note" says what the criterion measured -- a criterion the

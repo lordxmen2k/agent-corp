@@ -266,12 +266,20 @@ class TestThereIsOneDecidingPlace(unittest.TestCase):
         The checker says so -- the browser would get a 404 -- and BOTH
         paths must say it. This is the case that is easy to break by
         re-implementing the check.
+
+        v2.2.268. THE DELIVERABLE IS WHAT SHIPS. The stylesheet is
+        taken OFF DISK here, because a file that is in the package is
+        part of the deliverable and the browser would NOT get a 404.
+        Live proof -- the LumiGreet job (8d350c8a): the check called the
+        PWA icons "not part of the deliverable" while they were in the
+        archive, and the worker rewrote the manifest 705 times.
         """
         spec = dict(self.h.page.spec or {})
         spec["deliverable_spec"] = {"required_files": ["index.html"],
                                     "entry": "index.html"}
         self.h.page.spec = spec
         self.h.store.save_subtask(self.h.page)
+        (self.h.folder / "styles.css").unlink()
         ctx = self.h.ctx(self.h.page.id)
         _findings, gate_problems, _judged = _deliverable_consistency(
             ctx, self.h.task.id, self.h.page.spec)

@@ -54,11 +54,46 @@ DEFAULT_PACKAGE_FORMAT = "zip"
 
 #: Never packed: the archive itself, its manifest, and the kernel's own
 #: scratch files. A package that contains itself is a corrupt package.
+#:
+#: v2.2.175. THE KERNEL'S OWN CONVERSATION IS NOT PART OF THE DELIVERABLE.
+#:
+#: Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+#: 2026-10-27. The job folder holds the six files the customer asked for
+#: AND ``conversation.jsonl``: the kernel's own transcript of its own
+#: agents talking to each other. It was 43 MB, it was packed into
+#: ``deliverable.zip`` (8.7 MB), and the reviewer's verdict was the one
+#: that caught it -- "the job folder currently also contains
+#: conversation.jsonl, a 14,046,112-byte internal transcript of our own
+#: agent conversation, and the zip has been built from the whole folder.
+#: That internal log must not ship."
+#:
+#: The reviewer was right, and no worker could fix it: the ARCHIVE is
+#: built by the kernel, from the whole folder. So the kernel has to
+#: leave its own working files out of the customer's package.
+#:
+#: The same rule as the archive and the manifest: the kernel's own files
+#: are not the deliverable, and a deliverable that carries them is not
+#: the customer's work.
 EXCLUDED_NAMES = frozenset({
     "MANIFEST.txt",
     "manifest.json",
     ".revisions",
     ".tmp",
+    # v2.2.269. THE DEPENDENCY TREE IS NOT THE DELIVERABLE.
+    #
+    # A job that runs ``npm install`` inside its own folder leaves
+    # ``node_modules`` there -- 173 MB and 8,511 files in the LumiGreet
+    # job (8d350c8a). The customer's archive is built from the job
+    # folder, so the dependency tree would ship: a quarter of a gigabyte
+    # of files that are reproducible from ``package-lock.json`` and are
+    # not the customer's work.
+    #
+    # It is also a lie in the consistency check: the deliverable is what
+    # ships (v2.2.268), and a page that links to ``/favicon.ico`` must
+    # not be satisfied by ``node_modules/pino/favicon.ico``.
+    "node_modules",
+    # v2.2.175: the kernel's own transcript of its own agents.
+    "conversation.jsonl",
 })
 
 #: Files bigger than this are listed but not hashed or read.
@@ -245,12 +280,43 @@ def _entry_for(path: Path, rel: str) -> FileEntry:
     )
 
 
-def collect_files(root: Path, exclude: Iterable[str] = ()) -> list[FileEntry]:
+def declared_names(contract: dict[str, Any] | None) -> set[str]:
+    """The file names a contract declares, in the forms they are written.
+
+    v2.2.271. ONE reader for "what the customer asked for".
+
+    Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: the
+    contract names ".env.example" and ".github/workflows/ci.yml", and
+    the package dropped both because their names begin with a dot.
+    """
+    out: set[str] = set()
+    for raw in (contract or {}).get("required_files") or []:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        out.add(text)
+        out.add(text.lstrip("./"))
+    return out
+
+
+def _is_hidden(rel: str) -> bool:
+    """True when a path has a hidden part (".github/workflows/ci.yml")."""
+    return any(p.startswith(".") for p in str(rel or "").split("/"))
+
+
+def collect_files(root: Path, exclude: Iterable[str] = (),
+                  declared: Iterable[str] = ()) -> list[FileEntry]:
     """Every file under ``root``, as manifest entries, sorted by path.
 
     Hidden files, the kernel's own sidecar directories and anything the
     caller excludes are left out. The order is by path so the manifest
     is byte-identical for the same folder.
+
+    v2.2.271. A DECLARED FILE SHIPS, EVEN WHEN ITS NAME IS HIDDEN. The
+    kernel's own sidecars are hidden (``.revisions``, ``.tmp``), and the
+    rule "a hidden path is not the deliverable" was written for them.
+    But the CUSTOMER's deliverable has hidden parts too -- ".env.example"
+    and the CI workflows under ".github/" -- and the contract NAMES them.
     """
     root = Path(root)
     excluded = {str(e) for e in exclude} | set(EXCLUDED_NAMES)
@@ -262,7 +328,7 @@ def collect_files(root: Path, exclude: Iterable[str] = ()) -> list[FileEntry]:
             continue
         rel = path.relative_to(root).as_posix()
         parts = rel.split("/")
-        if any(p.startswith(".") for p in parts):
+        if _is_hidden(rel) and rel not in declared:
             continue
         if rel in excluded or parts[0] in excluded:
             continue
@@ -317,12 +383,16 @@ def render_manifest_text(manifest: Manifest) -> str:
     return "\n".join(out)
 
 
-def list_files(root: Path, exclude: Iterable[str] = ()) -> list[str]:
+def list_files(root: Path, exclude: Iterable[str] = (),
+               declared: Iterable[str] = ()) -> list[str]:
     """The paths of every file under ``root``, relative and sorted.
 
     A light listing -- no hashing -- for the checks that only need to
     know WHAT is there. Hashing every file on every check would make a
     QC pass cost a full read of a video.
+
+    v2.2.271. Same rule as ``collect_files``: a DECLARED file is listed
+    even when its name is hidden, so the listing and the archive agree.
     """
     root = Path(root)
     excluded = {str(e) for e in exclude} | set(EXCLUDED_NAMES)
@@ -334,7 +404,7 @@ def list_files(root: Path, exclude: Iterable[str] = ()) -> list[str]:
             continue
         rel = path.relative_to(root).as_posix()
         parts = rel.split("/")
-        if any(p.startswith(".") for p in parts):
+        if _is_hidden(rel) and rel not in declared:
             continue
         if rel in excluded or parts[0] in excluded:
             continue
@@ -357,8 +427,12 @@ def build_manifest(root: Path, fmt: str = DEFAULT_PACKAGE_FORMAT,
     )
 
 
-def _safe_members(root: Path, exclude: Iterable[str] = ()) -> list[tuple[Path, str]]:
-    """(absolute path, archive-relative name) for everything to pack."""
+def _safe_members(root: Path, exclude: Iterable[str] = (),
+                  declared: Iterable[str] = ()) -> list[tuple[Path, str]]:
+    """(absolute path, archive-relative name) for everything to pack.
+
+    v2.2.271. A DECLARED file is packed even when its name is hidden.
+    """
     root = Path(root)
     excluded = {str(e) for e in exclude}
     out: list[tuple[Path, str]] = []
@@ -367,7 +441,7 @@ def _safe_members(root: Path, exclude: Iterable[str] = ()) -> list[tuple[Path, s
             continue
         rel = path.relative_to(root).as_posix()
         parts = rel.split("/")
-        if any(p.startswith(".") for p in parts):
+        if _is_hidden(rel) and rel not in declared:
             continue
         if rel in EXCLUDED_NAMES or parts[0] in EXCLUDED_NAMES:
             continue
@@ -428,7 +502,9 @@ def package_directory(root: Path, out_path: Path,
                 p.relative_to(root).as_posix() for p in root.rglob("*.manifest.json")
         }:
             excluded.add(rel)
-    members = _safe_members(root, excluded)
+    # v2.2.271. The contract says what the customer asked for, and a
+    # DECLARED file ships even when its name is hidden.
+    members = _safe_members(root, excluded, declared_names(contract))
     # The manifest must describe EXACTLY what is in the archive, so it is
     # built from the member list rather than from a second walk of the
     # folder. A manifest that lists files the archive does not contain
@@ -489,7 +565,8 @@ def package_directory(root: Path, out_path: Path,
 
 
 def verify_package(archive: Path, manifest: Manifest,
-                   folder: Path | None = None) -> tuple[bool, list[str]]:
+                   folder: Path | None = None,
+                   declared: Iterable[str] = ()) -> tuple[bool, list[str]]:
     """Check that the archive really contains what the manifest claims.
 
     The individual files are always downloadable, so a corrupt archive is
@@ -535,7 +612,7 @@ def verify_package(archive: Path, manifest: Manifest,
                 "in the manifest")
 
     if folder is not None:
-        on_disk = set(list_files(Path(folder)))
+        on_disk = set(list_files(Path(folder), declared=declared))
         # v2.2.58: the archive and its manifest sidecar LIVE in the
         # deliverable folder, so they are on disk and not in the package
         # -- an archive cannot contain itself. Reporting that as a

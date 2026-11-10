@@ -199,6 +199,57 @@ def job_rel_path(task_id: str, rel: str) -> str:
     return "%s/%s" % (job_rel_dir(task_id), name)
 
 
+def job_relative_name(name: str, parent_id: str = "") -> str:
+    """The name of a file RELATIVE TO THE JOB FOLDER.
+
+    v2.2.242. ONE key for "the same file".
+
+    "jobs need to finnish there is no getting stuck unless its something
+    like the API key stops working bots dont get to decide the completion
+    of the job."
+
+    A declared file is a PATH inside the job folder
+    ("backend/src/config.ts") and a piece's claim is that same path with
+    the folder in front ("jobs/<job>/backend/src/config.ts"). The kernel
+    compared the two by BASENAME, so "backend/src/config.ts" was never
+    the same file as "config.ts" -- and a piece that wrote one of them
+    owned NOTHING.
+
+    Live proof -- the LumiGreet job (8d350c8a), measured on the
+    v2.2.241 build. Three readers were broken by it at once:
+
+    * the WRITE GATE built the set of paths from the pinned file's
+      DIRECTORY, so every declared name was joined onto the wrong root;
+    * the OWNERSHIP reader compared a piece's basename with the
+      contract's names, so a piece that had written a file owned
+      nothing, the missing-file check was empty, and the reviewer's
+      request carried no text;
+    * the OWED reader did the same, so every declared file whose piece
+      had failed was reported as owed -- and the rescue plan named the
+      same files TWICE, which the planner refused as "duplicate title",
+      so the job's rescue produced nothing at all.
+
+    So the key is the PATH inside the job folder, and this is the one
+    place that computes it. A path that belongs to ANOTHER job's folder
+    is not this job's file at all, and reads as nothing.
+
+    It lives HERE, and not in ``tools``, because ``tools`` imports
+    ``paths`` and the two cannot import each other: a contract that both
+    modules need cannot live in only one of them.
+    """
+    rel = _norm(name)
+    if not rel:
+        return ""
+    if rel.startswith(JOBS_DIR + "/"):
+        parts = rel.split("/", 2)
+        if len(parts) < 3:
+            return ""
+        if parent_id and parts[1] != str(parent_id):
+            return ""
+        return parts[2]
+    return rel
+
+
 def job_abs_path(company_id: str, task_id: str, rel: str) -> Path:
     """The absolute path of a file in the job folder."""
     return job_dir(company_id, task_id) / _norm(rel)
@@ -319,10 +370,23 @@ def _escape_refusal(raw: str, base: Path) -> str:
     the file was NOT read and NOT written -- because a refusal nobody
     can act on is just a dead end.
     """
+    # v2.2.210. THE REFUSAL NAMES WHERE THE FILE MAY GO.
+    #
+    # ``run_python`` CAN write outside the company; ``read_file`` cannot
+    # read outside it. A worker that wrote a scratch file with one and
+    # read it back with the other was trapped: the refusal named no path
+    # that WOULD work, so the role read the same refused path over and
+    # over. Live, 2026-10-27: the LumiGreet Engineer burned its turn
+    # that way and hit the tool cap with five of six files written.
+    #
+    # So the refusal names the company's OWN scratch folder -- ``tmp/``,
+    # inside the company, where run_python writes and read_file reads.
     return ("Refused: %s climbs out of this company's folder, so it is "
             "not a file this job may read or write. Use a path inside "
-            "the company workspace (for example jobs/<task_id>/<file>). "
-            "Nothing was read and nothing was written." % (raw,))
+            "the company workspace (for example jobs/<task_id>/<file>), "
+            "and for scratch files the company's own tmp/ folder "
+            "(tmp/<file>) -- run_python writes there and read_file reads "
+            "there. Nothing was read and nothing was written." % (raw,))
 
 
 def _refusal(task_id: str, raw: str) -> str:
@@ -587,7 +651,8 @@ def piece_output_path(spec: Any, deliverable_path: str = "") -> str:
     return str(deliverable_path or "").strip()
 
 
-def failed_piece_replacements(tasks: Any, task_id: str) -> list[dict[str, Any]]:
+def failed_piece_replacements(tasks: Any, task_id: str,
+                              hash_reader: Any = None) -> list[dict[str, Any]]:
     """The replacement pieces the FAILED pieces of a job owe.
 
     v2.2.159. ONE reader of "what does a failed piece owe a
@@ -625,20 +690,785 @@ def failed_piece_replacements(tasks: Any, task_id: str) -> list[dict[str, Any]]:
         subs = tasks.all_subtasks(parent_id=task_id)
     except Exception:  # noqa: BLE001
         return out
+    # v2.2.204. THE NOTES ARE READ DOWN THE WHOLE CHAIN.
+    #
+    # The piece's own notes are the notes of the LAST thing that
+    # happened to it -- and for a revision that failed on a refusal,
+    # that is the refusal, not the reviewer's verdict. The reviewer's
+    # verdict is on the piece it revises, and on the one before that.
+    #
+    # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    # 2026-10-27: the notes were gone by the third revision, so the
+    # worker was asked to fix notes nobody could see, and it spent its
+    # turn looking for them instead of writing the file.
+    by_id = {str(getattr(s, "id", "") or ""): s for s in subs}
     for s in subs:
         state = getattr(s, "state", None)
         state = getattr(state, "value", state)
         if str(state) != "failed":
             continue
-        spec = getattr(s, "spec", None) or {}
+        # v2.2.251. A FAILED PIECE ASSIGNED TO A REVIEWER IS NOT A
+        # REPLACEMENT.
+        #
+        # The reviewer is not a worker: the kernel sends every finished
+        # piece to it BY ITSELF, so a piece assigned to the reviewer would
+        # sit and wait for a verdict on itself. And a plan that carries
+        # one is REFUSED AS A WHOLE -- which took the kernel's own rescue
+        # plan down with it, and with it the job.
+        #
+        # Live proof -- the LumiGreet job (8d350c8a), 2026-10-28 21:19:17,
+        # the kernel's own log:
+        #
+        #   the kernel could not plan the replacement for 8d350c8a: 1
+        #   piece(s) in this plan are assigned to an orchestrator: 'QC'
+        #   (subtask 4). The reviewer is not a worker -- the kernel sends
+        #   every finished piece to it by itself, so a piece assigned to
+        #   it would wait for a verdict on itself.
+        #
+        #   stall watchdog: giving up on task 8d350c8a -- the piece(s)
+        #   3776772c (.env.example), 82e00698 (backend/src/worker.ts)
+        #   failed and no replacement was planned after 3 re-asks
+        #
+        # So the job had 27 of its 28 files on disk, two pieces with ONE
+        # actionable defect each, and it DIED -- because the rescue plan
+        # carried a piece for the REVIEWER.
+        #
+        # "jobs need to finnish there is no getting stuck unless its
+        # something like the API key stops working bots dont get to decide
+        # the completion of the job."
+        try:
+            from .roster import ORCHESTRATOR_ROLES
+        except Exception:  # noqa: BLE001
+            ORCHESTRATOR_ROLES = ("CEO", "CFO", "Sales", "COO", "QC")
+        if str(getattr(s, "assigned_to", "") or "").strip() in ORCHESTRATOR_ROLES:
+            # Not work a worker owes: there is nothing to replace.
+            continue
+        # v2.2.266. One reader: a spec that is not a dict is empty.
+        spec = piece_spec(s)
         out.append({
             "subtask_id": str(getattr(s, "id", "") or ""),
             "title": str(getattr(s, "title", "") or ""),
             "role": str(getattr(s, "assigned_to", "") or ""),
             "output_path": piece_output_path(
                 spec, str(getattr(s, "deliverable_path", "") or "")),
-            "qc_feedback": str(getattr(s, "last_notes", "") or ""),
+            "qc_feedback": _notes_about_the_file_on_disk(
+                subs, s, by_id, hash_reader),
             "final": bool(getattr(s, "final", False)),
+        })
+    return out
+
+
+#: v2.2.237. THE WARNING THAT GOES BEFORE THE NOTES.
+#:
+#: The reviewer's notes are about a VERSION of the file. When the file on
+#: disk has been rewritten since, the notes are still the best thing the
+#: kernel has -- but they are not the whole truth, and a worker that reads
+#: them as the whole truth will either re-fix what is already fixed or
+#: (worse) conclude that the file on disk is not the file it was asked
+#: about, and go looking for the truth instead of writing.
+_STALE_NOTES_WARNING = (
+    "THE FILE ON DISK IS NOT THE VERSION THESE NOTES WERE WRITTEN "
+    "ABOUT -- it has been rewritten since the reviewer wrote them, so "
+    "some of the points below may already be fixed. Read the file FIRST. "
+    "Make sure every point below is really addressed in the file you are "
+    "about to write, then write it and hand it to the QC.\n\n"
+)
+
+
+#: The head of the warning, so a builder can tell whether the notes carry
+#: it without repeating the whole sentence.
+_STALE_NOTES_HEAD = _STALE_NOTES_WARNING[:40]
+
+#: The marker the kernel writes when it carries the reviewer's notes on.
+#:
+#: v2.2.258. The kernel's own sentence about a file is NOT the reviewer's
+#: feedback, and it must never be carried forward as if it were.
+_REVIEWER_NOTES_MARKER = "The reviewer's notes on the last version:"
+
+#: The kernel's own sentence about a file whose rejection still stands.
+#:
+#: v2.2.258. It is a FACT about the file, and the reviewer's notes are
+#: what sits under it. It is named here so the reader that separates the
+#: two can recognise it -- and so the sentence is written in ONE place.
+REJECTION_STILL_OWES = (
+    "the reviewer rejected this file and the file on disk is still the "
+    "version that was rejected")
+
+
+def piece_spec(piece: Any) -> dict[str, Any]:
+    """The piece's spec, as a dict -- ALWAYS a dict.
+
+    v2.2.266. A SPEC THAT IS NOT A DICT IS AN EMPTY SPEC.
+
+    The model can write a string into a plan item's "spec" field -- it
+    did: "URGENT - the manifest still on disk is the OLD rejected
+    revision. Overwrite it now with write_file..." -- and the piece was
+    stored with that string as its spec.
+
+    Every reader that expected a dict then raised, and the exception
+    reached the CUSTOMER, on the dashboard, with the job working and
+    30 of 30 files on disk:
+
+        Live work is unavailable: 500 Internal Server Error:
+        'str' object has no attribute 'get'
+
+        The reviewer's verdicts could not be read. 500 Internal Server
+        Error: 'str' object has no attribute 'get'
+
+    Live proof -- the LumiGreet job (8d350c8a), 2026-10-29, piece
+    f128b7ae.
+
+    So: ONE reader, and it never raises. A spec that is not a dict is an
+    EMPTY spec -- the piece still has its id, its role, its state and
+    its notes; it just declares no file. One bad record must not close
+    a door for the customer.
+    """
+    spec = piece.get("spec") if isinstance(piece, dict) \
+        else getattr(piece, "spec", None)
+    return spec if isinstance(spec, dict) else {}
+
+
+def reviewer_notes_only(notes: str) -> str:
+    """The REVIEWER's notes inside a note, and nothing else. ONE reader.
+
+    v2.2.258. THE KERNEL'S OWN SENTENCE IS NOT THE REVIEWER'S FEEDBACK.
+
+    The kernel's fact about a file -- "the reviewer rejected this file
+    and the file on disk is still the version that was rejected" -- was
+    carried forward together with the reviewer's notes, because a
+    piece's ``last_notes`` holds the WHOLE note and the next round
+    wrapped the whole thing again. So the note grew one level per
+    round::
+
+        the reviewer rejected this file and the file on disk is still
+        the version that was rejected
+
+        The reviewer's notes on the last version:
+        the reviewer rejected this file and the file on disk is still
+        the version that was rejected
+
+        The reviewer's notes on the last version:
+        <the reviewer's actual defect list>
+
+    Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: the worker
+    for ``backend/src/routes.ts`` was told to "address EVERY point in
+    the QC feedback", and the feedback was the kernel's own sentence
+    twice over, with the real defects at the bottom of it. The brief
+    said "the notes below say why" and then "There are no reviewer
+    notes for this file", in the same paragraph.
+
+    So the reviewer's notes are read OUT of the note: everything after
+    the LAST marker. A piece whose notes are a plain verdict keeps them
+    whole, and the warning about a file that has moved on stays in
+    front.
+    """
+    text = str(notes or "")
+    if not text:
+        return ""
+    head = ""
+    if text.startswith(_STALE_NOTES_HEAD):
+        head = _STALE_NOTES_WARNING
+        text = text[len(_STALE_NOTES_WARNING):].strip()
+    idx = text.rfind(_REVIEWER_NOTES_MARKER)
+    if idx >= 0:
+        text = text[idx + len(_REVIEWER_NOTES_MARKER):].strip()
+    if text.startswith(REJECTION_STILL_OWES):
+        # The kernel's own fact about the file, and nothing else under
+        # it: the reviewer said nothing, so there are no notes.
+        text = text[len(REJECTION_STILL_OWES):].strip()
+    return (head + text).strip()
+
+def _piece_file_name_of(piece: Any) -> str:
+    """The FILE a piece owns, by name. ONE reader for a piece."""
+    if isinstance(piece, dict):
+        spec = piece.get("spec") or {}
+        path = str(piece.get("deliverable_path") or "")
+    else:
+        spec = getattr(piece, "spec", None) or {}
+        path = str(getattr(piece, "deliverable_path", "") or "")
+    if not path and isinstance(spec, dict):
+        path = str(spec.get("output_path") or "")
+    name = path.rsplit("/", 1)[-1].strip() if path else ""
+    return name
+
+
+def _piece_field(piece: Any, name: str, default: Any = "") -> Any:
+    """One field of a piece, in either shape."""
+    if isinstance(piece, dict):
+        return piece.get(name, default)
+    return getattr(piece, name, default)
+
+
+def _piece_path_of(piece: Any) -> str:
+    """The workspace-relative path of the file a piece owns."""
+    if isinstance(piece, dict):
+        spec = piece.get("spec") or {}
+        path = str(piece.get("deliverable_path") or "")
+    else:
+        spec = getattr(piece, "spec", None) or {}
+        path = str(getattr(piece, "deliverable_path", "") or "")
+    if not path and isinstance(spec, dict):
+        path = str(spec.get("output_path") or "")
+    return path
+
+
+def _reviewer_verdict_for_a_file(pieces: list[Any],
+                                  file_name: str) -> tuple[str, str]:
+    """The reviewer's OWN last verdict on a file, and the bytes it judged.
+
+    v2.2.237. THE REVIEWER'S VERDICT IS ABOUT THE REVIEWER'S BYTES.
+
+    A piece's ``spec.qc_feedback`` is INHERITED: it is the verdict on the
+    version that piece REVISES. So a chain of revisions carries one
+    verdict down every generation -- and it describes a version of the
+    file that stopped existing generations ago.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), measured on the
+    v2.2.236 build. The Programmer was asked to redo ``app.js`` with the
+    reviewer's notes "1) app.js IS MISSING FROM THE JOB FOLDER" -- while
+    app.js sat on disk with seventeen thousand bytes, and the notes came
+    from a review of a set that had no app.js in it at all. The worker
+    could not reconcile the notes with the disk, so it spent a whole turn
+    LOOKING for the truth (fourteen reads: the verdict file, the brief
+    extract, the package manifest, the stylesheet twice, the script in
+    three slices, the conversation log) and wrote nothing. The job could
+    neither ship nor fail.
+
+    So the notes for a file are the reviewer's OWN last verdict on that
+    file -- the newest piece the reviewer actually rejected, read from
+    its ``last_notes`` -- and not a verdict inherited down a chain of
+    revisions.
+
+    Returns ``(notes, judged_hash)``. The hash is the bytes the reviewer
+    judged, so the caller can say whether the file on disk is still those
+    bytes.
+    """
+    best_notes = ""
+    best_hash = ""
+    best_at = -1.0
+    for piece in pieces or []:
+        if _piece_file_name_of(piece) != file_name:
+            continue
+        if str(_piece_field(piece, "last_verdict", "") or "") != "fail":
+            continue
+        # v2.2.258. The reviewer's VERDICT, without the kernel's own
+        # sentence wrapped around it.
+        notes = reviewer_notes_only(
+            str(_piece_field(piece, "last_notes", "") or ""))
+        if not notes:
+            continue
+        try:
+            at = float(_piece_field(piece, "created_at", 0) or 0)
+        except (TypeError, ValueError):
+            at = 0.0
+        if at >= best_at:
+            best_at = at
+            best_notes = notes
+            best_hash = str(_piece_field(piece, "qc_file_hash", "") or "")
+    return best_notes, best_hash
+
+
+def _notes_about_the_file_on_disk(pieces: list[Any], piece: Any,
+                                   by_id: dict[str, Any],
+                                   hash_reader: Any = None) -> str:
+    """The notes for a piece's FILE, and the warning when they are old."""
+    file_name = _piece_file_name_of(piece)
+    notes = ""
+    judged = ""
+    if file_name:
+        notes, judged = _reviewer_verdict_for_a_file(pieces, file_name)
+    if not notes:
+        # No reviewer has ruled on this file since: fall back to the chain,
+        # which is the v2.2.204 rule and still the best thing the kernel
+        # has.
+        return _notes_down_the_chain(piece, by_id)
+    if hash_reader is not None and judged:
+        path = _piece_path_of(piece)
+        try:
+            current = str(hash_reader(path) or "") if path else ""
+        except Exception:  # noqa: BLE001
+            current = ""
+        if current and current != judged:
+            notes = _STALE_NOTES_WARNING + notes
+    return notes
+
+
+#: v2.2.237. THE WARNING THAT GOES BEFORE THE NOTES.
+#:
+#: The reviewer's notes are about a VERSION of the file. When the file on
+#: disk has been rewritten since, the notes are still the best thing the
+#: kernel has -- but they are not the whole truth, and a worker that reads
+#: them as the whole truth will either re-fix what is already fixed or
+#: (worse) conclude that the file on disk is not the file it was asked
+#: about, and go looking for the truth instead of writing.
+
+def _piece_file_name_of(piece: Any) -> str:
+    """The FILE a piece owns, by name. ONE reader for a piece."""
+    if isinstance(piece, dict):
+        spec = piece.get("spec") or {}
+        path = str(piece.get("deliverable_path") or "")
+    else:
+        spec = getattr(piece, "spec", None) or {}
+        path = str(getattr(piece, "deliverable_path", "") or "")
+    if not path and isinstance(spec, dict):
+        path = str(spec.get("output_path") or "")
+    name = path.rsplit("/", 1)[-1].strip() if path else ""
+    return name
+
+
+def _piece_field(piece: Any, name: str, default: Any = "") -> Any:
+    """One field of a piece, in either shape."""
+    if isinstance(piece, dict):
+        return piece.get(name, default)
+    return getattr(piece, name, default)
+
+
+def _piece_path_of(piece: Any) -> str:
+    """The workspace-relative path of the file a piece owns."""
+    if isinstance(piece, dict):
+        spec = piece.get("spec") or {}
+        path = str(piece.get("deliverable_path") or "")
+    else:
+        spec = getattr(piece, "spec", None) or {}
+        path = str(getattr(piece, "deliverable_path", "") or "")
+    if not path and isinstance(spec, dict):
+        path = str(spec.get("output_path") or "")
+    return path
+
+
+def _reviewer_verdict_for_a_file(pieces: list[Any],
+                                  file_name: str) -> tuple[str, str]:
+    """The reviewer's OWN last verdict on a file, and the bytes it judged.
+
+    v2.2.237. THE REVIEWER'S VERDICT IS ABOUT THE REVIEWER'S BYTES.
+
+    A piece's ``spec.qc_feedback`` is INHERITED: it is the verdict on the
+    version that piece REVISES. So a chain of revisions carries one
+    verdict down every generation -- and it describes a version of the
+    file that stopped existing generations ago.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), measured on the
+    v2.2.236 build. The Programmer was asked to redo ``app.js`` with the
+    reviewer's notes "1) app.js IS MISSING FROM THE JOB FOLDER" -- while
+    app.js sat on disk with seventeen thousand bytes, and the notes came
+    from a review of a set that had no app.js in it at all. The worker
+    could not reconcile the notes with the disk, so it spent a whole turn
+    LOOKING for the truth (fourteen reads: the verdict file, the brief
+    extract, the package manifest, the stylesheet twice, the script in
+    three slices, the conversation log) and wrote nothing. The job could
+    neither ship nor fail.
+
+    So the notes for a file are the reviewer's OWN last verdict on that
+    file -- the newest piece the reviewer actually rejected, read from
+    its ``last_notes`` -- and not a verdict inherited down a chain of
+    revisions.
+
+    Returns ``(notes, judged_hash)``. The hash is the bytes the reviewer
+    judged, so the caller can say whether the file on disk is still those
+    bytes.
+    """
+    best_notes = ""
+    best_hash = ""
+    best_at = -1.0
+    for piece in pieces or []:
+        if _piece_file_name_of(piece) != file_name:
+            continue
+        if str(_piece_field(piece, "last_verdict", "") or "") != "fail":
+            continue
+        notes = str(_piece_field(piece, "last_notes", "") or "").strip()
+        if not notes:
+            continue
+        try:
+            at = float(_piece_field(piece, "created_at", 0) or 0)
+        except (TypeError, ValueError):
+            at = 0.0
+        if at >= best_at:
+            best_at = at
+            best_notes = notes
+            best_hash = str(_piece_field(piece, "qc_file_hash", "") or "")
+    return best_notes, best_hash
+
+
+def _notes_about_the_file_on_disk(pieces: list[Any], piece: Any,
+                                   by_id: dict[str, Any],
+                                   hash_reader: Any = None) -> str:
+    """The notes for a piece's FILE, and the warning when they are old."""
+    file_name = _piece_file_name_of(piece)
+    notes = ""
+    judged = ""
+    if file_name:
+        notes, judged = _reviewer_verdict_for_a_file(pieces, file_name)
+    if not notes:
+        # No reviewer has ruled on this file since: fall back to the chain,
+        # which is the v2.2.204 rule and still the best thing the kernel
+        # has.
+        return _notes_down_the_chain(piece, by_id)
+    if hash_reader is not None and judged:
+        path = _piece_path_of(piece)
+        try:
+            current = str(hash_reader(path) or "") if path else ""
+        except Exception:  # noqa: BLE001
+            current = ""
+        if current and current != judged:
+            notes = _STALE_NOTES_WARNING + notes
+    return notes
+
+
+def _piece_id(piece: Any) -> str:
+    """The id of a piece, in either shape."""
+    if isinstance(piece, dict):
+        return str(piece.get("id") or "")
+    return str(getattr(piece, "id", "") or "")
+
+
+def _piece_notes(piece: Any) -> tuple[str, str]:
+    """The notes a piece carries, and the piece it revises.
+
+    The notes are the piece's OWN ``spec.qc_feedback`` first -- that is
+    the reviewer's verdict on the version it revises -- and then its
+    ``last_notes``. A piece in EITHER shape answers the same way, so the
+    kernel and the control plane cannot give two different answers about
+    the same file.
+    """
+    # v2.2.258. The reviewer's notes, and not the kernel's wrapper.
+    #
+    # v2.2.261. A SPEC THAT IS NOT A DICT IS NOT A CRASH.
+    #
+    # A piece's spec is a dict -- but the MODEL can write a string into
+    # the field (it did: "URGENT - the manifest still on disk is the OLD
+    # rejected revision. Overwrite it now with write_file..."), and the
+    # piece was stored with that string as its spec. The reader below
+    # called ``spec.get`` on it and raised, and the exception came out of
+    # the rescue planner -- so the plan was EMPTY, the resume said "the
+    # kernel could not plan a replacement for this job", and the job sat
+    # parked with every route into it closed.
+    #
+    # Live proof -- the LumiGreet job (8d350c8a), 2026-10-29, piece
+    # f128b7ae: "could not read the failed pieces of 8d350c8a" /
+    # AttributeError: 'str' object has no attribute 'get'.
+    if isinstance(piece, dict):
+        spec = piece_spec(piece)
+        notes = reviewer_notes_only(str(spec.get("qc_feedback") or ""))
+        if not notes:
+            notes = reviewer_notes_only(str(piece.get("last_notes") or ""))
+        return notes, str(spec.get("revision_of") or "")
+    spec = piece_spec(piece)
+    notes = reviewer_notes_only(str(spec.get("qc_feedback") or ""))
+    if not notes:
+        notes = reviewer_notes_only(str(getattr(piece, "last_notes", "") or ""))
+    return notes, str(spec.get("revision_of") or "")
+
+
+def _notes_down_the_chain(piece: Any, by_id: dict[str, Any]) -> str:
+    """The notes for a piece, from the piece or from the chain it revises.
+
+    v2.2.204. The chain is walked through ``spec.revision_of``. The
+    piece's OWN spec comes first (that is the QC's verdict on the
+    version it revises), then its notes, and then the piece it revises,
+    and so on.
+
+    v2.2.205. The walk itself moved into ``_piece_notes`` so the
+    control plane -- which reads the store's plain dicts -- and the
+    kernel -- which reads its own objects -- walk the chain the SAME
+    way. One walk, one answer.
+    """
+    seen: set[str] = set()
+    cur: Any = piece
+    while cur is not None:
+        cid = _piece_id(cur)
+        if cid in seen:
+            return ""
+        seen.add(cid)
+        notes, rev = _piece_notes(cur)
+        if notes:
+            return notes
+        cur = by_id.get(rev) if rev else None
+    return ""
+
+
+def notes_for_piece(pieces: Any, subtask_id: str,
+                    current_hash: str = "") -> str:
+    """The notes a piece carries, read down the WHOLE revision chain.
+
+    v2.2.205. WHY THIS IS PUBLIC.
+
+    The customer asked: "do rejections come with explanations so they
+    can be fixed?" The answer has to be shown IN THE PRODUCT, and the
+    product reads the legacy store -- the plain dicts of
+    ``subtasks.json`` -- not the kernel's objects.
+
+    So this is the same reader the kernel uses, pointed at a list of
+    pieces in EITHER shape. One walk of the chain, one answer: what the
+    customer is shown and what the worker was told cannot disagree.
+
+    ``pieces`` is a list of pieces -- dicts from the store, or the
+    kernel's own objects.
+    """
+    if not pieces or not subtask_id:
+        return ""
+    by_id: dict[str, Any] = {}
+    for piece in pieces:
+        cid = _piece_id(piece)
+        if cid:
+            by_id[cid] = piece
+    piece = by_id.get(str(subtask_id))
+    if piece is None:
+        return ""
+    notes = _notes_about_the_file_on_disk(list(by_id.values()), piece, by_id)
+    if current_hash:
+        file_name = _piece_file_name_of(piece)
+        judged = ""
+        if file_name:
+            _, judged = _reviewer_verdict_for_a_file(
+                list(by_id.values()), file_name)
+        if judged and judged != current_hash:
+            notes = _STALE_NOTES_WARNING + notes
+    return notes
+
+
+def piece_redo_notes(tasks: Any, task_id: str, subtask_id: str,
+                     current_hash: str = "") -> str:
+    """The notes a worker needs to REDO this file.
+
+    v2.2.204. THE NOTES MUST SURVIVE THE CHAIN.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27. The reviewer rejected index.html with three must-fix
+    items. The piece that carried the notes was superseded by a
+    revision; the revision carried them in its spec; the piece after
+    that carried nothing, and neither did the next eleven. So the
+    worker was asked to "address every point in the QC's feedback" with
+    no feedback to address, and it spent its turn looking for the notes
+    instead of writing the file. The kernel called that a failure and
+    replaced the piece -- with the notes already lost.
+
+    So the notes are read from the WHOLE chain: the piece's own spec
+    first, then the piece it revises, and so on.
+
+    One reader, so the message that asks for the redo and the
+    replacement brief cannot give the worker two different sets of
+    notes.
+    """
+    if tasks is None or not subtask_id:
+        return ""
+    try:
+        subs = tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001
+        return ""
+    by_id = {str(getattr(s, "id", "") or ""): s for s in subs}
+    piece = by_id.get(str(subtask_id))
+    if piece is None:
+        return ""
+    return notes_for_piece(subs, str(subtask_id), current_hash)
+
+
+def revision_redo_note(notes: str, wrote_nothing: bool = False,
+                        path: str = "") -> str:
+    """THE MESSAGE THAT ASKS FOR THE REDO -- with the notes in it.
+
+    v2.2.204. One builder, so the refusal in the worker and the note
+    from the watchdog cannot tell the worker two different things about
+    the same file. And the notes ARE IN IT: a worker told to address
+    notes it cannot see cannot address them.
+
+    v2.2.253. AND IT IS TRUE.
+
+    The message used to say "the file at that path is still the version
+    the QC REJECTED" -- for EVERY refused hand-over. But a hand-over is
+    also refused when the worker simply has not written the file yet,
+    and then the QC rejected nothing at all: there is no verdict, no
+    notes, and no "the version you must replace".
+
+    Live proof -- the LumiGreet job (8d350c8a), the Programmer's own
+    inbox, 21:19 (the customer's paste), fifteen times in two minutes:
+
+        This is a REVISION. The file at that path is still the version
+        the QC REJECTED -- it has not changed since the QC ruled on it.
+        ...
+        There are no reviewer notes for this file. Redo it from the
+        deliverable's own requirements.
+
+    The file was ``tests/integration/api.test.ts``: it was never on
+    disk, and the QC never ruled on it. A worker told to replace a
+    verdict that does not exist has nothing to replace -- and it reads
+    the same impossible instruction fifteen times.
+
+    So the message now says what is true: either the QC rejected THIS
+    file (and here are its notes), or the worker has not written the
+    file yet (and here is the path to write).
+    """
+    where = str(path or "").strip()
+    # v2.2.256. THE PATH AND THE ACTION ARE IN EVERY VARIANT.
+    #
+    # The message used to say "the file at THAT PATH" -- a dangling
+    # reference, in a message sent to a worker that has to write one
+    # exact file -- and the variant that talks about a rejected file
+    # never named ``write_file`` at all. A worker told to "write the file
+    # again" without the path guesses, and the guess lands outside the
+    # job folder (v2.2.242).
+    #
+    # And the "no verdict on it" line was FALSE whenever the chain DID
+    # carry the reviewer's notes: the reviewer had ruled on the version
+    # on disk, and those notes are exactly what the worker needs. So the
+    # notes go in, and the line says what is true -- the reviewer has no
+    # verdict on THIS attempt.
+    if wrote_nothing:
+        text = (
+            "Your piece is a revision and the file has NOT been written "
+            "yet"
+            + (f" -- the file at {where} is still the old version."
+               if where else ".")
+            + " The reviewer has no verdict on THIS attempt, because you "
+            "have not written anything yet. Write it now: write_file(path="
+            + (f'"{where}"' if where else '"<the path in your assignment>"')
+            + ", content=...) with the finished file, and only then hand "
+            "it to the QC. Do not hand over the file that is already "
+            "there: it is the old one.")
+        notes = str(notes or "").strip()
+        if notes:
+            text += ("\n\nTHE REVIEWER'S NOTES ON THE VERSION YOU MUST "
+                     "REPLACE:\n" + notes)
+        else:
+            text += ("\n\nThere are no reviewer notes for this file. "
+                     "Redo it from the deliverable's own requirements.")
+        return text
+    text = (
+        "This is a REVISION. The file at "
+        + (where if where else "that path")
+        + " is still the version the QC REJECTED -- it has not changed "
+        "since the QC ruled on it. Redo the work: address every point in "
+        "the QC's feedback and write a DIFFERENT file now: write_file(path="
+        + (f'"{where}"' if where else '"<the path in your assignment>"')
+        + ", content=...) with the finished file, and only then send it to "
+        "the QC. Do not hand over the file that is already there; it is "
+        "the one that was rejected.")
+    notes = str(notes or "").strip()
+    if notes:
+        text += ("\n\nTHE REVIEWER'S NOTES ON THE VERSION YOU MUST REPLACE:\n"
+                 + notes)
+    else:
+        text += ("\n\nThere are no reviewer notes for this file. Redo it "
+                 "from the deliverable's own requirements.")
+    return text
+
+
+def live_piece_files(tasks: Any, task_id: str) -> dict[str, str]:
+    """The files the LIVE pieces of a job own, and the piece that owns each.
+
+    v2.2.202. A file a RUNNING piece owns is IN FLIGHT: the job does not
+    owe that file again, so a replacement must not be planned for it.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27. The stall watchdog resumed the job in place every thirty
+    seconds and each resume planned a replacement for the pieces that
+    had failed. A replacement for a file is a NEW piece for that file,
+    so a worker that was already writing it ended up with two owners --
+    and the plan lock superseded one of them, which ended the worker's
+    turn with "your subtask is superseded; ending turn" and threw the
+    work away. 412 pieces in one afternoon; not one file changed.
+
+    It lives HERE, next to the other file readers, so the rescue planner
+    and the reader cannot disagree.
+    """
+    out: dict[str, str] = {}
+    if tasks is None:
+        return out
+    try:
+        subs = tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001
+        return out
+    for s in subs:
+        state = getattr(s, "state", None)
+        state = getattr(state, "value", state)
+        if str(state) != "running":
+            continue
+        spec = getattr(s, "spec", None) or {}
+        path = piece_output_path(
+            spec, str(getattr(s, "deliverable_path", "") or ""))
+        if not path:
+            continue
+        # v2.2.242. The key is the PATH inside the job folder, so a
+        # piece writing "frontend/index.html" does not look like the
+        # owner of "backend/index.html".
+        name = job_relative_name(path, task_id).lower()
+        if name and name not in out:
+            out[name] = str(getattr(s, "id", "") or "")
+    return out
+
+
+def owed_declared_files(tasks: Any, task_id: str,
+                        declared: Any) -> list[dict[str, Any]]:
+    """The DECLARED files that no live piece owns. ONE reader.
+
+    v2.2.224. WHY THIS EXISTS.
+
+    Live proof -- the LumiGreet job (69d124c5), measured on the v2.2.223
+    build. The job declared six files. Five of them had a live owner
+    (passed, failed or running). ``app.js`` had SEVENTEEN pieces over the
+    job's life and EVERY one of them was SUPERSEDED, so no piece owned it
+    any more.
+
+    The kernel's rescue plan replaces the FAILED pieces
+    (``failed_piece_replacements``), so ``app.js`` was never in it: the
+    file was never written, and the customer saw a set that was missing a
+    file with nobody on the hook for it.
+
+    So OWED is its own question: "declared, and no piece owns it". A piece
+    owns its file while it is NOT superseded -- running, ready, blocked,
+    failed or passed. A FAILED piece still owns its file: the rescue
+    planner replaces that one. A SUPERSEDED piece owns nothing.
+
+    Each owed file is reported with the role that last wrote it -- so the
+    replacement goes to the same kind of worker -- and with that piece's
+    id, so the replacement can carry ``spec.revision_of`` and the plan lock
+    knows the plan is a revision and not a duplicate.
+    """
+    out: list[dict[str, Any]] = []
+    if tasks is None:
+        return out
+    names = [str(n).strip() for n in (declared or []) if str(n).strip()]
+    if not names:
+        return out
+    try:
+        subs = tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001
+        return out
+    owned: set[str] = set()
+    last_piece: dict[str, Any] = {}
+    for s in subs:
+        state = getattr(s, "state", None)
+        state = getattr(state, "value", state)
+        spec = getattr(s, "spec", None) or {}
+        path = piece_output_path(
+            spec, str(getattr(s, "deliverable_path", "") or ""))
+        if not path:
+            continue
+        # v2.2.242. The key is the PATH inside the job folder. A
+        # basename comparison said "frontend/src/App.tsx" was not the
+        # file "App.tsx", so every declared file whose piece had failed
+        # was ALSO reported as owed -- and the rescue plan named it
+        # twice.
+        name = job_relative_name(path, task_id)
+        if not name:
+            continue
+        key = name.lower()
+        if str(state) != "superseded":
+            owned.add(key)
+        # The MOST RECENT piece that named the file is the one whose role
+        # the replacement copies and whose id the replacement revises.
+        prev = last_piece.get(key)
+        if prev is None or float(getattr(s, "updated_at", 0) or 0) >= float(
+                getattr(prev, "updated_at", 0) or 0):
+            last_piece[key] = s
+    for name in names:
+        key = job_relative_name(name, task_id).lower()
+        if not key or key in owned:
+            continue
+        piece = last_piece.get(key)
+        out.append({
+            "file": name.strip(),
+            "role": str(getattr(piece, "assigned_to", "") or "") if piece else "",
+            "subtask_id": str(getattr(piece, "id", "") or "") if piece else "",
         })
     return out
 
@@ -683,3 +1513,51 @@ def _same_path(left: str, right: str) -> bool:
     if os.name == "nt":
         return str(left).lower() == str(right).lower()
     return str(left) == str(right)
+
+
+#: v2.2.213. The words that start an OWNERSHIP claim in a piece's
+#: brief. A piece that REFERENCES a file ("it must serve index.html")
+#: does not own it; a piece that says "you own ..." does.
+_OWNERSHIP_CLAIM = re.compile(
+    r"\byou(?:\s+also)?\s+(?:own|are\s+responsible\s+for|write|produce)\b"
+    r"|\bthis\s+piece\s+(?:owns|delivers|writes)\b"
+    r"|\byour\s+(?:file|deliverable|output)\b",
+    re.IGNORECASE,
+)
+
+
+def piece_claimed_files(spec: Any, declared: Any) -> list[str]:
+    """The declared files a piece CLAIMS to own.
+
+    v2.2.213. ONE reader, so the plan's check and the worker's own
+    view of the world cannot disagree.
+
+    The claim is in the piece's brief, and it is an OWNERSHIP claim
+    ("you own app.js, index.html, sw.js, manifest.webmanifest"), not a
+    mention ("it must serve index.html, styles.css"). So the reader
+    looks at the OWNERSHIP sentences of the brief and counts the
+    declared files named in them.
+
+    A piece that claims nothing owns only the file its ``output_path``
+    names -- which is what the kernel already believed.
+
+    ``declared`` is the job's list of files it must deliver. A file
+    that is not declared is not counted: naming it is not a claim on
+    the deliverable.
+    """
+    names = [str(d) for d in (declared or []) if str(d)]
+    if not names:
+        return []
+    if not isinstance(spec, dict):
+        return []
+    brief = str(spec.get("brief") or "")
+    if not brief:
+        return []
+    claimed: list[str] = []
+    for sentence in re.split(r"(?<=[.!?\n])\s+", brief):
+        if not _OWNERSHIP_CLAIM.search(sentence):
+            continue
+        for name in names:
+            if name in sentence and name not in claimed:
+                claimed.append(name)
+    return claimed

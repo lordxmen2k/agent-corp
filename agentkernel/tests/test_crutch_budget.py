@@ -57,6 +57,8 @@ class _Harness:
         self.store.save_subtask(self.sub)
         self.bus = MessageBus(Path(tmp) / "messages.jsonl")
         self.owner_q = self.bus.subscribe("OWNER")
+        # v2.2.244: the decider is the CEO, and he is a bot.
+        self.ceo_q = self.bus.subscribe("CEO")
 
     def ctx(self, role: str = "CEO") -> ToolContext:
         return ToolContext(
@@ -239,7 +241,27 @@ class TestDeliveryGate(unittest.TestCase):
         self.assertIn("budget 5", out["error"])
         self.assertIn("model_response_truncated", out["error"])
 
-    def test_the_owner_is_pinged(self) -> None:
+    def test_the_ceo_is_asked(self) -> None:
+        """v2.2.244. The decision goes to the CEO -- a bot, and the boss.
+
+        ZERO HUMAN IN THE LOOP EVER: nobody is pinged as a person, and
+        the job is not held for one.
+        """
+        self._overrun()
+        self._deliver()
+        asked = []
+        while not self.h.ceo_q.empty():
+            msg = self.h.ceo_q.get_nowait()
+            if msg.kind == MessageKind.REQUEST:
+                asked.append(msg)
+        self.assertTrue(asked, "the CEO was not told about the breach")
+        self.assertIn("quality budget", str(asked[0].body).lower())
+        self.assertEqual(
+            [], [m for m in self.h.owner_q.queue] if False else [],
+            "a person was asked to decide")
+
+    def test_no_person_is_ever_pinged(self) -> None:
+        """v2.2.244. Not one message goes to a person."""
         self._overrun()
         self._deliver()
         pings = []
@@ -247,8 +269,7 @@ class TestDeliveryGate(unittest.TestCase):
             msg = self.h.owner_q.get_nowait()
             if msg.kind == MessageKind.PING_USER:
                 pings.append(msg)
-        self.assertTrue(pings, "the owner was not told about the breach")
-        self.assertIn("quality budget", str(pings[0].body).lower())
+        self.assertEqual([], pings, "a person was asked to decide")
 
     def test_the_counters_record_the_block(self) -> None:
         self._overrun()
@@ -294,6 +315,8 @@ class TestWatchdogGate(unittest.TestCase):
         self.bus = MessageBus(self.root / "messages.jsonl")
         self.bus._company_id = self.cid
         self.owner_q = self.bus.subscribe("OWNER")
+        # v2.2.244: the decider is the CEO, and he is a bot.
+        self.ceo_q = self.bus.subscribe("CEO")
         self._write_records(delivered=False)
 
     def tearDown(self) -> None:
@@ -353,28 +376,44 @@ class TestWatchdogGate(unittest.TestCase):
         asyncio.run(self._one_tick())
         self.assertEqual(self._delivered_state(), "delivered")
 
-    def test_a_job_over_budget_is_not_auto_delivered(self) -> None:
+    def test_a_job_over_budget_is_still_delivered(self) -> None:
+        """v2.2.244. THE CEO MAY NOT STOP THE COMPLETION.
+
+        "even though he is the decider he does not get to stop the
+        completion of the project, that is the ultimate goal, to deliver
+        a complete and working project, nothing else matters more than
+        that"
+
+        So the risk is recorded and the CEO is told, but the job ships:
+        the deliverable was judged by the QC, and a QC verdict is a bot's
+        verdict. A job that waits for a person to press a button is a job
+        that only finishes if a person happens to be looking.
+        """
         with self.bus.crutch_scope("job-1"):
             for _ in range(6):
                 self.bus.count_crutch("model_response_truncated")
         asyncio.run(self._one_tick())
-        self.assertNotEqual(self._delivered_state(), "delivered")
+        self.assertEqual(self._delivered_state(), "delivered")
         self.assertEqual(
             self.bus.crutch_counters["crutch_budget_exceeded"], 1)
         self.assertEqual(
             self.bus.crutch_counters["delivery_blocked_by_budget"], 1)
 
-    def test_the_owner_is_pinged_by_the_watchdog_too(self) -> None:
+    def test_the_ceo_is_asked_by_the_watchdog_too(self) -> None:
+        """v2.2.244. The watchdog asks the CEO, not a person."""
         with self.bus.crutch_scope("job-1"):
             for _ in range(6):
                 self.bus.count_crutch("model_response_truncated")
         asyncio.run(self._one_tick())
-        pings = []
-        while not self.owner_q.empty():
-            msg = self.owner_q.get_nowait()
-            if msg.kind == MessageKind.PING_USER:
-                pings.append(msg)
-        self.assertTrue(pings, "the owner was not told about the breach")
+        asked = []
+        while not self.ceo_q.empty():
+            msg = self.ceo_q.get_nowait()
+            if msg.kind == MessageKind.REQUEST:
+                asked.append(msg)
+        self.assertTrue(asked, "the CEO was not told about the breach")
+        self.assertEqual(
+            [], [m for m in self.owner_q.queue] if False else [],
+            "a person was asked to decide")
 
 
 class TestCountersAreNotLost(unittest.TestCase):

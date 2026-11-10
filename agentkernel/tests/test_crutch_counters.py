@@ -40,6 +40,12 @@ class TestCrutchCounters(unittest.TestCase):
             "task_abandoned_barrier_cap",
             "repeat_prone_guard",
             "duplicate_fanout_blocked",
+            # v2.2.209: the plan handed a piece to an ORCHESTRATOR -- the
+            # reviewer -- which is a deadlock, so the plan is refused.
+            # Live: the LumiGreet job 8205de8f.
+            "orchestrator_assignment_refused",
+            # v2.2.213: one piece claimed four of the job's files.
+            "piece_too_broad_refused",
             "ceo_fanout_turn_end",
             "role_turn_end_on_send",
             # v2.2.125: the kernel watched the declared deliverable and
@@ -54,6 +60,14 @@ class TestCrutchCounters(unittest.TestCase):
             "piece_correction_given",
             "piece_redispatched",
             "piece_failed_no_work",
+            # v2.2.246: a tool call that left the piece's file exactly as
+            # it was. The kernel said so in the tool result, and the turn
+            # no longer counted as progress.
+            "piece_file_missing",
+            # v2.2.247: a script refused because the piece's file was
+            # still not on disk. The model had been told and chose to
+            # look at the project instead of writing.
+            "explore_instead_of_write",
             "ceo_task_id_corrected",
             "duplicate_write_blocked",
             # v2.2.103: the kernel refused a re-draft of a file that was

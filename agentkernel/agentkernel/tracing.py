@@ -298,6 +298,42 @@ def record(span: Span) -> None:
             "could not write the %s span", getattr(span, "kind", "?"))
 
 
+def save_refused_request(company_id: str, task_id: str,
+                         payload: dict[str, Any]) -> str:
+    """Keep the request a provider REFUSED, so the refusal is diagnosable.
+
+    v2.2.199. A 400 from a provider is a sentence about a REQUEST, and
+    the request is the one thing nobody could see: the call went out,
+    the provider said no, and the kernel threw the payload away and kept
+    only the sentence. Three hundred refusals later there was no way to
+    tell WHICH part of the request the provider objected to.
+
+    What is kept is the SHAPE of the conversation -- every message with
+    its role, the tool calls it declares, the tool call it answers --
+    because that is where a provider's tool contract is broken. The
+    content is kept as a length and a head: this is a diagnostic, not a
+    second copy of the company's data.
+    """
+    try:
+        cid = str(company_id or "")
+        if not cid:
+            return ""
+        target = (_trace_dir(cid, str(task_id or "") or UNATTRIBUTED)
+                  / ("refused-%d-%s.json" % (int(time.time() * 1000),
+                                             uuid.uuid4().hex[:8])))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
+        tmp.replace(target)
+        return str(target)
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger("agent-corp.tracing").exception(
+            "could not write the refused request")
+        return ""
+
+
 def spans_for_task(company_id: str, task_id: str) -> list[dict[str, Any]]:
     """Every span of one job, oldest first.
 

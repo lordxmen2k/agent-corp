@@ -403,7 +403,32 @@ class TestTheStallPathRollsBackTheChange(unittest.TestCase):
 
 
 class TestTheStallPathStillFailsAnOrdinaryJob(unittest.TestCase):
-    """A failed piece that is NOT a change is the job's own business."""
+    """A failed piece that is NOT a change is the job's own business.
+
+    v2.2.259. THE JOB RESUMES IN PLACE, AND THIS TEST SAYS WHY.
+
+    This test used to require the job to FAIL. It was written against
+    v2.2.187, whose rule was "a resume that dispatches nothing is not a
+    resume": the rescue plan named a piece that had ALREADY PASSED, the
+    READY transition was refused ("the piece is passed and may not start
+    again"), the plan dispatched nothing, and the job failed instead of
+    hanging.
+
+    But the cause was the DEDUPE, not the stall. A plan that asks for
+    work to be done AGAIN has to create a NEW piece, and it did not: it
+    reused the piece that was over. So the job failed for the wrong
+    reason, and "the job failed" is not the same as "the job is done" --
+    and the customer asked for a job that is DONE.
+
+    v2.2.180 says what should happen: "the failed pieces get
+    replacements that carry the reviewer's notes, and the crew does the
+    work it was asked to do". So the rescue dispatches a replacement and
+    the job carries on.
+
+    The guarantee that matters is KEPT, and is now its own test: the job
+    must never HANG. When the rescue really cannot dispatch anything,
+    the job still fails.
+    """
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -417,13 +442,40 @@ class TestTheStallPathStillFailsAnOrdinaryJob(unittest.TestCase):
         self.h.close()
         self._tmp.cleanup()
 
-    def test_the_job_still_fails(self):
+    def _fail_stalled(self) -> None:
         loop = asyncio.new_event_loop()
         try:
             loop.run_until_complete(
                 self.h.bus._fail_stalled_task(self.h.task.id, "Programmer", 3))
         finally:
             loop.close()
+
+    def test_the_job_resumes_in_place(self):
+        """THE FIX. The rescue dispatches the replacement, so the job goes on."""
+        self._fail_stalled()
+        self.assertEqual(TaskState.IN_PROGRESS,
+                         self.h.store.get(self.h.task.id).state)
+
+    def test_a_new_piece_carries_the_work(self):
+        """THE FIX. A new attempt, not the piece that was over."""
+        before = {s.id for s in self.h.store.all_subtasks(
+            parent_id=self.h.task.id)}
+        self._fail_stalled()
+        after = [s for s in self.h.store.all_subtasks(parent_id=self.h.task.id)
+                 if s.id not in before]
+        self.assertTrue(after, "no piece was dispatched for the work")
+        self.assertIn(after[0].state, (SubtaskState.READY,
+                                       SubtaskState.RUNNING),
+                      "the replacement did not start")
+
+    def test_a_job_the_rescue_cannot_move_still_fails(self):
+        """THE GUARANTEE. The job never HANGS."""
+        import agentkernel.agent as agent_module
+        original = agent_module._replacement_rescue_plan
+        agent_module._replacement_rescue_plan = lambda *a, **k: []
+        self.addCleanup(setattr, agent_module, "_replacement_rescue_plan",
+                        original)
+        self._fail_stalled()
         self.assertEqual(TaskState.FAILED,
                          self.h.store.get(self.h.task.id).state)
 

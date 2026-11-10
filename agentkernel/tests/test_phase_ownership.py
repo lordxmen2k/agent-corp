@@ -72,6 +72,8 @@ class _Harness:
         self.store.save_subtask(self.sub)
         self.bus = MessageBus(Path(tmp) / "messages.jsonl")
         self.owner_q = self.bus.subscribe("OWNER")
+        # v2.2.244: the decider is the CEO, and he is a bot.
+        self.ceo_q = self.bus.subscribe("CEO")
 
     def ctx(self, role: str = "CEO") -> ToolContext:
         return ToolContext(
@@ -261,11 +263,14 @@ class TestParkingForAHuman(unittest.TestCase):
         self.assertEqual(self.h.store.get(self.h.task.id).state,
                          TaskState.AWAITING_USER_APPROVAL)
 
-        msgs = self.h.drain(self.h.owner_q)
-        pings = [m for m in msgs if m.kind == MessageKind.PING_USER]
-        self.assertTrue(pings, "the owner must be told a job needs them")
-        self.assertEqual(pings[-1].body.get("reason"), "awaiting human approval")
-        self.assertIn("release", pings[-1].body.get("suggested_action", "").lower())
+        msgs = self.h.drain(self.h.ceo_q)
+        asked = [m for m in msgs if m.kind == MessageKind.REQUEST]
+        self.assertTrue(asked, "the CEO must be told a job needs a decision")
+        self.assertEqual(asked[-1].body.get("reason"), "a job was parked")
+        self.assertEqual(
+            [], [m for m in self.h.drain(self.h.owner_q)
+                 if m.kind == MessageKind.PING_USER],
+            "a person was asked to decide")
 
     def test_parking_is_published_to_the_owner_inbox(self) -> None:
         """The same ping, read off the bus instead of the queue.
@@ -278,12 +283,14 @@ class TestParkingForAHuman(unittest.TestCase):
         self.h.task.transition(TaskState.IN_PROGRESS, by="kernel")
         self.h.store.save(self.h.task)
         self.h.update("awaiting_user_approval")
-        msgs = self.h.drain(self.h.owner_q)
-        pings = [m for m in msgs if m.kind == MessageKind.PING_USER]
-        self.assertTrue(pings)
-        self.assertEqual(pings[-1].body.get("reason"), "awaiting human approval")
-        self.assertIn("release",
-                      pings[-1].body.get("suggested_action", "").lower())
+        msgs = self.h.drain(self.h.ceo_q)
+        asked = [m for m in msgs if m.kind == MessageKind.REQUEST]
+        self.assertTrue(asked)
+        self.assertEqual(asked[-1].body.get("reason"), "a job was parked")
+        self.assertEqual(
+            [], [m for m in self.h.drain(self.h.owner_q)
+                 if m.kind == MessageKind.PING_USER],
+            "a person was asked to decide")
 
     def test_the_watchdog_leaves_a_parked_job_alone(self) -> None:
         """A job parked for a human must NOT be auto-delivered.

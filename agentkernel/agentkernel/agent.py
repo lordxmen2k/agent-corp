@@ -122,6 +122,35 @@ _RECORDING_TOOLS = frozenset({"qc_verdict", "submit_plan"})
 # information; it is a loop.
 _PIECE_CORRECTION_MAX = 2
 
+# v2.2.246: how many times, in ONE turn, the kernel may tell a worker
+# that its file is still not on disk.
+#
+# "jobs need to finnish there is no getting stuck unless its something
+# like the API key stops working bots dont get to decide the completion
+# of the job."
+#
+# The kernel used to count a SUCCESSFUL tool call as progress
+# (v2.2.9), and ``run_python`` succeeds every single time -- so a
+# worker that ran a script fifty times and wrote NOTHING was a worker
+# making progress, and nothing ever said "the file is still not
+# there". The script's output is not the deliverable; the FILE is.
+#
+# Three is enough: once to say it, once to be sure, and once to close
+# the loop. A fourth is noise.
+_PIECE_FILE_NAG_MAX = 3
+
+#: v2.2.264. HOW MANY FILES A WORKER MAY READ BEFORE IT WRITES ITS OWN.
+#:
+#: The worker gets the project's context, then it writes the file it
+#: owes. A read is how it gets the context; a script is how it wastes
+#: the turn. The reads are budgeted so that the budget is spent on the
+#: FILE.
+#:
+#: Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: in five
+#: minutes the Programmer called read_file 65 times, run_python 21 times
+#: and write_file 4 times, and every piece it owned was still empty.
+_PIECE_FILE_LOOK_MAX = 4
+
 # v2.2.133: how many times the kernel may RE-DISPATCH one piece that a
 # worker keeps leaving unfinished.
 #
@@ -147,6 +176,14 @@ _PIECE_REDISPATCH_MAX = 2
 # COO can see; a refusal that repeats for ever is a job nobody is
 # steering.
 _REVISION_HANDOFF_REFUSAL_MAX = 3
+
+# v2.2.226. HOW FAR APART TWO REFUSALS HAVE TO BE TO COUNT AS TWO.
+#
+# A role is a POOL: the Programmer has more than one instance, and each
+# one that picks the piece up finds the file on disk unchanged and
+# refuses the hand-over. Three instances refusing inside the same
+# breath is ONE refusal seen three times -- not three attempts.
+_REVISION_REFUSAL_WINDOW = 30.0
 
 # v2.2.146: how many times the kernel may ask for ONE missing file of a
 # set before it stops asking.
@@ -303,6 +340,91 @@ def _history_groups(history: list[dict[str, Any]]
     return groups
 
 
+def _repair_tool_calls(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """ANSWER EVERY TOOL CALL THE MODEL DECLARED.
+
+    v2.2.236. THE PROVIDER'S CONTRACT IS "A TOOL RESULT FOLLOWS THE TOOL
+    CALL", AND THE KERNEL WAS BREAKING IT.
+
+    The model asks for a tool with an assistant message that NAMES the
+    call (``call_3_0``). The kernel runs the tool and answers with a
+    tool message that carries the SAME id. That is the whole contract.
+
+    But the kernel has several ways to end a turn, and most of them end
+    it BETWEEN the assistant message and the tool result:
+
+      * the stuck guard ("the same tool call 3x in a row") breaks the
+        turn while the call is still standing;
+      * the repeat guard does the same for a read the model keeps making;
+      * the truncation cap breaks the turn after a cut-off answer;
+      * the hand-off in the middle of the tool loop breaks it with the
+        remaining calls of that answer unrun;
+      * the tool cap ends the turn the same way;
+      * a model call that raises returns out of the loop entirely.
+
+    Every one of those leaves an assistant message that DECLARED a call
+    and NO ANSWER to it. The provider reads the WHOLE history, sees the
+    call with no result, and refuses the request:
+
+        invalid params, tool call result does not follow tool call (2013)
+
+    Live proof: the customer's Neuragreet job (13f6a6c9). The Programmer
+    made 1,718 calls, wrote nothing, and the job sat in ``qc_review``
+    for fifteen hours. Sixty-eight refused requests, every one of them
+    this error, and all of them from the SAME dangling assistant
+    message: the history had been compacted down to a marker and one
+    unanswered call, so every model call after that was dead on arrival.
+
+    So the answer is NOT "do not end the turn" -- the guards are right and
+    they stay. The answer is that an unanswered call is ANSWERED, with
+    the truth: the kernel did not run it. The model is told, the
+    protocol holds, and the turn can carry on.
+
+    The answer goes IMMEDIATELY after the assistant message that asked
+    for it, in the order the calls were declared, because that is where
+    the provider looks for it. A tool result that answers no call is
+    dropped: the provider refuses an orphan just as firmly.
+    """
+    if not messages:
+        return messages
+    answers: dict[str, dict[str, Any]] = {}
+    for m in messages:
+        if str(m.get("role") or "") == "tool":
+            tid = str(m.get("tool_call_id") or "")
+            if tid and tid not in answers:
+                answers[tid] = m
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        role = str(m.get("role") or "")
+        if role == "tool":
+            # Emitted by the assistant message that asked for it.
+            continue
+        out.append(m)
+        if role != "assistant":
+            continue
+        calls = m.get("tool_calls") or []
+        if not calls:
+            continue
+        for c in calls:
+            tid = str((c or {}).get("id") or "")
+            if not tid:
+                continue
+            answer = answers.get(tid)
+            if answer is not None:
+                out.append(answer)
+            else:
+                out.append({
+                    "role": "tool",
+                    "tool_call_id": tid,
+                    "content": json.dumps({
+                        "error": ("this call was not executed: the turn "
+                                  "ended before the kernel ran it"),
+                        "not_executed": True,
+                    }, ensure_ascii=False)[:8000],
+                })
+    return out
+
+
 def _compact_history(history: list[dict[str, Any]],
                      max_chars: int | None = None) -> list[dict[str, Any]]:
     """Drop the OLDEST history so the context stays affordable.
@@ -325,6 +447,10 @@ def _compact_history(history: list[dict[str, Any]],
        needs to know that something was dropped, or it treats the gap
        as the conversation never happening.
     """
+    # v2.2.236: EVERY DECLARED TOOL CALL GETS AN ANSWER, BEFORE THE SIZE
+    # IS EVEN LOOKED AT. See ``_repair_tool_calls``: an unanswered call is
+    # a PROTOCOL break, and the provider refuses the whole request.
+    history = _repair_tool_calls(history)
     if not history:
         return history
     limit = max_history_chars() if max_chars is None else max_chars
@@ -645,7 +771,25 @@ class AgentConfig:
     # Set it to an int to pin the cap for this agent (offline tests do
     # this to keep a turn short). v2.2.4: this field used to be ignored
     # entirely — the loop always used the role table.
-    max_tool_calls_per_turn: int = 30  # hard cap on tool calls per turn.
+    # v2.2.209. The cap is 50, not 30.
+    #
+    # The comment below already said the range: "30-50 is the
+    # recommended range for production agent loops with a 1M-context
+    # MoE model ... real multi-step jobs can need 30+ tool calls when
+    # the model has to read brief -> decompose -> dispatch -> collect ->
+    # write -> ship."
+    #
+    # Live proof: the LumiGreet job (8205de8f), 2026-10-27. The
+    # Engineer hit the 30-call cap and the turn was forcibly ended --
+    # with five of the six deliverable files already on disk and
+    # ``app.js`` written as two parts waiting to be joined. The piece
+    # was left running and the job could not ship.
+    #
+    # Thirty is the BOTTOM of the recommended range and it was not
+    # enough for a six-file build. Fifty is inside it, and the loop
+    # risk is still bounded by the repeat guard: three identical calls
+    # in a row end the turn.
+    max_tool_calls_per_turn: int = 50  # hard cap on tool calls per turn.
     # Stops the model from looping on create_subtask / send_message
     # when the tool is idempotent but the model keeps trying. After
     # this many tool calls, the turn is forcibly ended.
@@ -662,6 +806,521 @@ class AgentConfig:
     # Loop risk is bounded by the repeat guard: 3 identical read calls
     # in a row end the turn.
     tick_seconds: float = 0.5  # how often the loop checks for new events
+
+
+def _declared_names(tasks: Any, task_id: str) -> list[str]:
+    """The file names the job's contract declares."""
+    try:
+        task = tasks.get(task_id)
+    except Exception:  # noqa: BLE001
+        return []
+    spec = getattr(task, "spec", None)
+    if not isinstance(spec, dict):
+        return []
+    declared = ((spec.get("deliverable_spec") or {}).get("required_files")
+                or [])
+    out: list[str] = []
+    for raw in declared:
+        name = str(raw or "").strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def _file_the_piece_names(tasks: Any, task_id: str, title: str,
+                          fallback: str) -> str:
+    """The declared file this piece is ABOUT.
+
+    v2.2.195. A PIECE IS PLANNED FOR THE FILE IT NAMES.
+
+    The plan's output path is the plan's GUESS. The piece's own name
+    says what the piece is: "index.html + app.js", "Fix app.js <->
+    index.html cross-file contract mismatches", "manifest.webmanifest +
+    sw.js", "Write README.md ...". So the file a piece is planned for is
+    the declared file its TITLE names FIRST -- the file the COO put in
+    the name when it named the piece.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27: the live job had three pieces with the output path
+    "jobs/<task>/index.html" and titles that name three different
+    files. Two of them carried a reviewer's notes about a different
+    file, so a worker would have written the script over the page.
+    """
+    best_at = -1
+    best_name = ""
+    for name in _declared_names(tasks, task_id):
+        at = title.find(name)
+        if at < 0:
+            continue
+        if best_at < 0 or at < best_at:
+            best_at = at
+            best_name = name
+    if not best_name:
+        return fallback
+    return "jobs/%s/%s" % (task_id, best_name)
+
+
+def _role_for_an_owed_file(name: str, last_role: str) -> str:
+    """WHO builds an owed file.
+
+    v2.2.232. A PLAN IS THE CREW'S WORK DIVIDED UP.
+
+    Live proof -- the LumiGreet job (69d124c5), re-briefed on
+    2026-10-28: the brief declares TWENTY-EIGHT files -- the whole
+    product -- and the rescue plan handed every one of them to the
+    Programmer, because that is the role the file was last written by
+    (or the fallback). One role, twenty-eight pieces, a pool of two: the
+    job would crawl.
+
+    So the file says who does it: the documentation goes to the Writer,
+    the code and the configuration go to the Programmer. The role that
+    last wrote the file still wins when it is a real role -- the
+    customer knows who did that work.
+    """
+    role = str(last_role or "").strip()
+    if role and role not in ("Programmer", "Writer", "Designer", "Engineer",
+                              "Integrator", "Copywriter", "Researcher"):
+        role = ""
+    text = str(name or "").lower()
+    if not role:
+        if (text.endswith(".md") or text.endswith(".markdown")
+                or text.startswith("docs/") or text.startswith("prompts/")):
+            role = "Writer"
+        else:
+            role = "Programmer"
+    return role
+
+
+def _owed_file_plan_items(tasks: Any, task_id: str) -> list[dict[str, Any]]:
+    """The plan items for the DECLARED files that no piece owns.
+
+    v2.2.225. THE JOB OWES FILES NOBODY IS WORKING ON.
+
+    The rescue plan replaces the pieces that FAILED. A declared file whose
+    every piece was SUPERSEDED is owed too, and nothing in the rescue
+    covered it.
+
+    Live proof -- the LumiGreet job (69d124c5), measured on the v2.2.223
+    build: ``app.js`` had seventeen pieces over the job's life and every
+    one of them was superseded, so the rescue plan never named it, the
+    file was never written, and the customer's set was missing a file
+    with nobody on the hook for it.
+
+    Each item carries ``spec.revision_of`` -- the piece it replaces -- so
+    the plan lock knows it is a REVISION and not a duplicate of the plan
+    that is already locked. Without it the rescue produced a plan the
+    lock refused, which is what the kernel's own first rescue did
+    (v2.2.176).
+    """
+    try:
+        from . import brief as brief_contract
+        from .paths import job_rel_path, owed_declared_files
+        parent = tasks.get(str(task_id or "")) if tasks is not None else None
+        contract = brief_contract.contract_for(
+            getattr(parent, "spec", None) or {})
+        declared = contract.get("required_files") or []
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the declared files of %s",
+                      str(task_id or "")[:8])
+        return []
+    if not declared:
+        return []
+    try:
+        owed = owed_declared_files(tasks, task_id, declared)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the owed files of %s",
+                      str(task_id or "")[:8])
+        return []
+    items: list[dict[str, Any]] = []
+    for entry in owed:
+        name = str(entry.get("file") or "").strip()
+        if not name:
+            continue
+        role = _role_for_an_owed_file(name, str(entry.get("role") or ""))
+        path = job_rel_path(task_id, name)
+        ispec: dict[str, Any] = {
+            "output_path": path,
+            # v2.2.227. The marker that says this piece is NEW WORK, so
+            # the rescue that carries it refreshes the job's rescue
+            # budget instead of spending it on the same work twice.
+            "owed_by_job": True,
+            "requirements": [f"{name} produced"],
+            # v2.2.245. THE BRIEF NAMES THE PATH.
+            #
+            # The brief said "write it into the job folder" and never said
+            # where the job folder IS, so the worker had to guess -- and it
+            # guessed the short job id ("jobs/8d350c8a/..."), which the
+            # kernel refuses as another job's folder. The live log has
+            # 684 such refusals, and a worker that cannot address a file
+            # cannot write one.
+            "brief": (
+                f"Write {name} to {path}. The job declared this file and no "
+                f"piece of the job owns it any more, so it is OWED and it "
+                f"is yours. Build it to the job's own requirements -- the "
+                f"brief, the acceptance rules and the other files of the "
+                f"set -- and write it to that exact path with write_file. "
+                f"The file may not exist yet: that is why you are writing "
+                f"it, so do not read it first. A file that is missing is a "
+                f"deliverable that failed."
+            ),
+        }
+        if entry.get("subtask_id"):
+            ispec["revision_of"] = str(entry.get("subtask_id"))
+        items.append({
+            "title": f"{name} -- owed by the job (no owner)",
+            "assigned_to": role,
+            "final": False,
+            "output_path": path,
+            "spec": ispec,
+        })
+    return items
+
+
+def _task_spec_dict(t: Any) -> dict[str, Any]:
+    """The job's spec, as a dict -- and never a crash.
+
+    v2.2.238. THE TAKEOVER MUST NOT CRASH ON A JOB THAT IS NOT IN THE
+    STORE.
+
+    The force-progress takeover reads the job's spec to find the brief it
+    has to plan against. The old line read ``t.spec`` in its ELSE branch,
+    so a ``t`` of None -- a job the store does not have -- raised
+    AttributeError and killed the very turn that exists to take the job
+    over. The takeover is the LAST thing standing between a stuck job and
+    a customer waiting for it, and it crashed on the way in.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), measured on the
+    v2.2.237 build: "agent Copywriter loop error ... AttributeError:
+    'NoneType' object has no attribute 'spec'".
+    """
+    if t is None:
+        return {"brief": ""}
+    spec = getattr(t, "spec", None)
+    if isinstance(spec, dict):
+        return spec
+    return {"brief": str(spec or "")}
+
+
+def _hash_reader_for(company_id: str, task_id: str) -> Any:
+    """The reader that answers "are these the same bytes?" for a job.
+
+    v2.2.237. ``tools`` is imported lazily inside, because ``tools``
+    imports ``bus`` and ``bus`` imports this module.
+    """
+    cid = str(company_id or "")
+    tid = str(task_id or "")
+
+    def _reader(rel_path: str) -> str:
+        if not cid or not rel_path:
+            return ""
+        try:
+            from .tools import _file_content_hash
+            return _file_content_hash(cid, tid, str(rel_path))
+        except Exception:  # noqa: BLE001
+            return ""
+
+    return _reader
+
+
+def _replacement_rescue_plan(tasks: Any, task_id: str,
+                             company_id: str = "") -> list[dict[str, Any]]:
+    """The rescue plan that REPLACES a job's failed pieces.
+
+    v2.2.176. ONE place that builds it, so the rescue and its test cannot
+    disagree.
+
+    WHY THIS EXISTS
+
+    The kernel's rescue for a job whose planning did not go through used
+    to submit ONE piece: the role the brief names, writing the file the
+    brief declares. That is right for a job whose pieces were never
+    created, and WRONG for a job whose pieces FAILED: the work is the
+    files the failed pieces own, and the reviewer has already said what
+    is wrong with each of them.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27. Three pieces failed (the stylesheet, the script and the
+    packaging), the COO could not plan a revision (it spent thirty tool
+    calls and hit the cap), and the kernel's rescue submitted a one-piece
+    plan for the brief's first file. The plan lock refused it -- a
+    one-piece default plan is not a revision -- so the rescue produced
+    nothing at all and still spent the job's rescue budget.
+
+    So the rescue submits the plan the kernel ALREADY knows how to build:
+    the failed piece's role, its own FILE and the notes that killed it
+    (``failed_piece_replacements``, the ONE reader). Every piece carries
+    ``spec.revision_of``, so the plan is a revision, the plan lock
+    accepts it, and the failed pieces are superseded.
+    """
+    try:
+        from .paths import (failed_piece_replacements,
+                            job_relative_name,
+                            live_piece_files,
+                            replacement_plan_payload)
+        replacements = failed_piece_replacements(
+            tasks, task_id, hash_reader=_hash_reader_for(company_id, task_id))
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the failed pieces of %s",
+                      str(task_id or "")[:8])
+        return []
+    # v2.2.225. THE FILES NO PIECE OWNS GO IN THE PLAN TOO -- EVEN WHEN
+    # NOTHING FAILED.
+    #
+    # The rescue replaces the pieces that FAILED, so the plan used to be
+    # empty when nothing had failed -- and a declared file that no piece
+    # owned was then never planned at all.
+    #
+    # Live proof -- the LumiGreet job (69d124c5), measured on the
+    # v2.2.223 build: ``app.js`` had seventeen pieces over the job's life
+    # and every one of them was superseded. Nothing failed, the plan was
+    # empty, and the file was never written.
+    owed_items = _owed_file_plan_items(tasks, task_id)
+    if not replacements:
+        return owed_items
+    # v2.2.202. A FILE A RUNNING PIECE OWNS IS NOT OWED WORK.
+    #
+    # The rescue replaces the pieces that FAILED. When a worker is
+    # already writing that file, the job does not owe it again -- and a
+    # replacement for it would be a second owner for one file, which is
+    # how the plan lock ended a live worker's turn with "your subtask is
+    # superseded; ending turn".
+    #
+    # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    # 2026-10-27: 412 pieces in one afternoon, six new pieces every
+    # thirty seconds, and not one file changed.
+    live = live_piece_files(tasks, task_id)
+    plan: list[dict[str, Any]] = []
+    # v2.2.243. WHERE EACH FILE'S ITEM SITS IN THE PLAN.
+    _plan_slots: dict[str, int] = {}
+    for item in replacement_plan_payload(replacements):
+        ispec = item.get("spec")
+        # v2.2.195. A PIECE IS PLANNED FOR THE FILE IT NAMES.
+        #
+        # The plan's output path is the plan's GUESS, and the COO's plan
+        # put the same path on three pieces of the Neuragreet job: the
+        # one that writes the page, the one that fixes the script and
+        # the one that writes the manifest. Two of them carried a
+        # reviewer's notes about a different file, so a worker would
+        # have written the script over the page.
+        #
+        # The piece's own TITLE says what the piece is, so the file it
+        # is planned for is the declared file its title names first.
+        _named = _file_the_piece_names(
+            tasks, task_id, str(item.get("title") or ""),
+            str(item.get("output_path") or ""))
+        if _named:
+            item["output_path"] = _named
+            if isinstance(ispec, dict):
+                ispec["output_path"] = _named
+        if not isinstance(ispec, dict):
+            ispec = {}
+            item["spec"] = ispec
+        path = str(item.get("output_path") or "")
+        # v2.2.181. A PIECE THAT OWNS THE FOLDER IS NOT A PIECE A WORKER
+        # CAN DO.
+        #
+        # The packaging piece owns the JOB FOLDER: there is no file to
+        # write, and the kernel builds the package itself when the job
+        # ships. Handing it to a worker produced a piece that could only
+        # fail -- "file not found: jobs/<task>/" -- and a replacement for
+        # it produced the same piece again.
+        #
+        # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+        # 2026-10-27: the replacement the kernel itself planned for the
+        # packaging piece was handed to the Integrator, the worker tried
+        # to write the folder, and the piece failed on "file not found:
+        # jobs/13f6a6c9-28f1-4211-82da-9377e943441a/". A piece nobody can
+        # do is not a piece.
+        if (not path
+                or path.endswith("/")
+                or "." not in path.rsplit("/", 1)[-1]):
+            # A piece that owns a FOLDER, or no file at all, is not a
+            # piece a worker can do -- and a replacement for it is not
+            # a piece a worker can do either.
+            #
+            # v2.2.181 (the folder) -- the packaging piece owns the JOB
+            # FOLDER: there is no file to write, and the kernel builds
+            # the package itself when the job ships. Handed to a worker
+            # it could only fail -- "file not found: jobs/<task>/" --
+            # and the replacement the kernel planned for it was the
+            # SAME impossible piece.
+            #
+            # Live proof -- the Neuragreet web-app job (13f6a6c9),
+            # deployed 2026-10-27: the replacement the kernel itself
+            # planned for the packaging piece was handed to the
+            # Integrator, the worker tried to write the folder, and the
+            # piece failed on "file not found:
+            # jobs/13f6a6c9-28f1-4211-82da-9377e943441a/". A piece
+            # nobody can do is not a piece.
+            #
+            # v2.2.181 (no file) -- the piece that CHECKS the set owns
+            # no file, so its replacement would have been "Redo ." with
+            # no path at all: a piece with nothing to write.
+            #
+            # v2.2.181b. THE ITEM LEAVES THE PLAN.
+            # Skipping the rest of the loop body left the item in the
+            # plan, so the plan still asked a worker to write a folder
+            # -- the very thing the rule exists to stop. The item has
+            # to go, not just its enrichment.
+            log.info(
+                "the replacement plan drops the piece %s: it owns %s, "
+                "which no worker can write",
+                str(item.get("title") or "")[:40], path or "no file")
+            continue
+        # v2.2.242. The comparison is on the PATH inside the job
+        # folder, the same key ``live_piece_files`` reads.
+        name = job_relative_name(path, task_id) if path else ""
+        if name.lower() in live:
+            # v2.2.202: the work is IN FLIGHT. The job does not owe this
+            # file again, so the replacement leaves the plan.
+            log.info(
+                "the replacement plan drops the piece %s: the file %s is "
+                "already being worked on by the live piece %s",
+                str(item.get("title") or "")[:40], name, live[name.lower()][:8])
+            continue
+        # The path goes in the spec too: the ONE reader
+        # (``piece_output_path``) reads the spec first, and the ship gate
+        # reads the spec -- a piece whose path only lives on the plan item
+        # owns nothing.
+        ispec["output_path"] = path
+        # v2.2.204. THE BRIEF CARRIES THE NOTES.
+        #
+        # The brief promised "the notes below say why" and carried no
+        # notes, so the worker had nothing to act on. The notes are the
+        # ones the replacement was planned with (read down the whole
+        # revision chain by the ONE reader).
+        # v2.2.204b. THE NOTES ARE IN THE ITEM'S SPEC.
+        #
+        # ``replacement_plan_payload`` writes them to
+        # ``spec.qc_feedback`` -- that is the shape the plan lock reads
+        # to know the plan is a revision. The item's top level has no
+        # notes at all, so reading it there found nothing while the
+        # notes were sitting in the spec next to it.
+        # v2.2.258. THE BRIEF CARRIES THE REVIEWER'S NOTES.
+        #
+        # The feedback the plan carries was the kernel's own sentence
+        # wrapped around the reviewer's notes, one wrapper per round, so
+        # the brief said "the notes below say why" and then showed the
+        # kernel talking to itself.
+        from .paths import reviewer_notes_only as _reviewer_notes_only
+        _notes = _reviewer_notes_only(str(
+            (ispec.get("qc_feedback") if isinstance(ispec, dict) else "")
+            or item.get("qc_feedback") or ""))
+        # v2.2.239. THE BRIEF MUST NOT SAY SOMETHING THAT IS NOT TRUE.
+        #
+        # The brief used to end with "The file on disk is the version that
+        # was rejected" -- unconditionally. When the file has been
+        # rewritten since the reviewer wrote the notes, that sentence is a
+        # lie, and a worker that believes it either re-fixes what is
+        # already fixed or concludes that the file on disk is not the file
+        # it was asked about. The notes now say when the file has moved
+        # on, so the brief says it too.
+        #
+        # Live proof -- the Neuragreet web-app job (13f6a6c9), measured
+        # on the v2.2.237 build: the replacement piece carried the
+        # reviewer's real verdict ("four defects remain") and told the
+        # worker "the file on disk is the version that was rejected", which
+        # it was not -- all four defects were already fixed in the file on
+        # disk, and the worker could not write a version that was already
+        # there.
+        from .paths import _STALE_NOTES_HEAD
+        _stale = _notes.startswith(_STALE_NOTES_HEAD)
+        _close = (
+            "The file on disk has been rewritten since the reviewer wrote "
+            "these notes -- read it first, fix what is still broken in "
+            "the file you are about to write, then write it and hand it "
+            "to the QC."
+            if _stale else
+            "The file on disk is the version that was rejected."
+        )
+        # v2.2.258. THE BRIEF PROMISES NOTHING IT DOES NOT HAVE.
+        #
+        # The brief said "the notes below say why" and then, in the same
+        # paragraph, "There are no reviewer notes for this file". A worker
+        # that reads both does not know which one to believe.
+        _has_notes = bool(_notes)
+        ispec["brief"] = (
+            f"Redo {name} at {path}. The reviewer rejected the last version "
+            "of this file"
+            + (" and the notes below say why. Address EVERY point in the "
+               "QC feedback" if _has_notes else
+               ". There are no reviewer notes for it, so redo it from the "
+               "deliverable's own requirements")
+            + f", write the file again to that exact path with write_file, "
+            f"and only then hand it to the QC. {_close}"
+            + (f"\n\nTHE REVIEWER'S NOTES:\n{_notes}" if _has_notes else
+               "\n\nThere are no reviewer notes for this file. Redo it "
+               "from the deliverable's own requirements."))
+        # v2.2.243. ONE FILE, ONE PIECE IN THE PLAN.
+        #
+        # The same file is failed by piece after piece -- a rescue piece
+        # that failed, its own replacement that failed -- and the plan
+        # named EVERY one of them. Then the plan named the file AGAIN
+        # as an owed file, because a file whose pieces have all failed
+        # is owed. So the plan carried twenty-five owed files TWICE, the
+        # title counter gave both copies the same "(2)" title, and the
+        # planner refused the WHOLE plan ("duplicate title"): the
+        # rescue produced nothing at all and the stall watchdog gave up
+        # on the job a minute later.
+        #
+        # Live proof -- the LumiGreet job (8d350c8a), measured on the
+        # v2.2.242 build::
+        #
+        #     the kernel could not plan the replacement for 8d350c8a:
+        #     duplicate title 'frontend/src/App.tsx -- owed by the job
+        #     (no owner) (2)' in plan (also at index 2)
+        #     stall watchdog: giving up on task 8d350c8a -- the piece(s)
+        #     514482dd (...) failed and no replacement was planned
+        #
+        # So the plan names a FILE once. The newest failed piece for
+        # the file is the one the plan replaces -- its notes are the
+        # reviewer's last verdict on that FILE (v2.2.237), which is the
+        # same verdict every failed piece for that file carries -- and
+        # the older ones are already terminal.
+        _key = str(item.get("output_path") or "")
+        if _key and _key in _plan_slots:
+            plan[_plan_slots[_key]] = item
+            continue
+        if _key:
+            _plan_slots[_key] = len(plan)
+        plan.append(item)
+    # v2.2.225. THE FILES NO PIECE OWNS GO IN THE PLAN TOO.
+    #
+    # The loop above replaces the pieces that FAILED. A declared file
+    # whose every piece was SUPERSEDED is owed as well, and nothing else
+    # in the kernel covered it: the file was never written and the
+    # customer saw a set with a hole in it.
+    #
+    # v2.2.243. A FILE THE PLAN ALREADY NAMES IS NOT OWED AGAIN. The
+    # loop above named it (it is the replacement of a failed piece) and
+    # the owed reader names it too, because a file whose pieces have
+    # all failed has no live owner. It is ONE piece of work, so it is
+    # ONE item in the plan.
+    _planned = {str(_it.get("output_path") or "") for _it in plan}
+    for _owed in owed_items:
+        if str(_owed.get("output_path") or "") in _planned:
+            continue
+        plan.append(_owed)
+    # v2.2.194. EVERY ITEM GETS A TITLE OF ITS OWN.
+    #
+    # A plan may not name two pieces with the same title: the planner
+    # refuses it ("duplicate title ... each subtask must have a unique
+    # title"), and a refused plan is a job that cannot move.
+    #
+    # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    # 2026-10-27: the rescue plan named the rejected piece and its own
+    # failed replacement, both titled "index.html + app.js", and the
+    # whole resume was refused.
+    seen_titles: dict[str, int] = {}
+    for item in plan:
+        title = str(item.get("title") or "")
+        if not title:
+            continue
+        count = seen_titles.get(title, 0) + 1
+        seen_titles[title] = count
+        if count > 1:
+            item["title"] = "%s (%d)" % (title, count)
+    return plan
 
 
 @dataclass
@@ -792,6 +1451,29 @@ class Agent:
     # one of these is pointless, so the repeat guard guides the model
     # instead of ending the turn.
     _inline_draft_paths: set[str] = field(default_factory=set)
+    # v2.2.246: THE FILE THIS PIECE OWNS, and how it looked before the
+    # turn started. A tool call that leaves the file exactly as it was
+    # has delivered nothing: the turn must end with its file.
+    _piece_file_rel: str = ""
+    _piece_file_abs: Any = None
+    _piece_file_start: tuple[Any, ...] | None = None
+    _piece_file_piece: Any = None
+    _piece_file_written: bool = False
+    _piece_file_nags: int = 0
+    # v2.2.264. The reads this turn has spent.
+    _piece_file_reads: int = 0
+    # v2.2.247: the scripts the kernel REFUSED in this turn, because a
+    # script cannot produce the file the piece owes.
+    _piece_explore_refusals: int = 0
+    # v2.2.255: the refusals in the CURRENT model response, and whether the
+    # PREVIOUS response had any. The turn ends when the model has had a
+    # response in which it saw a refusal and still ran a script.
+    _piece_explore_refusals_in_response: int = 0
+    _piece_explore_prev_response_refused: bool = False
+    # v2.2.250: the last refused hand-over, and the note that tells the
+    # MODEL why it was refused (the message to the worker's own inbox
+    # only reaches it in the NEXT turn).
+    _handoff_refusal_note: str = ""
 
     # ---- public ----
 
@@ -877,19 +1559,17 @@ class Agent:
                     # either -- the job hung in in_progress for ever.
                     #
                     # A role is a role, whatever case it is written in.
+                    #
+                    # v2.2.262. A TURN THE KERNEL ENDED ON PURPOSE IS
+                    # NOT A STUCK TURN. The body says what happened.
+                    _body = _unfinished_request_body(
+                        self.config.role, result.turn_stop_reason,
+                        result.turn_outcome)
                     stuck_resp = Message.new(
                         from_role=self.config.role,
                         to_role=event.from_role,
                         kind=MessageKind.RESPONSE,
-                        body={
-                            "text": (
-                                f"({self.config.role} could not make progress: "
-                                f"think_and_act exited via stuck detection with no "
-                                f"tool calls completed. Auto-failing the request.)"
-                            ),
-                            "verdict": "fail",
-                            "stuck": True,
-                        },
+                        body=_body,
                         task_id=self.current_task_id,
                         company_id=self.config.company_id,
                     )
@@ -1276,6 +1956,8 @@ class Agent:
         # reply, plan again, send reply, ...".
         self._turn_stopped = False
         self._turn_stop_reason: str | None = None
+        # v2.2.267. WHAT HAPPENS TO THE REQUEST NOW THAT THE TURN ENDED.
+        self._turn_outcome: str | None = None
         # v2.2.139: did a submit_plan in THIS turn fail? A plan that did
         # not go through is not a plan, and the job must not be orphaned
         # by it.
@@ -1316,6 +1998,19 @@ class Agent:
         # that its piece is not done (it answered with prose instead of
         # writing the file). Capped -- see ``_PIECE_CORRECTION_MAX``.
         self._piece_correction = 0
+        # v2.2.246: THE TURN MUST END WITH ITS FILE.
+        #
+        # The file this piece owns, how it looked before this turn's
+        # first tool call, and whether it has moved since. A tool call
+        # that leaves the file exactly as it was has delivered nothing.
+        self._piece_file_rel: str = ""
+        self._piece_file_abs: Any = None
+        self._piece_file_start: tuple[Any, ...] | None = None
+        self._piece_file_piece: Any = None
+        self._piece_file_written = False
+        self._piece_file_nags = 0
+        # v2.2.264. The reads this turn has spent.
+        self._piece_file_reads = 0
         try:
             _body = getattr(event, "body", None)
             if isinstance(_body, dict):
@@ -1437,6 +2132,15 @@ class Agent:
         # and the model may act on it again after it has read the
         # message that explains it.
         self._turn_refusals: dict[str, int] = {}
+        # v2.2.247: the count of refused scripts starts again with the
+        # turn. A refusal in the last turn is history: the model may
+        # have acted on it since.
+        self._piece_explore_refusals = 0
+        # v2.2.255: the per-response counters start again with the turn.
+        self._piece_explore_refusals_in_response = 0
+        self._piece_explore_prev_response_refused = False
+        # v2.2.250: a refusal from the last turn is history.
+        self._handoff_refusal_note = ""
         # v3: track fan-out requests the CEO is making this turn. When
         # the turn ends with >1 outstanding request, we open a barrier.
         self._fan_out_reqs: list[tuple[str, str, str]] = []  # (barrier_id, recipient, task_id)
@@ -1452,6 +2156,13 @@ class Agent:
             if event is None:
                 return _ActResult(new_messages=[], task_complete=False)
         ctx = self._build_context(event)
+        # v2.2.246: look at the piece's file BEFORE the turn does
+        # anything, so the kernel can tell "the file moved" from "the
+        # file is still not there".
+        (self._piece_file_rel, self._piece_file_abs,
+         self._piece_file_start) = self._piece_file_snapshot()
+        self._piece_file_piece = self._piece_file_piece_of(
+            self._piece_file_rel)
 
         for i in range(max_iters):
             # v2.2.71: a worker whose subtask is SETTLED has nothing left
@@ -1588,11 +2299,22 @@ class Agent:
                             # v2.2.145: a limit that resets is not a
                             # dead job. Park it and let it resume.
                             self._park_task_for_periodic_limit(e)
+                            _outcome = ("the job is parked and the kernel "
+                                        "resumes it by itself when the "
+                                        "provider answers again")
                         else:
                             # v2.2.144: a job that cannot even ASK the
                             # provider is DEAD, and a dead job ends.
                             self._fail_task_for_dead_provider(e)
-                        return _ActResult(new_messages=[], task_complete=False)
+                            _outcome = ("the job ends, because the "
+                                        "provider cannot be asked any more")
+                        # v2.2.267. A PROVIDER THAT REFUSED IS NOT A
+                        # STUCK TURN. The reason and the outcome say
+                        # what happened; the run loop does NOT fall
+                        # back to "could not make progress ... Auto-
+                        # failing the request".
+                        return self._end_turn_with_reason(
+                            _provider_refusal_reason(e, verdict), _outcome)
                     # Retry on 429/5xx; surface other errors immediately.
                     #
                     # v2.2.141. The classification lives in ONE place
@@ -1610,7 +2332,11 @@ class Agent:
                     # Non-transient: surface to user
                     self._set_state("waiting", f"model call failed: {e}")
                     await self._ping_user(f"model call failed for {self.config.role}", str(e)[:200])
-                    return _ActResult(new_messages=[], task_complete=False)
+                    # v2.2.267. The turn ended for a reason the kernel
+                    # can name, so it names it.
+                    return self._end_turn_with_reason(
+                        f"the provider refused the request as invalid "
+                        f"({e}); retrying it would repeat the mistake")
             if resp is None:
                 # v2.2.33: the turn ran out of model time. Say so plainly
                 # instead of reporting a generic failure, and tell the
@@ -1625,11 +2351,18 @@ class Agent:
                         f"the turn used its whole {turn_budget:.0f}s model "
                         f"budget ({max_retries} attempts).",
                     )
-                    return _ActResult(new_messages=[], task_complete=False)
+                    # v2.2.267. The turn ran out of TIME, not out of
+                    # ideas, and it says so.
+                    return self._end_turn_with_reason(
+                        f"the turn used its whole {turn_budget:.0f}s model "
+                        f"budget ({max_retries} attempts)")
                 # All retries exhausted
                 self._set_state("waiting", f"model call failed after {max_retries} attempts: {last_err}")
                 await self._ping_user(f"model call failed for {self.config.role} after retries", str(last_err)[:200] if last_err else "")
-                return _ActResult(new_messages=[], task_complete=False)
+                # v2.2.267. The provider did not answer. It says so.
+                return self._end_turn_with_reason(
+                    f"the provider did not answer after {max_retries} "
+                    f"attempts ({last_err})")
 
             # Track budget
             self._run_input_tokens += resp.usage.input_tokens
@@ -2023,12 +2756,69 @@ class Agent:
                     self._set_state("calling_tool", f"tool: {tc.name}")
                     if tc.name in REAL_WORK_TOOLS:
                         real_work_done += 1
-                    out = await self._execute_tool(tc, event)
+                    # v2.2.247: THE WORKER MAY NOT EXPLORE INSTEAD OF
+                    # WRITING. A script cannot produce the file the piece
+                    # owes, so once the kernel has said "your file is not
+                    # there", running another script is REFUSED -- with
+                    # the one thing to do instead.
+                    _explore_refusal = await self._piece_file_explore_refusal(tc)
+                    if _explore_refusal is not None:
+                        out = _explore_refusal
+                        # v2.2.255. THE MODEL MUST SEE THE REFUSAL BEFORE
+                        # THE TURN ENDS.
+                        #
+                        # The turn used to end HERE -- inside the tool loop,
+                        # before the refusal was appended to the history --
+                        # so the model saw the first refusal and never got
+                        # to act on it, and the second refusal was never in
+                        # its context at all.
+                        #
+                        # The kernel already knows this rule: v2.2.153, on
+                        # the plan-lock refusal -- "ending the turn on the
+                        # same tool call that delivered it means the model
+                        # never gets to act on it."
+                        #
+                        # Live proof -- the LumiGreet job (8d350c8a), the
+                        # piece for tests/integration/api.test.ts: four
+                        # refusals in one turn, no write_file, and the
+                        # worker's turn ended with the refusal in the
+                        # kernel's hand and not in the model's.
+                        #
+                        # So the refusal is counted and the turn CONTINUES:
+                        # the model gets the refusal in its context, and the
+                        # turn ends later -- after a whole RESPONSE in which
+                        # the model saw a refusal and still ran a script.
+                        self._piece_explore_refusals += 1
+                        self._piece_explore_refusals_in_response += 1
+                    else:
+                        out = await self._execute_tool(tc, event)
+                    # v2.2.246: THE TURN MUST END WITH ITS FILE.
+                    #
+                    # A successful tool call is not PROGRESS when the
+                    # file this piece owns did not move. The worker used
+                    # to spend a whole turn running scripts and printing
+                    # their output -- 385 run_python calls and NOT ONE
+                    # write_file on the LumiGreet job -- and the kernel
+                    # counted every one of them as progress (v2.2.9), so
+                    # nothing ever said "the file is still not there".
+                    #
+                    # So the kernel measures the FILE, and says so IN THE
+                    # TOOL RESULT, where the model is already reading.
+                    out, _file_moved = await self._apply_piece_file_note(out)
+                    if isinstance(out, dict) and out.get("note"):
+                        try:
+                            self.bus.crutch_counters["piece_file_missing"] = (
+                                self.bus.crutch_counters.get(
+                                    "piece_file_missing", 0) + 1)
+                        except Exception:  # noqa: BLE001
+                            pass
                     # v2.2.9: a successful tool call means the turn made
                     # progress, even if the turn is force-ended afterwards
                     # (submit_plan ends the turn without new messages).
+                    #
+                    # v2.2.246: ...unless the piece's file did not move.
                     if not (isinstance(out, dict) and out.get("error")):
-                        made_progress = True
+                        made_progress = made_progress or _file_moved
                     # v2.2.126: A DELIVERABLE IS WRITTEN, THEN DELIVERED.
                     #
                     # The hand-over waited for the END of the turn, so a
@@ -2071,6 +2861,15 @@ class Agent:
                                     "the deliverable is on disk and no longer "
                                     "changing; handing it to the reviewer")
                                 break
+                            # v2.2.250: the hand-over was REFUSED. The model
+                            # is right there -- it must be told WHY, in the
+                            # tool result it is about to read. The note to
+                            # the worker's inbox only reaches it in the NEXT
+                            # turn, and in this turn the model just saw a
+                            # tool call that did nothing.
+                            if self._handoff_refusal_note:
+                                out = {"note": self._handoff_refusal_note, **out}
+                                self._handoff_refusal_note = ""
                     # v3.6: increment per-turn tool call counter
                     tool_calls_this_turn += 1
                     self._tool_calls_this_turn = tool_calls_this_turn
@@ -2407,28 +3206,82 @@ class Agent:
                     # We use a soft count: if the last 4 tool calls
                     # all returned errors, break (catches the alternating
                     # Sales/CFO fan-out loop too).
+                    #
+                    # v2.2.161. A REFUSAL IS NOT A FAILURE.
+                    #
+                    # The kernel refuses things, and a refusal carries an
+                    # INSTRUCTION: "your deliverable is a SET of 6 files
+                    # and it is not finished -- write THIS file". The
+                    # result says "error" because the write did not
+                    # happen, and it used to count toward this counter.
+                    #
+                    # Live proof: the Neuragreet web app (task f5c61893,
+                    # 2026-10-27). The Engineer wrote five of the six
+                    # declared files and then tried to refine one of
+                    # them. The write was refused with the note naming
+                    # the file that was still owed; the refusal counted
+                    # as an error; and the worker -- which was being
+                    # REDIRECTED by that refusal -- was killed by this
+                    # guard after four refusals. Twenty-four turns then
+                    # ended "could not make progress: think_and_act
+                    # exited via stuck detection with no tool calls
+                    # completed", the piece failed, and the job parked
+                    # with five of six files on disk and no way to
+                    # finish.
+                    #
+                    # So a refusal RESETS the counter instead of
+                    # counting against it: the worker read the refusal
+                    # and was doing the next thing, which is progress,
+                    # not a failure. A worker that refuses the same
+                    # thing over and over is caught by the other guard
+                    # -- the same tool with the same arguments, which is
+                    # the one that is actually about looping.
                     if isinstance(out, dict) and out.get("error"):
-                        self._consecutive_errors.append(True)
-                        if len(self._consecutive_errors) > 8:
-                            self._consecutive_errors = self._consecutive_errors[-8:]
-                        if len(self._consecutive_errors) >= 4 and all(self._consecutive_errors[-4:]):
-                            log.warning(
-                                "v3 stuck-on-errors: %s got 4 consecutive error "
-                                "results. Breaking the loop so the next wakeup "
-                                "can drive a different action.",
-                                self.config.role,
-                            )
-                            self._set_state(
-                                "waiting",
-                                "v3 stuck-on-errors: 4 consecutive error results",
-                            )
-                            return _ActResult(
-                                new_messages=new_messages,
-                                task_complete=False,
-                                made_progress=made_progress,
-                            )
+                        if not _counts_as_stuck_error(out):
+                            self._consecutive_errors = []
+                        else:
+                            self._consecutive_errors.append(True)
+                            if len(self._consecutive_errors) > 8:
+                                self._consecutive_errors = self._consecutive_errors[-8:]
+                            if len(self._consecutive_errors) >= 4 and all(self._consecutive_errors[-4:]):
+                                log.warning(
+                                    "v3 stuck-on-errors: %s got 4 consecutive error "
+                                    "results. Breaking the loop so the next wakeup "
+                                    "can drive a different action.",
+                                    self.config.role,
+                                )
+                                self._set_state(
+                                    "waiting",
+                                    "v3 stuck-on-errors: 4 consecutive error results",
+                                )
+                                return _ActResult(
+                                    new_messages=new_messages,
+                                    task_complete=False,
+                                    made_progress=made_progress,
+                                )
                     else:
                         self._consecutive_errors = []
+                # v2.2.255. THE TURN ENDS AFTER THE MODEL HAS SEEN THE
+                # REFUSAL.
+                #
+                # Two consecutive RESPONSES of refused scripts: the model
+                # had a whole response in which it could read "a script
+                # cannot produce your file" and write the file instead,
+                # and it did not.
+                #
+                # The refusal itself stays in the context: the model sees
+                # what it did wrong and what to do about it.
+                if self._piece_explore_response_end():
+                    log.warning(
+                        "turn ended after stop reason: the worker ran "
+                        "scripts instead of writing its file, after the "
+                        "kernel refused them once (%s)",
+                        self.config.role,
+                    )
+                    self._turn_stopped = True
+                    self._turn_stop_reason = (
+                        "the worker ran scripts instead of writing its "
+                        "file, after the kernel refused them once")
                 # v2.2.4: if the turn was stopped during this response
                 # (tool cap hit, stall detected, submit_plan succeeded,
                 # idempotent return, COO replied to CEO) then END THE TURN
@@ -2746,7 +3599,20 @@ class Agent:
                 takeovers_used = int(self.tasks.job_takeover_count(self.current_task_id))
             except Exception:  # noqa: BLE001
                 takeovers_used = 0
-        cap_reached = gate_ready and takeovers_used >= max_job_takeovers()
+        # v2.2.227. THE PIECE GETS ITS OWN BUDGET.
+        #
+        # The job's budget counts the rescues the JOB paid for. This one
+        # counts the rescues THIS PIECE paid for, so a piece that has
+        # never been rescued is not shut out by a budget that was spent
+        # on pieces that no longer exist.
+        piece_takeovers = self._piece_takeover_count()
+        # v2.2.176: the rescue budget is charged for a rescue that
+        # HAPPENED, so the flag starts at its floor and the rescue
+        # raises it. See the charge at the end of the rescue block.
+        charge_takeover = False
+        cap_reached = gate_ready and (
+            takeovers_used >= max_job_takeovers()
+            or piece_takeovers >= max_job_takeovers())
         if cap_reached:
             log.warning(
                 "force-progress: %s on task %s has already been taken over "
@@ -2769,7 +3635,20 @@ class Agent:
             self._set_state("waiting", "force-progress: takeover cap reached")
         if gate_ready and not cap_reached:
             t = self.tasks.get(self.current_task_id)
-            spec_dict = (t.spec if t and isinstance(t.spec, dict) else {"brief": str(t.spec or "")})
+            # v2.2.238. THE TAKEOVER MUST NOT CRASH ON A JOB THAT IS NOT
+            # IN THE STORE.
+            #
+            # The old line read ``t.spec`` in its ELSE branch, so a ``t`` of
+            # None -- a job the store does not have -- raised
+            # AttributeError and killed the very turn that exists to take
+            # the job over. The takeover is the LAST thing standing between
+            # a stuck job and a customer waiting for it, and it crashed on
+            # the way in.
+            #
+            # Live proof -- the Neuragreet web-app job (13f6a6c9), measured
+            # on the v2.2.237 build: "agent Copywriter loop error ...
+            # AttributeError: 'NoneType' object has no attribute 'spec'".
+            spec_dict = _task_spec_dict(t)
             brief = spec_dict.get("brief", t.title if t else "")
             output_path = spec_dict.get("output_path")
             assigned = spec_dict.get("assigned_to") or role
@@ -2789,11 +3668,22 @@ class Agent:
             # the task, so the next turn -- and the next process -- reads
             # the same number and the gate stops taking over when the
             # budget is spent.
-            try:
-                self.tasks.record_job_takeover(self.current_task_id)
-            except Exception:  # noqa: BLE001
-                log.exception("could not record the takeover of task %s",
-                              str(self.current_task_id or "")[:8])
+            #
+            # v2.2.176. THE BUDGET IS CHARGED FOR A RESCUE THAT HAPPENED.
+            #
+            # The charge used to happen BEFORE the rescue ran, so a rescue
+            # whose plan was REFUSED -- which produced nothing at all --
+            # spent the job's rescue budget. The live Neuragreet job
+            # (13f6a6c9) had three takeovers on the deployed build, and
+            # every one of them was a plan the kernel submitted and the
+            # plan lock refused: the budget was spent on three rescues
+            # that never rescued anything, and the fourth rescue -- the
+            # one that would have replaced the failed pieces -- was
+            # refused by the cap.
+            #
+            # So the charge moves to AFTER the rescue, and a rescue that
+            # did not happen is not charged.
+            charge_takeover = True
             if plan_failed and role in ("CEO", "COO"):
                 # v2.2.139. THE PLAN DID NOT GO THROUGH, so the kernel
                 # submits the job's DEFAULT plan -- the same one the COO
@@ -2808,30 +3698,99 @@ class Agent:
                 # dispatching the work to a role with the declared output
                 # path. The work is still written by a worker, and still
                 # judged by the QC.
-                assigned_role = (assigned if assigned in {
-                    "Copywriter", "Designer", "Engineer", "Marketer",
-                    "Writer", "Researcher", "Integrator"} else "Writer")
-                declared_path = declared_output_path(spec_dict, self.current_task_id)
-                declared_name = (declared_path.rsplit("/", 1)[-1]
-                                 if declared_path else "deliverable.md")
-                default_plan = [{
-                    "title": (t.title if t else "Execute task")[:120],
-                    "assigned_to": assigned_role,
-                    "spec": {"brief": brief,
-                             "output_path": (declared_path
-                                             or f"jobs/{self.current_task_id}/deliverable.md"),
-                             "requirements": [f"{declared_name} produced"]}}]
+                #
+                # v2.2.176. THE RESCUE PLAN REPLACES THE FAILED PIECES.
+                #
+                # The default plan is right for a job whose pieces were
+                # never created. It is WRONG for a job whose pieces
+                # failed: the work is not "the first file the brief
+                # declares", it is the files the failed pieces own, and
+                # the reviewer has already said what is wrong with each
+                # of them.
+                #
+                # Live proof -- the Neuragreet web-app job (13f6a6c9),
+                # deployed 2026-10-27. Three pieces failed (the
+                # stylesheet, the script and the packaging), the COO
+                # could not plan a revision (it spent thirty tool calls
+                # and hit the cap), and the kernel's rescue submitted a
+                # ONE-PIECE plan for the brief's first file. That plan
+                # could not even be accepted -- the plan lock wants a
+                # revision, and a one-piece default plan is not one --
+                # so the rescue produced NOTHING and still spent the
+                # job's rescue budget.
+                #
+                # The kernel already knows how to build a replacement:
+                # the failed piece's role, its own FILE and the notes
+                # that killed it (``failed_piece_replacements``, the ONE
+                # reader). So the rescue submits THAT plan, and it is a
+                # revision -- every piece carries ``spec.revision_of`` --
+                # so the plan lock accepts it and the failed pieces are
+                # superseded.
+                default_plan: list[dict[str, Any]] = []
+                default_plan = _replacement_rescue_plan(
+                    self.tasks, self.current_task_id,
+                    str(self.config.company_id or ""))
+                if not default_plan:
+                    assigned_role = (assigned if assigned in {
+                        "Copywriter", "Designer", "Engineer", "Marketer",
+                        "Writer", "Researcher", "Integrator"} else "Writer")
+                    declared_path = declared_output_path(spec_dict, self.current_task_id)
+                    declared_name = (declared_path.rsplit("/", 1)[-1]
+                                     if declared_path else "deliverable.md")
+                    default_plan = [{
+                        "title": (t.title if t else "Execute task")[:120],
+                        "assigned_to": assigned_role,
+                        "spec": {"brief": brief,
+                                 "output_path": (declared_path
+                                                 or f"jobs/{self.current_task_id}/deliverable.md"),
+                                 "requirements": [f"{declared_name} produced"]}}]
+                charge_takeover = False
                 out = await self._execute_tool(
                     ToolCall(name="submit_plan",
                              arguments={"task_id": self.current_task_id,
                                         "subtasks": default_plan}),
                     event,
                 )
+                if not (isinstance(out, dict) and out.get("error")):
+                    # v2.2.227. NEW WORK GETS A FRESH BUDGET.
+                    #
+                    # The budget exists so the kernel does not spend the
+                    # customer's money redoing the SAME work for ever. A
+                    # rescue that picks up work NOBODY was doing -- a
+                    # declared file no piece owns -- is not that: it is
+                    # work the job has never had done. So the job's
+                    # budget is REFRESHED for it, and the piece that
+                    # carries it starts with a budget of its own.
+                    #
+                    # Live proof -- the LumiGreet job (69d124c5),
+                    # measured on the v2.2.223 build: the job's three
+                    # rescues were spent on pieces that no longer
+                    # existed, and ``app.js`` -- a declared file that no
+                    # piece owned -- could never be picked up. The
+                    # budget was for the work that had already been
+                    # tried.
+                    _new_work = any(
+                        str((it.get("spec") or {}).get("owed_by_job") or "")
+                        for it in (default_plan or [])
+                        if isinstance(it, dict))
+                    try:
+                        if _new_work:
+                            self.tasks.reset_job_takeover(self.current_task_id)
+                            log.info(
+                                "the rescue of %s picked up work nobody was "
+                                "doing, so the job's rescue budget is fresh",
+                                str(self.current_task_id or "")[:8])
+                        else:
+                            self.tasks.record_job_takeover(self.current_task_id)
+                    except Exception:  # noqa: BLE001
+                        log.exception("could not record the takeover of task %s",
+                                      str(self.current_task_id or "")[:8])
+                    self._record_piece_takeover()
                 task_complete = True
                 self._set_state(
                     "waiting",
                     "force-progress: the plan did not go through, so the "
-                    "kernel submitted the default plan",
+                    "kernel submitted the replacement plan",
                 )
             elif role == "CEO":
                 # CEO should delegate. Force-fan-out to Sales+CFO + auto-
@@ -3034,10 +3993,69 @@ class Agent:
                     self._set_state("waiting",
                                     "piece failed with no work: the COO must re-plan")
 
+            # v2.2.176: THE RESCUE BUDGET IS CHARGED HERE.
+            #
+            # The charge used to happen BEFORE the rescue ran, so a rescue
+            # that produced nothing still spent the job's budget. The
+            # planning rescue charges itself (it only counts when the plan
+            # went through), and every other rescue is charged here, after
+            # it has done its work.
+            if charge_takeover:
+                try:
+                    self.tasks.record_job_takeover(self.current_task_id)
+                except Exception:  # noqa: BLE001
+                    log.exception("could not record the takeover of task %s",
+                                  str(self.current_task_id or "")[:8])
+
         return _ActResult(
             new_messages=new_messages,
             task_complete=task_complete,
             made_progress=made_progress,
+            turn_stop_reason=str(self._turn_stop_reason or ""),
+            turn_outcome=str(self._turn_outcome or ""),
+        )
+
+    def _end_turn_with_reason(self, reason: str,
+                              outcome: str = "") -> _ActResult:
+        """End this turn, and say WHY -- and what happens to the request.
+
+        v2.2.267. A turn the kernel ended on purpose is not a stuck
+        turn (v2.2.262), and a turn the PROVIDER ended is not one
+        either. Four paths used to return a bare ``_ActResult`` -- the
+        provider refused, the request was invalid, the turn ran out of
+        time, the provider did not answer -- and each of them left the
+        run loop with nothing to say but "could not make progress ...
+        Auto-failing the request".
+
+        Live proof -- the LumiGreet job (8d350c8a), 2026-10-29. The
+        Programmer's turns were refused with HTTP 402 (the minimax
+        Token Plan limit) and EVERY one of them was published to the
+        owner as::
+
+            (Programmer could not make progress: think_and_act exited
+            via stuck detection with no tool calls completed.
+            Auto-failing the request.)
+
+        The customer pasted that message and called it garbage. What
+        had happened is that the account's WINDOW was exhausted, so the
+        job was PARKED (v2.2.145) and resumed by itself. It was never
+        stuck, and it was never auto-failed.
+
+        So the turn says what happened AND what happens to the request
+        now -- the two are different facts, and only the first one
+        used to be told.
+
+        The instance flag ``_turn_stopped`` is NOT set here: it means
+        "the kernel stopped the tool loop", and this turn ends by
+        returning. The reason and the outcome travel in the result,
+        which is what the run loop reads.
+        """
+        self._turn_stop_reason = str(reason or "")
+        self._turn_outcome = str(outcome or "")
+        return _ActResult(
+            new_messages=[], task_complete=False,
+            turn_stop_reason=self._turn_stop_reason,
+            turn_outcome=self._turn_outcome,
         )
 
     def _note_takeover_cap_reached(self) -> bool:
@@ -3080,6 +4098,110 @@ class Agent:
             return True
         return True
 
+    def _job_requirement_block(self) -> str:
+        """WHAT THIS JOB ASKED FOR -- the brief and the file contract.
+
+        v2.2.240. THE REQUIREMENT IS IN THE WORKER'S CONTEXT.
+
+        A piece's assignment very often says "build it to the job's own
+        requirements -- the brief, the acceptance rules and the other
+        files of the set". That is a POINTER to something the worker does
+        not have, so the worker goes to look for it: the job store, the
+        conversation log, another job's files. And the worker has no
+        `read_messages` tool to ask with, so it greps.
+
+        Live proof -- the Neuragreet web-app job (13f6a6c9), measured on
+        the v2.2.239 build. The Programmer spent whole turns grepping a
+        forty-three megabyte conversation log for a spec that was never
+        going to be there, and hit the fifty-call tool cap; the Engineer
+        was handed a piece whose whole brief was "Redo it from the
+        deliverable's own requirements" -- which the deliverable never
+        states -- and wrote nothing either.
+
+        So the requirement goes IN the context, in the worker's own
+        words, read through the ONE reader the reviewer and the ship gate
+        use (``brief.brief_text`` and ``brief.contract_for``). What the
+        worker is asked to build is then something it HAS, not something
+        it has to find.
+        """
+        if not self.current_task_id:
+            return ""
+        try:
+            parent = self.tasks.get(str(self.current_task_id))
+        except Exception:  # noqa: BLE001
+            return ""
+        spec = getattr(parent, "spec", None) if parent is not None else None
+        if not isinstance(spec, dict):
+            return ""
+        try:
+            from . import brief as brief_contract
+            text = brief_contract.brief_text(spec)
+            contract = brief_contract.contract_for(spec)
+        except Exception:  # noqa: BLE001
+            return ""
+        if not text and not contract:
+            return ""
+        parts = [
+            "# WHAT THIS JOB ASKED FOR (the requirement, in full)",
+            "",
+            "This is the job's own brief. It is what the deliverable must "
+            "be. It is here, in full: build to IT, and do NOT go looking "
+            "for it on disk or in the job store.",
+        ]
+        files = contract.get("required_files") or []
+        if files:
+            parts += ["", "## THE FILES OF THE DELIVERABLE",
+                      ", ".join(str(f) for f in files)]
+            if contract.get("entry"):
+                parts.append("The entry point is %s."
+                             % contract.get("entry"))
+            if contract.get("package_format"):
+                parts.append("It is delivered as %s."
+                             % contract.get("package_format"))
+        if text:
+            body = text
+            if len(body) > _JOB_BRIEF_CHARS:
+                body = (body[:_JOB_BRIEF_CHARS]
+                        + "\n\n... [the brief continues; %d more chars]"
+                          % (len(text) - _JOB_BRIEF_CHARS))
+            parts += ["", "## THE BRIEF", "", body]
+        return "\n".join(parts)
+
+    def _current_assignment_block(self) -> str:
+        """The piece's own assignment, in full, for the worker's context.
+
+        v2.2.228. THE ONE READER OF THE ASSIGNMENT, rendered as prose
+        the model can use instead of a JSON line it has to parse.
+
+        It is the piece's spec exactly as the store holds it -- the same
+        fields, the same words -- and it is cut at the same window an
+        assignment is cut at (``MAX_EVENT_CHARS``), because that window
+        is sized for an assignment.
+        """
+        if not self.current_subtask_id:
+            return ""
+        try:
+            piece = self.tasks.get_subtask(self.current_subtask_id)
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the piece %s",
+                          str(self.current_subtask_id or "")[:8])
+            return ""
+        spec = getattr(piece, "spec", None) if piece is not None else None
+        if not isinstance(spec, dict) or not spec:
+            return ""
+        body = _render_spec(spec)
+        if not body.strip():
+            return ""
+        if len(body) > MAX_EVENT_CHARS:
+            body = (body[:MAX_EVENT_CHARS]
+                    + f"\n\n... [truncated {len(body) - MAX_EVENT_CHARS} chars]")
+        return ("# YOUR ASSIGNMENT (the whole of it)\n\n"
+                "This is your assignment. It is here, in full. Do NOT go "
+                "looking for it on disk and do NOT read the job store: "
+                "there is no `read_messages` tool, and hunting for the "
+                "spec burns your whole turn and ships nothing.\n\n"
+                + body)
+
     async def _publish_to_self(self, text: str) -> None:
         """Tell this agent, in its own words, what it has to do.
 
@@ -3109,7 +4231,73 @@ class Agent:
         piece is the thing that is being asked again -- the agent is
         recreated per turn, the piece is not. A cap that resets each
         turn is not a cap.
+
+        v2.2.226. A BURST OF REFUSALS IS ONE REFUSAL.
+
+        Live proof -- the LumiGreet job (69d124c5), measured on the
+        v2.2.223 build. The Programmer role has a POOL: three instances
+        of it were live, and each one that picked the piece up found
+        the file on disk unchanged and refused the hand-over. THREE
+        REFUSALS LANDED INSIDE SEVENTEEN SECONDS and the cap of three
+        fired, so the piece failed -- not because the worker had
+        refused three times over three attempts, but because three
+        instances of the same worker had refused at once.
+
+        So a refusal only counts when the LAST COUNTED refusal is at
+        least ``_REVISION_REFUSAL_WINDOW`` seconds old. A burst is one
+        refusal; a worker that really is stuck is counted once per
+        window, which still ends the piece -- and ends it on evidence
+        rather than on a coincidence.
         """
+        if piece is None:
+            return 0
+        notes = getattr(piece, "notes", None)
+        if not isinstance(notes, list):
+            return 0
+        ats: list[float] = []
+        for n in notes:
+            if not (isinstance(n, dict)
+                    and n.get("kind") == "revision_handoff_refused"):
+                continue
+            try:
+                ats.append(float(n.get("at") or 0.0))
+            except (TypeError, ValueError):
+                continue
+        if not ats:
+            return 0
+        ats.sort()
+        counted = 1
+        last = ats[0]
+        for at in ats[1:]:
+            if at - last >= _REVISION_REFUSAL_WINDOW:
+                counted += 1
+                last = at
+        return counted
+
+    def _piece_takeover_count(self) -> int:
+        """How many times the kernel has TAKEN OVER on this piece.
+
+        v2.2.227. The job's budget counts the rescues the JOB paid for;
+        this counts the rescues THIS PIECE paid for.
+
+        Live proof -- the LumiGreet job (69d124c5), measured on the
+        v2.2.223 build: the job's three rescues were spent, and a piece
+        that had never been rescued could not be rescued either, because
+        the budget that was spent belonged to pieces that no longer
+        existed.
+
+        So the piece gets its own count: three rescues for ONE piece is
+        three rescues too many, and the piece that is stuck is the one
+        that stops.
+        """
+        piece = None
+        try:
+            if self.current_subtask_id:
+                piece = self.tasks.get_subtask(self.current_subtask_id)
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the piece %s",
+                          str(self.current_subtask_id or "")[:8])
+            piece = None
         if piece is None:
             return 0
         notes = getattr(piece, "notes", None)
@@ -3117,7 +4305,34 @@ class Agent:
             return 0
         return sum(1 for n in notes
                    if isinstance(n, dict)
-                   and n.get("kind") == "revision_handoff_refused")
+                   and n.get("kind") == "force_progress_takeover")
+
+    def _record_piece_takeover(self) -> None:
+        """Charge this rescue to the piece it rescued."""
+        if not self.current_subtask_id:
+            return
+        try:
+            piece = self.tasks.get_subtask(self.current_subtask_id)
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the piece %s",
+                          str(self.current_subtask_id or "")[:8])
+            return
+        if piece is None:
+            return
+        try:
+            notes = getattr(piece, "notes", None)
+            if not isinstance(notes, list):
+                notes = []
+                piece.notes = notes
+            notes.append({
+                "kind": "force_progress_takeover",
+                "at": time.time(),
+                "by": self.config.role,
+            })
+            self.tasks.save_subtask(piece)
+        except Exception:  # noqa: BLE001
+            log.exception("could not charge the rescue to the piece %s",
+                          str(self.current_subtask_id or "")[:8])
 
     async def _fail_unchanged_revision(self, piece: Any, reason: str) -> bool:
         """Fail a revision piece the worker refuses to redo.
@@ -3190,6 +4405,36 @@ class Agent:
         except Exception:  # noqa: BLE001
             return False
 
+    def _file_content_hash(self, path: str) -> str:
+        """The sha256 of the file on disk, or "" when it cannot be read.
+
+        v2.2.174. ONE reader for "is this the same bytes?", so the reader
+        that asks "did the worker redo the work?" and the writer that
+        records what the QC judged cannot disagree about what "the same
+        content" means.
+
+        v2.2.256. THE AGENT READS THROUGH THE SAME DOOR AS EVERYBODY
+        ELSE.
+
+        This method used to be a SECOND reader, and it resolved only
+        RELATIVE paths -- so every caller that held an absolute path
+        (this file's own watcher, the piece-file note) was told the file
+        could not be read. The answer was "" for every file, and
+        everything built on that answer -- "is this the version the QC
+        rejected?" -- answered "no" for ever.
+        """
+        rel = str(path or "")
+        if not rel:
+            return ""
+        try:
+            from .tools import _file_content_hash as _reader
+            return _reader(self.config.company_id or "",
+                           str(self.current_task_id or ""), rel)
+        except Exception:  # noqa: BLE001
+            log.exception("could not hash the deliverable of %s",
+                          str(self.current_task_id or "")[:8])
+            return ""
+
     def _revision_file_is_unchanged(self, sub: Any, path: str) -> str:
         """The rejected content hash, when this file IS the rejected version.
 
@@ -3230,6 +4475,70 @@ class Agent:
             return ""
         if old is None:
             return ""
+        # v2.2.174. THE FILE, NOT THE SET.
+        #
+        # The rejected hash is the hash of the WHOLE SET when the piece
+        # declares one (v2.2.121), so it answers "did the SET change?".
+        # The question this method exists to answer is "did the worker
+        # redo the work?" -- and the work is ONE FILE. When another file
+        # of the set moves, the set hash changes, the reader says "the
+        # content changed", and the REJECTED bytes go back to the
+        # reviewer.
+        #
+        # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+        # 2026-10-27. The QC rejected the Designer's styles.css
+        # (b068bbdc73d2063e12362f3876221170 -- the set hash). The worker
+        # never touched styles.css again; README.md appeared a few minutes
+        # later, so the set hash moved to e906feb9... and the rejected
+        # styles.css was handed back to the QC byte for byte. The QC
+        # rejected it again and the job looped.
+        #
+        # So the piece carries the hash of ITS OWN FILE (v2.2.174), and
+        # that is what is compared first. The set hash stays as the
+        # fallback for the pieces judged before the file hash existed.
+        # v2.2.197. THE WHOLE CHAIN OF REVISIONS.
+        #
+        # A revision replaces a revision replaces a revision, and only
+        # the piece the reviewer actually ruled on carries a hash. So
+        # the reader walks UP the chain until it finds a piece that was
+        # judged, and compares the file with THAT hash.
+        #
+        # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+        # 2026-10-27: the job looped for hours without a byte changing.
+        # Every worker ended its turn in ten seconds ("the deliverable
+        # is on disk and no longer changing; handing it to the
+        # reviewer"), the reviewer rejected the bytes it had already
+        # rejected, the COO re-planned, and the job went round for ever.
+        # The direct predecessor of each piece had never been judged,
+        # so the reader found no hash, found nothing to compare against,
+        # and said "the worker did the work".
+        current_file = self._file_content_hash(path)
+        if current_file:
+            from .tools import rejected_version_hash
+            cursor: Any = old
+            seen: set[str] = set()
+            while cursor is not None:
+                cursor_id = str(getattr(cursor, "id", "") or "")
+                if cursor_id in seen:
+                    break
+                seen.add(cursor_id)
+                if str(getattr(cursor, "qc_file_hash", "") or ""):
+                    answer = rejected_version_hash(cursor, current_file)
+                    if answer:
+                        return answer
+                rev = str((getattr(cursor, "spec", None) or {}).get(
+                    "revision_of") or "")
+                if not rev:
+                    break
+                try:
+                    cursor = self.tasks.get_subtask(rev)
+                except Exception:  # noqa: BLE001
+                    cursor = None
+        rejected_file = str(getattr(old, "qc_file_hash", "") or "")
+        if rejected_file:
+            if current_file:
+                from .tools import rejected_version_hash
+                return rejected_version_hash(old, current_file)
         rejected = str(getattr(old, "qc_content_hash", "") or "")
         if not rejected:
             # The QC never recorded a hash for the piece this revises,
@@ -3256,7 +4565,8 @@ class Agent:
             # The content changed (or cannot be read): the worker wrote
             # a new version.
             return ""
-        return rejected
+        from .tools import rejected_version_hash
+        return rejected_version_hash(old, "", current)
 
     # ------------------------------------------------------------------
     # v2.2.133: A WORKER THAT ANSWERS WITH PROSE HAS NOT DONE ITS PIECE
@@ -3289,6 +4599,386 @@ class Agent:
     #      is failed with a reason and the job goes back to the COO for
     #      a new plan. A failed piece is a job that can finish; a piece
     #      that is RUNNING for ever is a job that never will.
+
+    # v2.2.246: THE TURN MUST END WITH ITS FILE.
+    #
+    # "jobs need to finnish there is no getting stuck unless its
+    # something like the API key stops working bots dont get to decide
+    # the completion of the job."
+    #
+    # A worker whose piece owns a file has ONE job in that turn: the
+    # file has to be ON DISK when the turn ends. The kernel used to
+    # measure progress with "did a tool call succeed?" (v2.2.9), and
+    # ``run_python`` succeeds every single time -- so a worker that ran
+    # scripts and printed their output for a whole turn was a worker
+    # MAKING PROGRESS, and nothing ever said "the file is still not
+    # there".
+    #
+    # Live proof -- the LumiGreet job (8d350c8a), measured on the
+    # v2.2.245 build: the Programmer made 398 model calls and 385
+    # ``run_python`` calls, and wrote the file ZERO times. 162 turns
+    # ended with no file at all.
+    #
+    # So the kernel measures the FILE, and says so IN THE TOOL RESULT,
+    # where the model is already reading.
+
+    def _piece_file_piece_of(self, rel: str) -> Any:
+        """The piece that owns this file, or None."""
+        if not rel or not self.current_subtask_id:
+            return None
+        try:
+            return self.tasks.get_subtask(self.current_subtask_id)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _piece_file_snapshot(self) -> tuple[str, Any, tuple[Any, ...] | None]:
+        """The file this piece owns, and how it looked before the turn.
+
+        v2.2.246. ONE reader for "the file this piece must produce".
+        """
+        rel = ""
+        if self.current_subtask_id:
+            try:
+                piece = self.tasks.get_subtask(self.current_subtask_id)
+            except Exception:  # noqa: BLE001
+                piece = None
+            if piece is not None:
+                spec = getattr(piece, "spec", None)
+                spec = spec if isinstance(spec, dict) else {}
+                rel = piece_output_path(
+                    spec, str(getattr(piece, "deliverable_path", "") or ""))
+        if not rel or not self.current_task_id:
+            return "", None, None
+        # The CANONICAL place: the job folder. Not the resolver's answer
+        # -- the resolver answers "where did the worker put the file?",
+        # and it says "nowhere" exactly when the worker has not written
+        # it yet, which is the case the kernel has to measure.
+        name = job_paths.job_relative_name(rel, self.current_task_id)
+        if not name:
+            name = str(rel).replace("\\", "/").strip("/").rsplit("/", 1)[-1]
+        try:
+            abs_path = job_paths.job_abs_path(
+                self.config.company_id or "", self.current_task_id, name)
+        except Exception:  # noqa: BLE001
+            abs_path = None
+        if abs_path is None:
+            return rel, None, None
+        return rel, abs_path, self._file_fingerprint(abs_path)
+
+    @staticmethod
+    def _file_fingerprint(path: Any) -> tuple[Any, ...] | None:
+        """(exists, size, mtime_ns) of a file.
+
+        ``(False, 0, 0)`` when the file is not there; ``None`` when the
+        kernel cannot tell.
+        """
+        try:
+            if path is None:
+                return None
+            p = Path(path)
+            if not p.exists() or not p.is_file():
+                return (False, 0, 0)
+            st = p.stat()
+            return (True, int(st.st_size), int(st.st_mtime_ns))
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _piece_file_status(self) -> tuple[str, bool]:
+        """Did the piece's file move this turn? And what to say about it.
+
+        v2.2.246. Returns ``(note, moved)``.
+
+        * ``moved`` is False when this piece OWNS a file and that file
+          did not change during this turn: the turn has delivered
+          nothing, whatever the tool said.
+        * ``note`` is the one sentence to put in the tool result so the
+          model acts on it -- empty when there is nothing to say.
+
+        v2.2.256. THE OLD VERSION IS ALSO A FILE THE WORKER MUST WRITE.
+
+        The note used to be withheld whenever the file on disk could
+        not be PROVEN to be the version the reviewer rejected. The
+        hand-over gate does not ask that question: it refuses the
+        hand-over when the worker wrote nothing this turn, and a
+        revision piece that wrote nothing is exactly that case. So the
+        kernel had TWO tests for ONE fact and only one of them spoke:
+        the gate refused at the END of the turn, and the model -- which
+        was in the MIDDLE of the turn -- was never told.
+
+        Live proof -- the LumiGreet job (8d350c8a), the Programmer's
+        piece for ``infra/compose.production.yaml``, 02:03:15-02:03:27:
+        twenty-five ``run_python`` calls, five ``read_file`` calls, and
+        NOT ONE ``write_file``. The v2.2.247 refusal ("a script cannot
+        produce your file") never fired, because the file WAS on disk --
+        it was the old version -- and the note that unlocks that refusal
+        was withheld. The piece then failed for "the worker did not redo
+        the work the QC asked for after 3 refusals", and the job planned
+        the same file again.
+
+        So the piece's OWN STATE decides: a REVISION piece whose file
+        has not moved this turn is told to write it -- and the script
+        that cannot produce it is refused.
+        """
+        if self.config.role not in self._DELIVERABLE_ROLES:
+            return "", True
+        if not self.current_task_id or not self.current_subtask_id:
+            return "", True
+        if self._piece_file_written:
+            return "", True
+        rel = self._piece_file_rel
+        abs_path = self._piece_file_abs
+        if not rel or abs_path is None:
+            return "", True
+        current = self._file_fingerprint(abs_path)
+        if current is None:
+            return "", True
+        if current != self._piece_file_start:
+            # The file MOVED. The turn has its file.
+            self._piece_file_written = True
+            return "", True
+        # The file did not move.
+        on_disk = bool(current[0])
+        rejected = False
+        if on_disk:
+            rejected = await self._piece_file_is_rejected(abs_path)
+            if not rejected and not self._piece_is_a_revision():
+                # The file is ALREADY on disk and it is not the version
+                # the QC rejected, and this piece is not a revision. Then
+                # the hand-over owns it -- the worker has nothing to
+                # prove, and telling it to write the file again would make
+                # it rewrite good work.
+                #
+                # v2.2.256. A REVISION IS DIFFERENT: its whole purpose is
+                # to CHANGE that file, so it is told.
+                return "", True
+        if self._piece_file_nags >= _PIECE_FILE_NAG_MAX:
+            return "", False
+        self._piece_file_nags += 1
+        return self._piece_file_note_text(rel, on_disk, rejected), False
+
+    def _piece_is_a_revision(self) -> bool:
+        """Is this piece work that exists to CHANGE a file?
+
+        v2.2.256. A piece whose spec carries ``revision_of`` was made
+        because the reviewer refused what was on disk. Its job is to
+        produce different bytes, so "the file is already there" is not
+        the end of the conversation -- it is the beginning.
+        """
+        piece = self._piece_file_piece
+        spec = getattr(piece, "spec", None)
+        spec = spec if isinstance(spec, dict) else {}
+        return bool(str(spec.get("revision_of") or ""))
+
+    async def _piece_file_is_rejected(self, abs_path: Any) -> bool:
+        """Is the file on disk the version the reviewer rejected?
+
+        v2.2.256. ONE reader, so the note that says "the version the
+        QC REJECTED" and the hand-over gate that refuses those bytes
+        cannot disagree about it.
+        """
+        try:
+            return bool(await self._deliverable_is_the_rejected_version(
+                self._piece_file_piece, str(abs_path)))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _piece_file_note_text(self, rel: str, on_disk: bool,
+                              rejected: bool = True) -> str:
+        """The one sentence that says: the file is not there (or is stale).
+
+        v2.2.246. It names the EXACT path, because a worker that is
+        told "write the file" without a path guesses -- and the guess
+        lands outside the job folder (v2.2.242).
+
+        v2.2.256. IT SAYS ONLY WHAT IS TRUE.
+
+        There are three states, and the old version of this note could
+        only say two of them:
+
+        * the file is NOT on disk -- the worker has to write it;
+        * the file IS on disk and it IS the version the reviewer
+          rejected -- the worker has to write a DIFFERENT one;
+        * the file IS on disk and the worker has written NOTHING this
+          turn -- the worker has to write it, and nobody may say "the
+          reviewer rejected it", because the reviewer may not have ruled
+          on this piece at all.
+
+        The third state was the live one: the note said "the version the
+        QC REJECTED" for a file the QC never judged, and the worker was
+        told to fix "the fixes the reviewer asked for" that did not
+        exist. That is the customer's paste, word for word.
+        """
+        job_id = self.current_task_id or ""
+        name = job_paths.job_relative_name(rel, job_id)
+        target = job_paths.job_rel_path(job_id, name) if name else str(rel)
+        if not target or target.endswith("/"):
+            target = str(rel)
+        if on_disk and rejected:
+            return (
+                "The file on disk is the version the QC REJECTED: "
+                f"{target}. Your piece is to produce a NEW version of "
+                "that file, so the bytes must CHANGE. Write a different "
+                f"file now: write_file(path=\"{target}\", content=...) "
+                "with the fixes the reviewer asked for. Writing the same "
+                "content again is the same rejection again."
+            )
+        if on_disk:
+            return (
+                "The file on disk is the OLD version of the file your "
+                f"piece owes: {target}. It has not changed during this "
+                "turn, and your piece is to produce a NEW version of it, "
+                "so the bytes must CHANGE. Write the file now: "
+                f"write_file(path=\"{target}\", content=...) with the "
+                "finished file. Do not run another script to look at the "
+                "project: read what you need in ONE call, then write that "
+                "file. The reviewer only ever sees the bytes on disk."
+            )
+        return (
+            "Your piece is ONE FILE and it is NOT on disk yet: "
+            f"{target}. Nothing you have run so far produced it. The "
+            "customer receives the FILE, not what a script printed. "
+            f"Your next tool call must be write_file(path=\"{target}\", "
+            "content=...) with the finished file. Do not run another "
+            "script to look at the project: read what you need, then "
+            "write that file. When it is on disk, hand it to the QC."
+        )
+
+    async def _piece_file_explore_refusal(self, tc: Any) -> dict[str, Any] | None:
+        """Refuse a script that cannot produce the file this piece owes.
+
+        v2.2.247. A NOTE is advice; a REFUSAL is a rule.
+
+        The v2.2.246 note put the truth in the tool result -- "your piece
+        is ONE FILE and it is NOT on disk yet: jobs/<id>/<file>" -- and the
+        model read it and ran another script. So the kernel now refuses
+        the one tool that cannot produce the deliverable, and the refusal
+        says what to do instead.
+
+        One free look is allowed: the model may need to read the project
+        before it can write a file that belongs with the other files. The
+        refusal starts AFTER the kernel has already said "your file is
+        not there" -- so the model has been told, and is choosing to look
+        instead of write.
+
+        The second refusal ends the turn (the same rule as any other
+        repeated refusal): a worker that will not write its file does not
+        get to spend the whole tool budget looking at the project.
+        """
+        name = str(getattr(tc, "name", "") or "")
+        if name not in ("run_python", "read_file"):
+            return None
+        if self._piece_file_written:
+            return None
+        # v2.2.264. THE READS ARE COUNTED, AND THEY ARE BUDGETED.
+        #
+        # A read is how the worker gets the context it needs to write a
+        # file that belongs with the other files. It is NOT how it
+        # spends the turn: in five minutes the Programmer read 65 files
+        # and wrote 4, and every piece it owned was still empty.
+        #
+        # So the reads are counted from the first one, and the ones
+        # over the budget are refused with the one thing to do instead.
+        if name == "read_file":
+            self._piece_file_reads += 1
+        if self._piece_file_nags < 1:
+            # The kernel has not said anything yet: one free look.
+            return None
+        if name == "read_file" and self._piece_file_reads <= _PIECE_FILE_LOOK_MAX:
+            # Inside the budget: the worker is gathering context.
+            return None
+        rel = self._piece_file_rel
+        abs_path = self._piece_file_abs
+        if not rel or abs_path is None:
+            return None
+        current = self._file_fingerprint(abs_path)
+        if current is None:
+            return None
+        if current != self._piece_file_start:
+            self._piece_file_written = True
+            return None
+        # v2.2.256. The same state the note uses, so the refusal and the
+        # note cannot tell the worker two different things about the
+        # same file.
+        rejected = await self._piece_file_is_rejected(abs_path)
+        note = self._piece_file_note_text(rel, bool(current[0]), rejected)
+        if name == "read_file":
+            # v2.2.264. You have read enough; a read cannot produce the
+            # file, and the turn ends when the worker has had its chance.
+            note = (
+                "A read cannot produce your file, so this read did not "
+                "run. You have read %d files already, and the file you "
+                "owe is not one of them. " % self._piece_file_reads
+            ) + note + (
+                " You have what you need. Write the file NOW, in ONE call: "
+                "write_file(path=\"%s\", content=...) with the finished "
+                "file." % rel
+            )
+        else:
+            note = (
+                "A script cannot produce your file, so this script did not "
+                "run. " + note +
+                " Read what you need in ONE call, then write the file. If you "
+                "need to run something afterwards, write the file first."
+            )
+        self._piece_explore_refusals += 1
+        try:
+            self.bus.crutch_counters["explore_instead_of_write"] = (
+                self.bus.crutch_counters.get("explore_instead_of_write", 0) + 1)
+        except Exception:  # noqa: BLE001
+            pass
+        log.warning(
+            "piece file not written: refusing %s for %s (piece %s) -- the "
+            "file is %s and %s cannot produce it",
+            name, self.config.role,
+            str(self.current_subtask_id or "")[:8], rel,
+            "a read" if name == "read_file" else "a script",
+        )
+        return {
+            "error": note,
+            "refused": "exploring_instead_of_writing",
+            "note": note,
+            "message": note,
+            "path": rel,
+        }
+
+    def _piece_explore_response_end(self) -> bool:
+        """Has the model had its chance? (v2.2.255)
+
+        The turn ends when the model has had a whole RESPONSE in which it
+        could read "a script cannot produce your file" and write the file
+        instead -- and it did not.
+
+        One response of refused scripts is not enough: the model sees the
+        refusal for the first time at the end of that response. Two
+        consecutive responses is the rule.
+        """
+        if self._piece_explore_refusals_in_response:
+            stop = bool(self._piece_explore_prev_response_refused)
+            self._piece_explore_prev_response_refused = True
+            self._piece_explore_refusals_in_response = 0
+            return stop
+        self._piece_explore_prev_response_refused = False
+        return False
+
+    async def _apply_piece_file_note(self, out: Any) -> tuple[Any, bool]:
+        """Put the "your file is not on disk" note in the tool result.
+
+        v2.2.246. Returns ``(out, moved)``. The note goes FIRST, so the
+        8000-char truncation of the tool result cannot cut the one
+        instruction that matters off the end.
+        """
+        if isinstance(out, dict) and out.get("error"):
+            # A refusal already carries its own instruction.
+            return out, True
+        note, moved = await self._piece_file_status()
+        if not note:
+            return out, moved
+        new_out: dict[str, Any] = {"note": note}
+        if isinstance(out, dict):
+            new_out.update(out)
+        else:
+            new_out["result"] = out
+        return new_out, moved
 
     async def _piece_owes_work(self) -> Any | None:
         """The piece this worker still owes a file for, or None.
@@ -3631,15 +5321,98 @@ class Agent:
         (a tool result answers an assistant message that asked for it)
         still holds.
         """
+        # v2.2.236: the context is about to be sent to the provider, and
+        # the provider refuses a request whose tool calls are not
+        # answered. The repair runs on EVERY call, not only when the
+        # context is over the ceiling -- an unanswered call is a protocol
+        # break, not a size problem.
+        ctx[:] = _repair_tool_calls(ctx)
         limit = max_history_chars()
         if _history_chars(ctx) <= limit:
             return
         compacted = _compact_history(ctx, limit)
         ctx[:] = compacted
+        # v2.2.249. THE ASSIGNMENT SURVIVES THE COMPACTION.
+        #
+        # The compaction drops the OLDEST part of the context -- and the
+        # oldest part IS the turn's assignment: the piece's spec, the
+        # file's path and the brief. The worker then says so, in the
+        # worker's own words (the LumiGreet job 8d350c8a, a piece for
+        # prompts/first-30.md):
+        #
+        #   "Cannot complete this redo: ... the deliverable requirements
+        #    + QC feedback for prompts/first-30.md are no longer in my
+        #    context (compacted)."
+        #
+        # ...and the turn ends with no file. The v2.2.246 note lived in a
+        # tool RESULT, and the compaction drops those too.
+        #
+        # So the kernel re-states the assignment after a compaction: one
+        # file, the exact path, what to do with it. The kernel KNOWS
+        # this -- it read the piece's spec when the turn started.
+        self._restate_the_assignment(ctx)
         # The HISTORY is the agent's memory and is compacted at the turn
         # boundary (in ``_build_context``). It is NOT rewritten here:
         # the context also carries the bus replay and the wake-up
         # event, which are not history and must not become history.
+
+    def _restate_the_assignment(self, ctx: list[dict[str, Any]]) -> None:
+        """Say the assignment again, after the context lost it.
+
+        v2.2.249. The compaction drops the oldest messages, and the
+        oldest messages are the assignment. A worker that has forgotten
+        what it owes writes nothing, and says why:
+
+            "the deliverable requirements + QC feedback for
+             prompts/first-30.md are no longer in my context (compacted)"
+
+        So the kernel puts it back: one file, the exact path, and the
+        action. This is the same sentence the v2.2.246 note carries, and
+        it is short enough to be free.
+        """
+        if not self.current_task_id or not self.current_subtask_id:
+            return
+        rel = self._piece_file_rel
+        if not rel:
+            return
+        job_id = self.current_task_id
+        name = job_paths.job_relative_name(rel, job_id)
+        target = job_paths.job_rel_path(job_id, name) if name else str(rel)
+        if not target:
+            return
+        ctx.append({
+            "role": "user",
+            "content": (
+                "REMINDER -- the start of this conversation was compacted to "
+                "make room, and the assignment went with it. Your piece is "
+                f"ONE FILE and it is NOT on disk yet: {target}. Write it "
+                f"with write_file(path=\"{target}\", content=...) and hand "
+                "it to the QC. Everything else in the job is somebody "
+                "else's piece."
+            ),
+        })
+
+    async def _deliverable_is_the_rejected_version(self, sub: Any,
+                                                   path: str) -> bool:
+        """Is the file on disk byte-for-byte the version the QC rejected?
+
+        v2.2.174. ONE reader: the hand-over gate and the settled watcher
+        must ask the same question, or the kernel refuses to hand the
+        rejected bytes over in one place and hands them over in another.
+
+        Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+        2026-10-27: the settled watcher ended the Designer's revision turn
+        after one tool call and the hand-over gate handed the rejected
+        styles.css to the reviewer. The gate knew; the watcher did not.
+        """
+        if sub is None or not path:
+            return False
+        try:
+            return bool(self._revision_file_is_unchanged(sub, path))
+        except Exception:  # noqa: BLE001
+            log.exception("could not compare the deliverable of %s",
+                          str(self.current_task_id or "")[:8])
+            return False
 
     async def _watch_deliverable(self) -> tuple[bool, int]:
         """Watch the DECLARED deliverable between tool calls.
@@ -3697,6 +5470,30 @@ class Agent:
                 # just been written is new, not finished.
                 return False, self._deliverable_replacements
             if previous == fingerprint:
+                # v2.2.174. A FILE THE REVIEWER REJECTED IS NOT FINISHED.
+                #
+                # The watcher asks "has the worker stopped changing the
+                # file?". On a REVISION the file on disk is often the
+                # version the QC already rejected: the worker was told to
+                # redo it and has not touched it yet. Calling that
+                # "finished" ends the turn and hands the REJECTED bytes to
+                # the reviewer, which is the loop the revision exists to
+                # break.
+                #
+                # Live proof -- the Neuragreet web-app job (13f6a6c9),
+                # deployed 2026-10-27. The Designer's revision piece was
+                # dispatched at 05:18:23 with the QC's four named fixes.
+                # The worker made one tool call, the watcher saw the file
+                # unchanged, and at 05:18:36 the kernel logged "hand-off
+                # on disk: Designer's piece 0b789cac is on disk and the
+                # model never handed it over -- handing it to the QC" --
+                # the rejected styles.css, byte for byte. The QC rejected
+                # it again, and the job looped for another hour.
+                #
+                # So a file that is byte-for-byte the version the QC
+                # rejected is NOT settled: the worker still has work to do.
+                if await self._deliverable_is_the_rejected_version(sub, path):
+                    return False, self._deliverable_replacements
                 return True, self._deliverable_replacements
             # The worker replaced the file. That is another artifact.
             self._deliverable_replacements += 1
@@ -3801,6 +5598,65 @@ class Agent:
             self._set_state("waiting", "deliverable on disk: handed to QC")
         return bool(handed)
 
+    def _revision_wrote_its_file(self, sub: Any, path: str) -> bool:
+        """Did the worker write this file in this turn?
+
+        v2.2.198. A REVISION PIECE THAT WROTE NOTHING IS NOT DONE.
+
+        A revision piece exists to CHANGE a file that is already on disk.
+        When the worker wrote nothing in this turn, the file on disk is
+        the old one, and handing it over hands the reviewer bytes it has
+        already refused.
+
+        Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+        2026-10-27: the job looped for hours without a byte changing.
+        Every worker ended its turn in ten seconds ("the deliverable is
+        on disk and no longer changing; handing it to the reviewer"), the
+        reviewer rejected the untouched file, the COO re-planned, and the
+        job went round for ever.
+
+        The answer needs no hash and no chain of revisions: the kernel
+        already knows what the worker wrote this turn
+        (``_turn_written_paths``).
+
+        A piece that is not a revision has nothing to prove: its file is
+        new, so the file being on disk IS the work.
+        """
+        spec = getattr(sub, "spec", None)
+        spec = spec if isinstance(spec, dict) else {}
+        if not str(spec.get("revision_of") or ""):
+            return True
+        rel = str(path or "")
+        if not rel:
+            return True
+        for item in (getattr(self, "_turn_written_paths", None) or set()):
+            written = str(item or "")
+            if not written:
+                continue
+            if written == rel or written.endswith(rel) or rel.endswith(written):
+                return True
+        # The file's OWN timestamp against the piece's OWN creation: a
+        # file touched after the piece was made is new work, whoever
+        # wrote it. Two seconds of slack, because a file system's
+        # timestamps are not exact.
+        try:
+            created = float(getattr(sub, "created_at", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            created = 0.0
+        if not created:
+            return True
+        try:
+            from .tools import _resolve_workspace_file
+            p = _resolve_workspace_file(
+                self.config.company_id or "", rel,
+                self.current_task_id or "")
+            if p is None:
+                return True
+            mtime = float(Path(p).stat().st_mtime)
+        except Exception:  # noqa: BLE001
+            return True
+        return mtime >= created - 2.0
+
     async def _hand_off_code_deliverable(self, event: Message) -> bool:
         """Hand a code deliverable that IS on disk to the QC.
 
@@ -3854,14 +5710,47 @@ class Agent:
         # rejected piece's ``qc_content_hash`` is the hash the QC
         # judged; the revision's spec names the piece it replaces.
         unchanged = self._revision_file_is_unchanged(sub, path)
+        # v2.2.198. A REVISION PIECE THAT WROTE NOTHING IS NOT DONE.
+        #
+        # The piece exists to CHANGE a file that is already on disk. The
+        # worker wrote nothing in this turn, so the file on disk is the
+        # old one, and handing it over hands the reviewer bytes it has
+        # already refused.
+        #
+        # The answer needs no hash and no chain of revisions: the kernel
+        # knows what the worker wrote this turn. And it FEEDS the old
+        # refusal (v2.2.173), so the counter on the piece moves, the cap
+        # fires, and the worker gets the one instruction to redo the
+        # work.
+        #
+        # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+        # 2026-10-27: the job looped for hours without a byte changing.
+        # Every worker ended its turn in ten seconds ("the deliverable
+        # is on disk and no longer changing; handing it to the
+        # reviewer"), the reviewer rejected the untouched file, the COO
+        # re-planned, and the job went round for ever.
+        wrote_nothing = False
+        if not unchanged and not self._revision_wrote_its_file(sub, path):
+            wrote_nothing = True
+            unchanged = "the worker wrote nothing this turn"
         if unchanged:
-            log.warning(
-                "hand-off on disk REFUSED for %s: the file at %s is the "
-                "version the QC REJECTED (content hash %s). Telling the "
-                "worker to redo the work instead of handing over the "
-                "rejected bytes.",
-                self.current_task_id[:8], path, unchanged,
-            )
+            if wrote_nothing:
+                log.warning(
+                    "hand-off on disk REFUSED for %s: the piece %s is a "
+                    "revision and the worker wrote nothing this turn, so "
+                    "the file at %s is the old one. Telling the worker to "
+                    "redo the work.",
+                    self.current_task_id[:8], str(getattr(sub, "id", ""))[:8],
+                    path,
+                )
+            else:
+                log.warning(
+                    "hand-off on disk REFUSED for %s: the file at %s is the "
+                    "version the QC REJECTED (content hash %s). Telling the "
+                    "worker to redo the work instead of handing over the "
+                    "rejected bytes.",
+                    self.current_task_id[:8], path, unchanged,
+                )
             try:
                 self.bus.crutch_counters["revision_handoff_refused"] = (
                     self.bus.crutch_counters.get(
@@ -3914,14 +5803,94 @@ class Agent:
             # note is the SAME one the bus's unchanged-revision
             # detector gives (one builder, so the worker cannot be
             # told two different things about the same file).
-            await self._publish_to_self(
-                "This is a REVISION. The file at that path is still the "
-                "version the QC REJECTED -- it has not changed since the "
-                "QC ruled on it. Redo the work: address every point in "
-                "the QC's feedback, write the file again, and only then "
-                "send it to the QC. Do not hand over the file that is "
-                "already there; it is the one that was rejected."
+            # v2.2.204. THE NOTES ARE IN THE MESSAGE, AND THEY COME
+            # FROM THE WHOLE CHAIN.
+            #
+            # The message used to say "address every point in the QC's
+            # feedback" and carry no feedback -- so the worker looked
+            # for the notes (25 run_python calls on the Neuragreet job)
+            # and wrote nothing. The notes are read from the piece's
+            # own spec and then down the chain it revises.
+            from .paths import piece_redo_notes, revision_redo_note
+            from .tools import _file_content_hash
+            _spec = getattr(sub, "spec", None) or {}
+            _path = str(getattr(sub, "deliverable_path", "") or "") or str(
+                _spec.get("output_path") or "")
+            _notes = piece_redo_notes(
+                self.tasks, str(self.current_task_id or ""),
+                str(getattr(sub, "id", "") or ""),
+                current_hash=_file_content_hash(
+                    str(self.config.company_id or ""),
+                    str(self.current_task_id or ""), _path))
+            # v2.2.250. THE MODEL IS RIGHT THERE -- TELL IT.
+            #
+            # The note below goes to the worker's own inbox, and the
+            # worker is IN A TURN: it reads that note in the NEXT turn.
+            # So in THIS turn the model saw a tool call that did nothing,
+            # and tried again -- and again -- and again.
+            #
+            # Live proof -- the LumiGreet job (8d350c8a), four seconds of
+            # log: EIGHT refusals for two pieces, eight model calls, and
+            # then the piece failed for "not redoing the work the QC
+            # asked for after 3 refusals".
+            #
+            # So the refusal goes into the TOOL RESULT, where the model is
+            # already reading -- the same place v2.2.246 puts the "your
+            # file is not there" note.
+            # v2.2.256. ONE BUILDER, AND IT IS TRUE.
+            #
+            # The note used to be written here, and it used to LIE: it
+            # said "the file at <path> is still the version the reviewer
+            # rejected" and "with the fixes the reviewer asked for" --
+            # for a piece the reviewer never ruled on, with no notes at
+            # all. The customer's paste is that sentence:
+            #
+            #     There are no reviewer notes for this file.
+            #
+            # So the body comes from ``revision_redo_note`` -- the ONE
+            # builder the inbox ask uses -- and the two cannot say
+            # different things about the same file.
+            self._handoff_refusal_note = (
+                "The hand-over was REFUSED. "
+                + revision_redo_note(_notes, wrote_nothing=wrote_nothing,
+                                     path=_path)
             )
+            # v2.2.253. THE REDO ASK IS TOLD ONCE, AND IT IS TRUE.
+            #
+            # It used to be published on EVERY refused hand-over, so the
+            # worker's inbox filled with copies of the same instruction:
+            # fifteen identical messages in two minutes on the LumiGreet
+            # job (8d350c8a, 2026-10-28 21:19). Each copy is a turn the
+            # worker spends reading instead of writing the file.
+            #
+            # So the ask is counted on the JOB, per file, per round --
+            # the same way the "which file is owed" ask is counted
+            # (set_nudges) -- and published only when the count says the
+            # worker has not heard it yet.
+            #
+            # And it says what is TRUE: a file the QC rejected, or a file
+            # the worker has not written yet. See revision_redo_note.
+            _ask_path = str(_path or "")
+            _asked = True
+            try:
+                from . import set_nudges as _set_nudges
+                _job = self.tasks.get(str(self.current_task_id or ""))
+                _asked = _set_nudges.redo_record(
+                    self.tasks, str(self.current_task_id or ""),
+                    _ask_path, self.config.role,
+                    round_id=str(getattr(self, "_turn_round", "") or "") or None,
+                )
+                if _asked and _job is not None:
+                    _done = _set_nudges.redo_counts(_job).get(_ask_path, 0)
+                    if _done > _set_nudges.MAX_REDO_ASKS:
+                        _asked = False
+            except Exception:  # noqa: BLE001
+                log.exception("could not count the redo ask for %s",
+                              str(self.current_task_id or "")[:8])
+            if _asked:
+                await self._publish_to_self(
+                    revision_redo_note(_notes, wrote_nothing=wrote_nothing,
+                                       path=_ask_path))
             return False
         # v2.2.104. THE SET IS ASKED FIRST.
         #
@@ -4395,6 +6364,42 @@ class Agent:
             msgs.append({"role": role, "content": content})
         # 3) the new event as the latest user message
         msgs.append({"role": "user", "content": _format_event(event)})
+        # v2.2.228. THE ASSIGNMENT IS IN THE CONTEXT, IN FULL.
+        #
+        # The bus replay is capped at 2,000 chars per message -- it is
+        # context, not input -- so a piece's own spec, which is 18,000
+        # chars for a real job, arrives CUT. The worker sees the
+        # assignment and loses the fields it needs, and the kernel used
+        # to tell it to "call read_messages ONCE" -- a tool that does not
+        # exist since v2.2.4.
+        #
+        # Live proof -- the LumiGreet job (69d124c5), measured on the
+        # v2.2.223 build: the Programmer made 1,718 run_python calls
+        # re-deriving its own spec out of the job store in slices, and
+        # wrote 10 files in the whole job. It was not being difficult:
+        # the spec had been cut out of its context.
+        #
+        # So the piece's own assignment is rendered HERE, in full, from
+        # the store -- and only when the event that woke the agent does
+        # not already carry it, so nothing is paid for twice.
+        if not _carries_the_spec(event.body):
+            assignment = self._current_assignment_block()
+            if assignment:
+                msgs.append({"role": "user", "content": assignment})
+        # v2.2.240. THE REQUIREMENT IS IN THE WORKER'S CONTEXT.
+        #
+        # The assignment says WHAT this piece is. The job's brief says
+        # WHAT THE DELIVERABLE IS, and a worker that only has the first
+        # one has to go and find the second -- by grepping the job store
+        # and the conversation log, which is exactly what the live
+        # Neuragreet job (13f6a6c9) did on the v2.2.239 build.
+        #
+        # It goes to every role that owns a file, because every one of
+        # them has to build the same deliverable.
+        if self.config.role in self._DELIVERABLE_ROLES:
+            requirement = self._job_requirement_block()
+            if requirement:
+                msgs.append({"role": "user", "content": requirement})
         # v2.2.92: and if the deliverable carries IMAGES, the reviewer is
         # SHOWN them -- see ``_vision_message``.
         vision = _vision_message(event)
@@ -4698,6 +6703,43 @@ class Agent:
             task.parked_provider = provider
             task.parked_reason = reason
             task.parked_at = time.time()
+            # v2.2.252. THE TIME THE PROVIDER SPENDS BLOCKED IS NOT THE
+            # JOB'S TIME.
+            #
+            # The company's parked-resume loop ends a parked job when the
+            # job's DEADLINE passes while it is parked:
+            #
+            #   deadline = float(getattr(t, "deadline_at", 0.0) or 0.0)
+            #   if deadline and deadline < now:
+            #       t.transition(TaskState.FAILED, by="kernel",
+            #                    note="the <provider> account stayed out of
+            #                          quota until the job's deadline passed")
+            #
+            # Live proof -- the LumiGreet job (8d350c8a), 2026-10-28,
+            # twice: 20:35:34 qc_review -> parked ("the minimax account is
+            # out of quota for now") and 20:36:34 parked -> failed ("the
+            # minimax account stayed out of quota until the job's deadline
+            # passed"). The job had 27 of its 28 files on disk. The
+            # provider's plan window closed, the job waited for it -- and
+            # the wait was charged against the CUSTOMER'S deadline, so the
+            # job died of a clock it never ran on.
+            #
+            # "jobs need to finnish there is no getting stuck unless its
+            # something like the API key stops working bots dont get to
+            # decide the completion of the job."
+            #
+            # So the deadline moves out for as long as the job is parked.
+            # A day by default (AGENT_PARK_GRACE_SECONDS): long enough for
+            # the provider's window to reset, short enough that a job
+            # nobody can work on does not live for ever.
+            try:
+                _deadline = float(getattr(task, "deadline_at", 0.0) or 0.0)
+                _grace = float(os.environ.get("AGENT_PARK_GRACE_SECONDS",
+                                              "86400"))
+                task.deadline_at = max(_deadline, time.time() + _grace)
+            except Exception:  # noqa: BLE001
+                log.exception("could not extend the deadline of the parked "
+                              "job %s", str(task_id or "")[:8])
             task.add_note("kernel", reason)
             self.tasks.save(task)
         except Exception:  # noqa: BLE001
@@ -4937,9 +6979,136 @@ class _ActResult:
     #
     # This flag is set whenever a tool call in the turn succeeded.
     made_progress: bool = False
+    # v2.2.262. WHY THE TURN ENDED, WHEN THE KERNEL ENDED IT.
+    #
+    # The kernel ends turns on purpose all the time: the script refusal
+    # (v2.2.255), the tool cap, the budget guard, the fan-out being
+    # complete. None of those is a STUCK turn, and the run loop used to
+    # publish the same "could not make progress ... Auto-failing the
+    # request" for all of them.
+    turn_stop_reason: str = ""
+    # v2.2.267. WHAT HAPPENS TO THE REQUEST NOW.
+    #
+    # The reason says WHY the turn ended; the outcome says what that
+    # means for the request -- "the job is parked and resumes by itself"
+    # for a provider that is out of quota, "the job ends" for a
+    # credential that was refused. Without it, every outcome was told
+    # the same way, and the one that was a WINDOW was told it had been
+    # auto-failed.
+    turn_outcome: str = ""
+
+
+def _provider_refusal_reason(exc: Exception, verdict: str) -> str:
+    """What a provider refusal means, in one sentence.
+
+    v2.2.267. The provider says what happened in its own words; this
+    reads the fact off the exception and says it to the customer.
+
+    Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: the
+    minimax account ran out of plan quota (HTTP 402) and every turn
+    was published as a stuck turn. The job was PARKED, not stuck, and
+    the message said nothing about the provider.
+    """
+    provider = str(getattr(exc, "provider", "") or "the provider")
+    status = getattr(exc, "status", None)
+    http = ("HTTP %s" % status) if status else "no HTTP status"
+    if verdict == "periodic":
+        return ("the %s account is out of quota for now (%s); the key "
+                "works again when the window resets"
+                % (provider, http))
+    return ("the %s credential was refused (%s); a retry cannot succeed"
+            % (provider, http))
+
+
+def _unfinished_request_body(role: str, turn_stop_reason: str,
+                             turn_outcome: str = "") -> dict[str, Any]:
+    """The body of the response that ends a request the turn did not finish.
+
+    v2.2.262. A TURN THE KERNEL ENDED ON PURPOSE IS NOT A STUCK TURN.
+
+    The kernel ends turns on purpose: the script refusal (v2.2.255), the
+    tool cap, the budget guard, the fan-out being complete. The run
+    loop published the SAME "could not make progress ... Auto-failing
+    the request" for all of them, so the customer's screen filled with
+    a failure that never happened.
+
+    Live proof -- the customer's own paste, and the LumiGreet job
+    (8d350c8a): 81 of those messages in one run, and every one of them
+    was a turn the KERNEL had ended, with the reason sitting in
+    ``_turn_stop_reason``.
+
+    So the message says what ACTUALLY happened. The request is still
+    answered -- the barrier has to complete -- but it is not told the
+    model made no progress when the kernel is the one that stopped, and
+    it is not told the request was auto-failed when it was not.
+
+    A turn that really did stall -- no reason, no progress, no message
+    -- keeps the old words. That is the case the message was written
+    for.
+    """
+    reason = str(turn_stop_reason or "").strip()
+    if reason:
+        # v2.2.267. The outcome says what happens to the REQUEST now.
+        # The old words -- "the next turn picks it up" -- are true for a
+        # turn the kernel ended and FALSE for a job whose credential
+        # was refused: that job ends.
+        outcome = str(turn_outcome or "").strip() or "the next turn picks it up"
+        return {
+            "text": (
+                f"({role} ended the turn: {reason}. The request is not "
+                f"finished; {outcome}.)"
+            ),
+            "verdict": "fail",
+            "stuck": False,
+            "turn_stopped": True,
+            "reason": reason,
+            "outcome": outcome,
+        }
+    return {
+        "text": (
+            f"({role} could not make progress: think_and_act exited via "
+            f"stuck detection with no tool calls completed. Auto-failing "
+            f"the request.)"
+        ),
+        "verdict": "fail",
+        "stuck": True,
+    }
 
 
 # ---- helpers ----
+
+# v2.2.161. DOES THIS RESULT COUNT AS THE MODEL BEING STUCK?
+#
+# The stuck-on-errors guard breaks a turn after four results in a row
+# that say "error", because four failures in a row mean the model is
+# not reading them and will not stop on its own.
+#
+# A REFUSAL IS NOT THAT. The kernel refuses things and the refusal
+# carries an INSTRUCTION -- "your deliverable is a SET of 6 files and
+# it is not finished: write THIS file" -- and the worker that reads it
+# is doing the next thing, which is progress.
+#
+# Live proof: the Neuragreet web app (task f5c61893, 2026-10-27). The
+# Engineer wrote five of the six declared files, tried to refine one of
+# them, and was refused with the note naming the file still owed. The
+# refusal counted as an error, so the guard broke the turn after four
+# of them -- on the turn the worker was being REDIRECTED. Twenty-four
+# turns then ended "could not make progress: think_and_act exited via
+# stuck detection with no tool calls completed", the piece failed, and
+# the job parked with five of six files on disk and no way to finish.
+#
+# So a refusal does not count against the model. A worker that refuses
+# the same thing over and over is caught by the OTHER guard -- the same
+# tool with the same arguments -- which is the one about looping.
+def _counts_as_stuck_error(out: Any) -> bool:
+    """True when a tool result counts toward the stuck-on-errors guard."""
+    if not isinstance(out, dict) or not out.get("error"):
+        return False
+    if out.get("refused"):
+        # The kernel's own marker for "this was refused, and the refusal
+        # says what to do instead". Every refusal carries it.
+        return False
+    return True
 
 # v2.2.52: the provider says when it CUT the response off.
 # OpenAI (and MiniMax) say "length"; Anthropic says "max_tokens";
@@ -5063,6 +7232,59 @@ def _vision_message(event: Message) -> dict[str, Any] | None:
     if shown == 0:
         return None
     return {"role": "user", "content": parts}
+
+
+def _carries_the_spec(body: Any) -> bool:
+    """True when this event body carries the piece's own spec.
+
+    v2.2.228. When it does, the assignment is already in the message and
+    must not be paid for twice.
+    """
+    if not isinstance(body, dict):
+        return False
+    spec = body.get("spec")
+    return isinstance(spec, dict) and bool(spec)
+
+
+#: How much of the job's brief goes into the worker's context.
+#:
+#: v2.2.240. The brief is the requirement, so it is not cut short: a
+#: requirement the worker cannot read is a requirement the worker cannot
+#: build. The ceiling is here so a pathological brief cannot fill the
+#: context, and it is far above a real brief.
+_JOB_BRIEF_CHARS = 24000
+
+
+def _render_spec(spec: dict[str, Any]) -> str:
+    """The piece's spec, as prose the model can use.
+
+    v2.2.228. The fields the crew reads first come first, and the
+    fields the kernel reads (the paths, the revision marker) come last.
+    The words are the spec's own words -- nothing is added and nothing
+    is taken away.
+    """
+    order = ("assignment", "brief", "shared_brief", "requirements",
+             "risks", "inputs", "output_path", "qc_feedback", "revision_of")
+    seen: set[str] = set()
+    blocks: list[str] = []
+    for key in order:
+        seen.add(key)
+        value = spec.get(key)
+        if value in (None, "", [], {}):
+            continue
+        if isinstance(value, (list, tuple)):
+            value = "\n".join(f"- {v}" for v in value)
+        elif not isinstance(value, str):
+            value = str(value)
+        blocks.append(f"## {key}\n{value}")
+    for key in sorted(spec):
+        if key in seen:
+            continue
+        value = spec.get(key)
+        if value in (None, "", [], {}) or isinstance(value, (dict, list, tuple)):
+            continue
+        blocks.append(f"## {key}\n{value}")
+    return "\n\n".join(blocks)
 
 
 def _carries_the_deliverable(body: Any) -> bool:

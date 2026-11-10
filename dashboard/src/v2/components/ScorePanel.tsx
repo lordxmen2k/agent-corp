@@ -7,10 +7,23 @@
  * nobody has scored yet says so, because "not scored" and "scored
  * zero" are different facts and a zero would be a lie.
  *
+ * And the score is judged against the BAR the customer set when the
+ * job was opened. The customer's own words:
+ *
+ *   "the quality score of a job should default to 0.90 and be
+ *    changeable by the user before the job is submitted. A (0.60 /
+ *    1.00) for a finished job should only be acceptable if that is
+ *    what is defined at the outset"
+ *
+ * So the big number is the score AGAINST THAT BAR -- "0.60 / 0.90"
+ * for a job whose bar is 0.90 -- and one plain sentence says whether
+ * the work met it. A job whose bar is 1.00 still reads "0.60 / 1.00",
+ * because then that IS what was defined at the outset.
+ *
  * Three states, and they are kept apart on purpose:
  *
- *  * a score -- the number, the band, and the criteria it was judged
- *    on;
+ *  * a score -- the number, the bar it is judged against, the band,
+ *    and the criteria it was judged on;
  *  * not scored yet -- nobody has looked at this job;
  *  * could not be read -- the answer never arrived, and the reason
  *    is shown. A panel that cannot say what went wrong is a panel
@@ -31,7 +44,10 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, ScoreCriterion, ThreadScore } from "../lib/api";
 import {
   criteriaOf,
+  formatBar,
   formatScore,
+  meetsQualityBar,
+  qualityBarOf,
   scoreRatio,
   scoreTone,
   scoredValue,
@@ -107,6 +123,71 @@ export function ScoreCriteria({ criteria }: { criteria: Criterion[] }) {
   );
 }
 
+/**
+ * The job nobody has scored yet.
+ *
+ * The BAR is shown, because the bar is a promise made at the outset
+ * and it is still true -- but NO score is shown, because there is
+ * none. "Not scored yet" and "scored zero" are different facts, and a
+ * zero on this panel would be a lie.
+ */
+export function UnscoredJob({ score }: { score: ThreadScore | null }) {
+  const bar = qualityBarOf(score);
+  return (
+    <div className="rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2">
+      <div className="text-sm text-text-muted">Not scored yet</div>
+      <div className="text-[11px] text-text-dim mt-1">
+        Nobody has scored this job yet, so there is no score to show.
+      </div>
+      <div className="text-[11px] text-text-dim mt-1">
+        The bar for this job is {formatBar(bar)} — the work has not been
+        judged against it yet.
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A job that HAS been scored: the number against the bar the customer
+ * set, one plain sentence about that bar, and the criteria the work
+ * was judged on.
+ *
+ * The number reads "0.60 / 0.90" for a job whose bar is 0.90. The
+ * criteria keep their own maxima: each one is a measurement in its
+ * own right, and it is not the job's bar.
+ */
+export function ScoredJob({ score }: { score: ThreadScore }) {
+  const value = scoredValue(score);
+  if (value == null) return null;
+  const bar = qualityBarOf(score);
+  const meets = meetsQualityBar(score, value);
+  const max = Number.isFinite(score.max_score) ? score.max_score : 1;
+  // The colour is the ratio to the BAR, because the bar is the thing
+  // the work is judged against. A bar of zero has no ratio to it, so
+  // the rubric's maximum stands in for it.
+  const ratio = scoreRatio(value, bar > 0 ? bar : max);
+  const tone = scoreTone(ratio);
+  const criteria: Criterion[] = criteriaOf(score);
+
+  return (
+    <div className="rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2.5">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className={`pill ${TONE_CLASS[tone]}`}>{score.band || "unbanded"}</span>
+        <span className="font-mono text-sm text-text">{formatScore(value, bar)}</span>
+        <span className="text-[11px] text-text-dim">the bar you set</span>
+      </div>
+
+      <div className="text-[11px] text-text-muted mt-1">
+        {meets
+          ? "This work meets the bar you set."
+          : "This work is below the bar you set."}
+      </div>
+
+      {criteria.length > 0 && <ScoreCriteria criteria={criteria} />}
+    </div>
+  );
+}
+
 export function ScorePanel({ threadId }: { threadId: string }) {
   const [score, setScore] = useState<ThreadScore | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -146,10 +227,6 @@ export function ScorePanel({ threadId }: { threadId: string }) {
   }, [load]);
 
   const value = scoredValue(score);
-  const max = score && Number.isFinite(score.max_score) ? score.max_score : 1;
-  const ratio = value == null ? 0 : scoreRatio(value, max);
-  const tone = scoreTone(ratio);
-  const criteria: Criterion[] = criteriaOf(score);
 
   return (
     <div className="mt-5">
@@ -172,24 +249,10 @@ export function ScorePanel({ threadId }: { threadId: string }) {
         </div>
       )}
 
-      {!loading && !error && value == null && (
-        <div className="rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2">
-          <div className="text-sm text-text-muted">Not scored yet</div>
-          <div className="text-[11px] text-text-dim mt-1">
-            Nobody has scored this job yet, so there is no score to show.
-          </div>
-        </div>
-      )}
+      {!loading && !error && value == null && <UnscoredJob score={score} />}
 
       {!loading && !error && value != null && score && (
-        <div className="rounded-lg border border-[var(--border)] bg-bg-elev px-3 py-2.5">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className={`pill ${TONE_CLASS[tone]}`}>{score.band || "unbanded"}</span>
-            <span className="font-mono text-sm text-text">{formatScore(value, max)}</span>
-          </div>
-
-          {criteria.length > 0 && <ScoreCriteria criteria={criteria} />}
-        </div>
+        <ScoredJob score={score} />
       )}
     </div>
   );

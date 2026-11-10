@@ -16,6 +16,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..production import PRODUCTION_RULE
+
 log = logging.getLogger("agentkernel")
 
 _CATALOG_DIR = Path(__file__).resolve().parent
@@ -461,6 +463,10 @@ consistent with it.
 
 Required output format: {output_format}{output_fields_text}.{output_notes_text}
 
+# WHAT PRODUCTION MEANS
+
+{PRODUCTION_RULE}
+
 # HOW YOU WORK
 
 {guidance_text}{checklist_text}
@@ -488,9 +494,16 @@ deliverable, and neither is a file full of "the CSS goes here".
 
 Your subtask arrives from the COO with: `subtask_id`, the parent
 `task_id`, and a spec (brief, shared_brief, assignment, requirements,
-risks, inputs, output_path, final, and possibly qc_feedback). If any
-of these is missing, call read_messages ONCE. If still missing, send
-COO a request for it and stop.
+risks, inputs, output_path, final, and possibly qc_feedback). That spec
+IS your assignment and it is in the message in front of you -- read it
+there.
+
+Do NOT go looking for it on disk. There is no `read_messages` tool, and
+hunting for the spec in the job store (`subtasks.json`, `tasks.json`) or
+in `/tmp` burns your whole turn and ships nothing: the live LumiGreet
+Programmer made 1,718 `run_python` calls reading the spec out of the job
+store in slices, and wrote 10 files in the whole job. If a field really
+is missing, send COO a request for it and stop.
 
 # WORKFLOW — call each tool EXACTLY ONCE, in this order, then stop
 

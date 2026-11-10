@@ -13,8 +13,7 @@ good_for:
   - tests (pytest, jest)
   - tool glue code
   - Dockerfile, Terraform, shell scripts
-  - landing pages and marketing sites (HTML + CSS + JS)
-  - small self-contained web apps (a page that runs, with its own assets)
+  - the WHOLE stack of a web product - the API server, the persistence, the container build, the orchestration, the tests and the CI
   - browser games (canvas or DOM, one HTML entry point plus its assets)
 not_for:
   - long design docs (use Report Writer)
@@ -41,6 +40,10 @@ deliverable_standard: |
   - For a web deliverable: it must actually LOAD. Open the entry point
     and check it renders; a page that references a stylesheet or script
     you did not write is not finished.
+  - For a product that has a server: the server, the persistence, the
+    container build, the orchestration and the tests are part of the
+    deliverable, not "next sprint". A page that calls an API nobody wrote
+    is not a product.
 deterministic_checks:
   file_exists: true
   min_words: 30
@@ -52,6 +55,7 @@ deterministic_checks:
 # to. The prose is still worth reading, so it lives in its own key and
 # is rendered into the worker's prompt.
 checklist:
+  - the deliverable RUNS - the command that starts it is written down, and the tests that go with it pass
   - shebang present on Unix-targeted scripts
   - imports resolve (run `python -c "import x"` if non-stdlib)
   - no TODO / FIXME / raise NotImplementedError in shipped code

@@ -236,6 +236,25 @@ _CONTRACT_BLOCK = re.compile(
 #: A key inside the contract block.
 _CONTRACT_KEY = re.compile(r"^\s*([a-z_]+)\s*:\s*(.+?)\s*$", re.I)
 
+#: The file names that LEGITIMATELY have no extension.
+#:
+#: v2.2.257. "A declared file must carry an extension" was the rule, and
+#: the rule was written against an eval corpus that had no file without
+#: one in it. The customer's LumiGreet contract has TWO: ``Dockerfile``
+#: and ``infra/Caddyfile``. They are file names -- no write can produce
+#: "Dockerfile.txt" instead -- and the parser dropped them, so the
+#: contract the kernel built was NOT the contract the customer wrote.
+#:
+#: The list is closed on purpose. The rule exists to keep PROSE out of
+#: a file list, and prose is single words like "errors" or "step"; a
+#: closed list of the conventional build and config names is the
+#: narrowest way to let the real ones in.
+_EXTENSIONLESS_FILE_NAMES = frozenset({
+    "dockerfile", "containerfile", "makefile", "caddyfile", "procfile",
+    "gemfile", "brewfile", "jenkinsfile", "vagrantfile", "rakefile",
+    "license", "notice", "codeowners", "code_of_conduct",
+})
+
 
 def _split_list(value: str) -> list[str]:
     """A comma or newline separated list, cleaned up."""
@@ -285,6 +304,18 @@ def looks_like_file_name(item: str) -> bool:
     written: 29 declared files across 36 briefs, none with a space in
     it and none without an extension. The rule rejects every one of the
     five fragments above.
+
+    v2.2.257. AND A CONVENTIONAL BUILD FILE HAS NO EXTENSION.
+
+    The rule was "no whitespace, and an extension". The second half was
+    a proxy for "this is not a word of prose", and it was wrong for the
+    file names the world actually uses: "Dockerfile" and "Caddyfile"
+    have no extension, and they are file names. The customer's LumiGreet
+    contract names both, and the parser quietly dropped them -- so the
+    contract the kernel built was not the contract the customer wrote.
+
+    So the extensionless names are a CLOSED list, and a word of prose is
+    not on it.
     """
     raw = str(item or "").strip()
     if not raw:
@@ -293,7 +324,9 @@ def looks_like_file_name(item: str) -> bool:
         return False
     name = raw.rsplit("/", 1)[-1]
     if "." not in name:
-        return False
+        # v2.2.257. The closed list of the names that are files even
+        # without an extension. A word of prose is not on it.
+        return name.lower() in _EXTENSIONLESS_FILE_NAMES
     ext = name.rsplit(".", 1)[-1]
     if not ext or len(ext) > 12:
         return False
@@ -455,6 +488,38 @@ def contract_for(spec: Any) -> dict[str, Any]:
                 continue
             out[str(key)] = value
     return out
+
+
+def contract_file_checks(contract: Any) -> dict[str, Any]:
+    """The checks that apply to ONE file of the contract.
+
+    v2.2.177. THE CONTRACT'S BANNED PHRASES ARE CHECKED.
+
+    WHY THIS EXISTS
+
+    A contract can say what the deliverable must NOT contain -- "no TODO,
+    no placeholder text, no lorem ipsum" -- and the kernel already HAS the
+    check that enforces it (``no_banned_phrases``). What was missing is the
+    wire: the contract's checks were merged only into the piece that
+    delivers the WHOLE set, so a job split into one piece per file never
+    had its own contract enforced.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27. Its README said "The sponsor slot is a labelled
+    placeholder", the reviewer's machine check passed it (the role card
+    for that role bans nothing), and the deliverable was one word away
+    from failing the customer's acceptance test. Had the contract said
+    "no placeholder text", the machine check would have caught it in
+    milliseconds -- and told the worker which file to fix.
+    """
+    if not isinstance(contract, dict) or not contract:
+        return {}
+    banned = contract.get("no_banned_phrases")
+    if isinstance(banned, str):
+        banned = [banned]
+    if not isinstance(banned, (list, tuple)) or not banned:
+        return {}
+    return {"no_banned_phrases": [str(b) for b in banned]}
 
 
 def contract_checks(contract: Any) -> dict[str, Any]:

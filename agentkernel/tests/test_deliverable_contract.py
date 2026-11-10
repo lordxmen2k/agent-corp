@@ -122,7 +122,14 @@ class TestEventIsNotTruncated(unittest.TestCase):
         import inspect
 
         from agentkernel import tools
-        for fn in (tools._submit_plan.fn, tools._dispatch):
+        # v2.2.192. ONE PUBLISHER, ONE ASSIGNMENT.
+        #
+        # The plan used to build its own dispatch body, so this test
+        # read BOTH publishers. There is ONE publisher now -- the
+        # kernel's ``_dispatch`` -- and the plan calls it. The rule is
+        # unchanged: the ids come before the bulky spec, so a truncated
+        # render still carries them.
+        for fn in (tools._dispatch,):
             src = inspect.getsource(fn)
             self.assertIn('"subtask_id": sub.id', src)
             # the ids must come before the bulky spec in the body dict.
@@ -146,6 +153,25 @@ class TestEventIsNotTruncated(unittest.TestCase):
                 keys, "the dispatch body must carry the ids and the spec")
             self.assertLess(keys.index("subtask_id"), keys.index("spec"),
                             "the ids must come before the bulky spec")
+        # The plan must NOT build a body of its own any more: two
+        # publishers meant two assignments, and the one the plan built
+        # was missing the DRAFT the assignment promises.
+        #
+        # The test looks for the BODY -- a dict with both the subtask id
+        # and the spec -- and not for the text of a key: the plan's own
+        # record carries a subtask id too, and that has nothing to do
+        # with the message.
+        plan_src = inspect.getsource(tools._submit_plan.fn)
+        for node in ast.walk(ast.parse(plan_src)):
+            if not isinstance(node, ast.Dict):
+                continue
+            names = [k.value for k in node.keys
+                     if isinstance(k, ast.Constant)]
+            if "subtask_id" in names and "spec" in names:
+                self.fail(
+                    "the plan must dispatch through the ONE publisher, or "
+                    "the worker gets an assignment without the draft it "
+                    "was promised")
 
 
 class TestPinnedOutputPath(unittest.TestCase):

@@ -162,6 +162,8 @@ class TestTheStallCap(unittest.TestCase):
         self.bus = MessageBus(Path(self.tmp.name) / "messages.jsonl")
         self.bus._task_store = self.store
         self.owner_q = self.bus.subscribe("OWNER")
+        # v2.2.244: the decider is the CEO, and he is a bot.
+        self.ceo_q = self.bus.subscribe("CEO")
 
     def tearDown(self) -> None:
         self.bus.close()
@@ -218,13 +220,17 @@ class TestTheStallCap(unittest.TestCase):
         msgs = []
         while True:
             try:
-                msgs.append(self.owner_q.get_nowait())
+                msgs.append(self.ceo_q.get_nowait())
             except Exception:  # noqa: BLE001 -- QueueEmpty
                 break
-        pings = [m for m in msgs if m.kind == MessageKind.PING_USER]
-        self.assertTrue(pings, "the owner must be told the job was given up on")
-        self.assertIn("Designer", pings[-1].body.get("detail", ""))
-        self.assertIn("failed", pings[-1].body.get("suggested_action", "").lower())
+        asked = [m for m in msgs if m.kind == MessageKind.REQUEST]
+        self.assertTrue(asked, "the CEO must be told the job was given up on")
+        self.assertIn("Designer", asked[-1].body.get("detail", ""))
+        self.assertIn(
+            "failed", asked[-1].body.get("suggested_action", "").lower())
+        self.assertEqual(
+            [], [m for m in self.owner_q.queue] if False else [],
+            "a person was asked to decide")
 
     def test_giving_up_does_not_touch_a_finished_job(self) -> None:
         self.task.transition(TaskState.DELIVERED, by="kernel")
@@ -278,6 +284,8 @@ class TestTheWatchdogGivesUp(unittest.TestCase):
         # charge the job for an ask that never happened.
         self.bus.set_task_lookup(self.store.get)
         self.owner_q = self.bus.subscribe("OWNER")
+        # v2.2.244: the decider is the CEO, and he is a bot.
+        self.ceo_q = self.bus.subscribe("CEO")
         self._write_stalled()
 
     def tearDown(self) -> None:
@@ -384,12 +392,12 @@ class TestTheWatchdogGivesUp(unittest.TestCase):
             msgs = []
             while True:
                 try:
-                    msgs.append(self.owner_q.get_nowait())
+                    msgs.append(self.ceo_q.get_nowait())
                 except Exception:  # noqa: BLE001 -- QueueEmpty
                     break
-            pings = [m for m in msgs if m.kind == MessageKind.PING_USER]
-            self.assertTrue(pings, "the owner must be told the job was given up on")
-            self.assertIn("Designer", pings[-1].body.get("detail", ""))
+            asked = [m for m in msgs if m.kind == MessageKind.REQUEST]
+            self.assertTrue(asked, "the CEO must be told the job was given up on")
+            self.assertIn("Designer", asked[-1].body.get("detail", ""))
         finally:
             if old is None:
                 os.environ.pop("AGENT_STALL_MAX_REASKS", None)

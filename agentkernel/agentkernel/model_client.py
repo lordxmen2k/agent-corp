@@ -732,6 +732,51 @@ _UNKNOWN_MODEL_PHRASES = (
 )
 
 
+def _refused_request_payload(model: str, messages: Any, tools: Any,
+                             exc: BaseException) -> dict[str, Any]:
+    """The SHAPE of a request the provider refused.
+
+    v2.2.199. The provider's complaint is about the CONVERSATION: which
+    message declares a tool call, which message answers it, and in what
+    order. So that is what is kept. The content is kept as a length and
+    a head -- enough to see WHICH message said what, not enough to make
+    this a second copy of the company's data.
+    """
+    kept: list[dict[str, Any]] = []
+    for m in list(messages or [])[-80:]:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "")
+        item: dict[str, Any] = {"role": role}
+        content = m.get("content")
+        if isinstance(content, str):
+            item["content_len"] = len(content)
+            item["content_head"] = content[:160]
+        calls = m.get("tool_calls") or []
+        if calls:
+            item["tool_calls"] = [
+                {"id": str(c.get("id") or ""),
+                 "name": str((c.get("function") or {}).get("name") or ""),
+                 "arguments_len": len(str((c.get("function") or {}).get("arguments") or ""))}
+                for c in calls if isinstance(c, dict)
+            ]
+        if role == "tool":
+            item["tool_call_id"] = str(m.get("tool_call_id") or "")
+        kept.append(item)
+    names: list[str] = []
+    for t in list(tools or []):
+        fn = (t.get("function") or {}) if isinstance(t, dict) else {}
+        names.append(str(fn.get("name") or ""))
+    return {
+        "model": model,
+        "error": "%s: %s" % (type(exc).__name__, exc),
+        "message_count": len(list(messages or [])),
+        "tool_count": len(list(tools or [])),
+        "tool_names": names,
+        "messages": kept,
+    }
+
+
 def is_unknown_model_error(exc: BaseException) -> bool:
     """True when the provider says it does not serve that model.
 
@@ -1050,7 +1095,29 @@ class ModelClient(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
-        max_tokens: int = 16000,
+        # v2.2.207. THE OUTPUT CAP.
+        #
+        # It was 16,000, and that is not enough for the work the crew
+        # does. The thinking comes out of the SAME budget as the
+        # answer: the model thinks for about six thousand tokens on a
+        # planning turn, and the COO's plan for a six-file deliverable
+        # needs another ten thousand after that. At 16,000 the answer
+        # is cut off mid-plan, ``submit_plan`` refuses the half a plan,
+        # the model tries again, is cut off again, and the turn dies
+        # with NO PLAN -- so no piece is ever created and the job never
+        # reaches a worker.
+        #
+        # Live, 2026-10-27: the LumiGreet job died exactly here ("the
+        # model response was cut off by the output limit", then "COO
+        # got 4 consecutive error results").
+        #
+        # The provider serves 32,768: measured on the live provider,
+        # 32,768 answers with ``finish_reason "stop"`` and 6,087
+        # characters, while 8,192 answers with ``finish_reason
+        # "length"`` and nothing at all. And it fits the turn: at about
+        # 190 tokens a second, 32,768 tokens is roughly three minutes
+        # of the 900-second turn.
+        max_tokens: int = 32768,
         *,
         thinking_mode: str = "auto",
         model_chain: list[dict[str, Any]] | None = None,
@@ -1110,7 +1177,29 @@ class MockModelClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
-        max_tokens: int = 16000,
+        # v2.2.207. THE OUTPUT CAP.
+        #
+        # It was 16,000, and that is not enough for the work the crew
+        # does. The thinking comes out of the SAME budget as the
+        # answer: the model thinks for about six thousand tokens on a
+        # planning turn, and the COO's plan for a six-file deliverable
+        # needs another ten thousand after that. At 16,000 the answer
+        # is cut off mid-plan, ``submit_plan`` refuses the half a plan,
+        # the model tries again, is cut off again, and the turn dies
+        # with NO PLAN -- so no piece is ever created and the job never
+        # reaches a worker.
+        #
+        # Live, 2026-10-27: the LumiGreet job died exactly here ("the
+        # model response was cut off by the output limit", then "COO
+        # got 4 consecutive error results").
+        #
+        # The provider serves 32,768: measured on the live provider,
+        # 32,768 answers with ``finish_reason "stop"`` and 6,087
+        # characters, while 8,192 answers with ``finish_reason
+        # "length"`` and nothing at all. And it fits the turn: at about
+        # 190 tokens a second, 32,768 tokens is roughly three minutes
+        # of the 900-second turn.
+        max_tokens: int = 32768,
         thinking_mode: str = "auto",
         model_chain: list[dict[str, Any]] | None = None,
         role: str | None = None,
@@ -1203,7 +1292,29 @@ class MockModelClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
-        max_tokens: int = 16000,
+        # v2.2.207. THE OUTPUT CAP.
+        #
+        # It was 16,000, and that is not enough for the work the crew
+        # does. The thinking comes out of the SAME budget as the
+        # answer: the model thinks for about six thousand tokens on a
+        # planning turn, and the COO's plan for a six-file deliverable
+        # needs another ten thousand after that. At 16,000 the answer
+        # is cut off mid-plan, ``submit_plan`` refuses the half a plan,
+        # the model tries again, is cut off again, and the turn dies
+        # with NO PLAN -- so no piece is ever created and the job never
+        # reaches a worker.
+        #
+        # Live, 2026-10-27: the LumiGreet job died exactly here ("the
+        # model response was cut off by the output limit", then "COO
+        # got 4 consecutive error results").
+        #
+        # The provider serves 32,768: measured on the live provider,
+        # 32,768 answers with ``finish_reason "stop"`` and 6,087
+        # characters, while 8,192 answers with ``finish_reason
+        # "length"`` and nothing at all. And it fits the turn: at about
+        # 190 tokens a second, 32,768 tokens is roughly three minutes
+        # of the 900-second turn.
+        max_tokens: int = 32768,
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
         """The mocked answer, as ONE chunk.
@@ -1329,7 +1440,29 @@ class RealModelClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
-        max_tokens: int = 16000,
+        # v2.2.207. THE OUTPUT CAP.
+        #
+        # It was 16,000, and that is not enough for the work the crew
+        # does. The thinking comes out of the SAME budget as the
+        # answer: the model thinks for about six thousand tokens on a
+        # planning turn, and the COO's plan for a six-file deliverable
+        # needs another ten thousand after that. At 16,000 the answer
+        # is cut off mid-plan, ``submit_plan`` refuses the half a plan,
+        # the model tries again, is cut off again, and the turn dies
+        # with NO PLAN -- so no piece is ever created and the job never
+        # reaches a worker.
+        #
+        # Live, 2026-10-27: the LumiGreet job died exactly here ("the
+        # model response was cut off by the output limit", then "COO
+        # got 4 consecutive error results").
+        #
+        # The provider serves 32,768: measured on the live provider,
+        # 32,768 answers with ``finish_reason "stop"`` and 6,087
+        # characters, while 8,192 answers with ``finish_reason
+        # "length"`` and nothing at all. And it fits the turn: at about
+        # 190 tokens a second, 32,768 tokens is roughly three minutes
+        # of the 900-second turn.
+        max_tokens: int = 32768,
         *,
         thinking_mode: str = "auto",
         model_chain: list[dict[str, Any]] | None = None,
@@ -1390,6 +1523,10 @@ class RealModelClient:
             m_id = entry.get("model_id") or model
             m_think = entry.get("prefer") or thinking_mode
             prov = self._classify(m_id)
+            # v2.2.199. Did this attempt end in a REFUSED REQUEST? The
+            # chain must not walk the other links with a request the
+            # provider has already refused.
+            request_rejected = False
             # v2.2.154. A LINK the provider does not serve is dead:
             # do not put a request on the wire for it. The chain moves
             # on. (The dead CREDENTIAL is the next check.)
@@ -1461,6 +1598,39 @@ class RealModelClient:
                     # happens to the JOB, and the verdict travels with
                     # the exception so the caller cannot get it wrong.
                     verdict = classify_provider_error(e)
+                    # v2.2.203. AN UNKNOWN MODEL IS A DEAD LINK, NOT A
+                    # REFUSED REQUEST.
+                    #
+                    # The provider answers 400 for two different things:
+                    # "this request is wrong" and "I do not serve that
+                    # model". The first stops the chain (the next model
+                    # would refuse it the same way); the second is the
+                    # v2.2.154 dead link, and the chain MUST move on --
+                    # the next model can answer.
+                    request_rejected = (
+                        _status_of(e) == 400 and not is_unknown_model_error(e))
+                    if request_rejected:
+                        # v2.2.199. A 400 IS A BAD REQUEST, NOT A BAD
+                        # LINK.
+                        #
+                        # The chain used to walk every link on a 400:
+                        # the same conversation went to MiniMax-M3, then
+                        # MiniMax-M2.7, then a model the provider does
+                        # not serve -- three more billed requests to be
+                        # told the same thing.
+                        #
+                        # The customer asked twice for this system to
+                        # stop burning tokens. A 400 is the provider
+                        # saying "this request is wrong", not "this model
+                        # is wrong", so the chain stops here and the
+                        # request is kept where it can be read.
+                        kept_at = tracing.save_refused_request(
+                            company_id, task_id,
+                            _refused_request_payload(m_id, messages, tools, e))
+                        log.warning(
+                            "%s refused the request (400); the chain stops "
+                            "here and the request was kept at %s",
+                            m_id, kept_at or "(it could not be written)")
                     if is_unknown_model_error(e):
                         # v2.2.154. The LINK is dead, not the key and
                         # not the account. Mark the model id, tell the
@@ -1493,6 +1663,14 @@ class RealModelClient:
                     if resp.finish_reason in ("error", "missing_key"):
                         span.failed = True
                         span.error = resp.text[:500]
+            # v2.2.199. A REFUSED REQUEST STOPS THE CHAIN.
+            #
+            # The other links are the same conversation on the same
+            # provider: they will refuse it the same way. Sending it
+            # again is the customer's money for the same sentence.
+            if request_rejected:
+                last_err_resp = resp
+                break
             # If the response is a hard failure, try the next chain entry.
             if resp.finish_reason in ("error", "missing_key"):
                 last_err_resp = resp
@@ -1856,10 +2034,21 @@ class RealModelClient:
             if effort not in {"low", "medium", "high", "xhigh", "max"}:
                 effort = "max"
             kwargs["extra_body"] = kwargs.get("extra_body", {})
-            kwargs["extra_body"]["thinking"] = {"type": "enabled", "effort": effort}
+            # v2.2.199. THE THINKING SHAPE THE PROVIDER SERVES.
+            #
+            # The provider's allowed set is "adaptive" | "disabled".
+            # "enabled" is not in it, so every call on this link came
+            # back 400: "invalid params, invalid thinking.type:
+            # 'enabled' (allowed: adaptive, disabled) (2013)".
+            #
+            # The customer asked twice for this system to stop burning
+            # tokens on calls that cannot work. A shape the provider
+            # refuses is not a retry question -- it is a wrong constant.
+            kwargs["extra_body"]["thinking"] = {"type": "adaptive", "effort": effort}
         elif supports_thinking and want_thinking != "off":
-            # Map "always" → "enabled", "auto" → "adaptive".
-            t = "enabled" if want_thinking == "always" else "adaptive"
+            # v2.2.199: "always" maps to "adaptive" as well. "enabled"
+            # is not a shape this provider serves on any link.
+            t = "adaptive"
             kwargs["extra_body"] = {
                 "thinking": {"type": t},
                 "reasoning_split": True,
@@ -2259,7 +2448,29 @@ class RealModelClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
-        max_tokens: int = 16000,
+        # v2.2.207. THE OUTPUT CAP.
+        #
+        # It was 16,000, and that is not enough for the work the crew
+        # does. The thinking comes out of the SAME budget as the
+        # answer: the model thinks for about six thousand tokens on a
+        # planning turn, and the COO's plan for a six-file deliverable
+        # needs another ten thousand after that. At 16,000 the answer
+        # is cut off mid-plan, ``submit_plan`` refuses the half a plan,
+        # the model tries again, is cut off again, and the turn dies
+        # with NO PLAN -- so no piece is ever created and the job never
+        # reaches a worker.
+        #
+        # Live, 2026-10-27: the LumiGreet job died exactly here ("the
+        # model response was cut off by the output limit", then "COO
+        # got 4 consecutive error results").
+        #
+        # The provider serves 32,768: measured on the live provider,
+        # 32,768 answers with ``finish_reason "stop"`` and 6,087
+        # characters, while 8,192 answers with ``finish_reason
+        # "length"`` and nothing at all. And it fits the turn: at about
+        # 190 tokens a second, 32,768 tokens is roughly three minutes
+        # of the 900-second turn.
+        max_tokens: int = 32768,
         *,
         thinking_mode: str = "auto",
         model_chain: list[dict[str, Any]] | None = None,
@@ -2491,7 +2702,29 @@ class RealModelClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 1.0,
-        max_tokens: int = 16000,
+        # v2.2.207. THE OUTPUT CAP.
+        #
+        # It was 16,000, and that is not enough for the work the crew
+        # does. The thinking comes out of the SAME budget as the
+        # answer: the model thinks for about six thousand tokens on a
+        # planning turn, and the COO's plan for a six-file deliverable
+        # needs another ten thousand after that. At 16,000 the answer
+        # is cut off mid-plan, ``submit_plan`` refuses the half a plan,
+        # the model tries again, is cut off again, and the turn dies
+        # with NO PLAN -- so no piece is ever created and the job never
+        # reaches a worker.
+        #
+        # Live, 2026-10-27: the LumiGreet job died exactly here ("the
+        # model response was cut off by the output limit", then "COO
+        # got 4 consecutive error results").
+        #
+        # The provider serves 32,768: measured on the live provider,
+        # 32,768 answers with ``finish_reason "stop"`` and 6,087
+        # characters, while 8,192 answers with ``finish_reason
+        # "length"`` and nothing at all. And it fits the turn: at about
+        # 190 tokens a second, 32,768 tokens is roughly three minutes
+        # of the 900-second turn.
+        max_tokens: int = 32768,
         *,
         thinking_mode: str = "auto",
         model_chain: list[dict[str, Any]] | None = None,

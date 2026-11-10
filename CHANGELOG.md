@@ -2031,11 +2031,148 @@ v2.2.172.
   that pass on both trees are the old cases that must not change: a
   revision that rewrote the file still hands over, a first draft is
   unaffected, and the first refusal does not fail the piece.
+- **PROVEN LIVE, on the job that was looping.** The deployed v2.2.173
+  build ran against the very job the old build refused **121 times** over
+  twenty-two minutes -- `eb924c27`, the Drip Dash job:
+  - `14:24:12 hand-off on disk REFUSED for eb924c27: the file at
+    jobs/eb924c27-.../index.html is the version the QC REJECTED (content
+    hash fecafb001a6004fc2edd1cccad2848bb)`
+  - `14:24:17 hand-off on disk REFUSED for eb924c27: ...`
+  - `14:24:30 hand-off on disk REFUSED for eb924c27: ...`
+  - `14:24:30 hand-off on disk REFUSED and CAPPED for eb924c27: the worker
+    did not redo the work the QC asked for after 3 refusals (the file on
+    disk is still the version the QC rejected) -- failing the piece so the
+    COO can re-plan it`
+  - **Three refusals, and then the piece fails.** The same gate, the same
+    file, the same rejected bytes -- and this time the loop ends in a state
+    somebody can act on.
+- **AND ON THE FINAL MEASUREMENT'S OWN JOB, WHERE IT WAS NEEDED.** The
+  final run's first brief -- the Tico Coffee brew calculator, job
+  `fb9bc825` -- hit the exact shape the cap was built for:
+  - the Programmer wrote `index.html` and not `app.js`, and the QC
+    rejected it: "app.js is MISSING from the deliverable. The
+    package/manifest lists only 3 files"
+  - the revision wrote `app.js` (7477 B), and the QC rejected it again for
+    real defects: "BUG -- the bean line is never rendered (the Bean
+    dropdown has no effect)"
+  - the second revision did NOT change `app.js`, so the hand-over was
+    refused -- and then CAPPED: the piece failed, and the COO was told to
+    re-plan it
+  - The guard was right every time. What changed is that the loop now
+    ends.
 - The whole kernel suite is green on the new tree: **1682 passed, 5
   skipped**.
 - The story and the rule: [10.177].
 
-## The measurement -- v2.2.145 to v2.2.172 -- 2026-10-26
+## v2.2.174 -- v2.2.274 -- 2026-10-27 to 2026-10-29
+
+**ONE FILE, ONE OWNER, ONE PIECE.** A hundred versions, one story.
+
+This batch was written on 2026-10-27 to 2026-10-29, proved against the
+customer's live jobs -- the Neuragreet job `13f6a6c9` and the LumiGreet
+job `8d350c8a` and `69d124c5` -- and then LOST: the working tree was
+hidden from `git status`, so the next session saw a clean tree and a
+release four months of work away from the one that was live. It was
+recovered on 2026-11-10 and is released here as one batch, because a
+hundred versions that fix one story are one story. [10.178]
+
+- **The file rule.** A file belongs to exactly ONE piece. The piece
+  carries the hash of the ONE file the QC judged, not of the set
+  (v2.2.174); a file a RUNNING piece owns is IN FLIGHT and not owed
+  work (v2.2.202); "your deliverable" means a file THIS PIECE owns, and
+  one piece does not own four files (v2.2.212, v2.2.213); the files NO
+  piece owns are OWED and go in the plan, and the panel says so
+  (v2.2.225, v2.2.229); the folder is the JOB's folder and there is ONE
+  key for "the same file" (v2.2.242); ONE file, ONE piece in the plan
+  (v2.2.243); a new piece for a file TAKES the file from the piece that
+  had it (v2.2.263); and the deliverable is what SHIPS -- the file list
+  IS the deliverable, the dependency tree is not, a declared file ships
+  even when its name is hidden, and a request that names the file gets
+  the file (v2.2.268, v2.2.272, v2.2.273, v2.2.274).
+- **The caps.** Backoff on the give-up path (v2.2.200), a piece that
+  just started is not a stall (v2.2.201), the output cap (v2.2.207), a
+  piece is never handed to an orchestrator (v2.2.209), a burst of
+  refusals is ONE refusal (v2.2.226), new work gets a fresh budget
+  (v2.2.227), the turn must END WITH ITS FILE (v2.2.246), the worker
+  may not explore instead of writing (v2.2.247), the redo ask is told
+  ONCE and it is true (v2.2.253), and the reads are counted and budgeted
+  (v2.2.264).
+- **The truth.** The notes live in the message and survive the chain
+  (v2.2.204), every declared tool call gets an answer (v2.2.236), the
+  reviewer's verdict is about the reviewer's bytes (v2.2.237), the brief
+  must not say something that is not true (v2.2.239), the model must SEE
+  the refusal before the turn ends (v2.2.250, v2.2.255), the reviewer's
+  notes are the reviewer's notes (v2.2.258), and a turn the kernel ended
+  on purpose is not a stuck turn (v2.2.262).
+- **The production bar** -- one rule, and it is a delivery gate
+  (v2.2.219, v2.2.223, v2.2.234) -- and **NO HUMAN IN THE LOOP**: the
+  CEO decides, not a person (v2.2.244).
+- **AND THE BATCH'S OWN HOLE, FIXED HERE.** It added five modules the
+  deploy manifest did not carry, so the running container would have
+  imported the OLD tree or died on the import:
+  `agentkernel/agentkernel/production.py` (imported by `static_check.py`),
+  `control-plane/app/backup.py` (imported by main.py's backup loop),
+  `auto_brief.py` and `pdf_text.py` (the new-job route and the PDF
+  reader) and `reviews.py`. The drift check could not see them: it
+  scans the KERNEL package, and the control plane's `app/` directory was
+  never scanned. All five are in the manifest now.
+
+## v2.2.275 -- 2026-11-10
+
+**THE CONVERSATION BELONGS TO THE JOB.**
+
+Found LIVE, by the customer, on the deployed product: a finished job
+whose conversation tab AND log tab both said "Nothing has been said on
+this job yet". A lie -- the company's message log ROTATES at 64 MB, and
+on the live product both generations (37 MB and 65 MB) held ONE job's
+messages, so 358 of 359 jobs read as silent. The endpoint's own
+docstring promised "the response says so rather than pretending" and
+carried no note at all. [10.179]
+
+- The kernel writes every published message to
+  `<job folder>/conversation.jsonl`, next to the deliverable, where
+  nothing rotates it away. The cap is 32 MB, and a cut is NAMED.
+- The reader reads the job's file FIRST, then the log tail, merges the
+  two in publish order and drops the duplicates by message id.
+- The response carries `conversation_available` and a `note`, with three
+  honest answers: the conversation is whole; the conversation was cut;
+  the conversation could not be read in full. A job that has not said
+  anything yet is NOT a loss, and is not dressed as one.
+- `agentkernel/tests/test_v2275_the_job_keeps_its_own_conversation.py`
+  -- **4 of 7 checks fail on the pre-fix tree**, on the assertion and
+  not on an import.
+  `control-plane/tests/test_v2275_the_job_keeps_its_own_conversation.py`
+  -- **6 of 7 fail on the pre-fix tree**, on the assertion.
+
+## v2.2.276 -- 2026-11-10
+
+**THE QUALITY BAR IS A PROMISE MADE BEFORE THE WORK STARTS.**
+
+Asked for by the customer, in their own words: "the quality score of a
+job should default to 0.90 and be changeable by the user before the job
+is submitted. A (0.60 / 1.00) for a finished job should only be
+acceptable if that is what is defined at the outset". [10.180]
+
+- The bar is stored as it was CHOSEN (`Thread.quality_bar`, nullable: a
+  row that predates the feature made no promise) and the thread carries
+  the bar in force as well (`effective_quality_bar`, default **0.90**).
+- It is chosen at the outset -- `POST /api/v2/threads` takes it -- and
+  may be patched only BEFORE the job is dispatched (409 after).
+- It travels with the work: into the job spec, into the COO's delegation
+  text, into the brief every piece is measured against, and into the
+  job's README.
+- The finished job is read AGAINST it: the score endpoint returns
+  `quality_bar` and `meets_bar`, and an UNSCORED job has no verdict --
+  `meets_bar` is null, because "not scored yet" is not "below the bar".
+- The dashboard shows the score as "0.60 / 0.90" with one plain
+  sentence, and an unscored job shows the bar and NO score.
+- `control-plane/tests/test_v2276_the_quality_bar.py` -- **all 11 checks
+  fail on the pre-fix tree**, on the assertion and not on an import.
+- The whole kernel suite is green: **2032 passed, 6 skipped, 23
+  subtests**. The control plane's own suite: **444 passed**. CI: every
+  step green.
+
+## The measurement -- v2.2.145 to v2.2.276 -- 2026-10-26
 
 **Five briefs, sixteen runs, and the number the product actually earns.**
 
@@ -2062,7 +2199,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.165 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.170 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.171 | 1 | 0 | 0.000 | 0.000 |
-| v2.2.172 | -- | -- | -- | -- |
+| v2.2.172 | 1 | 0 | 0.000 | 0.000 |
+| v2.2.276 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -2070,9 +2208,9 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.172 rows are empty because that run has not
-been taken yet. The v2.2.172 row is the final run: the same five briefs
-on the deployed **v2.2.172** build -- the build that moves on from the
+The v2.2.157, v2.2.159, v2.2.276 rows are empty because that run has not
+been taken yet. The v2.2.276 row is the final run: the same five briefs
+on the deployed **v2.2.276** build -- the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->
@@ -2177,6 +2315,35 @@ number nobody measured is not written down.
   neither text nor a call is not an answer, so the chain moves on. The
   build is deployed, the live proof is 17/17, and the report file for that
   run does not exist -- so the writer prints `--` for it and never a number.
+- **v2.2.165** -- one brief, and it was stopped on purpose. The Tico Coffee
+  job was left owing `index.html` with NOBODY owning it: the plan reconcile
+  had superseded the piece that owned it, so the piece that happened to be
+  working was asked to write a file it had never been given. That is the
+  v2.2.160 disaster in a path v2.2.160 did not cover, because v2.2.160
+  fixed who SHIPS and not who may be ORPHANED. The run is recorded with one
+  brief and one zero, because a short run is recorded rather than hidden.
+  That is [10.173].
+- **v2.2.170** -- one brief, and it was stopped on purpose for the same
+  reason. The same shape, one version later: the plan was revised, the
+  reconcile superseded the PROGRAMMER in the same moment, and the
+  INTEGRATOR -- the last owner of `index.html`, kept alive by v2.2.169 --
+  still waited for it. A superseded piece is not PASSED and never will be,
+  so the integrator waited for a corpse for ever and the job could neither
+  ship nor fail. That is [10.175].
+- **v2.2.171** -- one brief, and it was stopped on purpose for the same
+  reason again. The Designer's visual spec was auto-failed by the
+  **deterministic check** at 13:20:18 -- "contains banned phrase:
+  'placeholder'; missing required section: 'dimensions'; missing required
+  section: 'on-asset text'" -- and the piece carried **no fingerprint of the
+  content it had judged**. The reader that asks "did the worker redo the
+  work?" had nothing to compare, said "I cannot tell", and let the
+  hand-over gate hand the **rejected bytes** straight back to the QC at
+  13:23:07 -- unchanged, 23972 bytes, mtime still 13:20:18. The second
+  revision was handed the same bytes at 13:27:37. That is [10.176]. The
+  same log also showed the gate working correctly for the MODEL QC,
+  minutes apart, and showed the refusal was a LOOP: `cf04de83` was refused
+  **734 times** over 38 minutes, `be537754` 121 times, `a1c9c5c8` 77 times.
+  That is [10.177].
   The numbers in this block are written by `scripts/finalize_measurement.py`,
   which reads them out of the report files: a run with no report is `--`,
   never a number, and the CI checks that this file and the spec still carry
@@ -2223,13 +2390,34 @@ path v2.2.160 did not cover, because v2.2.160 fixed who SHIPS and not who
 may be ORPHANED. The run is recorded with one brief and one zero, because
 a short run is recorded rather than hidden.
 
+**And the v2.2.171 run found ANOTHER one, and it was stopped on purpose.**
+The same five briefs on the deployed v2.2.171 build got ONE brief, and
+the reason was in the PIECES. The Designer's visual spec was auto-failed
+by the **deterministic check** at 13:20:18 -- "contains banned phrase:
+'placeholder'; missing required section: 'dimensions'; missing required
+section: 'on-asset text'" -- and the piece carried **no fingerprint of
+the content it had judged**. The reader that asks "did the worker redo
+the work?" had nothing to compare, said "I cannot tell", and let the
+hand-over gate hand the **rejected bytes** straight back to the QC at
+13:23:07 -- unchanged, 23972 bytes, mtime still 13:20:18. The second
+revision was handed the same bytes at 13:27:37. That is [10.176].
+
+The same log showed the gate working correctly for the MODEL QC,
+minutes apart -- "hand-off on disk REFUSED for be537754: the file at
+jobs/be537754-.../index.html is the version the QC REJECTED (content
+hash b552da428ec69f51a2ff35bceb53d674)" -- and it showed the refusal
+was a LOOP: `cf04de83` was refused **734 times** over 38 minutes,
+`be537754` 121 times, `a1c9c5c8` 77 times. That is [10.177].
+
 **What it did not measure.** The last complete run measured the
 **v2.2.161** build, and this release ships **v2.2.164** through
-**v2.2.170** on top of it -- the job list, the README, the readable
-conversation, the orphan sweep that caused the v2.2.165 zero, and the
-NULL pin that put a seam in the middle of the list. All of
+**v2.2.173** on top of it -- the job list, the README, the readable
+conversation, the orphan sweep that caused the v2.2.165 zero, the NULL
+pin that put a seam in the middle of the list, the dead-edge repair
+that caused the v2.2.170 zero, the fingerprint the QC now records, and
+the cap on the refusal that followed. All of
 them land AFTER it, so the run that closes the release is taken on the
-deployed **v2.2.170** build, and it is the one the tables above are
+deployed **v2.2.172** build, and it is the one the tables above are
 waiting for.
 
 **And the brief that was never scored, DELIVERED.** The v2.2.159
@@ -2272,8 +2460,8 @@ measurement.
 - `agentkernel/tests/` -- every fix carries a test that FAILS on the tree
   before it: 5 of 6 (v2.2.149), 6 of 8 (v2.2.150), 2 of 4 (v2.2.151), 3 of 5
   (v2.2.152), 7 of 15 (v2.2.153), 10 of 12 (v2.2.154), 2 of 4 (v2.2.155),
-  3 of 5 (v2.2.156), 1 of 4 (v2.2.157), on the assertions and not on an
-  import.
+  3 of 5 (v2.2.156), 1 of 4 (v2.2.157), 4 of 8 (v2.2.172), 4 of 7
+  (v2.2.173), on the assertions and not on an import.
 
 **And what the measurement still does not say.**
 

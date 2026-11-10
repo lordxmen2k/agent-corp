@@ -32,6 +32,11 @@ from typing import Any
 
 from .paths import piece_output_path
 
+#: v2.2.254. The roles that never PRODUCE A FILE: they rule, they plan,
+#: they advise. A piece assigned to one of them is not a worker that is
+#: late with a file, so the stall detector must not treat it as one.
+_REVIEWER_ROLES = frozenset({"QC", "CEO", "COO", "CFO", "Sales"})
+
 # Which role owes a reply in which phase.
 PHASE_OWNER: dict[str, str] = {
     "quoting": "CEO",        # the CEO is fanning out to Sales/CFO
@@ -173,6 +178,29 @@ def stalled_tasks(
             # hide the one that is.
             running = [s for s in live if str(s.get("state")) == "running"]
             without_file = [s for s in running if not s.get("deliverable_path")]
+            # v2.2.254. A PIECE ASSIGNED TO A REVIEWER IS NOT A STALLED
+            # WORKER.
+            #
+            # The REVIEWER never produces a file -- it produces a
+            # VERDICT -- so a QC piece waiting for the review to finish
+            # was reported as "the worker never produced a file". And the
+            # give-up path fails EVERY running piece of the job when it
+            # gives up: one stalled QC piece killed the workers.
+            #
+            # Live proof -- the LumiGreet job (8d350c8a), the piece
+            # history of the piece for tests/integration/api.test.ts,
+            # 2026-10-28:
+            #
+            #   {"from": "running", "to": "failed", "by": "kernel",
+            #    "note": "no progress: QC never produced the file after 3
+            #             re-asks (limit 3)"}
+            #
+            # The Programmer's piece was failed by the QC's stall. The
+            # file was never written, because the piece was killed before
+            # the worker got to it.
+            without_file = [s for s in without_file
+                            if str(s.get("assigned_to") or "") not in
+                            _REVIEWER_ROLES]
             if without_file:
                 changed = phase_changed_at(t)
                 waited = now - changed if changed else 0.0
@@ -370,7 +398,41 @@ def stalled_tasks(
                            if str(s.get("state")) == "running"
                            and (s.get("deliverable_path")
                                 or piece_output_path(s.get("spec") or {}))]
-                if running and waited >= stall_seconds:
+                # v2.2.201. A PIECE THAT JUST STARTED IS NOT A STALL.
+                #
+                # This rule measured the age of the JOB's phase and
+                # called every running piece a stall. The job's phase is
+                # OLDER than the piece: the piece was created after the
+                # job entered qc_review, so a worker that had been
+                # working for eleven seconds was measured against a
+                # phase that was hours old -- and the watchdog called it
+                # "the worker never handed the file to the QC" and
+                # superseded it.
+                #
+                # Live proof -- the Neuragreet web-app job (13f6a6c9):
+                # six new pieces every thirty seconds, each one
+                # superseding the worker that was eleven seconds into
+                # its turn.
+                #
+                # The worker is measured by its OWN age now: a piece
+                # that has not been running for the stall window has
+                # not had the chance to hand anything over yet.
+                #
+                # v2.2.203. A piece whose record carries NO timestamp
+                # cannot be called young: we do not know when it started,
+                # so the job's phase age stands, exactly as it did before.
+                # The new rule only speaks when it has something to
+                # measure.
+                piece_age: float | None = None
+                for s in running:
+                    since = float(s.get("updated_at") or s.get("created_at") or 0.0)
+                    if since:
+                        age = now - since
+                        piece_age = age if piece_age is None else max(piece_age, age)
+                started_young = (piece_age is not None
+                                 and piece_age < stall_seconds)
+                if (running and waited >= stall_seconds
+                        and not started_young):
                     out.append({
                         "task_id": str(t.get("id") or ""),
                         "phase": phase,

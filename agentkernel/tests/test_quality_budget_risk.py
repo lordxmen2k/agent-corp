@@ -84,6 +84,8 @@ class _Harness:
         self.store.save_subtask(self.sub)
         self.bus = MessageBus(Path(tmp) / "messages.jsonl")
         self.owner_q = self.bus.subscribe("OWNER")
+        # v2.2.244: the decider is the CEO, and he is a bot.
+        self.ceo_q = self.bus.subscribe("CEO")
 
     def ctx(self, role: str = "CEO") -> ToolContext:
         return ToolContext(
@@ -129,6 +131,15 @@ class _BudgetBase(unittest.TestCase):
                 self.h.bus.count_crutch(counter)
 
     def _pings(self) -> list:
+        """v2.2.244. The decider is the CEO, so the CEO is asked."""
+        pings = []
+        while not self.h.ceo_q.empty():
+            msg = self.h.ceo_q.get_nowait()
+            if msg.kind == MessageKind.REQUEST:
+                pings.append(msg)
+        return pings
+
+    def _person_pings(self) -> list:
         pings = []
         while not self.h.owner_q.empty():
             msg = self.h.owner_q.get_nowait()
@@ -202,8 +213,8 @@ class TestTheBudgetMeasuresTheDeliverable(_BudgetBase):
         self.assertEqual(
             self.h.bus.crutch_counters["delivery_blocked_by_budget"], 1)
 
-    def test_the_owner_is_pinged_once(self) -> None:
-        """The owner is told once, not once per retry."""
+    def test_the_ceo_is_asked_once(self) -> None:
+        """v2.2.244. The CEO is asked once, not once per retry."""
         os.environ["AGENT_CRUTCH_BUDGET"] = "2"
         self._charge("model_response_truncated", 3)
         self._deliver()
@@ -211,7 +222,9 @@ class TestTheBudgetMeasuresTheDeliverable(_BudgetBase):
         self._deliver()
         pings = self._pings()
         self.assertEqual(len(pings), 1,
-                         f"the owner was pinged {len(pings)} times")
+                         f"the CEO was asked {len(pings)} times")
+        self.assertEqual([], self._person_pings(),
+                         "a person was asked to decide")
 
     def test_the_escalation_survives_a_restart(self) -> None:
         """A restart must not re-ping a job that was already escalated."""
@@ -219,6 +232,8 @@ class TestTheBudgetMeasuresTheDeliverable(_BudgetBase):
         self._charge("model_response_truncated", 3)
         self._deliver()
         self.assertEqual(len(self._pings()), 1)
+        self.assertEqual([], self._person_pings(),
+                         "a person was asked to decide")
         self.h.bus._save_state()
         log = Path(self.tmp.name) / "messages.jsonl"
         self.h.bus.close()

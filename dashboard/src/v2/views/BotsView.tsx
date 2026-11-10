@@ -1,8 +1,263 @@
 ﻿import React, { useEffect, useMemo, useState } from "react";
-import { api, Bot, ThinkingMode, CatalogModel, Thread } from "../lib/api";
+import { api, Bot, BotKind, ThinkingMode, CatalogModel, Thread } from "../lib/api";
 import { BotPortrait } from "../BotPortrait";
 import { PortraitGrid, AvatarUploadButton } from "../components/PortraitGrid";
 import { PORTRAIT_KEYS, resolveRole } from "../roles";
+
+/**
+ * THE FIELDS A BOT IS MADE OF.
+ *
+ * The customer asked: "why cant I edit bots and create new ones like I
+ * was before". The control plane has answered BOTH since v2.0 --
+ * `POST /api/v2/bots` and `PATCH /api/v2/bots/{id}` -- and the
+ * dashboard only ever offered ONE field (the system prompt). The
+ * client method `api.createBot` had never been called by a single
+ * component: the capability was in the API and in the client, and
+ * nowhere the customer could reach.
+ *
+ * So this is the whole set of fields the API accepts, in ONE form, used
+ * for both creating a Bot and editing one: they are the same shape, and
+ * the customer should not have to learn two different dialogs.
+ *
+ * `capabilities` and `guardrails` are lists in the API and one-per-line
+ * in the form, because that is how a person thinks about them.
+ */
+type BotDraft = {
+  name: string;
+  tagline: string;
+  sector: string;
+  kind: BotKind;
+  persona: string;
+  capabilities: string;
+  guardrails: string;
+  system_prompt: string;
+  thinking_mode_override: ThinkingMode;
+  model_chain: string;
+  max_cost_usd_per_run: string;
+};
+
+function linesToList(text: string): string[] {
+  return (text || "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+}
+
+function listToLines(list: string[] | undefined): string {
+  return (list || []).join("\n");
+}
+
+/** The model chain as one-per-line text: "model-id" or "model-id always". */
+function chainToLines(chain: Bot["model_chain"] | undefined): string {
+  return (chain || [])
+    .map((m) => (m.prefer && m.prefer !== "auto" ? `${m.model_id} ${m.prefer}` : m.model_id))
+    .join("\n");
+}
+
+function linesToChain(text: string): Bot["model_chain"] {
+  return linesToList(text).map((line) => {
+    const parts = line.split(/\s+/);
+    const model_id = parts[0];
+    const prefer = parts[1] as ThinkingMode | undefined;
+    return prefer && prefer !== "auto"
+      ? { model_id, prefer }
+      : { model_id };
+  });
+}
+
+function botToDraft(bot: Bot): BotDraft {
+  return {
+    name: bot.name || "",
+    tagline: bot.tagline || "",
+    sector: bot.sector || "",
+    kind: bot.kind || "worker",
+    persona: bot.persona || "",
+    capabilities: listToLines(bot.capabilities),
+    guardrails: listToLines(bot.guardrails),
+    system_prompt: bot.system_prompt || "",
+    thinking_mode_override: bot.thinking_mode_override || "auto",
+    model_chain: chainToLines(bot.model_chain),
+    max_cost_usd_per_run:
+      bot.max_cost_usd_per_run === null || bot.max_cost_usd_per_run === undefined
+        ? ""
+        : String(bot.max_cost_usd_per_run),
+  };
+}
+
+function draftToPatch(draft: BotDraft): Partial<Bot> {
+  const cap = draft.max_cost_usd_per_run.trim();
+  return {
+    name: draft.name.trim(),
+    tagline: draft.tagline,
+    sector: draft.sector.trim(),
+    kind: draft.kind,
+    persona: draft.persona,
+    capabilities: linesToList(draft.capabilities),
+    guardrails: linesToList(draft.guardrails),
+    system_prompt: draft.system_prompt,
+    thinking_mode_override: draft.thinking_mode_override,
+    model_chain: linesToChain(draft.model_chain),
+    max_cost_usd_per_run: cap === "" ? null : Number(cap),
+  } as Partial<Bot>;
+}
+
+/**
+ * THE FIELDS THE EDIT COVERS.
+ *
+ * Exported so the test can hold this to the control plane's own list:
+ * `PATCH /api/v2/bots/{id}` accepts these fields, and the edit form has
+ * to cover them -- a field the API accepts and the form does not show is
+ * a field the customer cannot change.
+ */
+export const BOT_EDITABLE_FIELDS = [
+  "name",
+  "tagline",
+  "sector",
+  "kind",
+  "persona",
+  "capabilities",
+  "guardrails",
+  "system_prompt",
+  "thinking_mode_override",
+  "model_chain",
+  "max_cost_usd_per_run",
+] as const;
+
+export { botToDraft, draftToPatch };
+
+const FIELD_LABEL = "text-[10px] uppercase tracking-widest text-text-muted";
+
+/** The form. One set of fields, used to create a Bot and to edit one. */
+function BotFields({
+  draft,
+  setDraft,
+  catalog,
+}: {
+  draft: BotDraft;
+  setDraft: (d: BotDraft) => void;
+  catalog: CatalogModel[];
+}) {
+  const set = (patch: Partial<BotDraft>) => setDraft({ ...draft, ...patch });
+  const input =
+    "rounded-md px-3 py-2 text-sm focus:outline-none w-full bg-bg-elev border border-[var(--border)]";
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-3">
+        <label className="block">
+          <div className={`${FIELD_LABEL} mb-1`}>Name</div>
+          <input
+            className={input}
+            value={draft.name}
+            onChange={(e) => set({ name: e.target.value })}
+            placeholder="The Specialist"
+          />
+        </label>
+        <label className="block">
+          <div className={`${FIELD_LABEL} mb-1`}>Kind</div>
+          <select
+            className={input}
+            value={draft.kind}
+            onChange={(e) => set({ kind: e.target.value as BotKind })}
+          >
+            <option value="worker">Worker</option>
+            <option value="chief_of_staff">Orchestrator</option>
+          </select>
+        </label>
+      </div>
+      <label className="block">
+        <div className={`${FIELD_LABEL} mb-1`}>What I do (one per line)</div>
+        <input
+          className={input}
+          value={draft.tagline}
+          onChange={(e) => set({ tagline: e.target.value })}
+          placeholder="One line the customer reads on the team page."
+        />
+      </label>
+      <label className="block">
+        <div className={`${FIELD_LABEL} mb-1`}>Sector</div>
+        <input
+          className={input}
+          value={draft.sector}
+          onChange={(e) => set({ sector: e.target.value })}
+          placeholder="engineering"
+        />
+      </label>
+      <label className="block">
+        <div className={`${FIELD_LABEL} mb-1`}>Persona</div>
+        <textarea
+          className={`${input} font-mono leading-relaxed`}
+          rows={3}
+          value={draft.persona}
+          onChange={(e) => set({ persona: e.target.value })}
+          placeholder="Who this Bot is, in its own words."
+        />
+      </label>
+      <label className="block">
+        <div className={`${FIELD_LABEL} mb-1`}>Capabilities (one per line)</div>
+        <input
+          className={input}
+          value={draft.capabilities}
+          onChange={(e) => set({ capabilities: e.target.value })}
+          placeholder={"reasoning\ntool"}
+        />
+      </label>
+      <label className="block">
+        <div className={`${FIELD_LABEL} mb-1`}>Guardrails (one per line)</div>
+        <textarea
+          className={`${input} font-mono leading-relaxed`}
+          rows={3}
+          value={draft.guardrails}
+          onChange={(e) => set({ guardrails: e.target.value })}
+          placeholder={"never fabricate a file path\nnever ship a file the reviewer rejected"}
+        />
+      </label>
+      <label className="block">
+        <div className={`${FIELD_LABEL} mb-1`}>System prompt</div>
+        <textarea
+          className={`${input} font-mono leading-relaxed`}
+          rows={8}
+          value={draft.system_prompt}
+          onChange={(e) => set({ system_prompt: e.target.value })}
+        />
+      </label>
+      <label className="block">
+        <div className={`${FIELD_LABEL} mb-1`}>
+          Models (one per line, first tried first)
+        </div>
+        <textarea
+          className={`${input} font-mono leading-relaxed`}
+          rows={3}
+          value={draft.model_chain}
+          onChange={(e) => set({ model_chain: e.target.value })}
+          placeholder={"MiniMax-M3.1-Flash\nminimax-M3 always"}
+        />
+      </label>
+      <label className="block">
+        <div className={`${FIELD_LABEL} mb-1`}>
+          Cost cap per run (US dollars, blank for no cap)
+        </div>
+        <input
+          className={input}
+          value={draft.max_cost_usd_per_run}
+          onChange={(e) => set({ max_cost_usd_per_run: e.target.value })}
+          placeholder="2.50"
+        />
+      </label>
+      {catalog.length > 0 && (
+        <div>
+          <div className={`${FIELD_LABEL} mb-1`}>Models this plan can use</div>
+          <div className="text-xs text-text-muted">
+            {catalog
+              .slice(0, 6)
+              .map((m) => m.model_id)
+              .join(" · ")}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 
 function timeAgo(t: number | null | undefined): string {
   if (!t) return "—";
@@ -44,6 +299,48 @@ export function BotsView() {
   const [err, setErr] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
+  // v2.2.206. CREATING A BOT.
+  //
+  // The control plane has answered POST /api/v2/bots since v2.0 and the
+  // client has had `createBot` since then too -- but no component ever
+  // called it, so a customer could not create a Bot at all. The
+  // customer's words: "why cant I edit bots and create new ones like I
+  // was before". This is the "create" half of that answer; the "edit"
+  // half is in BotDetail.
+  const [creating, setCreating] = useState(false);
+  const [creatingBusy, setCreatingBusy] = useState(false);
+  const [draft, setDraft] = useState<BotDraft>({
+    name: "",
+    tagline: "",
+    sector: "",
+    kind: "worker",
+    persona: "",
+    capabilities: "",
+    guardrails: "",
+    system_prompt: "",
+    thinking_mode_override: "auto",
+    model_chain: "",
+    max_cost_usd_per_run: "",
+  });
+
+  const createBot = async () => {
+    if (!draft.name.trim()) {
+      setErr("a Bot needs a name");
+      return;
+    }
+    setCreatingBusy(true);
+    setErr(null);
+    try {
+      const made = await api.createBot(draftToPatch(draft) as any);
+      setCreating(false);
+      await refresh();
+      if (made && made.id) setSelected(made.id);
+    } catch (e: any) {
+      setErr(String(e));
+    } finally {
+      setCreatingBusy(false);
+    }
+  };
 
   const refresh = async () => {
     try {
@@ -96,6 +393,27 @@ export function BotsView() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                setCreating(true);
+                setDraft({
+                  name: "",
+                  tagline: "",
+                  sector: "",
+                  kind: "worker",
+                  persona: "",
+                  capabilities: "",
+                  guardrails: "",
+                  system_prompt: "",
+                  thinking_mode_override: "auto",
+                  model_chain: "",
+                  max_cost_usd_per_run: "",
+                });
+              }}
+              className="px-3 py-1.5 rounded-md bg-accent text-bg text-xs font-medium"
+            >
+              New bot
+            </button>
             <input
               type="text"
               placeholder="Filter team…"
@@ -166,7 +484,40 @@ export function BotsView() {
 
           {/* Right: detail panel */}
           <div className="col-span-12 lg:col-span-7">
-            {selectedBot ? (
+            {creating ? (
+              <div className="rounded-xl border border-[var(--border)] p-6 space-y-4">
+                <div>
+                  <div className="text-lg font-semibold tracking-tight">
+                    New bot
+                  </div>
+                  <p className="text-sm text-text-muted mt-1">
+                    A Bot is a member of the team: a name, what it does, and
+                    the rules it works under. It can be given work from the
+                    jobs page.
+                  </p>
+                </div>
+                <BotFields
+                  draft={draft}
+                  setDraft={setDraft}
+                  catalog={catalog}
+                />
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    onClick={createBot}
+                    disabled={creatingBusy}
+                    className="px-3 py-1.5 rounded-md bg-accent text-bg text-xs font-medium disabled:opacity-60"
+                  >
+                    {creatingBusy ? "Creating…" : "Create bot"}
+                  </button>
+                  <button
+                    onClick={() => setCreating(false)}
+                    className="px-3 py-1.5 rounded-md border border-[var(--border)] text-xs text-text-muted hover:text-text"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : selectedBot ? (
               <BotDetail
                 bot={selectedBot}
                 recentThreads={recentForBot}
@@ -211,14 +562,24 @@ function BotDetail({ bot, recentThreads, catalog, showAdvanced, setShowAdvanced,
   setErr: (s: string | null) => void;
 }) {
   const [editing, setEditing] = useState(false);
-  const [prompt, setPrompt] = useState(bot.system_prompt || "");
+  // v2.2.206. THE WHOLE BOT, NOT JUST ITS PROMPT.
+  //
+  // The customer asked why they could not edit their Bots. The answer
+  // was that the dashboard only ever offered ONE field -- the system
+  // prompt -- while the control plane's PATCH /api/v2/bots/{id} has
+  // always accepted the name, the tagline, the sector, the kind, the
+  // persona, the capabilities, the guardrails and the prompt. The edit
+  // is now the same form as the create, so the two cannot drift.
+  const [draft, setDraft] = useState<BotDraft>(botToDraft(bot));
   const [thinking, setThinking] = useState<ThinkingMode | "auto">(bot.thinking_mode_override || "auto");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setPrompt(bot.system_prompt || "");
+    setDraft(botToDraft(bot));
     setThinking(bot.thinking_mode_override || "auto");
-  }, [bot.id, bot.system_prompt, bot.thinking_mode_override]);
+  }, [bot.id, bot.name, bot.tagline, bot.sector, bot.kind, bot.persona,
+      bot.capabilities, bot.guardrails, bot.system_prompt,
+      bot.thinking_mode_override]);
 
   const sl = statusLabel(bot.status);
   const capabilities = bot.capabilities || [];
@@ -228,7 +589,7 @@ function BotDetail({ bot, recentThreads, catalog, showAdvanced, setShowAdvanced,
     setBusy(true);
     setErr(null);
     try {
-      await api.patchBot(bot.id, { system_prompt: prompt, thinking_mode_override: thinking } as any);
+      await api.patchBot(bot.id, draftToPatch(draft) as any);
       setEditing(false);
       await refresh();
     } catch (e: any) {
@@ -336,7 +697,9 @@ function BotDetail({ bot, recentThreads, catalog, showAdvanced, setShowAdvanced,
 
         <div>
           <div className="flex items-center justify-between mb-1.5">
-            <div className="text-[10px] uppercase tracking-widest text-text-muted">System prompt</div>
+            <div className="text-[10px] uppercase tracking-widest text-text-muted">
+              {editing ? "Edit this bot" : "System prompt"}
+            </div>
             {!editing && (
               <button onClick={() => setEditing(true)} className="text-[11px] text-text-dim hover:text-text-muted">
                 Edit
@@ -344,11 +707,10 @@ function BotDetail({ bot, recentThreads, catalog, showAdvanced, setShowAdvanced,
             )}
           </div>
           {editing ? (
-            <textarea
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              rows={6}
-              className="rounded-md px-3 py-2 text-sm focus:outline-none w-full font-mono leading-relaxed"
+            <BotFields
+              draft={draft}
+              setDraft={setDraft}
+              catalog={catalog}
             />
           ) : (
             <div className="rounded-md border border-[var(--border)] bg-bg-elev p-3 text-sm text-text-muted whitespace-pre-wrap">
@@ -357,7 +719,7 @@ function BotDetail({ bot, recentThreads, catalog, showAdvanced, setShowAdvanced,
           )}
           {editing && (
             <div className="mt-2 flex items-center justify-end gap-2">
-              <button onClick={() => { setEditing(false); setPrompt(bot.system_prompt || ""); }} className="px-3 py-1.5 rounded-md text-text-muted text-xs hover:text-text">
+              <button onClick={() => { setEditing(false); setDraft(botToDraft(bot)); }} className="px-3 py-1.5 rounded-md text-text-muted text-xs hover:text-text">
                 Cancel
               </button>
               <button onClick={save} disabled={busy} className="px-3 py-1.5 rounded-md bg-accent text-bg text-xs font-medium disabled:opacity-50">

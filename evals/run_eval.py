@@ -168,6 +168,15 @@ def _dispatch(brief: dict[str, Any], base: str) -> tuple[str, dict[str, Any]]:
         "title": brief.get("title"),
         "brief": brief.get("brief"),
         "deliverable_filename": filename,
+        # v2.2.276: the job is opened with the bar it will be judged
+        # against, so the PRODUCT's promise and the harness's mark are
+        # the same number and the two can never disagree. The bar
+        # itself is the product's feature (it defaults to 0.90 and the
+        # customer may change it before the job is submitted); the eval
+        # simply sets it to the threshold it has always used, so the
+        # scores stay comparable with every earlier run.
+        "quality_bar": float(brief.get("pass_threshold",
+                                        rubric.DEFAULT_PASS_THRESHOLD)),
     })
     thread_id = thread["id"]
     dispatch = _post(f"{base}/api/v2/threads/{thread_id}/dispatch", {})

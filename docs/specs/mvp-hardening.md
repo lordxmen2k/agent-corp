@@ -10118,6 +10118,16 @@ the deterministic check still auto-fails the piece, a revision that
 rewrote the file still hands over, a first draft is unaffected, and the
 model's QC still records the **same** fingerprint it recorded before.
 
+The general rule, which now has forty-five instances behind it:
+
+* **a check that judges content must RECORD the content it judged.** A
+  verdict is about a piece of content, so the piece carries the
+  fingerprint of it. A reader that asks "did the work change?" has
+  nothing to compare without it, and a reader that cannot compare
+  cannot refuse. The writer and the reader must be the SAME
+  implementation, or they will disagree about what "the same content"
+  means.
+
 ### 10.177 THE REFUSAL MUST BE CAPPED (v2.2.173)
 
 **Problem.** Found LIVE, in the same container log, while reading the
@@ -10175,6 +10185,250 @@ unaffected, and the first refusal does not fail the piece.
 
 The whole kernel suite is green on the new tree: **1682 passed, 5
 skipped**.
+
+#### Proven LIVE, on the job that was looping
+
+The deployed v2.2.173 build ran against the very job that had been
+looping -- `eb924c27`, the Drip Dash job the old build refused **121
+times** over twenty-two minutes:
+
+    14:24:12  hand-off on disk REFUSED for eb924c27: the file at
+              jobs/eb924c27-.../index.html is the version the QC REJECTED
+              (content hash fecafb001a6004fc2edd1cccad2848bb)
+    14:24:17  hand-off on disk REFUSED for eb924c27: ...
+    14:24:30  hand-off on disk REFUSED for eb924c27: ...
+    14:24:30  hand-off on disk REFUSED and CAPPED for eb924c27: the worker
+              did not redo the work the QC asked for after 3 refusals (the
+              file on disk is still the version the QC rejected) -- failing
+              the piece so the COO can re-plan it
+
+**Three refusals, and then the piece fails.** The same gate, the same
+file, the same rejected bytes -- and this time the loop ends in a state
+somebody can act on instead of a sentence that keeps being said.
+
+#### And on the FINAL MEASUREMENT's own job, where it was NEEDED
+
+The final run's first brief -- the Tico Coffee brew calculator, job
+`fb9bc825` -- hit the exact shape the cap was built for, on the
+deployed build:
+
+    the Programmer wrote index.html and not app.js
+      -> the QC rejected it: "app.js is MISSING from the deliverable.
+         The package/manifest lists only 3 files"
+    the revision wrote app.js (7477 B)
+      -> the QC rejected it again, for real defects: "BUG -- the bean
+         line is never rendered (the Bean dropdown has no effect)"
+    the second revision did NOT change app.js
+      -> hand-off on disk REFUSED (the file is byte-for-byte the
+         version the QC rejected)
+      -> hand-off on disk REFUSED and CAPPED: the worker did not redo
+         the work the QC asked for after 3 refusals -- failing the piece
+         so the COO can re-plan it
+
+The guard was RIGHT every time: the file on disk really was the
+rejected version, and the worker really was not changing it. What
+changed is that the loop now ends. On the old build the same job would
+have been told the same thing for ever -- 121 times, 22 minutes, for
+`be537754` alone -- and the piece would still have been RUNNING when
+the measurement closed.
+
+The general rule, which now has forty-six instances behind it:
+
+* **every retry, watchdog and guidance loop needs a cap.** A refusal
+  that repeats for ever is not a refusal -- it is a job nobody is
+  steering. The count belongs to the THING that is being asked again
+  (the piece, not the turn), and the end of the loop must be a state
+  somebody can act on: a failed piece the COO re-plans, not a sentence
+  that keeps being said.
+
+### 10.178 ONE FILE, ONE OWNER, ONE PIECE (v2.2.174 - v2.2.274)
+
+**Problem.** Not found by a run: found LIVE, on the customer's own jobs,
+by the sessions of 2026-10-27 to 2026-10-29 -- and then LOST.
+
+Those sessions wrote a hundred versions of fixes, proved each one
+against live jobs (the Neuragreet job `13f6a6c9`, the LumiGreet job
+`8d350c8a` and `69d124c5`), and left the work in the working tree when
+the session ended. The tree was then hidden from `git status`, so the
+next session saw a clean tree and a release that was four months of
+work away from the one that was live. It was recovered on 2026-11-10 and
+is released here as ONE batch, because a hundred versions that fix one
+story are one story.
+
+**The story.** A file belongs to exactly ONE piece, and everything else
+follows from that.
+
+* **v2.2.174** -- the piece carries the hash of the ONE file the QC
+  judged, not of the set. Before this, "did the worker redo the work?"
+  was answered about the whole set, so a piece that redid one file
+  looked like it had redone none, and the hand-over gate handed the
+  rejected bytes straight back to the reviewer.
+* **v2.2.202** -- a file a RUNNING piece owns is IN FLIGHT: the job does
+  not owe it, so the plan does not hand it to a second piece.
+* **v2.2.212, v2.2.213** -- "YOUR deliverable" means a file THIS PIECE
+  owns; one piece does not own four files.
+* **v2.2.225, v2.2.229** -- the files NO piece owns are OWED: they go in
+  the plan, and the panel says so instead of showing an empty list.
+* **v2.2.242** -- the folder is the JOB's folder, and there is ONE key
+  for "the same file", so `index.html` and `jobs/<id>/index.html` are
+  one file and not two.
+* **v2.2.243** -- ONE file, ONE piece in the plan.
+* **v2.2.263** -- a new piece for a file TAKES the file from the piece
+  that had it, instead of the two of them both claiming it.
+* **v2.2.268, v2.2.272, v2.2.273, v2.2.274** -- the deliverable is what
+  SHIPS; the FILE LIST is the deliverable; the dependency tree is not
+  the deliverable; a DECLARED file ships even when its name is hidden;
+  and a request that names the file GETS the file.
+
+**The rules that make it hold.** The file rule does not survive on its
+own, so the batch also brought:
+
+* **BUDGETS AND CAPS** -- backoff on the give-up path (v2.2.200), a
+  piece that just started is not a stall (v2.2.201), the output cap
+  (v2.2.207), a piece is never handed to an ORCHESTRATOR (v2.2.209), a
+  burst of refusals is ONE refusal (v2.2.226), new work gets a fresh
+  budget (v2.2.227), the turn must END WITH ITS FILE (v2.2.246), the
+  worker may not explore instead of writing (v2.2.247), the redo ask is
+  told ONCE and it is true (v2.2.253), and the reads are counted and
+  budgeted (v2.2.264).
+* **THE TRUTH IN THE CONVERSATION** -- the notes live in the message and
+  survive the chain (v2.2.204), every declared tool call gets an answer
+  (v2.2.236), the reviewer's verdict is about the reviewer's bytes
+  (v2.2.237), the brief must not say something that is not true
+  (v2.2.239), the model must SEE the refusal before the turn ends
+  (v2.2.250, v2.2.255), the reviewer's notes are the reviewer's notes
+  (v2.2.258), and a turn the kernel ended on purpose is not a stuck turn
+  (v2.2.262).
+* **THE PRODUCTION BAR** -- one rule, and it is a DELIVERY GATE
+  (v2.2.219, v2.2.223, v2.2.234): the deliverable is judged as a
+  product, not as a set of files.
+* **NO HUMAN IN THE LOOP** -- the CEO decides, not a person
+  (v2.2.244).
+
+**What was wrong with the batch, and is fixed here.** The batch added
+five modules that the DEPLOY MANIFEST did not carry, so the running
+container would have imported the OLD tree -- or died on the import.
+That is the same bug the manifest's own comments describe ("`budgets.py`
+was left behind for a whole release"), repeated five times:
+
+    agentkernel/agentkernel/production.py   imported by static_check.py
+    control-plane/app/backup.py             imported by main.py's backup loop
+    control-plane/app/auto_brief.py         imported by the new-job route
+    control-plane/app/pdf_text.py           imported by auto_brief.py
+    control-plane/app/reviews.py             the review record
+
+`scripts/check_drift.py` could not see them: it scans the KERNEL
+package for modules that are not in the manifest, and the control
+plane's `app/` directory was never scanned. The five are in the
+manifest now, and the drift check found them because the batch's own
+module was the first one it caught.
+
+### 10.179 THE CONVERSATION BELONGS TO THE JOB (v2.2.275)
+
+**Problem.** Found LIVE, by the customer, on the deployed product.
+
+They opened a finished job and both the conversation tab and the log
+tab said:
+
+    Nothing has been said on this job yet.
+
+which is a lie. The job said plenty. The company's message log is a
+ROTATING log -- it is capped at 64 MB and the oldest generation is
+overwritten -- and by the time the customer looked, the log had been
+rotated away. The live proof on the deployed product:
+
+    messages.jsonl      37 MB, 4625 lines, ALL of one job (cf48e821)
+    messages.jsonl.1    65 MB,  528 lines, ALL of the same job
+
+Both generations held ONE job's messages. Every other job's
+conversation was gone, and the endpoint scanned 1172 lines and matched
+NONE of them -- so 358 of 359 jobs read as "nothing has been said".
+
+And the endpoint's own docstring promised "the response says so rather
+than pretending" -- and it carried no note at all.
+
+**The fix.**
+
+* **The JOB keeps its own conversation.** The kernel writes every
+  published message to `<job folder>/conversation.jsonl`, next to the
+  deliverable, where nothing rotates it away. The cap is 32 MB, and
+  when it is reached the reader is told the conversation was CUT -- a
+  cut that is named is honest, and a file that quietly stops is not.
+* **The reader reads the job's file FIRST**, then the log tail, and
+  merges the two in publish order with the message id as the key, so a
+  message that is in both is shown once.
+* **The response says what happened.** It carries `conversation_available`
+  and a `note`, and there are THREE honest answers and no fourth:
+  - the job has its own file and it was not cut -- the conversation is
+    WHOLE, and there is nothing to say;
+  - the file was cut at the cap -- the beginning is gone, and the
+    customer is told so;
+  - the job has NO file of its own (it predates the fix, or the write
+    failed) -- the log tail is all there is, and the log ROTATES, so the
+    conversation is partial at best.
+* **A job that has not said anything yet is NOT a loss.** It has said
+  nothing, and that is the truth -- so there is no note, and the panel
+  says so plainly instead of inventing a loss.
+
+#### Measured
+
+`agentkernel/tests/test_v2275_the_job_keeps_its_own_conversation.py` --
+**4 of its 7 checks fail on the pre-fix tree**, on the assertion and not
+on an import: the old bus wrote every message to the company's rotating
+log and nothing else. The 3 that pass on both trees are the old cases
+that must not change.
+
+`control-plane/tests/test_v2275_the_job_keeps_its_own_conversation.py` --
+**6 of its 7 checks fail on the pre-fix tree**, on the assertion and not
+on an import. The one that passes on both trees is the old case: a
+message that is in both the job's file and the log is shown once.
+
+### 10.180 THE QUALITY BAR IS A PROMISE MADE BEFORE THE WORK STARTS (v2.2.276)
+
+**Problem.** Asked for by the customer, in their own words:
+
+> "the quality score of a job should default to 0.90 and be changeable
+> by the user before the job is submitted. A (0.60 / 1.00) for a
+> finished job should only be acceptable if that is what is defined at
+> the outset"
+
+Two facts were being conflated. A job that scored 0.60 and a job that
+was never scored look the same on the panel, and the customer cannot
+tell whether the work missed a bar anybody promised or whether there
+was simply no verdict yet.
+
+**The fix.** The bar is a PROMISE, and it is made before the work
+starts.
+
+* **It is stored as it was chosen.** `Thread.quality_bar` is nullable on
+  purpose: a row that predates the feature has NOT made a promise, and
+  the reader turns that into the default rather than into a number the
+  customer never chose. The thread carries both: `quality_bar` (null
+  when nothing was chosen) and `effective_quality_bar` (the bar in
+  force).
+* **It is chosen at the outset** -- `POST /api/v2/threads` takes it, and
+  it may be patched only BEFORE the job is dispatched (409 after: once
+  the work is under way, the promise is the promise).
+* **It travels with the work.** The bar goes into the job spec, into
+  the COO's delegation text, and into the brief every piece is measured
+  against, and the job's README states it.
+* **The finished job is read AGAINST it.** The score endpoint returns
+  `quality_bar` and `meets_bar`. An unscored job has NO verdict --
+  `meets_bar` is null, because "not scored yet" is not "below the bar".
+
+#### Measured
+
+`control-plane/tests/test_v2276_the_quality_bar.py` -- **all 11 of its
+checks fail on the pre-fix tree**, on the assertion and not on an
+import: the old tree had no bar at all, and the score response said
+nothing about one. The fixture sets the bar only when the model carries
+the column, so the old tree fails on the ASSERTION rather than erroring
+on the INSERT.
+
+The dashboard reads the same numbers: the score is shown as
+"0.60 / 0.90" against the bar in force, with one plain sentence about
+whether the work met it -- and an unscored job shows the bar and NO
+score, which is not the same thing as a zero.
 
 ### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.173)
 
@@ -10791,14 +11045,16 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is the same five briefs on the deployed **v2.2.172** build
--- the build whose job list is PINNED FIRST and then NEWEST FIRST BY
-CREATION (and whose NULL pins sort with the unpinned ones), whose list
-can be searched and sorted either way, whose every shipped job carries a
-README, whose conversation is readable by a human, whose plan reconcile
-does not orphan the last owner of a file the job is still owed, whose QC
-records the content it judged (so a rejected file is never handed over
-again), and whose refusal to hand over a rejected file is capped.
+The final run is six briefs on the deployed **v2.2.276** build -- the
+build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
+(and whose NULL pins sort with the unpinned ones), whose list can be
+searched and sorted either way, whose every shipped job carries a
+README, whose conversation is readable by a human and is kept by the JOB
+itself (so a rotated log cannot take it away), whose quality bar is a
+promise the customer makes before the work starts and the finished job
+is read against, whose plan reconcile gives every file exactly ONE
+owner, whose QC records the content it judged, and whose refusal to hand
+over a rejected file is capped.
 
 It has not been taken yet. The run before it found a defect, the fix for
 that defect is the build this run measures, and a measurement is only
@@ -10895,15 +11151,59 @@ That is [10.175]. The run got one brief and one zero, and it was
 stopped on purpose for the same reason the v2.2.165 run was: a build
 with a known defect is not the build that ships.
 
+**And the v2.2.171 run found ANOTHER one.** The brief timed out at
+2400 s again, and this time the reason was in the PIECES. The
+Designer's visual spec was auto-failed by the **deterministic check**
+at 13:20:18 -- "contains banned phrase: 'placeholder'; missing required
+section: 'dimensions'; missing required section: 'on-asset text'" --
+and the piece carried **no fingerprint of the content it had judged**.
+The reader that asks "did the worker redo the work?" ([10.129])
+compares the file on disk with the hash the QC recorded; with no hash
+it had nothing to compare, said "I cannot tell", and let the hand-over
+gate hand the **rejected bytes** straight back to the QC:
+
+    13:20:18  the visual spec is auto-failed (23972 bytes on disk)
+    13:22:52  the revision is dispatched
+    13:23:07  the file is handed to the QC -- UNCHANGED, mtime 13:20:18
+    13:27:26  the second revision is dispatched
+    13:27:37  the SAME bytes are handed to the QC again
+
+That is [10.176]. The proof that it was the fingerprint and nothing
+else is in the same log, minutes apart: when the **model** QC rejected
+a file for another job, the gate fired exactly as it should --
+
+    13:27:45  hand-off on disk REFUSED for be537754: the file at
+              jobs/be537754-.../index.html is the version the QC REJECTED
+              (content hash b552da428ec69f51a2ff35bceb53d674).
+
+Same gate, same turn, same build. The difference between the two paths
+was the fingerprint, and nothing else.
+
+**The same log showed the gate was a LOOP.** The refusal count per job:
+`cf04de83` was refused **734 times** over 38 minutes (09:54:46 ->
+10:32:26, 599 distinct minutes), `be537754` 121 times over 22 minutes,
+`a1c9c5c8` 77 times over 33 minutes. Every refusal is a turn, a model
+call and a message to a worker that was not changing its mind. The
+house already knows the rule -- a correction the model ignores twice is
+not information, it is a loop -- and [10.172] would have moved the
+deterministic rejections into that same loop. That is [10.177].
+
+The v2.2.171 run got one brief and one zero, and it was stopped on
+purpose for the same reason the two runs before it were: **a build
+with a known defect is not the build that ships.**
+
 **What this run did not measure.** The last complete run measured the
 **v2.2.161** build, and this release ships **v2.2.164** through
-**v2.2.171** on top of it -- the job list, the README, the readable
+**v2.2.276** on top of it -- the job list, the README, the readable
 conversation, the orphan sweep that caused the v2.2.165 zero, the NULL
-pin that put a seam in the middle of the list, and the dead-edge repair
-that caused the v2.2.170 zero. All
+pin that put a seam in the middle of the list, the dead-edge repair
+that caused the v2.2.170 zero, the fingerprint the QC now records, the
+cap on the refusal that followed, the recovered v2.2.174-v2.2.274
+batch (one file, one owner, one piece), the job's own conversation, and
+the quality bar. All
 of them land AFTER that run, so it is not the measurement of the build
 that ships: the run that closes the release is taken on the deployed
-**v2.2.171** build, and it is the one the tables above are waiting for.
+**v2.2.276** build, and it is the one the tables above are waiting for.
 <!-- measurement:findings END -->
 
 <!-- measurement:comparison START -->
@@ -10935,7 +11235,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.165**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.170**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.171**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.172**: not taken yet.
+* **v2.2.172**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.276**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What still does not work
@@ -11108,19 +11409,64 @@ that ships: the run that closes the release is taken on the deployed
   produced, the conversation, or the name of a piece, so a customer who
   remembers a line of the code rather than the job they asked for will
   not find it here.
-* **The Tico Coffee brief has now timed out on two builds.** It timed
+* **THE CAP ENDED THE LOOP, AND THE JOB STILL DID NOT SHIP.** The final
+  run's first brief -- the Tico Coffee brew calculator, job `fb9bc825` --
+  is the shape the cap was built for, and it is worth reading in full
+  because the cap is not the reason the brief timed out.
+  - The job produced **three of the five files**, and two of them were
+    judged and PASSED by the reviewer: `copy-tips.md` (10673 B) and
+    `styles.css` (8750 B). `index.html` (5057 B) was written too.
+  - The Programmer's first hand-over was **missing `app.js`** ("the
+    package/manifest lists only 3 files"), and the revision wrote
+    `app.js` (7477 B) -- and the QC rejected it AGAIN, for real defects:
+    "BUG -- the bean line is never rendered (the Bean dropdown has no
+    effect)".
+  - The second revision did not change `app.js` at all, so the hand-over
+    was refused -- correctly, because the file was byte-for-byte the
+    version the QC had just rejected -- and the cap ended it: the piece
+    failed and the COO was asked to re-plan.
+  - **The re-plan did not reach a working `app.js` inside the budget.**
+    The job hit the barrier cap ("v3.7 task abandoned: task=fb9bc825
+    barrier=b43bc156 timeouts=3 >= cap; stopping auto-delegation. User
+    must re-submit or escalate") and the runner scored the brief 0.000
+    with the issue "the job did not ship before the 2400s timeout; last
+    state: open".
+  - The honest reading: **the cap removed the loop, not the reason for
+    it.** The reason was that the worker did not do the work the reviewer
+    asked for, twice, and the recovery -- a re-plan, a new piece, a new
+    attempt -- does not fit in the 40 minutes the eval allows. On the
+    build before this one the brief would have timed out with the piece
+    still RUNNING and the same loop still turning.
+* **The Tico Coffee brief has now timed out on FOUR builds.** It timed
   out at 2400 s on v2.2.161 with the work finished and the job unable to
-  say so, and it timed out again on v2.2.165 with `index.html` owned by
-  nobody (now [10.173]). The honest reading is that this brief needs
-  more than the 40-minute budget, and the eval's timeout stays at
-  2400 s so that every run stays comparable. A brief that cannot finish
-  in the budget the product promises is a real limit, and raising the
-  budget would only hide it.
+  say so; on v2.2.165 with `index.html` owned by nobody (now [10.173]);
+  on v2.2.170 with the integrator waiting for a corpse (now [10.175]); and
+  on v2.2.171 with the QC's own fingerprint missing, so the rejected file
+  was handed back to the QC (now [10.176]). The honest reading is that
+  this brief needs more than the 40-minute budget, and the eval's timeout
+  stays at 2400 s so that every run stays comparable. A brief that cannot
+  finish in the budget the product promises is a real limit, and raising
+  the budget would only hide it.
+* **THE RELEASE FIXED THE WAIT, AND THE PIECE IT RELEASED THEN STALLED.**
+  The same job, `42a21ee4`, is the honest before-and-after of [10.175].
+  Before the fix, the integrator waited for a superseded programmer for
+  ever and the job could neither ship nor fail. After it, the integrator
+  was **released** ("piece 8f7ae957 was released -- every dependency is
+  satisfied") and it RAN. It is still `running` two hours later with **no
+  `index.html` on disk**: the job folder holds `copy-tips.md` (15461 B)
+  and `styles.css` (8043 B), the package was built at 12:24:59 without
+  the page, and the stall watchdog says "owes Integrator a re-ask but
+  nothing was published; the budget was NOT charged". The deadlock is
+  gone; the stall is not. **A piece that is released and then does
+  nothing is still a job nobody is steering**, and the kernel has no
+  answer for it: the piece is RUNNING, so the auto-deliver watchdog
+  skips it ("a subtask QC has not ruled on yet"), and the re-ask the
+  stall watchdog wants to publish does not reach the worker.
 
-#### The general rules, and the forty-four instances behind them
+#### The general rules, and the forty-six instances behind them
 
 Every rule below was found by a live run and written down in the section
-that found it -- [10.145] through [10.175]. The tally the spec keeps --
+that found it -- [10.145] through [10.177]. The tally the spec keeps --
 "the general rule, which now has N instances behind it" -- is the count of
 the instances those sections produced, and it is the honest way to say how
 much of this is evidence rather than opinion.
@@ -11216,3 +11562,13 @@ much of this is evidence rather than opinion.
   is a lock on nothing. The repair has to happen where the corpse is
   made, and the release has to happen wherever the debt is paid, not
   only where the payer passed.
+* **a check that judges content must RECORD the content it judged.** A
+  verdict is about a piece of content, so the piece carries the
+  fingerprint of it. A reader that asks "did the work change?" has
+  nothing to compare without it, and a reader that cannot compare
+  cannot refuse.
+* **every loop needs a cap, and the cap must end in a STATE.** A refusal
+  that repeats for ever is not a refusal -- it is a job nobody is
+  steering. The count belongs to the thing that is being asked again
+  (the piece, not the turn), and the end of the loop must be something
+  somebody can act on.

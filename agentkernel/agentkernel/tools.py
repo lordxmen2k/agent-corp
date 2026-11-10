@@ -23,7 +23,8 @@ from .budgets import (EXT_LIMIT, EXT_MAX, HARD_CAP, MAX_REVIEW_EVENT_CHARS,
                       MAX_REVIEW_FILE_CHARS, add_task_extra, role_budget)
 from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
-from .paths import (failed_piece_replacements, piece_output_path,
+from .paths import (failed_piece_replacements, job_relative_name,
+                    piece_claimed_files, piece_output_path,
                     replacement_plan_payload)
 from .task import SubtaskState, Task, TaskState
 from . import brief as brief_contract
@@ -559,6 +560,74 @@ def _revision_baseline_files(ctx: Any, parent_id: str,
         return {}
 
 
+def _job_brief_text(ctx: Any, parent_id: str) -> str:
+    """The JOB's own brief text -- the words the production bar reads.
+
+    v2.2.223. The brief is the customer's text, and the production check
+    reads it the way the reviewer reads it: the parent job's spec, through
+    the ONE brief reader (``brief.brief_text``), so the gate and the
+    reviewer cannot disagree about what the job asked for.
+    """
+    try:
+        from . import brief as brief_contract
+        tasks = getattr(ctx, "tasks", None)
+        if tasks is None:
+            return ""
+        parent = tasks.get(str(parent_id or ""))
+        parent_spec = getattr(parent, "spec", None)
+        if isinstance(parent_spec, dict):
+            return brief_contract.brief_text(parent_spec)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the brief of %s", str(parent_id)[:8])
+    return ""
+
+
+def _job_contract(ctx: Any, parent_id: str,
+                  spec: dict[str, Any]) -> dict[str, Any]:
+    """The contract of this job: the files it must ship.
+
+    v2.2.271. The same reader ``_declared_set_files`` uses, so the
+    package and the checks always agree about what the customer asked
+    for.
+    """
+    from . import brief as brief_contract
+    try:
+        contract = brief_contract.contract_for(spec)
+        if not contract:
+            parent_spec = getattr(ctx.tasks.get(parent_id), "spec", None)
+            contract = brief_contract.contract_for(parent_spec)
+        return contract or {}
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the contract of %s",
+                      str(parent_id)[:8])
+        return {}
+
+
+def _shipped_file_names(ctx: Any, parent_id: str) -> set[str]:
+    """The names of the files the customer's PACKAGE carries.
+
+    v2.2.268. ONE reader: ``package.list_files`` -- the same reader the
+    packaging uses -- so the check and the archive always agree about
+    what is in the deliverable.
+
+    Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: the icons
+    the page links to are in the job folder and in the archive, and the
+    check called them missing because it only knew the brief's 30
+    files. The worker rewrote the manifest 705 times and the job never
+    shipped.
+    """
+    try:
+        from . import package
+        contract = _job_contract(ctx, parent_id, {})
+        return set(package.list_files(
+            _job_folder(ctx, parent_id),
+            declared=package.declared_names(contract)))
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the shipped files of %s",
+                      str(parent_id)[:8])
+        return set()
+
+
 def _deliverable_consistency(ctx: Any, parent_id: str,
                              spec: dict[str, Any]) -> tuple[list[Any],
                                                             list[str], bool]:
@@ -616,13 +685,191 @@ def _deliverable_consistency(ctx: Any, parent_id: str,
         files = _declared_set_files(ctx, parent_id, spec)
         if not files:
             return [], [], False
-        findings = static_check.new_findings(files, baseline or None)
+        # v2.2.268. THE DELIVERABLE IS WHAT SHIPS.
+        #
+        # The check asks "does the browser get a 404?". The answer has
+        # to be read off the DELIVERABLE -- the job folder the archive
+        # is built from -- and not off the brief's list of files, which
+        # is a SUBSET of it.
+        #
+        # Live proof -- the LumiGreet job (8d350c8a), 2026-10-29. The
+        # brief named 30 files; the archive ships 63. The PWA icons
+        # (icon.svg, icon-192.png, icon-512.png, icon-maskable-512.png)
+        # are in the folder and in the archive, and the manifest and the
+        # page link to them. The check called them "not part of the
+        # deliverable, so the browser gets a 404" -- a 404 that cannot
+        # happen -- and the Programmer rewrote the manifest and the page
+        # over and over: 705 superseded pieces in one job, and the job
+        # never reached delivered.
+        shipped = _shipped_file_names(ctx, parent_id)
+        findings = static_check.new_findings(
+            files, baseline or None, extra_names=shipped)
+        # v2.2.223, v2.2.234. THE PRODUCTION BAR.
+        #
+        # The brief says what the product is made of; this says whether the
+        # FILES are made of it. A set of static files for a product the
+        # brief says has a server is a picture of the product, not the
+        # product.
+        #
+        # v2.2.234. It speaks when the set is COMPLETE. The set is built
+        # one file at a time, so grading it at every step refuses the
+        # hand-off of a file that is perfectly good for a reason that is
+        # only true while the rest of the product is still being written.
+        if _declared_set_is_complete(ctx, parent_id, spec, files):
+            # v2.2.273. The proof can be a file the DELIVERABLE ships:
+            # the Dockerfile of the LumiGreet job (8d350c8a) was on disk
+            # and in the archive, and the bar said there was no proof of
+            # a container build.
+            findings = findings + static_check.production_findings(
+                files, _job_brief_text(ctx, parent_id), extra_names=shipped)
         problems = [f.detail for f in findings if f.severity == "error"]
         return findings, problems, bool(baseline)
     except Exception:  # noqa: BLE001
         log.exception("could not check the deliverable of %s",
                       str(parent_id)[:8])
         return [], [], False
+
+
+def _declared_file_names(ctx: Any, parent_id: str, spec: Any) -> list[str]:
+    """The names of the files the JOB declared.
+
+    v2.2.174. ONE reader for the declared set, so the reader that says
+    "which files does this piece own" and the reader that says "what is
+    wrong with the set" cannot disagree about what the job owes.
+    """
+    try:
+        files = _declared_set_files(ctx, parent_id, spec)
+    except Exception:  # noqa: BLE001
+        return []
+    return [str(name) for name in files]
+
+
+def piece_owned_files(ctx: Any, parent_id: str, spec: Any,
+                       sub: Any = None) -> set[str]:
+    """The files this PIECE owns.
+
+    v2.2.174. "YOUR DELIVERABLE DOES NOT HANG TOGETHER" MUST BE ABOUT
+    THIS PIECE'S FILES.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27. The deliverable is a SET of six files and the plan splits
+    it into pieces, one per file. The kernel checks the whole SET for
+    consistency, so it finds problems in files this piece does not own --
+    and then it tells the worker of ONE piece about the problems in ALL of
+    them. At 05:31:36, and every five seconds after it, the deployed
+    company logged::
+
+        force-progress: the code deliverable for 13f6a6c9 does not hang
+        together -- telling the worker instead of handing it over
+
+    said to the COPYWRITER, whose piece is README.md, about TWENTY-SIX
+    dead rules in styles.css. The Copywriter rewrote README.md
+    thirty-one times, hit the tool cap, and the job shipped nothing.
+
+    So the kernel must know which files a piece owns, and it must answer
+    only about those. The sources, in order of authority:
+
+    1. the piece's own output path (the ONE reader, v2.2.153). A piece
+       whose path is the JOB FOLDER owns the whole set: that is the
+       Integrator's packaging piece, and it is the piece that has to make
+       the set agree.
+    2. the DECLARED path of every file the piece's brief asks it to
+       write -- "Write ONE file: jobs/<task>/README.md".
+
+    (2) is read from the brief because that is where a piece that owns two
+    files says so. A bare file NAME is not enough: the final-assembly
+    piece NAMES every file of the set ("the folder contains exactly the
+    six required files: index.html, app.js, ...") while owning none of
+    them, and reading that as ownership would put the whole set's
+    problems back on one worker.
+    """
+    owned: set[str] = set()
+    spec = spec if isinstance(spec, dict) else {}
+    declared = _declared_file_names(ctx, parent_id, spec)
+    # v2.2.186. THE PIECE THAT SHIPS THE SET OWNS THE SET.
+    #
+    # The set is judged as a whole, so somebody has to be answerable for
+    # the whole of it, and that somebody is the piece that SHIPS it.
+    #
+    # This is not a new rule: ``_piece_ownable_files`` (v2.2.148) already
+    # says it -- "if the piece delivers the whole set, it owns the whole
+    # declared set" -- and the two readers disagreed. The ownership
+    # reader did not have the rule, so a job whose plan has ONE piece
+    # that writes the whole set had nobody answerable for the files it
+    # under-declared: the stylesheet's dead rules were reported to
+    # nobody and the job could not be fixed.
+    #
+    # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    # 2026-10-27: v2.2.185 turned the scoping on for the first time and
+    # the kernel's own tests caught the gap the same day.
+    try:
+        if _delivers_the_whole_set(ctx, sub, parent_id, list(declared)):
+            owned.update(declared)
+    except Exception:  # noqa: BLE001
+        log.exception("could not decide who ships the set of %s",
+                      str(parent_id)[:8])
+    own_path = piece_output_path(
+        spec, str(getattr(sub, "deliverable_path", "") or ""))
+    name = job_relative_name(own_path, parent_id) if own_path else ""
+    if not own_path:
+        # The kernel cannot tell what this piece owns. It said the whole
+        # set's problems before this rule existed, and a piece the kernel
+        # cannot read is the one case where guessing is the lesser risk.
+        owned.update(declared)
+    elif own_path.endswith("/") or (name and "." not in name):
+        # The piece owns the FOLDER: it owns the whole set.
+        owned.update(declared)
+    elif name:
+        # v2.2.242. The owned set holds DECLARED names, so the file this
+        # piece owns is named the way the contract names it --
+        # "backend/src/config.ts", not "config.ts".
+        for candidate in declared:
+            if job_relative_name(candidate, parent_id) == name:
+                owned.add(candidate)
+        if name not in owned:
+            # A file the job does not declare is still the piece's own
+            # file: a finding that names it is the piece's problem.
+            owned.add(name)
+            owned.add(name.rsplit("/", 1)[-1])
+    brief = str(spec.get("brief") or "")
+    if brief:
+        for candidate in declared:
+            if re.search(r"[/\\]" + re.escape(candidate) + r"(?![A-Za-z0-9_])",
+                         brief):
+                owned.add(candidate)
+    return owned
+
+
+def problems_for_owned_files(findings: list[Any], owned: set[str],
+                              declared: list[str]) -> list[str]:
+    """The problems in the files THIS PIECE owns.
+
+    v2.2.174. A finding that names a file is that file's problem. A finding
+    that names NO file is a problem with the SET as a whole, and only a
+    piece that owns the whole set can fix it.
+
+    So the Copywriter of the README is told about the README, the Designer
+    is told about the stylesheet, and the Integrator -- who owns the folder
+    -- is told about the whole set. That is the same rule the QC applies
+    when it rules: a verdict is about a piece of content, and a piece owns
+    its files.
+    """
+    if not owned:
+        return []
+    errors = [f for f in findings
+              if str(getattr(f, "severity", "") or "") == "error"]
+    owns_everything = bool(declared) and set(declared).issubset(owned)
+    out: list[str] = []
+    for f in errors:
+        where = str(getattr(f, "file", "") or "")
+        detail = str(getattr(f, "detail", "") or "")
+        if not where:
+            if owns_everything:
+                out.append(detail)
+            continue
+        if where in owned:
+            out.append(detail)
+    return out
 
 
 def _qc_handoff_problems(ctx: Any, body: dict[str, Any]) -> list[str]:
@@ -657,6 +904,15 @@ def _qc_handoff_problems(ctx: Any, body: dict[str, Any]) -> list[str]:
 #: say a file was cut, and for the JSON escaping of the text itself.
 _REVIEW_MARK_ROOM = 4000
 
+#: v2.2.248: how much of the reviewer's window is kept for the OTHER files
+#: of a set deliverable, when the file under review takes the rest.
+#:
+#: The file under review is the one the reviewer has to judge, and it
+#: cannot be read any other way -- so it takes what the window has. The
+#: other files are context: the reviewer needs enough of them to know the
+#: file belongs to its set, not all of them to judge it.
+_REVIEW_OTHERS_FLOOR = 20000
+
 
 def _mark_fragment(text: str, shown: int, total: int, name: str) -> str:
     """Say, INSIDE the text, that this is a fragment of a file.
@@ -681,6 +937,52 @@ def _mark_fragment(text: str, shown: int, total: int, name: str) -> str:
           f"request. Judge what is here as a FRAGMENT of the file, or "
           f"ask the worker for the rest of it.]"
     )
+
+
+def _name_the_file_in_a_review_request(ctx: Any,
+                                       body: dict[str, Any]) -> dict[str, Any]:
+    """Name the file a review request is about -- IN PLACE.
+
+    v2.2.274. A REQUEST THAT NAMES THE FILE GETS THE FILE.
+
+    The worker hands the reviewer its own BRIEF -- the piece's spec --
+    and the spec calls the file "output_path". The kernel looked for
+    "deliverable_path", found nothing, attached no content, and the
+    reviewer was asked to judge a file it cannot read::
+
+        "NO deliverable_content in this request: the body carries only
+         brief/output_path/qc_feedback -- QC cannot read the disk, so
+         the full byte-exact text of <path> must be pasted into the
+         re-filed request."
+
+    Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: the
+    manifest failed twice and .env.example failed once for exactly this,
+    and the reviewer's notes said the same omission had already failed
+    the manifest job twice.
+
+    So the file the request NAMES is the file the reviewer gets, and the
+    piece's own pinned path is the fallback when the request names none.
+    The body is filled IN PLACE: the message that carries it was built
+    before this ran and holds THIS dict.
+    """
+    if not isinstance(body, dict) or body.get("deliverable_path"):
+        return body
+    named = str(body.get("output_path") or "")
+    if not named:
+        sub_id = str(body.get("subtask_id") or "")
+        if sub_id:
+            try:
+                sub = ctx.tasks.get_subtask(sub_id)
+            except Exception:  # noqa: BLE001
+                sub = None
+            if sub is not None:
+                named = str(getattr(sub, "deliverable_path", "") or "")
+    if named:
+        body["deliverable_path"] = named
+        body["deliverable_path_named_by"] = (
+            "this request named the file it is about, so the kernel "
+            "attached that file to it")
+    return body
 
 
 def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any]:
@@ -766,14 +1068,32 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
     budget = max(0, window - overhead - _REVIEW_MARK_ROOM)
     entry_name = str(body.get("deliverable_path") or "the deliverable")
     entry_name = entry_name.split("/")[-1]
-    if len(text) > min(MAX_REVIEW_FILE_CHARS, budget):
-        show = max(0, min(MAX_REVIEW_FILE_CHARS, budget))
+    # v2.2.248. THE WINDOW DECIDES HOW MUCH OF THE FILE THE REVIEWER SEES.
+    #
+    # The per-file cap (a third of the window) cut a 53 KB file to 40 KB
+    # and marked it a fragment -- while the window had room for the whole
+    # thing. The reviewer has no read_file: the kernel puts the file's
+    # text in the request, so a file that arrives cut is a file the
+    # reviewer CANNOT judge. And the reviewer says exactly that:
+    #
+    #   "the review request for this subtask carried no deliverable_
+    #    content ... I will not pass code I have not seen and I will not
+    #    guess at its contents."
+    #
+    # Live proof -- the LumiGreet job (8d350c8a): the reviewer's notes on
+    # frontend/src/App.tsx (52,987 bytes on disk, attached as 40,201
+    # chars, marked as a fragment).
+    #
+    # So the file under review takes what the window has left, keeping a
+    # floor for the other files.
+    show = max(MAX_REVIEW_FILE_CHARS, budget - _REVIEW_OTHERS_FLOOR)
+    show = max(0, min(len(text), show, budget))
+    if show < len(text):
         out["deliverable_content"] = _mark_fragment(text, show, len(text),
                                                     entry_name)
-        budget -= show
     else:
         out["deliverable_content"] = text
-        budget -= len(text)
+    budget -= show
     # v2.2.55: for a SET deliverable the reviewer gets the OTHER files
     # too, bounded. A landing page's entry point says "Shop the Roast";
     # its stylesheet says whether the button is visible and its script
@@ -1146,6 +1466,222 @@ def _qc_judged_fingerprint(ctx: Any, sub: Any, path: str) -> str:
         return ""
 
 
+def rejected_version_hash(old: Any, current_file_hash: str,
+                          current_set_hash: str = "") -> str:
+    """The rejected hash, when what is on disk IS the version that failed.
+
+    v2.2.174. ONE deciding place for "is this the version the QC
+    rejected?".
+
+    The FILE is the content a piece owns, so the file's hash is the
+    answer. The set hash is the fallback for the pieces judged before the
+    file hash existed -- and it is a weaker answer, because it asks "did
+    the SET change?" and a DIFFERENT file of the set moving is enough to
+    change it.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27. The QC rejected the Designer's styles.css; the rejected
+    hash was the hash of the whole SET. The worker never touched
+    styles.css again, but README.md appeared, so the set hash moved and
+    the reader said "the content changed" -- and handed the REJECTED
+    styles.css back to the QC byte for byte.
+    """
+    rejected_file = str(getattr(old, "qc_file_hash", "") or "")
+    if rejected_file and current_file_hash:
+        if current_file_hash != rejected_file:
+            return ""
+        # The FILE is the rejected version. The hash REPORTED is the
+        # piece's own record of what the QC judged, so the reader and the
+        # record speak the same language.
+        return str(getattr(old, "qc_content_hash", "") or "") or rejected_file
+    rejected = str(getattr(old, "qc_content_hash", "") or "")
+    if rejected and current_set_hash and rejected == current_set_hash:
+        return rejected
+    return ""
+
+
+def _ctx_hash_reader(ctx: Any) -> Any:
+    """The reader that answers "are these the same bytes?" for a context.
+
+    v2.2.237. ONE reader, ``_file_content_hash``, so the hash the reviewer
+    recorded and the hash the notes are compared against are the same kind
+    of hash of the same file.
+    """
+    company_id = str(getattr(ctx, "company_id", "") or "")
+    task_id = str(getattr(ctx, "current_task_id", "") or "")
+
+    def _reader(rel_path: str) -> str:
+        if not rel_path:
+            return ""
+        return _file_content_hash(company_id, task_id, str(rel_path))
+
+    return _reader
+
+
+def _same_declared_file(left: str, right: str) -> bool:
+    """Do two paths name the SAME file of the deliverable?
+
+    v2.2.241. THE DEDUPE MATCHES FILES, NOT WORDS.
+
+    The plan lock reuses an existing piece when the plan's item is "the
+    same piece". It decides that on title-word overlap, and a title that
+    ends in boilerplate -- "X -- owed by the job (no owner)" -- shares
+    every word of that boilerplate with every other title of the same
+    shape. So the overlap was 0.8 across pieces that write COMPLETELY
+    DIFFERENT files, the plan's twenty-six items all landed on one piece,
+    and the plan dispatched nothing.
+
+    Live proof -- the LumiGreet job (8d350c8a), measured on the v2.2.240
+    build: the resume planned the twenty-six files the job still owed,
+    and the lock refused every one of them --
+
+        submit_plan: reused subtask e4516d9c now carries the plan's
+        newest spec
+        submit_plan: refused to dispatch subtask e4516d9c -- the READY
+        transition was refused (state=passed). The plan does not
+        dispatch it.
+
+    -- because ``e4516d9c`` was the PASSED package.json piece, and
+    twenty-six items had been stamped onto it. The job then sat with
+    twenty-six files owed, four pieces, and no plan that could move.
+
+    So a reuse needs the FILE to match. When both sides name a file and
+    the files differ, they are not the same piece, whatever their titles
+    have in common.
+    """
+    def _norm(path: str) -> str:
+        raw = str(path or "").strip().replace("\\", "/")
+        parts = [p for p in raw.split("/") if p]
+        # A job-relative path -- "jobs/<id>/frontend/index.html" -- and a
+        # workspace-relative one -- "frontend/index.html" -- name the
+        # same file.
+        if len(parts) > 2 and parts[0] == "jobs":
+            parts = parts[2:]
+        return "/".join(parts).strip().lower()
+
+    left_norm = _norm(left)
+    right_norm = _norm(right)
+    if not left_norm or not right_norm:
+        return True
+    return left_norm == right_norm
+
+
+def _absolute_workspace_file(company_id: str, path: str) -> "Path | None":
+    """The file an ABSOLUTE path points at, when it is inside this company.
+
+    v2.2.256. The workspace, not the whole disk: a file that belongs to
+    another job may not be read through this door (v2.2.77).
+    """
+    try:
+        from pathlib import Path
+        candidate = Path(str(path or ""))
+        if not candidate.is_absolute():
+            return None
+        root = Path(_workspace_root(company_id))
+        try:
+            inside = candidate.resolve().is_relative_to(root.resolve())
+        except (OSError, ValueError):
+            inside = False
+        if not inside:
+            return None
+        if not candidate.exists() or not candidate.is_file():
+            return None
+        return candidate
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _file_content_hash(company_id: str, task_id: str, rel_path: str) -> str:
+    """The sha256 of a file in the job's folder, or "" when it cannot be read.
+
+    v2.2.179. ONE reader for "is this the same bytes?", so the agent, the
+    plan reconciler and the reviewer cannot disagree about what "the same
+    content" means.
+
+    v2.2.256. IT READS THE FILE IT IS POINTED AT.
+
+    The reader resolved a RELATIVE path against the job's own workspace.
+    Two of its callers held an ABSOLUTE path -- the agent's watcher
+    resolves the file and gets a ``Path`` back, and the piece-file note
+    holds the piece's own absolute path -- and an absolute path resolved
+    to ``<workspace>/data/companies/...``, which exists in no job. So
+    the reader said "" for a file that was RIGHT THERE.
+
+    And everything that asks "is this the version the QC rejected?" is
+    built on that answer, so it was told "no" -- for every file, always:
+    the v2.2.174 guard that keeps a rejected file from being called
+    finished, the v2.2.246 note that tells the worker its file is
+    stale, and the warning that says the notes belong to an older
+    version.
+
+    Live proof -- the LumiGreet job (8d350c8a): the Programmer ran
+    twenty-five scripts on a revision piece and never wrote the file,
+    because nothing in the turn ever said the file was the old one.
+
+    An absolute path is accepted only when it is inside this company's
+    workspace: the rule that a file may not be judged from another job
+    still holds.
+    """
+    rel = str(rel_path or "")
+    if not rel:
+        return ""
+    try:
+        p = _absolute_workspace_file(company_id, rel)
+        if p is None:
+            p = _resolve_workspace_file(company_id, rel, str(task_id or ""))
+        if p is None:
+            return ""
+        return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+    except Exception:  # noqa: BLE001
+        log.exception("could not hash %s of %s", rel[:40], str(task_id)[:8])
+        return ""
+
+
+def _qc_judged_file_hash(ctx: Any, sub: Any, path: str) -> str:
+    """The hash of the ONE file the QC judged for this piece.
+
+    v2.2.174. THE FILE, NOT THE SET.
+
+    A verdict is about a piece of content, and the piece's content is its
+    FILE. The set hash (v2.2.121) covers every declared file, so it
+    answers "did the SET change?" and not "did the file the QC rejected
+    change?" -- and the reader that asks "did the worker redo the work?"
+    needs the second answer.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27. The QC rejected the Designer's styles.css; the rejected
+    hash was b068bbdc73d2063e12362f3876221170, the hash of the WHOLE
+    SET. The worker never touched styles.css again -- but README.md
+    appeared a few minutes later, so the set hash became e906feb9..., the
+    reader said "the content CHANGED", and the REJECTED styles.css was
+    handed back to the QC byte for byte. The QC rejected it again, and the
+    job looped.
+
+    So the piece carries the hash of ITS OWN FILE as well as the hash of
+    the set it was judged in, and the reader compares the file.
+    """
+    rel = str(path or "")
+    if not rel:
+        return ""
+    try:
+        p = _resolve_workspace_file(
+            str(getattr(ctx, "company_id", "") or ""), rel,
+            str(getattr(ctx, "current_task_id", "") or ""))
+    except Exception:  # noqa: BLE001
+        log.exception("could not resolve the judged file of %s",
+                      str(getattr(sub, "id", "") or "")[:8])
+        return ""
+    if p is None:
+        return ""
+    try:
+        data = Path(p).read_bytes()
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the judged file of %s",
+                      str(getattr(sub, "id", "") or "")[:8])
+        return ""
+    return hashlib.sha256(data).hexdigest()
+
+
 async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
                               deliverable_path: str, ctx: Any) -> dict[str, Any]:
     """Record a QC verdict on a subtask and release the dependents.
@@ -1222,20 +1758,43 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
     else:
         sub.transition(SubtaskState.FAILED, by="QC", note=notes, force=True)
         # v3.7: increment revision counter on fail. Cap=2.
-        # If exceeded, escalate to OWNER instead of auto-retrying.
+        # If exceeded, the CEO is asked instead of a person.
         sub.revision_count = (sub.revision_count or 0) + 1
         if sub.revision_count >= 3:
             ctx.bus.crutch_counters["revision_cap_escalation"] += 1
             log.warning(
                 "revision cap hit: subtask %s (%s) has %d revisions; "
-                "escalating to OWNER instead of retrying",
+                "the CEO is asked to decide instead of retrying",
                 sub.id[:8], sub.title, sub.revision_count,
             )
+            # v2.2.244. ZERO HUMAN IN THE LOOP. THE CEO DECIDES.
+            #
+            # "all jobs and decisions are to be fully automated and
+            # decisions made by the bots" ... "ZERO HUMAN IN THE LOOP
+            # EVER" ... "the CEO is the ultimate boss ... he does not get
+            # to stop the completion of the project, that is the ultimate
+            # goal, to deliver a complete and working project, nothing
+            # else matters more than that"
+            #
+            # v2.2.133 turned the revision cap into a TYPED QUESTION for
+            # a human, and the job then said it was waiting for that
+            # question until a person answered it. That is a human in the
+            # loop, and the loop had nobody in it: the LumiGreet job
+            # (8d350c8a) sat on its question while its pieces waited.
+            #
+            # So the question goes to the CEO, who is a bot and the boss,
+            # and the DEFAULT answer is the bots' own: retry with the
+            # QC's notes. The kernel's rescue plan already carries those
+            # notes into the replacement, so the work carries on by
+            # itself and the CEO may direct something else.
+            #
+            # The CEO's answer may NOT stop the completion: a complete
+            # and working project outranks a tidy decision channel.
             try:
                 await ctx.bus.publish(Message.new(
                     from_role="QC",
-                    to_role="OWNER",
-                    kind=MessageKind.PING_USER,
+                    to_role="CEO",
+                    kind=MessageKind.REQUEST,
                     body={
                         "action": "subtask_revision_cap",
                         "subtask_id": sub.id,
@@ -1244,66 +1803,44 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
                         "revision_count": sub.revision_count,
                         "qc_notes": sub.last_notes,
                         "task_id": sub.parent_id,
+                        "suggested_action": (
+                            "This piece has not converged. The default is to "
+                            "RETRY WITH THE QC'S NOTES -- the replacement "
+                            "plan carries them and the work continues. You "
+                            "are the decider: direct a fix if you "
+                            "disagree, but the job is not held for you and "
+                            "nothing stops the completion."
+                        ),
                     },
                     task_id=sub.parent_id,
                     company_id=ctx.company_id,
                 ))
             except Exception:  # noqa: BLE001
                 pass
-            # v2.2.133: a TYPED question for the human, not only a ping.
+            # v2.2.244. NO QUESTION FOR A PERSON.
             #
-            # The revision cap is the point where the kernel gives up on
-            # a piece that will not converge. That is a point where the
-            # job needs a DECISION -- and a decision has options, a type
-            # and an answer channel. The ping carried the situation; the
-            # interrupt carries the QUESTION, and the job says it is
-            # waiting for that question until a human answers it.
-            #
-            # So the customer can answer "retry with the QC's notes" or
-            # "ship it as it is" or "cut the scope", and the answer goes
-            # back into the job through ONE typed channel instead of a
-            # free-text ping that nobody can act on.
-            try:
-                from . import interrupts as _interrupts
-                _i = _interrupts.raise_interrupt(
-                    task_id=sub.parent_id,
-                    key="qc_fix_direction",
-                    question=(
-                        f"The QC rejected \"{sub.title}\" {sub.revision_count} "
-                        f"times and the piece is not converging. What should "
-                        f"happen next? The QC's last notes: "
-                        f"{str(notes or sub.last_notes or '')[:400]}"),
-                    type=_interrupts.TYPE_CHOICE,
-                    choices=[
-                        "retry_with_the_qc_notes",
-                        "ship_it_as_it_is",
-                        "cut_the_scope",
-                        "cancel_the_job",
-                    ],
-                    point="qc_rejected",
-                    by="QC",
-                    context={
-                        "subtask_id": sub.id,
-                        "title": sub.title,
-                        "assigned_to": sub.assigned_to,
-                        "revision_count": sub.revision_count,
-                        "qc_notes": str(notes or sub.last_notes or "")[:2000],
-                        "deliverable_path": sub.deliverable_path,
-                    },
-                    company_id=ctx.company_id,
-                    tasks=ctx.tasks,
-                )
-                await _interrupts.publish_interrupt(
-                    ctx.bus, _i, ctx.company_id)
-            except Exception:  # noqa: BLE001
-                log.exception("could not raise the interrupt for subtask %s",
-                              sub.id[:8])
+            # The piece fails and the kernel's rescue plan replaces it
+            # with the QC's notes -- the bots' own answer, and the one
+            # that finishes the work. The CEO was asked above and may
+            # direct something else, but nobody is waiting for a person
+            # to answer a typed question, and the job is never held for
+            # one.
     sub.last_verdict = verdict
     sub.last_notes = notes
     if deliverable_path:
         sub.deliverable_path = deliverable_path
     if content_hash:
         sub.qc_content_hash = content_hash
+    # v2.2.174: the hash of the ONE file the QC judged, so the reader can
+    # ask "did the worker redo THIS file?" and not "did the SET change?".
+    try:
+        file_hash = _qc_judged_file_hash(ctx, sub, str(deliverable_path or ""))
+    except Exception:  # noqa: BLE001
+        log.exception("could not hash the judged file of %s",
+                      str(getattr(sub, "id", "") or "")[:8])
+        file_hash = ""
+    if file_hash:
+        sub.qc_file_hash = file_hash
     ctx.tasks.save_subtask(sub)
     # v2.2.133: CHECKPOINT THE MOMENT THE QC RULES.
     #
@@ -1410,10 +1947,10 @@ async def _roll_back_failed_revision(sub: Any, ctx: Any,
         return None
     detail = str(rolled.get("detail") or "")
     try:
-        await _ping_owner(ctx, task_id, "the change did not go through",
-                           detail,
-                           "Open the job's Changes area to see what happened, "
-                           "and ask again when you are ready.")
+        await _ask_the_ceo(ctx, task_id, "the change did not go through",
+                            detail,
+                            "Open the job's Changes area to see what happened, "
+                            "and ask again when you are ready.")
     except Exception:  # noqa: BLE001
         pass
     log.info("a failed revision was rolled back on %s: the delivered "
@@ -2236,6 +2773,29 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                         ),
                     }
         sub_id = body.get("subtask_id")
+        # v2.2.274. A REQUEST THAT NAMES THE FILE GETS THE FILE.
+        #
+        # The worker hands the reviewer its own BRIEF -- the piece's
+        # spec -- and the spec calls the file "output_path". The kernel
+        # looked for "deliverable_path", found nothing, attached no
+        # content, and the reviewer was asked to judge a file it cannot
+        # read:
+        #
+        #   "NO deliverable_content in this request: the body carries
+        #    only brief/output_path/qc_feedback -- QC cannot read the
+        #    disk, so the full byte-exact text of <path> must be pasted
+        #    into the re-filed request."
+        #
+        # Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: the
+        # manifest failed twice and .env.example failed once for exactly
+        # this, and the reviewer's notes said the same omission had
+        # already failed the manifest job twice.
+        #
+        # So the file the request NAMES is the file the reviewer gets,
+        # and the piece's own pinned path is the fallback when the
+        # request names none. The body is filled IN PLACE: the message
+        # that carries it was built before this ran and holds THIS dict.
+        _name_the_file_in_a_review_request(ctx, body)
         deliv = body.get("deliverable_path")
         if sub_id and deliv:
             sub = ctx.tasks.get_subtask(sub_id)
@@ -2290,6 +2850,31 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 if contract and delivers_the_set:
                     checks = dict(checks or {})
                     checks.update(brief_contract.contract_checks(contract))
+                # v2.2.177. THE CONTRACT'S PER-FILE CHECKS APPLY TO EVERY
+                # PIECE.
+                #
+                # The whole-set checks above belong to the piece that
+                # delivers the set ("is every file there"), so they are
+                # merged only there. The checks that are about ONE file
+                # ("this file must not contain the word placeholder")
+                # belong to the piece that writes that file -- otherwise a
+                # job split into one piece per file never has its own
+                # contract enforced.
+                file_checks = brief_contract.contract_file_checks(contract)
+                if file_checks:
+                    checks = dict(checks or {})
+                    banned = file_checks.get("no_banned_phrases") or []
+                    existing = checks.get("no_banned_phrases")
+                    merged: list[str] = []
+                    for item in (list(existing) if isinstance(
+                            existing, (list, tuple)) else []):
+                        if str(item) not in merged:
+                            merged.append(str(item))
+                    for item in banned:
+                        if str(item) not in merged:
+                            merged.append(str(item))
+                    if merged:
+                        checks["no_banned_phrases"] = merged
                 if checks:
                     ctx.bus.crutch_counters["deterministic_qc_check"] += 1
                 failures = _run_deterministic_checks(
@@ -2298,6 +2883,24 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     task_id=parent_id,
                     bus=ctx.bus,
                 )
+                # v2.2.183. THE BANNED-PHRASE RULE APPLIES TO EVERY FILE
+                # THE PIECE OWNS.
+                #
+                # The checks above ran on ONE file -- the one the worker
+                # handed over -- so a piece that owns more than one file
+                # had only one of them judged, and a banned word in the
+                # other one reached the customer with the job's own
+                # contract broken.
+                #
+                # Live proof -- the Neuragreet web-app job (13f6a6c9),
+                # deployed 2026-10-27. The Copywriter's piece wrote
+                # README.md and handed over SHIP_HYGIENE.md; the QC
+                # judged SHIP_HYGIENE.md, the piece PASSED, and the
+                # README the customer reads first still said
+                # "placeholder", which the job's deliverable_spec bans.
+                failures.extend(_banned_phrases_in_owned_files(
+                    ctx, parent_id, sub, getattr(sub, "spec", None) or {},
+                    checks, str(deliv)))
                 # The checks that need the WHOLE deliverable, not one
                 # file: every required file present, the page served and
                 # fetched, the file contents the brief named.
@@ -2350,6 +2953,11 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     # same arguments: the writer and the reader cannot
                     # disagree about what "the same content" means.
                     sub.qc_content_hash = _qc_judged_fingerprint(
+                        ctx, sub, str(deliv))
+                    # v2.2.174: the hash of the file itself, for the same
+                    # reason the model's QC writes one: the reader asks
+                    # "did the worker redo THIS file?".
+                    sub.qc_file_hash = _qc_judged_file_hash(
                         ctx, sub, str(deliv))
                     ctx.tasks.save_subtask(sub)
                     # v2.2.74: a failed subtask owes a revision, HOWEVER it
@@ -2527,6 +3135,62 @@ async def _read_messages(args: dict[str, Any], ctx: ToolContext) -> dict[str, An
     return {"messages": out}
 
 
+async def _hand_the_piece_to_the_reviewer(ctx: Any, sub: Any) -> bool:
+    """Put a piece with the reviewer, when the piece says it is delivered.
+
+    v2.2.191. "DELIVERED" MEANS THE REVIEWER HAS IT.
+
+    The worker said "delivered"; the piece moved to in_qc. The reviewer
+    was never told, so no verdict came, so the piece sat in in_qc for
+    ever -- the ship gate waits for a verdict nobody is going to give,
+    and the job can neither ship nor fail.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27: the Programmer wrote the new app.js at 16:14:31 and
+    called update_task(status="delivered"); the piece went to in_qc, the
+    QC's inbox stayed empty, and the job sat there.
+
+    The hand-over goes through the kernel's own ``send_message``, so the
+    deterministic checks run first -- exactly as they do when the worker
+    hands the file over itself.
+    """
+    path = str(getattr(sub, "deliverable_path", "") or "")
+    if not path:
+        try:
+            path = _pinned_output_path(ctx) or ""
+        except Exception:  # noqa: BLE001
+            path = ""
+    if not path:
+        return False
+    body = {
+        "text": "Deliverable ready for review.",
+        "deliverable_path": path,
+        "subtask_id": str(getattr(sub, "id", "") or ""),
+        "role": str(getattr(ctx, "role", "") or ""),
+        "is_final": bool(getattr(sub, "final", False)),
+        "auto_handoff": True,
+    }
+    try:
+        out = await _send_message.fn(
+            {"to": "QC", "kind": "request", "body": body}, ctx)
+    except Exception:  # noqa: BLE001
+        log.exception("could not publish the review request for %s",
+                      str(getattr(sub, "id", ""))[:8])
+        return False
+    if isinstance(out, dict) and out.get("error"):
+        log.warning("the review request for %s was refused: %s",
+                    str(getattr(sub, "id", ""))[:8],
+                    str(out.get("error"))[:200])
+        return False
+    try:
+        sub.deliverable_path = path
+        ctx.tasks.save_subtask(sub)
+    except Exception:  # noqa: BLE001
+        log.exception("could not record the hand-over of %s",
+                      str(getattr(sub, "id", ""))[:8])
+    return True
+
+
 @tool(
     name="update_task",
     description=(
@@ -2664,7 +3328,32 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                         "missing_files": _missing,
                         "refused": "deliverable_incomplete",
                     }
+        # v2.2.191. "DELIVERED" MEANS THE REVIEWER HAS IT.
+        #
+        # The worker said "delivered" and the piece moved to in_qc, but
+        # the reviewer was never told -- so the piece sat in in_qc for
+        # ever: the ship gate waits for a verdict nobody is going to
+        # give, and the job can neither ship nor fail.
+        #
+        # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+        # 2026-10-27: the Programmer wrote the new app.js at 16:14:31
+        # and called update_task(status="delivered"); the piece went to
+        # in_qc, the QC's inbox stayed empty, and the job sat there.
+        #
+        # A piece that was REALLY handed over has its deliverable_path
+        # recorded, because the kernel sets it when the hand-over is
+        # made. A piece in in_qc with no deliverable_path was never
+        # handed over.
+        _was_in_qc = str(getattr(
+            getattr(sub, "state", None), "value", "")) == "in_qc"
         sub.transition(new_state, by=ctx.role, note=note)
+        if (new_state == SubtaskState.IN_QC and not _was_in_qc
+                and not str(getattr(sub, "deliverable_path", "") or "")):
+            try:
+                await _hand_the_piece_to_the_reviewer(ctx, sub)
+            except Exception:  # noqa: BLE001
+                log.exception("could not put %s with the reviewer",
+                              str(getattr(sub, "id", ""))[:8])
         # v2.2.82: the reason a piece failed must live in ONE place.
         #
         # ``last_notes`` is where the QC's verdict and the deterministic
@@ -2909,13 +3598,16 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # Now the task PARKS in awaiting_user_approval, the owner is told
     # what to decide, and the dashboard offers the release button.
     if new_state == TaskState.AWAITING_USER_APPROVAL:
-        await _ping_owner(
+        # v2.2.244. THE CEO DECIDES. NOT A PERSON.
+        await _ask_the_ceo(
             ctx, task_id,
-            reason="awaiting human approval",
-            detail=note or "an agent parked this job for a human decision.",
+            reason="a job was parked",
+            detail=note or "an agent parked this job for a decision.",
             suggested_action=(
-                "This job needs a human decision. Review it in the "
-                "dashboard and release it when you are happy with it."
+                "This job was parked for a decision. You are the decider: "
+                "review it in the dashboard and direct what happens next. "
+                "Nobody is waiting for a person, and nothing stops the "
+                "completion of the work."
             ),
         )
     return {"task_id": t.id, "state": new_state.value}
@@ -3273,7 +3965,9 @@ def _empty_plan_refusal(task_id: str, ctx: ToolContext) -> dict[str, Any]:
     This is the v2.2.153 rule applied to the refusal that had been
     left behind: a refusal that says HOW TO FIX IT is a CORRECTION.
     """
-    replacements = failed_piece_replacements(ctx.tasks, _plan_target_task(ctx, task_id))
+    replacements = failed_piece_replacements(
+        ctx.tasks, _plan_target_task(ctx, task_id),
+        hash_reader=_ctx_hash_reader(ctx))
     if not replacements:
         # Nothing has failed, so there is no revision to plan and the
         # bare error is the whole truth. Do not invent a way out.
@@ -3303,6 +3997,88 @@ def _empty_plan_refusal(task_id: str, ctx: ToolContext) -> dict[str, Any]:
                ", ".join(r["subtask_id"] for r in replacements))
         ),
     }
+
+
+def _assign_the_files_the_pieces_claim(ctx: Any, task_id: str,
+                                        created: list[Any]) -> list[dict[str, Any]]:
+    """One file, one owner. v2.2.196.
+
+    The kernel has ONE owner per file (v2.2.174) and it was not
+    enforcing it on the PLAN: two pieces were dispatched for the same
+    file, and the one fixing the script carried a reviewer's notes about
+    a different file -- so a worker would have written the script over
+    the page.
+
+    So the plan is corrected the way the kernel decides who owns what: a
+    piece's file is the declared file its TITLE names, and a file two
+    pieces name belongs to the one that names it FIRST. A piece that
+    names no declared file keeps the path the plan gave it.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27: the live job had two pieces with the output path
+    "jobs/<task>/index.html" and titles that name two different files.
+    """
+    declared: list[str] = []
+    try:
+        task = ctx.tasks.get(task_id)
+    except Exception:  # noqa: BLE001
+        task = None
+    spec = getattr(task, "spec", None)
+    if isinstance(spec, dict):
+        for raw in ((spec.get("deliverable_spec") or {}).get("required_files")
+                    or []):
+            name = str(raw or "").strip()
+            if name and name not in declared:
+                declared.append(name)
+    if not declared:
+        return []
+    # (sub, item, [(position, name), ...] in title order)
+    claims: list[list[Any]] = []
+    for pair in created:
+        sub, item = pair[0], pair[1]
+        title = str(getattr(sub, "title", "") or "")
+        named: list[tuple[int, str]] = []
+        for name in declared:
+            at = title.find(name)
+            if at >= 0:
+                named.append((at, name))
+        named.sort()
+        claims.append([sub, item, named])
+    taken: set[str] = set()
+    for rec in claims:
+        for _at, name in rec[2]:
+            if name not in taken:
+                taken.add(name)
+                rec.append(name)
+                break
+        else:
+            rec.append("")
+    out: list[dict[str, Any]] = []
+    for rec in claims:
+        sub, item, named, chosen = rec[0], rec[1], rec[2], rec[3]
+        if not chosen:
+            continue
+        path = "jobs/%s/%s" % (task_id, chosen)
+        piece_spec = getattr(sub, "spec", None)
+        if not isinstance(piece_spec, dict):
+            continue
+        if str(piece_spec.get("output_path") or "") == path:
+            continue
+        piece_spec["output_path"] = path
+        if isinstance(item, dict):
+            item["spec"] = piece_spec
+        try:
+            ctx.tasks.save_subtask(sub)
+        except Exception:  # noqa: BLE001
+            log.exception("could not record the file of %s",
+                          str(getattr(sub, "id", ""))[:8])
+            continue
+        out.append({"subtask_id": str(getattr(sub, "id", "") or ""),
+                    "title": str(getattr(sub, "title", "") or ""),
+                    "file": chosen})
+        log.info("submit_plan: piece %s owns %s (its title names it)",
+                 str(getattr(sub, "id", ""))[:8], chosen)
+    return out
 
 
 @tool(
@@ -3511,7 +4287,38 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                     # (and the worker) sees it too.
                     ispec["revision_of"] = fs.id
                     if not ispec.get("qc_feedback"):
-                        ispec["qc_feedback"] = fs.last_notes
+                        # v2.2.239. THE NOTES MUST DESCRIBE THE FILE ON
+                        # DISK, HERE TOO.
+                        #
+                        # This path stamped the failed piece's own
+                        # ``last_notes`` -- the reviewer's verdict on the
+                        # version that piece wrote -- with no word about
+                        # whether that version is still on disk. The ONE
+                        # reader (``paths.piece_redo_notes``) now answers
+                        # that question, and it also says when the file
+                        # has moved on, so the worker is not sent to
+                        # re-fix bytes that are already gone.
+                        #
+                        # Live proof -- the Neuragreet web-app job
+                        # (13f6a6c9), measured on the v2.2.237 build: the
+                        # replacement piece carried the reviewer's real
+                        # verdict ("four defects remain") but told the
+                        # worker "the file on disk is the version that was
+                        # rejected", which it was not -- the four defects
+                        # were already fixed in the file on disk.
+                        try:
+                            from .paths import piece_redo_notes
+                            _hash = _file_content_hash(
+                                str(getattr(ctx, "company_id", "") or ""),
+                                str(task_id or ""), out_path)
+                        except Exception:  # noqa: BLE001
+                            _hash = ""
+                        try:
+                            ispec["qc_feedback"] = piece_redo_notes(
+                                ctx.tasks, str(task_id or ""), fs.id,
+                                current_hash=_hash)
+                        except Exception:  # noqa: BLE001
+                            ispec["qc_feedback"] = fs.last_notes
                     log.info(
                         "submit_plan: inferred a revision of subtask %s "
                         "(the plan reuses its output_path)",
@@ -3608,13 +4415,41 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     valid_items = []
     for idx, item in enumerate(plan_items):
         if not isinstance(item, dict):
-            return {"error": f"subtasks[{idx}] must be a dict"}
+            return {"error": f"subtasks[{idx}] must be a dict",
+                    "refused": "plan_item_not_a_dict",
+                    "correctable": True}
         if not item.get("title"):
-            return {"error": f"subtasks[{idx}] requires 'title'"}
+            return {"error": f"subtasks[{idx}] requires 'title'",
+                    "refused": "plan_item_no_title",
+                    "correctable": True}
+        # v2.2.261. A SPEC THAT IS NOT A DICT IS A NOTE, NOT A CRASH.
+        #
+        # The model put its instruction in the wrong field: the plan
+        # item's "spec" was the string "URGENT - the manifest still on
+        # disk is the OLD rejected revision. Overwrite it now with
+        # write_file...". The piece was stored with that string as its
+        # spec, and every reader that expected a dict raised -- and the
+        # rescue planner raised with them, so the job's only recovery
+        # route was closed.
+        #
+        # So the text is KEPT -- it is the instruction for the worker --
+        # and it is kept where the kernel reads instructions from.
+        _spec = item.get("spec")
+        if _spec is not None and not isinstance(_spec, dict):
+            item["spec"] = {"brief": str(_spec)}
         if not item.get("assigned_to"):
             legal = role_roster.assignable_roles(live) if live else []
             return {
                 "error": f"subtasks[{idx}] requires 'assigned_to'",
+                # v2.2.214. THE MARKER.
+                #
+                # A refusal is a correction, not an error, and the
+                # stuck-on-errors guard must leave the model alone
+                # while it fixes its plan. The house says "every
+                # refusal carries it"; this one did not, so four
+                # corrections killed the turn and the job never got a
+                # plan. Live: the LumiGreet job 69d124c5.
+                "refused": "plan_item_no_role",
                 "correctable": True,
                 "assignable_roles": list(legal),
                 "note": (
@@ -3625,7 +4460,32 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 ),
             }
         if item.get("spec") is None:
-            return {"error": f"subtasks[{idx}] requires 'spec'"}
+            return {"error": f"subtasks[{idx}] requires 'spec'",
+                    "refused": "plan_item_no_spec",
+                    "correctable": True}
+        # v2.2.216. THE ROLE IS SPELLED THE WAY THE ROSTER SPELLS IT.
+        #
+        # The bus delivers a message to the queues of a role's CURRENT
+        # subscribers, and a subscription is keyed by the EXACT role name.
+        # So a piece assigned to "designer" is published to a role nobody
+        # holds: the message is written to the log and DROPPED, and the
+        # piece sits in READY with nobody working on it.
+        #
+        # Live proof -- the LumiGreet job (69d124c5), 2026-10-27: the
+        # COO's plan at 23:20 assigned three pieces to "designer" and
+        # "programmer". ``role_exists`` compares case-insensitively, so
+        # the plan was ACCEPTED -- and then those three pieces
+        # (fcb7106e styles.css, 8fe3e38d manifest.webmanifest, 5e94640f
+        # sw.js) were never picked up by anybody, while the job sat on
+        # files nobody was working on.
+        #
+        # So the role is stored the way the roster spells it: the piece
+        # record, the customer panel and the dispatch all say the same
+        # thing, and the assignment reaches the agent that exists.
+        canonical = role_roster.canonical_role(
+            str(item.get("assigned_to") or ""), live)
+        if canonical and canonical != str(item.get("assigned_to") or ""):
+            item["assigned_to"] = canonical
         valid_items.append(item)
 
     # v2.2.46: refuse a plan that assigns work to a role with no agent.
@@ -3634,6 +4494,116 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # refusal names EVERY bad role, not the first one. Fixing them one
     # at a time would burn a turn per role, and the COO would keep
     # rediscovering the same hole.
+    # v2.2.209. A PIECE IS NEVER HANDED TO AN ORCHESTRATOR.
+    #
+    # ``agentkernel.roster`` says it in so many words: "the CEO, CFO,
+    # COO, QC and Sales talk to each other, they do not get work handed
+    # to them." The rule was written down and never enforced -- the
+    # check below only asked whether the role HAS an agent, and QC
+    # does.
+    #
+    # So a plan could hand a piece to the REVIEWER. That is a deadlock,
+    # not a plan: the kernel routes a finished piece to QC by itself,
+    # so a piece assigned to QC is a piece waiting for a verdict on
+    # itself. The QC role wakes up, hunts for the piece it should rule
+    # on, finds only itself, and the job dies.
+    #
+    # Live proof -- the LumiGreet job (8205de8f), 2026-10-27: the COO's
+    # plan had an Engineer piece and a "QC: verify the deliverable"
+    # piece. The Engineer wrote the files, the QC piece woke up, and the
+    # job ended "failed" with the reason "Probing for the copywriter
+    # subtask id so I can record the QC verdict."
+    #
+    # The check does NOT need the live roster: an orchestrator is an
+    # orchestrator whether or not this company staffs one, and the
+    # reviewer's own name does not depend on who is subscribed.
+    orchestrator_bad: dict[str, list[int]] = {}
+    for idx, item in enumerate(valid_items):
+        role = str(item.get("assigned_to") or "")
+        if role.lower() in {r.lower() for r in role_roster.ORCHESTRATOR_ROLES}:
+            orchestrator_bad.setdefault(role, []).append(idx)
+    if orchestrator_bad:
+        legal = role_roster.assignable_roles(live)
+        try:
+            ctx.bus.crutch_counters["orchestrator_assignment_refused"] += 1
+        except Exception:  # noqa: BLE001
+            pass
+        details = "; ".join(
+            f"'{role}' (subtask {idxs[0]}"
+            + (f" and {len(idxs) - 1} more" if len(idxs) > 1 else "")
+            + ")"
+            for role, idxs in sorted(orchestrator_bad.items())
+        )
+        return {
+            "error": (
+                f"{len(orchestrator_bad)} piece(s) in this plan are "
+                f"assigned to an orchestrator: {details}. The reviewer is "
+                f"not a worker -- the kernel sends every finished piece to "
+                f"it by itself, so a piece assigned to it would wait for a "
+                f"verdict on itself. Give that work to one of: "
+                f"{', '.join(legal) if legal else '(none)'}, and leave the "
+                f"review out of the plan."
+            ),
+            "correctable": True,
+            # v2.2.214. THE MARKER -- see above.
+            "refused": "plan_orchestrator_piece",
+            "orchestrator_roles": sorted(orchestrator_bad),
+            "assignable_roles": legal,
+        }
+
+    # v2.2.213. ONE PIECE DOES NOT OWN FOUR FILES.
+    #
+    # A piece that owns too many files cannot be finished inside a turn,
+    # and the job dies with nothing to show. Twice, live, on
+    # 2026-10-27: one piece owned all six files and the Engineer hit
+    # the tool cap with five written; the Programmer's piece owned four
+    # and its model call was cut by the turn budget.
+    #
+    # The claim is read by ``paths.piece_claimed_files`` -- the ONE
+    # reader -- and the refusal is CORRECTABLE, so the COO can split
+    # the plan in the same turn and the job carries on.
+    try:
+        declared_now: list[str] = []
+        try:
+            task_now = ctx.tasks.get(task_id) if task_id else None
+            spec_now = (getattr(task_now, "spec", None) or {})
+            declared_now = list(
+                (spec_now.get("deliverable_spec") or {})
+                .get("required_files") or [])
+        except Exception:  # noqa: BLE001
+            declared_now = []
+        if declared_now:
+            too_broad: list[tuple[int, list[str]]] = []
+            for idx, item in enumerate(valid_items):
+                claims = piece_claimed_files(
+                    item.get("spec") or {}, declared_now)
+                if len(claims) > 2:
+                    too_broad.append((idx, claims))
+            if too_broad:
+                try:
+                    ctx.bus.crutch_counters["piece_too_broad_refused"] += 1
+                except Exception:  # noqa: BLE001
+                    pass
+                details = "; ".join(
+                    "subtasks[%d] claims %d files (%s)"
+                    % (idx, len(claims), ", ".join(claims))
+                    for idx, claims in too_broad)
+                return {
+                    "error": (
+                        f"{details}. One piece owns at most two of the "
+                        f"files this job must deliver -- a piece that owns "
+                        f"four cannot be finished inside a turn, and the "
+                        f"job dies with nothing to show. Split the work: "
+                        f"one piece per file (or two), each with its own "
+                        f"brief, and list what each piece owns."
+                    ),
+                    "correctable": True,
+                    # v2.2.214. THE MARKER -- see above.
+                    "refused": "plan_piece_too_broad",
+                    "declared_files": declared_now,
+                }
+    except Exception:  # noqa: BLE001
+        log.exception("could not check the breadth of the plan")
     if live:
         bad: dict[str, list[int]] = {}
         for idx, item in enumerate(valid_items):
@@ -3661,6 +4631,9 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 ),
                 "unassignable_roles": sorted(bad),
                 "assignable_roles": legal,
+                # v2.2.214. THE MARKER -- see above.
+                "refused": "plan_role_no_agent",
+                "correctable": True,
             }
 
     # Phase 1.5: reject duplicate titles (case-insensitive) within the
@@ -3694,8 +4667,39 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         norm_title = (item.get("title") or "").strip().lower()
         new_words = set(w for w in norm_title.split()
                         if len(w) > 2 and w not in _DEDUPE_STOPWORDS)
+        # v2.2.259. A PLAN ITEM THAT REVISES A PIECE CREATES A NEW PIECE.
+        #
+        # The dedupe below exists to avoid a DUPLICATE of a piece that is
+        # already there. A revision is not a duplicate: it is a NEW
+        # attempt at work that was already tried, and it has to be a new
+        # piece or the revision does nothing at all.
+        #
+        # The plan reused a piece that had already PASSED -- and the READY
+        # transition is refused for a passed piece ("the piece is passed
+        # and may not start again") -- so the plan dispatched NOTHING and
+        # the resume said "the job cannot resume in place".
+        #
+        # Live proof -- the LumiGreet job (8d350c8a), 2026-10-29:
+        #
+        #   the replacement plan for 8d350c8a dispatched nothing
+        #   (b268c2ab, 086d7ac8, 5002f385, 181fc671): the job cannot
+        #   resume in place
+        #
+        # The job sat parked, and the only route that moves it -- the
+        # customer's own resume -- could not. That is the whole of
+        # "the customer asked for the job to carry on and the product
+        # said no".
+        #
+        # And the rule is NARROW on purpose: it applies to a plan item
+        # that names the piece it REPLACES, and to nothing else. A fresh
+        # plan -- one that names no piece -- still reuses the work that
+        # is done, so a plan never redoes a file for nothing.
+        _revises = str((item.get("spec") or {}).get("revision_of") or "")
         existing = None
         for s in existing_for_dedupe:
+            if _revises:
+                # A revision is a NEW attempt. Never a reuse.
+                break
             # v2.2.21: the subtask a revision replaces must NOT be
             # reused. It has the same role and (usually) the same title
             # as the replacement, so the dedupe below would happily
@@ -3742,6 +4746,29 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             if s.state == SubtaskState.SUPERSEDED:
                 continue
             if s.assigned_to.lower() != item["assigned_to"].lower():
+                continue
+            # v2.2.241. TWO ITEMS THAT WRITE DIFFERENT FILES ARE NOT THE
+            # SAME PIECE.
+            #
+            # The dedupe decides "the same piece" on title-word overlap.
+            # A title that ends in boilerplate -- "X -- owed by the job
+            # (no owner)" -- shares every word of that boilerplate with
+            # every other title of the same shape, so the overlap was 0.8
+            # across pieces that write COMPLETELY DIFFERENT files. The
+            # plan's twenty-six items all landed on ONE piece, and the
+            # plan dispatched nothing.
+            #
+            # Live proof -- the LumiGreet job (8d350c8a), measured on the
+            # v2.2.240 build: "submit_plan: reused subtask e4516d9c now
+            # carries the plan's newest spec" twenty-six times, then
+            # "refused to dispatch subtask e4516d9c -- the READY
+            # transition was refused (state=passed)". The job sat with
+            # twenty-six files owed and no plan that could move.
+            _new_file = str((item.get("spec") or {}).get("output_path")
+                            or item.get("output_path") or "")
+            _ex_file = str((getattr(s, "spec", None) or {}).get("output_path")
+                           or "")
+            if not _same_declared_file(_new_file, _ex_file):
                 continue
             ex_norm = (s.title or "").strip().lower()
             if ex_norm == norm_title:
@@ -3884,6 +4911,75 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             log.info("submit_plan: superseded subtask %s (replaced by a revision)",
                      old.id[:8])
 
+        # v2.2.263. A NEW PIECE FOR A FILE TAKES THE FILE FROM THE PIECE
+        # THAT OWNS IT.
+        #
+        # The plan named a file that a PASSED piece had already shipped,
+        # and created a new piece for it. So the file had TWO owners: the
+        # piece that shipped it, and the piece that was told to redo it.
+        # The new owner wrote the file -- and the kernel refused it:
+        #
+        #     jobs/8d350c8a/.../frontend/index.html has already shipped:
+        #     the QC passed that deliverable. A delivered file is final
+        #     and must not be overwritten.
+        #
+        # So the new piece was told to do the one thing it could not do,
+        # burned its turn, and failed -- and the job never moved.
+        #
+        # Live proof -- the LumiGreet job (8d350c8a), 2026-10-29: five
+        # files had two live pieces each, four of them "passed" and
+        # "failed" side by side, and every write to them was refused.
+        #
+        # The piece that OWNS a file is the one that decides, and a new
+        # piece for that file TAKES the file: the old owner is
+        # superseded, exactly as the piece the plan names is. One file,
+        # one owner.
+        #
+        # Only a piece that is OVER is superseded this way. A piece that
+        # is still working owns the file until it is done (v2.2.202).
+        def _owned_file_key(sub: Any) -> str:
+            spec = getattr(sub, "spec", None)
+            spec = spec if isinstance(spec, dict) else {}
+            path = str(spec.get("output_path")
+                       or getattr(sub, "deliverable_path", "") or "")
+            if not path:
+                return ""
+            prefix = "jobs/%s/" % str(task_id or "")
+            if prefix and path.startswith(prefix):
+                path = path[len(prefix):]
+            return path.strip().lower()
+
+        _claimed_by = {}
+        for sub, _item in created:
+            key = _owned_file_key(sub)
+            if key:
+                _claimed_by.setdefault(key, sub.id)
+        _created_ids = {s.id for s, _i in created}
+        for old in ctx.tasks.all_subtasks(parent_id=task_id):
+            if old.id in _created_ids:
+                continue
+            if old.state == _SS.SUPERSEDED:
+                continue
+            if old.state not in (SubtaskState.PASSED, SubtaskState.FAILED):
+                continue
+            key = _owned_file_key(old)
+            new_id = _claimed_by.get(key)
+            if not key or not new_id or new_id == old.id:
+                continue
+            was = old.state.value
+            old.state = _SS.SUPERSEDED
+            old.updated_at = time.time()
+            old.history.append({
+                "at": time.time(), "from": was,
+                "to": _SS.SUPERSEDED.value, "by": "kernel",
+                "note": ("replaced by the new piece that owns this file "
+                         "(%s)" % new_id[:8]),
+            })
+            ctx.tasks.save_subtask(old)
+            log.info(
+                "submit_plan: superseded subtask %s -- the new piece %s "
+                "owns its file now", old.id[:8], new_id[:8])
+
         if replacement_for:
             _redirect_dependents_after_revision(
                 ctx, task_id, replacement_for)
@@ -3941,6 +5037,22 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         sub.depends_on = new_deps
         ctx.tasks.save_subtask(sub)
 
+    # v2.2.196. ONE FILE, ONE OWNER.
+    #
+    # The plan is corrected BEFORE anything is dispatched: a piece's file
+    # is the declared file its title names, and a file two pieces name
+    # belongs to the one that names it first.
+    #
+    # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    # 2026-10-27: the COO's plan put index.html on two pieces at once,
+    # and the one fixing the script carried a reviewer's notes about
+    # app.js -- so a worker would have written the script over the page.
+    try:
+        _assign_the_files_the_pieces_claim(ctx, task_id, created)
+    except Exception:  # noqa: BLE001
+        log.exception("submit_plan: could not assign the files of %s",
+                      str(task_id)[:8])
+
     # Phase 4: transition READY (where deps are satisfied) and dispatch
     dispatched: list[str] = []
     refused: list[dict[str, Any]] = []
@@ -3978,32 +5090,35 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 )
             else:
                 ctx.tasks.save_subtask(sub)
-                # Dispatch the worker
-                await ctx.bus.publish(Message.new(
-                    from_role=ctx.role,
-                    to_role=sub.assigned_to,
-                    kind=MessageKind.REQUEST,
-                    body={
-                        # v2.2.13: the ids come FIRST. The event body is
-                        # rendered into the worker's prompt and the spec is
-                        # long; when the body was truncated the tail went
-                        # first, and the tail was the subtask id. Without it
-                        # the worker updated the PARENT task instead of its
-                        # own subtask.
-                        "subtask_id": sub.id,
-                        "task_id": task_id,
-                        "title": sub.title,
-                        "spec": sub.spec,
-                    },
-                    task_id=task_id,
-                    company_id=ctx.company_id,
-                ))
-                sub.transition(SubtaskState.RUNNING, by="harness",
-                               note="dispatched from plan")
-                ctx.tasks.save_subtask(sub)
-                # v2.2.11: a worker picking up a subtask is the
-                # in-progress phase.
-                task_flow.on_worker_dispatch(ctx.tasks, task_id, by="harness")
+                # v2.2.192. ONE PUBLISHER, ONE ASSIGNMENT.
+                #
+                # This used to build its own message -- the ids, the title
+                # and the spec -- while the kernel's ONE dispatcher
+                # (``_dispatch``) builds the assignment properly: the
+                # DRAFT the worker is revising, the sections its role
+                # card will be CHECKED on, and the spec without the job's
+                # original brief (which the assignment already carries as
+                # context).
+                #
+                # A piece dispatched by the PLAN therefore got none of it.
+                # And the assignment for a revision SAYS the current
+                # content is in the message -- "the delivered text is in
+                # this message as `previous_draft` ... Do NOT go looking
+                # for it ... do not run python to inspect the workspace" --
+                # and the message did not carry it.
+                #
+                # So the worker went looking. Live proof -- the
+                # Programmer that had to redo index.html spent its whole
+                # turn looking for the file it had been told was in the
+                # message: twenty-five run_python calls, directory
+                # listings, a walk of the workspace, a search of the
+                # transcript for its own subtask id -- and wrote NOTHING.
+                # The turn ended on the tool cap.
+                #
+                # That is the waste the customer pays for: a turn of
+                # model time to find something the kernel promised and did
+                # not deliver.
+                await _dispatch(sub, ctx, from_role=ctx.role)
                 dispatched.append(sub.id)
         plan_record.append({
             "subtask_id": sub.id,
@@ -4801,20 +5916,35 @@ def _norm_rel(path: str) -> str:
     return str(path or "").replace("\\", "/").strip().lstrip("/")
 
 
-async def _ping_owner(ctx: Any, task_id: str, reason: str, detail: str,
-                      suggested_action: str) -> None:
-    """Tell the owner that a job needs a human decision.
 
-    v2.2.41. The ping is what turns "the last mile is manual" into
-    "the last mile is a button": the task parks in
-    ``awaiting_user_approval``, this message says what the owner has to
-    decide, and the dashboard offers the release.
+
+async def _ask_the_ceo(ctx: Any, task_id: str, reason: str, detail: str,
+                       suggested_action: str) -> None:
+    """Ask the CEO -- a bot, and the boss -- to decide.
+
+    v2.2.244. ZERO HUMAN IN THE LOOP.
+
+    "all jobs and decisions are to be fully automated and decisions made
+    by the bots" ... "ZERO HUMAN IN THE LOOP EVER" ... "the CEO is the
+    ultimate boss ... he does not get to stop the completion of the
+    project, that is the ultimate goal, to deliver a complete and
+    working project, nothing else matters more than that"
+
+    v2.2.41 made this message a PING to the owner, and the owner was a
+    person: the task parked in ``awaiting_user_approval`` and the
+    dashboard offered a button. A job whose last mile was a button is a
+    job that only finishes if a person happens to be looking, and on the
+    LumiGreet job (8d350c8a) nobody was.
+
+    So the decision goes to the CEO, who is the boss and a bot. He may
+    direct a fix -- but he may NOT stop the completion: the deliverable
+    ships.
     """
     try:
         await ctx.bus.publish(Message.new(
             from_role=str(getattr(ctx, "role", "") or "kernel"),
-            to_role="OWNER",
-            kind=MessageKind.PING_USER,
+            to_role="CEO",
+            kind=MessageKind.REQUEST,
             body={
                 "reason": reason,
                 "task_id": task_id,
@@ -4841,7 +5971,7 @@ async def _ping_owner_about_quality_budget(ctx: Any, task_id: str,
     the dashboard shows the release button instead of leaving the
     operator to read the log.
     """
-    await _ping_owner(
+    await _ask_the_ceo(
         ctx, task_id,
         reason="quality budget exceeded",
         detail=detail,
@@ -4991,13 +6121,20 @@ def _settled_deliverable_path(ctx: Any, task_id: str, path: str) -> str:
         # file another piece still owes is still owed.
         owned: set[str] = set()
         try:
-            names = [str(p).rsplit("/", 1)[-1] for p in (declared or set())]
+            # v2.2.242. The names are PATHS inside the job folder, so
+            # the ownership reader compares like with like. A PASSED
+            # file in a subdirectory was not protected at all before
+            # this: the set it was looked up in was a set of nonsense
+            # paths, so nothing matched and the file could be
+            # overwritten after the job had shipped it.
+            names = [job_relative_name(str(p), task_id)
+                     for p in (declared or set())]
             owned = {str(n) for n in
                      _piece_ownable_files(ctx, task_id, sub, names)}
         except Exception:  # noqa: BLE001
             log.exception("could not decide what the passed piece owns")
         for path_in_set in declared or set():
-            if str(path_in_set).rsplit("/", 1)[-1] in owned:
+            if job_relative_name(str(path_in_set), task_id) in owned:
                 candidates.append(str(path_in_set))
         for cand in candidates:
             if cand and _norm_rel(cand) == target:
@@ -5523,6 +6660,46 @@ def _declared_set_files(ctx: Any, parent_id: str,
         return {}
 
 
+def _declared_set_is_complete(ctx: Any, parent_id: str,
+                              spec: dict[str, Any],
+                              files: dict[str, str]) -> bool:
+    """Is the WHOLE declared set on disk?
+
+    v2.2.234. THE PRODUCTION BAR IS A DELIVERY GATE.
+
+    A set is built one file at a time: the worker writes its file and
+    hands THAT file over while the rest of the product is still being
+    written by the rest of the crew. So a check that grades the SET only
+    means something when the set is COMPLETE -- which is the moment the
+    customer is about to get it.
+
+    Live proof -- the LumiGreet job (69d124c5), measured on the v2.2.223
+    build: the check said "the brief asks for a server component, and
+    the deliverable has no proof of it" to every worker at every step,
+    and the hand-off was refused for a reason that is only true while
+    the set is incomplete.
+    """
+    from . import brief as brief_contract
+    try:
+        contract = brief_contract.contract_for(spec)
+        if not contract:
+            parent_spec = getattr(ctx.tasks.get(parent_id), "spec", None)
+            contract = brief_contract.contract_for(parent_spec)
+        names = contract.get("required_files") or []
+        if not isinstance(names, (list, tuple)) or not names:
+            return False
+        wanted = {str(n).strip().lstrip("./") for n in names
+                  if str(n or "").strip()}
+        if not wanted:
+            return False
+        have = {str(k).lstrip("./") for k in (files or {})}
+        return wanted.issubset(have)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the declared set of %s",
+                      str(parent_id)[:8])
+        return False
+
+
 def _web_consistency_findings(ctx: Any, parent_id: str,
                                spec: dict[str, Any]) -> list[Any]:
     """Does this deliverable hang together?
@@ -5800,11 +6977,59 @@ def _declared_set(ctx: Any, pinned: str, sub: Any = None) -> tuple[set[str], str
         if not required:
             return set(), ""
 
+        # v2.2.242. THE FOLDER IS THE JOB'S FOLDER.
+        #
+        # "jobs need to finnish there is no getting stuck unless its
+        # something like the API key stops working bots dont get to
+        # decide the completion of the job."
+        #
+        # The set of paths a deliverable may be written to was built by
+        # joining each DECLARED NAME onto the DIRECTORY OF THE PINNED
+        # FILE. That is only right when the pinned file sits at the root
+        # of the job folder -- and the moment the deliverable has a
+        # subdirectory, every declared name was joined onto the wrong
+        # root: "jobs/<job>/frontend" + "backend/src/config.ts" =
+        # "jobs/<job>/frontend/backend/src/config.ts", a path that does
+        # not exist and never will.
+        #
+        # Live proof -- the LumiGreet job (8d350c8a), measured on the
+        # v2.2.241 build. The brief declares twenty-eight files and the
+        # first piece to be written lives in a subdirectory
+        # ("frontend/index.html"), so the allowed set became a set of
+        # nonsense paths. The kernel told the Programmer "Write
+        # backend/src/config.ts ... it is OWED and it is yours", the
+        # Programmer did exactly that, and the kernel REFUSED ITS OWN
+        # INSTRUCTION:
+        #
+        #     jobs/<job>/backend/src/config.ts is not one of this
+        #     deliverable's files. It was NOT written. ... Hand the
+        #     deliverable over to the QC.
+        #
+        # Twice refused is the end of a turn, so the Programmer never
+        # wrote a byte: five of twenty-eight files on disk, twenty-four
+        # pieces "running", the tool cap firing, the force-progress
+        # takeover finding nothing produced, and the job re-dispatching
+        # the same piece into the same wall. The customer was told the
+        # same old files were the ones being produced, and they were
+        # right -- the old ones were the only ones the kernel would let
+        # anybody write.
+        #
+        # The docstring above this code already said the truth: "The
+        # folder is the JOB's folder -- jobs/<task id> -- which does not
+        # depend on a pin, a plan or a composition." The code did the
+        # opposite, and the pin won. The job's folder is the folder, and
+        # the pin is only ever a FILE inside it.
+        #
+        # Three readers of this set are fixed by this one line: the
+        # write gate (a declared file may be written), the settled-
+        # deliverable guard (a PASSED nested file may not be
+        # overwritten) and the QC hand-off (the entry of the set is
+        # resolved against the job's folder).
         folder = ""
-        if pinned and "/" in _norm_rel(pinned):
-            folder = _norm_rel(pinned).rsplit("/", 1)[0]
-        if not folder and parent_id:
+        if parent_id:
             folder = f"jobs/{parent_id}"
+        if not folder and pinned and "/" in _norm_rel(pinned):
+            folder = _norm_rel(pinned).rsplit("/", 1)[0]
         if not folder:
             return set(), ""
 
@@ -5948,7 +7173,7 @@ def _ships_by_claim(ctx: Any, sub: Any, parent_id: str,
     names = {str(n) for n in (declared or [])}
     if not names:
         try:
-            names = set(_declared_file_names(
+            names = set(_contract_file_names(
                 _effective_set_spec(ctx, parent_id, {})))
         except Exception:  # noqa: BLE001
             log.exception("could not read the declared files of %s",
@@ -5959,6 +7184,10 @@ def _ships_by_claim(ctx: Any, sub: Any, parent_id: str,
         # to decide. The old answer stands, and every job that has
         # ever shipped without a file contract keeps it.
         return True
+    # v2.2.242. The declared names and the claims are compared as the
+    # PATHS they are inside the job folder.
+    rel_names = {job_relative_name(str(n), parent_id) for n in names}
+    rel_names.discard("")
     claimants: list[Any] = []
     for piece in siblings:
         state = getattr(piece, "state", "")
@@ -5968,10 +7197,10 @@ def _ships_by_claim(ctx: Any, sub: Any, parent_id: str,
         piece_spec = getattr(piece, "spec", None) or {}
         path = piece_output_path(
             piece_spec, str(getattr(piece, "deliverable_path", "") or ""))
-        name = path.rsplit("/", 1)[-1].strip() if path else ""
+        name = job_relative_name(path, parent_id) if path else ""
         if not name:
             continue
-        if names and name not in names:
+        if rel_names and name not in rel_names:
             continue
         claimants.append(piece)
     if not claimants:
@@ -6130,12 +7359,24 @@ def _effective_set_spec(ctx: Any, parent_id: str,
     return spec if isinstance(spec, dict) else {}
 
 
-def _declared_file_names(spec: dict[str, Any]) -> list[str]:
+def _contract_file_names(spec: dict[str, Any]) -> list[str]:
     """The file NAMES a spec's contract declares.
 
     v2.2.148. ONE reader of the contract's file list: ``brief
     .contract_for``. The names are names ("styles.css"), not paths -- a
     worker writes a path, and the path is derived from the name later.
+
+    v2.2.185. THE NAME IS THE FIX.
+    This reader was called ``_declared_file_names``, and so was the
+    reader that answers "which files does the JOB have on disk?". Python
+    kept the last definition, so the job reader -- the one
+    ``piece_owned_files`` calls -- was handed the wrong function and
+    raised a TypeError that its caller swallowed. The ownership scoping
+    therefore never ran: the worker was told about the problems of the
+    WHOLE SET again, which is the bug v2.2.174 was written to kill.
+
+    Two readers, two names. This one reads the CONTRACT; the other reads
+    the JOB's folder.
     """
     try:
         from . import brief as brief_contract
@@ -6232,7 +7473,9 @@ def _piece_file_claims(ctx: Any, parent_id: str,
                                   str(getattr(piece, "deliverable_path", "") or ""))
         if not path:
             continue
-        name = path.rsplit("/", 1)[-1].strip()
+        # v2.2.242. A claim is a PATH inside the job folder, not a
+        # basename: "backend/src/config.ts" is not "config.ts".
+        name = job_relative_name(path, parent_id)
         if not name:
             continue
         if state in ("superseded", "failed"):
@@ -6288,6 +7531,9 @@ def _piece_ownable_files(ctx: Any, parent_id: str, sub: Any,
         return []
     try:
         if _delivers_the_whole_set(ctx, sub, parent_id, list(declared)):
+            # v2.2.148 rule 1, unchanged: the shipper owns the WHOLE
+            # declared set. v2.2.186 needs it to be that way, and two
+            # tests say so out loud.
             return list(declared)
     except Exception:  # noqa: BLE001
         log.exception("could not decide who ships the set of %s",
@@ -6297,16 +7543,23 @@ def _piece_ownable_files(ctx: Any, parent_id: str, sub: Any,
     my_spec = getattr(sub, "spec", None) or {}
     mine = piece_output_path(
         my_spec, str(getattr(sub, "deliverable_path", "") or ""))
-    mine_name = mine.rsplit("/", 1)[-1].strip() if mine else ""
+    mine_name = job_relative_name(mine, parent_id) if mine else ""
     others = {n for n in live if n != mine_name}
     owned: list[str] = []
+    # v2.2.242. The comparison is on the PATH inside the job folder.
+    # The declared name and the piece's claim are the same file when
+    # they are the same path -- "backend/src/config.ts" is not
+    # "config.ts", and a basename comparison said it was.
     for name in declared:
-        if name == mine_name and name not in others:
+        if (mine_name
+                and job_relative_name(name, parent_id) == mine_name
+                and mine_name not in others):
             owned.append(name)
     # v2.2.148, unchanged: a DEAD piece's file is nobody's, so a piece
     # that can still produce it is asked for it.
     for name in declared:
-        if name in dead and name not in others and name not in owned:
+        rel = job_relative_name(name, parent_id)
+        if (rel and rel in dead and rel not in others and name not in owned):
             owned.append(name)
     return owned
 
@@ -6327,7 +7580,7 @@ def _piece_declared_set(ctx: Any, parent_id: str, sub: Any) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         log.exception("could not read the set of %s", str(parent_id)[:8])
         return out
-    declared = _declared_file_names(effective)
+    declared = _contract_file_names(effective)
     owned = _piece_ownable_files(ctx, parent_id, sub, declared)
     out["names"] = list(owned)
     if not owned:
@@ -6839,12 +8092,18 @@ def _package_job(ctx: Any, sub: Any, parent_id: str,
     try:
         manifest = _pkg.package_directory(
             folder, archive, fmt,
-            exclude=[archive.name, archive.name + ".manifest.json"])
+            exclude=[archive.name, archive.name + ".manifest.json"],
+            # v2.2.271. A DECLARED file ships, even when its name is
+            # hidden: ".env.example" and ".github/workflows/ci.yml" are
+            # in the contract and the customer is entitled to them.
+            contract=_job_contract(ctx, parent_id, spec))
     except Exception as e:  # noqa: BLE001
         log.warning("could not package the deliverable for %s: %s",
                     parent_id[:8], e)
         return "", {}, [f"the deliverable could not be packed: {e}"]
-    ok, problems = _pkg.verify_package(archive, manifest, folder=folder)
+    ok, problems = _pkg.verify_package(
+        archive, manifest, folder=folder,
+        declared=_pkg.declared_names(_job_contract(ctx, parent_id, spec)))
     if not ok:
         log.warning("the package for %s did not verify: %s",
                     parent_id[:8], problems)
@@ -7025,7 +8284,9 @@ def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], l
         log.warning("could not refresh the package for %s: %s",
                     task_id[:8], e)
         return "", {}, [f"the deliverable could not be packed: {e}"]
-    ok, problems = _pkg.verify_package(archive, manifest, folder=folder)
+    ok, problems = _pkg.verify_package(
+        archive, manifest, folder=folder,
+        declared=_pkg.declared_names(contract))
     if not ok:
         log.warning("the refreshed package for %s did not verify: %s",
                     task_id[:8], problems)
@@ -7292,7 +8553,8 @@ DELIVERABLE_OWNING_ROLES = frozenset({
 def _file_not_found(root: "Path", rel: str, asked: Any,
                     looked_in: list[str], task_id: str = "",
                     reads: int = 1,
-                    role: str = "") -> dict[str, Any]:
+                    role: str = "",
+                    owned_names: list[str] | None = None) -> dict[str, Any]:
     """One honest correction for a file that is not there.
 
     v2.2.137. Found live, on the deployed product. The CFO called
@@ -7336,7 +8598,29 @@ def _file_not_found(root: "Path", rel: str, asked: Any,
     if task_id:
         from . import paths as job_paths
         job_rel = job_paths.job_rel_dir(task_id)
+    # v2.2.212. "YOUR deliverable" means a file THIS PIECE owns.
+    #
+    # It used to mean "a path inside your job's folder" -- and every
+    # file of the job is inside the job's folder. So the kernel told
+    # the WRITER (which owned README.md) to write the Programmer's
+    # app.js, index.html, sw.js and manifest.webmanifest. A worker told
+    # to write a file it does not own writes it, and then two roles
+    # write the same file.
+    #
+    # So the correction is now scoped to the files this piece OWNS --
+    # read by ``_piece_ownable_files``, the ONE reader the QC and the
+    # gate already use. When the kernel does not know the piece's files
+    # (``owned_names`` is None), the old, looser rule stands, because
+    # not knowing is not the same as knowing that the file is somebody
+    # else's.
     own_job = bool(job_rel) and (rel == job_rel or rel.startswith(job_rel + "/"))
+    if own_job and owned_names is not None:
+        # v2.2.242. "YOUR deliverable" is the PATH inside the job
+        # folder, so the comparison is on the path too.
+        wanted = job_relative_name(rel, task_id)
+        own_job = bool(wanted) and any(
+            job_relative_name(str(n), task_id) == wanted
+            for n in owned_names)
     # v2.2.140. Only a role that OWNS a deliverable may be told to write
     # it. The reviewer reads the file it judges; if it were told "you
     # have not written it yet", it would be invited to write the work it
@@ -7369,6 +8653,58 @@ def _file_not_found(root: "Path", rel: str, asked: Any,
             "looked_in": looked_in,
             "available": [],
             "not_written_yet": True,
+            "note": note,
+        }
+    # v2.2.211. THE PATH NAMES ANOTHER JOB.
+    #
+    # The worker asked for a file in a DIFFERENT job's folder -- a job
+    # id it picked up out of the company's shared files. The read is
+    # refused (that has always been right), but the refusal used to
+    # name the other job's folder as the place to read from: the note
+    # said "read one of the entries listed in available", and
+    # ``available`` listed the other job's files.
+    #
+    # So the refusal pointed the worker INTO the folder it had just
+    # refused, and the worker kept going there -- live, the LumiGreet
+    # Engineer hit the tool cap reading another customer's file with
+    # five of six deliverables already written.
+    #
+    # So: the refusal names the OTHER job, names the worker's OWN job
+    # folder, and lists the worker's own folder. One correction, and it
+    # points the right way.
+    other_job = ""
+    parts = rel.split("/")
+    if len(parts) >= 2 and parts[0] == "jobs" and parts[1]:
+        if not job_rel or not rel.startswith(job_rel):
+            other_job = parts[1]
+    if other_job:
+        own_entries: list[str] = []
+        if job_rel:
+            for base in (workspace, root):
+                own_dir = base / job_rel
+                try:
+                    if own_dir.is_dir():
+                        own_entries = sorted(
+                            child.name + ("/" if child.is_dir() else "")
+                            for child in own_dir.iterdir())[:40]
+                        break
+                except OSError:  # pragma: no cover - unreadable mount
+                    own_entries = []
+        note = (f"jobs/{other_job}/ belongs to ANOTHER job, so its files are "
+                f"not yours to read -- reading them would judge another "
+                f"job's work. YOUR job is {job_rel or '(unknown)'}: read the "
+                f"files listed in \"available\", or the paths in your "
+                f"assignment. Nothing was read.")
+        if reads > 1:
+            note += (" You have asked for this %d times. Stop asking for it "
+                     "and work on the job you were given." % reads)
+        return {
+            "error": ("file not found: %s -- that path belongs to another job"
+                      % asked_text),
+            "path": asked_text,
+            "looked_in": looked_in,
+            "available": own_entries,
+            "another_job": other_job,
             "note": note,
         }
     # The nearest EXISTING directory on the way to the file: the
@@ -7508,11 +8844,75 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             if p is not None:
                 break
     if p is None:
+        # v2.2.215. THE JOB'S OWN FILES ARE READABLE BY THE NAME THEY
+        # WERE WRITTEN UNDER.
+        #
+        # ``write_file`` rewrites a bare name ("styles.css") to
+        # ``jobs/<task_id>/styles.css`` (v2.2.4) -- so the file the
+        # worker WROTE lives in the job folder, while the bare name the
+        # worker READS with lives in the workspace root, where nothing
+        # is. The lookup above searched the workspace root and the
+        # company root, so it found neither, and the worker was told
+        # "file not found" about a file it had just written.
+        #
+        # Live proof -- the LumiGreet job (69d124c5), 2026-10-27: the
+        # Designer's revision turn read "styles.css" and was told it did
+        # not exist, while the file sat on disk at
+        # ``workspace/jobs/69d124c5-3dad-42fe-b6af-f4457d34d3fe/styles.css``
+        # (26,512 bytes). The Programmer's app.js turn burned its whole
+        # tool budget guessing job folders, and the QC's instruction to
+        # "read the current file and fix it" could not be acted on,
+        # because the current file could not be read.
+        #
+        # So the miss falls back to the reader the rest of the kernel
+        # already uses -- ``_resolve_workspace_file``, the one the QC,
+        # the hand-off and the file hash use, the one that knows where
+        # ``write_file`` puts a file. One reader, one builder: a worker
+        # reads back exactly what it wrote.
+        #
+        # The search is job-scoped (``_scope_job_ids``): it can only find
+        # the file in the job the worker is working on, so another job's
+        # file is never substituted (v2.2.77).
+        try:
+            p = _resolve_workspace_file(
+                ctx.company_id, rel,
+                str(getattr(ctx, "current_task_id", "") or ""),
+                extra_job_ids=_scope_job_ids(ctx),
+                bus=ctx.bus)
+        except Exception:  # noqa: BLE001
+            p = None
+    if p is None:
+        # v2.2.212. Which files does THIS PIECE own?
+        #
+        # Read by ``_piece_ownable_files`` -- the ONE reader the QC and
+        # the gate use -- so the correction and the review cannot
+        # disagree about who owns what.
+        owned_names: list[str] | None = None
+        try:
+            task_id_now = str(getattr(ctx, "current_task_id", "") or "")
+            sub_id_now = str(getattr(ctx, "current_subtask_id", "") or "")
+            if task_id_now and sub_id_now:
+                sub_now = ctx.tasks.get_subtask(sub_id_now)
+                if sub_now is not None:
+                    declared: list[str] = []
+                    try:
+                        task_now = ctx.tasks.get(task_id_now)
+                        spec_now = (getattr(task_now, "spec", None) or {})
+                        declared = list(
+                            (spec_now.get("deliverable_spec") or {})
+                            .get("required_files") or [])
+                    except Exception:  # noqa: BLE001
+                        declared = []
+                    owned_names = _piece_ownable_files(
+                        ctx, task_id_now, sub_now, declared)
+        except Exception:  # noqa: BLE001
+            owned_names = None
         return _file_not_found(
             root, rel, path, looked_in,
             task_id=str(getattr(ctx, "current_task_id", "") or ""),
             reads=ctx._read_counts.get(key, 1),
-            role=str(getattr(ctx, "role", "") or ""))
+            role=str(getattr(ctx, "role", "") or ""),
+            owned_names=owned_names)
     # v2.2.160. A FOLDER is not a FILE, and asking for one must not
     # CRASH the reader.
     #
@@ -7597,7 +8997,9 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     name="run_python",
     description=(
         "Execute a small Python script (≤8 KB, ≤5s) inside the company "
-        "volume. The script's CWD is the volume root. stdout is returned. "
+        "volume. The script's CWD is the JOB'S OWN FOLDER when you are "
+        "working on a job, and the company volume otherwise -- so a file "
+        "your script writes lands IN the deliverable. stdout is returned. "
         "Useful for deterministic transforms: classify rows, compute "
         "aggregates, build the deliverable .md table. Path and os are "
         "auto-imported at the top so you can use them without import "
@@ -7621,6 +9023,35 @@ async def _run_python(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     vol = _company_root(ctx.company_id)
     if not vol.exists():
         return {"error": f"volume not found: {vol}"}
+    # v2.2.245. THE SCRIPT RUNS IN THE JOB'S OWN FOLDER.
+    #
+    # "a complete and working project, nothing else matters more than
+    # that" -- and a worker that BUILDS the deliverable with a script
+    # has to be able to put the file where the deliverable is.
+    #
+    # The CWD was the COMPANY VOLUME ROOT, which is the folder ABOVE the
+    # workspace: a script that wrote "backend/src/server.ts" wrote it
+    # beside the workspace, where no deliverable ever lives, and the
+    # piece that was supposed to produce that file was judged on a file
+    # that does not exist. The worker had no way to know: nothing it was
+    # told said where the job folder was.
+    #
+    # Live measurement -- the LumiGreet job (8d350c8a), v2.2.244 build:
+    # the Programmer made 398 model calls and 385 run_python calls in one
+    # window and wrote NO file at all, while every other role spent its
+    # turn on read_file. So the script was doing the writing, and the
+    # script was writing to the wrong folder.
+    cwd = str(vol)
+    task_id = str(getattr(ctx, "current_task_id", "") or "")
+    if task_id:
+        try:
+            from .paths import job_abs_path
+            job_dir = job_abs_path(str(getattr(ctx, "company_id", "") or ""),
+                                   task_id, "")
+            if job_dir.is_dir():
+                cwd = str(job_dir)
+        except Exception:  # noqa: BLE001
+            pass
     # Auto-import common names so the model can use Path/os/csv/json
     # without remembering to import them.
     prelude = "from pathlib import Path\nimport os, csv, json, sys\nimport collections\n"
@@ -7630,7 +9061,7 @@ async def _run_python(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     try:
         proc = subprocess.run(
             ["python3", script_path],
-            cwd=str(vol), capture_output=True, text=True, timeout=5,
+            cwd=cwd, capture_output=True, text=True, timeout=5,
         )
         out = proc.stdout
         if len(out) > 8 * 1024:
@@ -7752,6 +9183,91 @@ BUILTIN_TOOLS: list[Tool] = [
     # answers it in milliseconds.
     _check_deliverable,
 ]
+
+
+def _banned_phrases_in_owned_files(
+    ctx: Any,
+    parent_id: str,
+    sub: Any,
+    spec: Any,
+    checks: dict[str, Any],
+    delivered: str = "",
+) -> list[str]:
+    """The banned words in the OTHER files this piece owns.
+
+    v2.2.183. THE BANNED-PHRASE RULE APPLIES TO EVERY FILE THE PIECE
+    OWNS.
+
+    The deterministic checks run on ONE file: the one the worker handed
+    over. A piece that OWNS more than one file therefore has only one
+    of them judged, and a banned word in the other one reaches the
+    customer with the job's own contract broken.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
+    2026-10-27. The Copywriter's piece wrote README.md and handed over
+    SHIP_HYGIENE.md. The QC judged SHIP_HYGIENE.md, the piece PASSED,
+    and README.md -- the file the customer reads first -- shipped with
+    the word "placeholder" in it, which the job's own deliverable_spec
+    bans.
+
+    Only the banned-phrase rule is widened. ``min_words`` and
+    ``required_sections`` describe the DELIVERED document; running them
+    against a sibling file would fail a piece for a file it did not
+    write.
+    """
+    banned = (checks or {}).get("no_banned_phrases") or []
+    if not banned:
+        return []
+    try:
+        owned = piece_owned_files(ctx, parent_id, spec, sub)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the owned files of %s",
+                      str(parent_id)[:8])
+        return []
+    if not owned:
+        return []
+    delivered_name = str(delivered or "").rsplit("/", 1)[-1].strip()
+    failures: list[str] = []
+    for name in sorted(owned):
+        if name == delivered_name:
+            continue
+        path = _owned_file_on_disk(ctx, parent_id, name)
+        if path is None:
+            continue
+        try:
+            content = path.read_text(encoding="utf-8", errors="ignore")
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            problems = drafts.check_text(
+                content, {"no_banned_phrases": list(banned)}, path=name)
+        except Exception:  # noqa: BLE001
+            log.exception("could not check the owned file %s", name)
+            continue
+        for problem in problems or []:
+            failures.append("%s: %s" % (name, problem))
+    return failures
+
+
+def _owned_file_on_disk(ctx: Any, parent_id: str, name: str) -> Any:
+    """The file of the JOB FOLDER with this name, if it is there."""
+    try:
+        folder = _job_folder(ctx, parent_id)
+    except Exception:  # noqa: BLE001
+        return None
+    if folder is None:
+        return None
+    from pathlib import Path as _P
+    try:
+        candidate = _P(folder) / str(name)
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        if candidate.exists() and candidate.is_file():
+            return candidate
+    except Exception:  # noqa: BLE001
+        return None
+    return None
 
 
 def _run_deterministic_checks(
@@ -8119,8 +9635,15 @@ async def _release_ready_dependents(ctx, task_id: str) -> list[str]:
     return released
 
 
-async def _dispatch(sub, ctx) -> None:
-    """Send the worker a REQUEST to start its READY subtask."""
+async def _dispatch(sub, ctx, from_role: str = "harness") -> None:
+    """Send the worker a REQUEST to start its READY subtask.
+
+    v2.2.192. ONE PUBLISHER, ONE ASSIGNMENT.
+
+    Every dispatch of a worker goes through here, so the assignment a
+    worker reads is the same one whether the piece was released by a
+    dependency, created by a change request, or created by a plan.
+    """
     from .task import SubtaskState
     from .message import Message, MessageKind
     body: dict[str, Any] = {
@@ -8177,9 +9700,31 @@ async def _dispatch(sub, ctx) -> None:
             # So for a customer change the draft is the TARGET file. The
             # kernel promises content in the message, so it has to be
             # the content of the file the message names.
-            _draft_path = old_path
+            # v2.2.193. THE DRAFT IS THE FILE THE PIECE WRITES.
+            #
+            # The draft is the content the worker is about to change, so
+            # it is the content of the file the assignment tells it to
+            # write.
+            #
+            # For a CUSTOMER CHANGE that is the file the customer NAMED
+            # (v2.2.110): the piece's own path is the ENTRY file, and
+            # the change is about another one. For everything else it is
+            # the piece's OWN output path.
+            #
+            # The predecessor's deliverable_path was the fallback, and it
+            # is the wrong file when the predecessor handed over
+            # something else -- which is what the Copywriter's piece
+            # did: it handed over SHIP_HYGIENE.md and was asked to
+            # rewrite README.md, so the draft it was given was the wrong
+            # file, and the worker went looking for the right one.
+            #
+            # Live proof -- the Neuragreet web-app job (13f6a6c9),
+            # deployed 2026-10-27: the index.html revision was dispatched
+            # with 3604 bytes of draft and the app.js revision with
+            # 16981 -- and the README revision with NOTHING.
+            _draft_path = ""
             _target = str(spec.get("target_file") or "").split("/")[-1]
-            if not _target:
+            if not _target and str(spec.get("change_request") or ""):
                 try:
                     from .changes import _named_target_file
                     _declared = ((spec.get("deliverable_spec") or {})
@@ -8190,6 +9735,13 @@ async def _dispatch(sub, ctx) -> None:
                     _target = ""
             if _target and sub.parent_id:
                 _draft_path = "jobs/%s/%s" % (sub.parent_id, _target)
+            if not _draft_path:
+                try:
+                    _draft_path = str(piece_output_path(spec) or "")
+                except Exception:  # noqa: BLE001
+                    _draft_path = ""
+            if not _draft_path:
+                _draft_path = old_path
             if _draft_path:
                 try:
                     p = _resolve_workspace_file(ctx.company_id, _draft_path,
@@ -8253,7 +9805,7 @@ async def _dispatch(sub, ctx) -> None:
         pass
 
     await ctx.bus.publish(Message.new(
-        from_role="harness",
+        from_role=from_role,
         to_role=sub.assigned_to,
         kind=MessageKind.REQUEST,
         body=body,
@@ -8350,7 +9902,8 @@ async def _emit_qc_failed(task_id: str, ctx) -> None:
         # WHICH path -- the live Tico Coffee job (db281b55) showed what
         # that costs when the agent has to work it out. The kernel knows
         # it: it is the failed piece's own file.
-        replacements = failed_piece_replacements(ctx.tasks, task_id)
+        replacements = failed_piece_replacements(
+            ctx.tasks, task_id, hash_reader=_ctx_hash_reader(ctx))
         if replacements:
             paths_by_id = {
                 r["subtask_id"]: r["output_path"] for r in replacements

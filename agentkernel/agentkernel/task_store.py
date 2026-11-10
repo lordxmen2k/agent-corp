@@ -308,6 +308,28 @@ class TaskStore:
         except (TypeError, ValueError):
             return 0
 
+    def reset_job_takeover(self, task_id: str) -> int:
+        """Give the JOB a fresh rescue budget.
+
+        v2.2.227. The budget exists so the kernel does not spend the
+        customer's money redoing the SAME work for ever. A rescue that
+        picks up work NOBODY was doing -- a declared file that no piece
+        owns -- is not that, so the budget is refreshed and the job is
+        allowed to try again.
+
+        The count lives on the JOB, so the reset survives a new agent, a
+        new turn and a whole new process.
+        """
+        t = self.get(task_id)
+        if t is None:
+            return 0
+        try:
+            t.takeover_count = 0
+            self.save(t)
+        except Exception:  # noqa: BLE001
+            return 0
+        return 0
+
     def record_job_takeover(self, task_id: str, count: int = 1) -> int:
         """Count ``count`` more KERNEL TAKEOVERS against this JOB, and
         persist it.
