@@ -8958,6 +8958,46 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             "available": entries,
             "note": note,
         }
+    # v2.2.278. THE JOB'S OWN CONVERSATION IS NOT THE WORK.
+    #
+    # The kernel keeps the job's conversation next to the deliverable
+    # (v2.2.275) so that the customer can always read it -- the company's
+    # message log rotates, and a conversation that lives only there is a
+    # conversation that disappears. That file is the KERNEL's file, not
+    # the customer's, and an agent that reads it is reading the
+    # transcript of its own conversation. That is not work, and it is not
+    # free: the read RESULT is a message, so the conversation grows by
+    # the size of the read and the NEXT read is bigger.
+    #
+    # Live proof -- the FINAL measurement's own Neuragreet job (5b317440),
+    # 2026-11-10, on the build that ships. The COO read
+    # ``conversation.jsonl`` and got **28,158,740 bytes**; the read was
+    # recorded as a message, so the file grew to **51,342,384 bytes** in
+    # three minutes, and the second read was 12,322,218 bytes. The job's
+    # own transcript was eating the job.
+    #
+    # So the read is REFUSED, with the reason, the way an absolute path
+    # outside the company is refused -- and the refusal names what to do
+    # instead, because a refusal that does not is a dead end.
+    try:
+        from .bus import JOB_CONVERSATION_NAME as _CONVERSATION_NAME
+        task_id_now = str(getattr(ctx, "current_task_id", "") or "")
+        if task_id_now:
+            conversation_file = (
+                job_paths.job_dir(ctx.company_id, task_id_now) / _CONVERSATION_NAME)
+            if conversation_file.exists() and p.resolve() == conversation_file.resolve():
+                return {
+                    "error": ("this is the job's own conversation transcript, "
+                              "which the kernel keeps so the customer can "
+                              "read it. It is not the work."),
+                    "refused": "kernel_own_file",
+                    "path": str(p),
+                    "note": ("Do not read it. The work for this job is the "
+                             "file(s) the plan named -- read one of those, "
+                             "or act on the brief."),
+                }
+    except Exception:  # noqa: BLE001
+        pass
     content = p.read_text(encoding="utf-8")
     if ctx._read_counts[key] > 1:
         # v2.2.14: the hint names the NEXT action for the role. A

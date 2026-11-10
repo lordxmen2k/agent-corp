@@ -2199,6 +2199,33 @@ disagreed. Now it is one list and one meaning. [10.181]
 on an import. The 2 that pass on both trees are the old cases: a job
 whose own output file is on disk still ships.
 
+## v2.2.278 -- 2026-11-10
+
+**THE JOB'S OWN CONVERSATION IS NOT THE WORK.**
+
+Found LIVE by the FINAL measurement's own Neuragreet job (5b317440), on
+the build that ships -- the second defect that v2.2.275 introduced. The
+COO read `conversation.jsonl` (the job's own transcript, which v2.2.275
+keeps next to the deliverable so the customer can always read it) and
+got **28,158,740 bytes**. The read RESULT is a message, so the
+conversation grew by the size of the read: **51,342,384 bytes** in three
+minutes, and the second read was 12,322,218 bytes. The job's own
+transcript was eating the job.
+
+The transcript is the kernel's file; the customer's file is the one the
+plan named. An agent that reads the transcript gains nothing -- the work
+is in the brief and in the plan -- and the read is recorded, so the file
+grows by the size of the read and the next read is bigger. So
+`read_file` refuses the JOB's transcript, with a reason and with what to
+do instead, the way an absolute path outside the company is refused. It
+is precise: a customer file that happens to be called
+`conversation.jsonl` is still readable. [10.182]
+
+`agentkernel/tests/test_v2278_the_job_own_conversation_is_not_the_work.py`
+-- **2 of 4 checks fail on the pre-fix tree**, on the assertion and not
+on an import. The 2 that pass on both trees are the old cases: the
+deliverable is still readable.
+
 ## The measurement -- v2.2.145 to v2.2.277 -- 2026-10-26
 
 **Five briefs, sixteen runs, and the number the product actually earns.**
