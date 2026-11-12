@@ -8165,6 +8165,70 @@ def _ships_by_claim(ctx: Any, sub: Any, parent_id: str,
             == str(getattr(sub, "id", "") or ""))
 
 
+#: The extensions whose name claims TEXT. A file whose name claims text
+#: and whose bytes are an image is lying about what it is.
+#:
+#: v2.2.297. This is deliberately a list of TEXT names and not "every
+#: name that is not an image name": a declared file with no extension at
+#: all (an icon called ``icon``) is not a lie, it is a file with an odd
+#: name, and the kernel does not invent a contract the brief did not ask
+#: for.
+_TEXT_CLAIMING_EXTENSIONS = {
+    ".yaml", ".yml", ".json", ".jsonc", ".ts", ".tsx", ".js", ".jsx",
+    ".mjs", ".cjs", ".sql", ".md", ".markdown", ".txt", ".html", ".htm",
+    ".css", ".scss", ".xml", ".toml", ".ini", ".cfg", ".conf", ".env",
+    ".lock", ".webmanifest", ".example", ".sh", ".py", ".go", ".rs", ".rb",
+    ".php", ".java", ".kt", ".swift", ".c", ".h", ".cpp", ".hpp", ".csv",
+    ".graphql", ".proto", ".gitignore", ".editorconfig", ".eslintrc",
+    ".prettierrc", ".babelrc",
+}
+
+#: The largest file the kernel will read the bytes of to decide what it
+#: is. A picture is never bigger than this, and a deliverable can be.
+_MAX_SNIFF_BYTES = 64 * 1024 * 1024
+
+
+def _lies_about_what_it_is(path: Path, name: str) -> str:
+    """Is this file an IMAGE wearing the name of a TEXT file?
+
+    v2.2.297. Returns the format it really is ("" when it is not an
+    image, or when it is honest).
+
+    The extension is a claim about the contents and the bytes are the
+    truth -- the rule ``imagecheck`` already states. This asks the
+    question in the direction that hid the most: a file whose NAME says
+    "code" and whose BYTES say "picture".
+
+    Live proof -- the customer's LumiGreet job (8d350c8a): the job's
+    declared entry, ``compose.yaml``, is a 96,114-byte JPEG. Every
+    existence check passed -- the file was there, and it was not empty --
+    so the job nearly shipped a web app whose entry point was a
+    photograph.
+
+    ONE reader of "what is this file": ``imagecheck.read_image``. The
+    check and the reviewer cannot disagree about a file.
+    """
+    from . import imagecheck
+    try:
+        suffix = Path(str(name or "")).suffix.lower()
+    except Exception:  # noqa: BLE001
+        return ""
+    if suffix not in _TEXT_CLAIMING_EXTENSIONS:
+        return ""
+    try:
+        if path.stat().st_size > _MAX_SNIFF_BYTES:
+            return ""
+    except OSError:
+        return ""
+    try:
+        info = imagecheck.read_image(path)
+    except Exception:  # noqa: BLE001
+        return ""
+    if info is None:
+        return ""
+    return info.fmt
+
+
 def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> list[str]:
     """The declared files of this deliverable that are NOT on disk yet.
 
@@ -8176,6 +8240,15 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
     A brief that declares no files returns an empty list, and the caller
     falls back to the old behaviour: hand over as soon as a file is
     written.
+
+    v2.2.297. THE CHECK READS THE BYTES, NOT ONLY THE NAME.
+
+    A file that is on disk is not automatically the file the job
+    declared. The customer's entry file, ``compose.yaml``, was a
+    96,114-byte JPEG: it existed, it was not empty, and it was not the
+    declared file. So a declared file whose name claims text and whose
+    bytes are a picture is OWED -- the worker is told to write it, and
+    the reason is in the log, naming the file.
     """
     try:
         from . import brief as brief_contract
@@ -8200,6 +8273,17 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
             present = path.is_file()
         except OSError:
             present = False
+        if present:
+            # v2.2.297: the file is there. Is it the file the job
+            # declared?
+            lying = _lies_about_what_it_is(path, name)
+            if lying:
+                log.warning(
+                    "declared file %s is on disk but its bytes are a %s "
+                    "image: the name claims text and the contents are a "
+                    "picture, so the declared file is still owed",
+                    name, lying.upper())
+                present = False
         if not present and name not in missing:
             missing.append(name)
     return missing
@@ -11113,8 +11197,42 @@ def _text_tools(models: list[str]) -> list[Tool]:
     return [_text_gen]
 
 
-def _declared_render_name(ctx: Any) -> str:
-    """The file name the job's contract gives this deliverable, or "".
+def _is_a_render_name(name: str) -> bool:
+    """Does this name CLAIM to be a render?
+
+    v2.2.296. The extension is a claim about the contents, and this is
+    the one place that asks the question -- ``imagecheck.EXTENSION_FORMATS``
+    is the reader that knows what an image file is.
+
+    A render is saved under a name that claims a render. A render saved
+    under a name that does NOT claim one is a picture wearing the name of
+    a code file, and that is the shape of the live failure on the
+    customer's LumiGreet job: the job's ENTRY was ``compose.yaml`` and
+    the render was written there, so the job's front door became a
+    96,114-byte JPEG.
+    """
+    from . import imagecheck
+    try:
+        suffix = Path(str(name or "").strip()).suffix.lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return suffix in imagecheck.EXTENSION_FORMATS
+
+
+def _declared_render_name(ctx: Any) -> tuple[str, str]:
+    """The file name the job's contract gives this deliverable, and the
+    name it REFUSED.
+
+    v2.2.296. Two answers, from ONE reader of the contract:
+
+      * the first is the name a render may be saved under -- empty when
+        the contract's name does not claim to be a render, and the caller
+        keeps its own ``image-0.png`` name;
+      * the second is the name that was refused, so the model is told
+        WHY its render did not land in the file the job declared. A
+        model that is not told will look for its render in the declared
+        file and find it missing, and it will ask the kernel to write a
+        file that is already there.
 
     v2.2.124. A render saved as ``image-0.png`` fails a job that asked
     for ``poster.png``: the contract check looks for the DECLARED file,
@@ -11126,7 +11244,25 @@ def _declared_render_name(ctx: Any) -> str:
     parse a brief or a spec a second time -- it asks the same reader
     the missing-file check asks, and takes the same fallback.
 
-    "" means the job declared no contract, and the caller keeps the old
+    v2.2.296. THE DECLARED NAME MUST CLAIM A RENDER.
+
+    v2.2.124 gave the render the contract's name, and the contract's
+    name is the job's ENTRY -- the front door of the deliverable. For a
+    job that asks for one picture (``poster.png``) that is exactly
+    right. For a job that asks for a WEB APP whose entry is
+    ``compose.yaml`` it is a catastrophe: the image tool overwrites the
+    job's entry point with a picture.
+
+    Live proof -- the customer's LumiGreet job (8d350c8a), measured on
+    the deployed build: ``compose.yaml`` is 96,114 bytes of JPEG with
+    the image provider's own AIGC metadata in it, and it has been that
+    way since the job's FIRST shipped version. Every existence check
+    passed: the file was there, and it was not empty. The QC read the
+    entry, found a picture, and told the owner the job could not be
+    authored.
+
+    So the name the render wears must claim to be a render. A name that
+    does not is not a render destination, and the caller keeps its own
     ``image-0.png`` name.
     """
     try:
@@ -11146,20 +11282,24 @@ def _declared_render_name(ctx: Any) -> str:
         contract = brief_contract.contract_for(effective)
     except Exception:  # noqa: BLE001
         log.exception("could not read the declared deliverable name")
-        return ""
+        return "", ""
     if not isinstance(contract, dict):
         contract = {}
     entry = str((own or {}).get("entry") or contract.get("entry") or "").strip()
     if entry:
-        return entry
+        # v2.2.296: only a name that claims a render may hold a render.
+        return (entry, "") if _is_a_render_name(entry) else ("", entry)
     # No entry named: a deliverable set of exactly ONE declared file IS
     # that file. A job that asks for "poster.png" and nothing else wants
     # the render under that name; a job that asks for two files has no
     # single answer, so it keeps the old name.
     required = contract.get("required_files") or []
     if isinstance(required, (list, tuple)) and len(required) == 1:
-        return str(required[0] or "").strip()
-    return ""
+        only = str(required[0] or "").strip()
+        # v2.2.296: same rule -- one declared file is only a render
+        # destination when it claims to be one.
+        return (only, "") if _is_a_render_name(only) else ("", only)
+    return "", ""
 
 
 def _render_dest(folder: Path, name: str) -> Path | None:
@@ -11218,7 +11358,37 @@ def _conform_render(dest: Path) -> tuple[str, str]:
     if info is None or not info.fmt:
         return str(dest), ""
     expected = imagecheck.EXTENSION_FORMATS.get(dest.suffix.lower(), "")
-    if not expected or info.fmt == expected:
+    if not expected:
+        # v2.2.296. THE NAME DOES NOT CLAIM A RENDER AND THE BYTES ARE ONE.
+        #
+        # v2.2.125 fixed this shape in the other direction: a file named
+        # ``.png`` that held JPEG bytes was re-encoded to match its name.
+        # The reverse -- a file named ``.yaml`` that holds a JPEG -- was
+        # not covered at all, because ``EXTENSION_FORMATS`` has no entry
+        # for ``.yaml`` and the old code read that as "nothing to do".
+        #
+        # So the picture kept the code file's name, every existence check
+        # passed, and the job's entry point became a picture. Live proof:
+        # the customer's ``compose.yaml`` is a 96,114-byte JPEG.
+        #
+        # The file is renamed after the truth, and the declared file it
+        # was wearing is then MISSING -- which is the truth, and the
+        # customer is told.
+        truth = {"png": ".png", "jpeg": ".jpg", "gif": ".gif", "webp": ".webp"}
+        suffix = truth.get(info.fmt)
+        if suffix:
+            renamed = dest.with_name(dest.stem + suffix)
+            try:
+                dest.replace(renamed)
+                return str(renamed), (
+                    f"the bytes are a {info.fmt.upper()} image and the name "
+                    f"{dest.name!r} does not claim to be one; the render was "
+                    f"saved as {renamed.name} so the file matches its "
+                    f"contents, and {dest.name!r} still has to be written")
+            except OSError:
+                pass
+        return str(dest), ""
+    if info.fmt == expected:
         return str(dest), ""
 
     # The file lies. Try to make it true first.
@@ -11343,7 +11513,13 @@ def _image_tools(models: list[str]) -> list[Tool]:
         # v2.2.124: the render is saved under the name the JOB declared,
         # so the contract check finds the file the customer asked for.
         # With no contract the old name stands.
-        declared = _declared_render_name(ctx)
+        #
+        # v2.2.296: ONLY a name that claims a render may hold a render.
+        # The job's ENTRY is the front door of the deliverable, and a
+        # web app's entry is code -- so a picture written there is a
+        # picture wearing the job's front door's name. Live proof: the
+        # customer's ``compose.yaml`` is a 96,114-byte JPEG.
+        declared, refused_name = _declared_render_name(ctx)
         # n>1 case: API may return multiple URLs/data.
         # For now we accept single-url payloads; for b64_json with n>1 we
         # would need to parse a list. The minimax API returns one of:
@@ -11404,6 +11580,19 @@ def _image_tools(models: list[str]) -> list[Tool]:
             if note:
                 notes.append(note)
         saved_paths = conformed
+        # v2.2.296: the model must be told WHY its render did not land in
+        # the file the job declared. A model that is not told looks for
+        # its render in the declared file, finds it missing, and asks the
+        # kernel to write a file that is already there -- which is how a
+        # job spends its whole budget on a file nobody wanted.
+        if refused_name:
+            notes.append(
+                "the render was NOT saved as %r: that name does not claim "
+                "to be a picture, and a picture wearing that name would "
+                "replace the file the job declared (%r). The render is "
+                "under its own name; %r still has to be written as the "
+                "file the job declared."
+                % (refused_name, refused_name, refused_name))
         # Meter the call: image_generate uses model_call pricing; we
         # approximate via 1 image = 1 model call for accounting purposes.
         from .meter import Usage

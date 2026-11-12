@@ -2759,6 +2759,74 @@ never named**.
 **8 of 13 fail on the pre-fix tree**, on the assertion and not on an
 import.
 
+## v2.2.296 -- 2026-11-12
+
+**A RENDER IS NEVER WRITTEN OVER A FILE THE JOB DECLARED.**
+
+The customer's job had been stuck in `qc_review` since the boot
+recovery brought it back, and the reviewer's note said why -- in the
+reviewer's own words:
+
+> Blocked: no write_file/read_file tool exposed to this worker; cannot
+> author the compose.yaml deliverable. Awaiting owner/tool re-enable.
+
+The reviewer was RIGHT, and the reason was in the job's own front door.
+The deliverable contract declares 28 files and its **entry** is
+`compose.yaml`. `compose.yaml` on disk is **96,114 bytes of JPEG** --
+the image provider's own AIGC metadata is inside it -- and it has been
+that way since the job's FIRST shipped version (`.versions/v1/
+compose.yaml`, 85,242 bytes of JPEG). Every existence check passed: the
+file was there, and it was not empty.
+
+The mechanism, read off the deployed build:
+
+- `image_generate` saves its render under `_declared_render_name` --
+  the contract's name, which is the job's **ENTRY**;
+- the job's entry is `compose.yaml`, which is **code**, so a picture was
+  written over the job's front door;
+- `_conform_render` -- the step that exists precisely to make a file
+  agree with its name -- read `EXTENSION_FORMATS.get(".yaml")`, found
+  nothing, and concluded there was nothing to do. v2.2.125 fixed this
+  shape in the other direction (a file named `.png` holding JPEG bytes);
+  the reverse was not covered at all;
+- the declared-file check asked "is the file on disk?" and never asked
+  "is the file on disk **the file the job declared**?".
+
+- A render may only be saved under a name that **claims to be a render**
+  (`imagecheck.EXTENSION_FORMATS`, one reader for one contract). A job
+  that asks for one picture (`poster.png`) is unaffected -- v2.2.124
+  stands. A web app whose entry is `compose.yaml` is not: the render
+  keeps its own name, and the model is **told why**, so it does not go
+  looking for its render in a file that was never going to hold it.
+- `_conform_render` now covers the direction it did not: image bytes
+  under a name that does not claim an image are renamed after the
+  truth, and the declared file they were wearing is then **missing** --
+  which is the truth, and the customer is told.
+
+## v2.2.297 -- 2026-11-12
+
+**THE DECLARED-FILE CHECK READS THE BYTES.**
+
+A file that is on disk is not automatically the file the job declared.
+The check now asks the question in the direction that hid the most: a
+file whose **name** says "code" and whose **bytes** say "picture".
+
+- A declared file whose name claims text and whose bytes are an image
+  is **owed**: the worker is told to write it, and the log says why,
+  naming the file and the truth. The check that the reviewer and the
+  delivery gate both use is `tools._missing_declared_files` -- one
+  reader, so the two cannot disagree.
+- The rule is deliberately narrow: a name with **no** extension is not a
+  lie, it is a file with an odd name, and the kernel does not invent a
+  contract the brief did not ask for. A real `compose.yaml` and a real
+  `icon.png` are not owed, exactly as before.
+
+`agentkernel/tests/test_v2296_a_render_is_not_written_over_a_declared_file.py`
+-- **4 of 11 fail on the pre-fix tree**, on the assertion and not on an
+import. The seven that pass on both trees are the old cases: a job that
+declared a picture still gets that picture's name, a render under its
+own image name is not moved, and a real declared file is not owed.
+
 ## The measurement -- v2.2.145 to v2.2.277 -- 2026-10-26
 
 **Five briefs, sixteen runs, and the number the product actually earns.**
@@ -2787,7 +2855,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.170 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.171 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.172 | 1 | 0 | 0.000 | 0.000 |
-| v2.2.287 | -- | -- | -- | -- |
+| v2.2.287 | 1 | 0 | 0.000 | 0.000 |
+| v2.2.297 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -2795,9 +2864,9 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.287 rows are empty because that run has not
-been taken yet. The v2.2.287 row is the final run: the same five briefs
-on the deployed **v2.2.287** build -- the build that moves on from the
+The v2.2.157, v2.2.159, v2.2.297 rows are empty because that run has not
+been taken yet. The v2.2.297 row is the final run: the same five briefs
+on the deployed **v2.2.297** build -- the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

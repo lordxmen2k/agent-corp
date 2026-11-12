@@ -64,6 +64,11 @@ _dbg_*.py
 _patch_*.py
 submitted_jobs.json
 
+# The per-brief reports of a measurement in progress. The MERGED report
+# (evals/live-report-stress-*.json) is the deliverable and is committed;
+# the parts are scratch that lets a stopped run resume.
+evals/_parts/
+
 # Build/run artifacts that must never be committed (v2.2.10 cleanup)
 .home/
 .v030-live/

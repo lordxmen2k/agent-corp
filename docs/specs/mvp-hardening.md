@@ -11242,6 +11242,94 @@ the set, exactly as before. The bar is not lowered.
 **8 of 13 fail on the pre-fix tree**, on the assertion and not on an
 import.
 
+### 10.199 A RENDER IS NEVER WRITTEN OVER A FILE THE JOB DECLARED (v2.2.296)
+
+**Problem.** The customer's job came back from boot recovery in
+`qc_review`, and the reviewer's note said why:
+
+> Blocked: no write_file/read_file tool exposed to this worker; cannot
+> author the compose.yaml deliverable. Awaiting owner/tool re-enable.
+
+The reviewer was RIGHT, and the reason was in the job's own front door.
+The deliverable contract declares 28 files and its **entry** is
+`compose.yaml`. `compose.yaml` on disk is **96,114 bytes of JPEG** --
+the image provider's own AIGC metadata is inside it -- and it has been
+that way since the job's FIRST shipped version (`.versions/v1/
+compose.yaml`, 85,242 bytes of JPEG).
+
+Every existence check passed. The file was there, and it was not empty.
+
+The mechanism, read off the deployed build:
+
+1. `image_generate` saves its render under `_declared_render_name` --
+   the contract's name, which is the job's **ENTRY**;
+2. the job's entry is `compose.yaml`, which is **code**, so a picture
+   was written over the job's front door;
+3. `_conform_render` -- the step that exists precisely to make a file
+   agree with its name -- read `EXTENSION_FORMATS.get(".yaml")`, found
+   nothing, and concluded there was nothing to do. v2.2.125 fixed this
+   shape in the other direction (a file named `.png` holding JPEG
+   bytes); the reverse was not covered at all;
+4. the declared-file check asked "is the file on disk?" and never asked
+   "is the file on disk **the file the job declared**?".
+
+So the job had a picture for an entry point, a reviewer who could not
+rule on it, and no check anywhere that could say so.
+
+**The fix.** A render may only be saved under a name that **claims to be
+a render**. The reader is `imagecheck.EXTENSION_FORMATS` -- one reader
+for one contract -- and it is asked through `_is_a_render_name`.
+
+A job that asks for one picture (`poster.png`) is unaffected: v2.2.124
+stands, and the render still lands under the contract's name. A web app
+whose entry is `compose.yaml` is not: the render keeps its own
+`image-0.png` name, and the model is **told why**, because a model that
+is not told looks for its render in the declared file, finds it missing,
+and asks the kernel to write a file that is already there.
+
+`_conform_render` now covers the direction it did not: image bytes under
+a name that does not claim an image are renamed after the truth, and the
+declared file they were wearing is then **missing** -- which is the
+truth, and the customer is told.
+
+**Measured.**
+
+`agentkernel/tests/test_v2296_a_render_is_not_written_over_a_declared_file.py`
+-- **4 of 11 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
+### 10.200 THE DECLARED-FILE CHECK READS THE BYTES (v2.2.297)
+
+**Problem.** v2.2.296 stops the picture from being written over the
+declared file. It does not stop a file that is ALREADY there from
+passing as the file the job declared -- and the customer's job has had
+one since its first shipped version.
+
+A file that is on disk is not automatically the file the job declared.
+The check asked "is the file on disk?" and never asked "is the file on
+disk **the file the job declared**?".
+
+**The fix.** The check asks the question in the direction that hid the
+most: a file whose **name** says "code" and whose **bytes** say
+"picture".
+
+A declared file whose name claims text and whose bytes are an image is
+**owed**: the worker is told to write it, and the log says why, naming
+the file and the truth. The reader is `tools._missing_declared_files` --
+the ONE place that decides whether the deliverable is complete, so the
+reviewer and the delivery gate cannot disagree about it.
+
+The rule is deliberately narrow. A name with **no** extension is not a
+lie, it is a file with an odd name, and the kernel does not invent a
+contract the brief did not ask for. A real `compose.yaml` and a real
+`icon.png` are not owed, exactly as before.
+
+**Measured.**
+
+`agentkernel/tests/test_v2296_a_render_is_not_written_over_a_declared_file.py`
+-- the same file, the same 4 of 11 failing on the pre-fix tree on the
+assertion and not on an import.
+
 ### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.173)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -11859,7 +11947,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.287** build -- the
+The final run is six briefs on the deployed **v2.2.297** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -11874,7 +11962,12 @@ exactly ONE home, whose revive cannot be killed by one bad record, whose
 refusal cap is counted per FILE across the whole job and is never
 charged to a worker for the provider's rate limit, whose pieces that own
 a file are owned by a role that can write, and whose client throttles
-itself instead of hammering the provider.
+itself instead of hammering the provider, whose kernel ASKS the COO to
+re-plan a job whose piece failed (and whose ask is capped and ends in a
+STATE), whose file is the path INSIDE the job folder, whose ask says
+what is wrong in the deliverable's OWN terms, whose job has exactly ONE
+shipper, whose production bar NAMES the file that must carry the proof,
+and whose render is never written over a file the job declared.
 
 It has not been taken yet. The run before it found a defect, the fix for
 that defect is the build this run measures, and a measurement is only
@@ -12087,7 +12180,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.170**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.171**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.172**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.287**: not taken yet.
+* **v2.2.287**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.297**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What still does not work

@@ -70,7 +70,14 @@ RUNS: list[tuple[str, str | None]] = [
     # about to change. Its report was never flushed, so its numbers are in
     # UNREPORTED -- read off the live run, not invented.
     ("v2.2.172", None),
-    # v2.2.287: the FINAL run, on the build that ships: the recovered
+    # v2.2.287: the run that was STOPPED because its build was about to
+    # change. The measurement was measuring v2.2.289, and the fix batch
+    # replaced it -- so the run was cancelled while its first brief
+    # (the customer's Neuragreet brief) was still going, and its report
+    # was never flushed. Its numbers are in UNREPORTED: read off the
+    # live run, not invented.
+    ("v2.2.287", None),
+    # v2.2.297: the FINAL run, on the build that ships: the recovered
     # v2.2.174-v2.2.274 batch, the job's own conversation (v2.2.275), the
     # quality bar (v2.2.276), the kernel's own files (v2.2.277), the job's
     # transcript (v2.2.278), the hand-over gate (v2.2.279), a pass that
@@ -78,13 +85,16 @@ RUNS: list[tuple[str, str | None]] = [
     # (v2.2.281), a job that follows its company (v2.2.282), a late
     # answer that is an answer (v2.2.283), one job with one home
     # (v2.2.284), a revived piece that never crashes the revive
-    # (v2.2.285), only a role that can write owns a piece (v2.2.286) and
-    # a throttle rather than a hammer (v2.2.287).
-    #
-    # The v2.2.283 run was never taken: the build it would have measured
-    # changed before it could start, and a measurement is only worth
-    # taking on the build that ships.
-    ("v2.2.287", "evals/live-report-stress-v2287.json"),
+    # (v2.2.285), only a role that can write owns a piece (v2.2.286), a
+    # throttle rather than a hammer (v2.2.287), one key for the same
+    # file (v2.2.289), a kernel that asks the COO to re-plan (v2.2.290),
+    # the file that is the path inside the job folder (v2.2.291), an
+    # ask that is capped and says what is wrong (v2.2.292, v2.2.293),
+    # one shipper (v2.2.294), a production bar that names the file
+    # (v2.2.295), a render that is never written over a declared file
+    # (v2.2.296) and a declared-file check that reads the bytes
+    # (v2.2.297).
+    ("v2.2.297", "evals/live-report-stress-v2297.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -98,14 +108,21 @@ UNREPORTED: dict[str, dict] = {
     # killed before it flushed the report. The number was read off the
     # live run; the report file does not exist.
     "v2.2.172": {"briefs": 1, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.287: the run that was STOPPED because its build was about to
+    # change. It was measuring v2.2.289, the fix batch replaced that
+    # build, and the runner was killed while its first brief -- the
+    # customer's Neuragreet brief -- was still going. The report was
+    # never flushed, so there is no report file and no number to read.
+    # The number was read off the live run.
+    "v2.2.287": {"briefs": 1, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.287"
-FINAL_REPORT = "evals/live-report-stress-v2287.json"
+FINAL_LABEL = "v2.2.297"
+FINAL_REPORT = "evals/live-report-stress-v2297.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.287"
+FINAL_BUILD = "v2.2.297"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -138,7 +155,14 @@ FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"the whole job and is never charged to a worker for the "
               f"provider's rate limit, whose pieces that own a file are "
               f"owned by a role that can write, and whose client throttles "
-              f"itself instead of hammering the provider.")
+              f"itself instead of hammering the provider, whose kernel ASKS "
+              f"the COO to re-plan a job whose piece failed (and whose ask "
+              f"is capped and ends in a STATE), whose file is the path "
+              f"INSIDE the job folder, whose ask says what is wrong in the "
+              f"deliverable's OWN terms, whose job has exactly ONE shipper, "
+              f"whose production bar NAMES the file that must carry the "
+              f"proof, and whose render is never written over a file the "
+              f"job declared.")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.
