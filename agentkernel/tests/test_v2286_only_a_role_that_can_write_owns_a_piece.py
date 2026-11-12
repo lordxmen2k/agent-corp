@@ -165,6 +165,52 @@ class TestTheCapIsTheJobs(unittest.TestCase):
             self.store.get_subtask(self.piece.id), "fail",
             "the page is not good enough", self.page, ctx))
 
+    def _second_page(self, folder: str) -> tuple[Subtask, str]:
+        """A DIFFERENT file, in a different folder, with the SAME NAME.
+
+        ``frontend/index.html`` and ``public/index.html`` are two files.
+        A job that has both must not give up on one of them because the
+        other was refused.
+        """
+        path = "jobs/%s/%s/index.html" % (self.job_id, folder)
+        _write(self.job_dir / folder / "index.html",
+               "<html>the other rejected draft</html>")
+        piece = Subtask.new(
+            parent_id=self.job_id,
+            assigned_to="Programmer",
+            title="the %s page" % folder,
+            spec={"output_path": path},
+            final=True,
+        )
+        piece.state = SubtaskState.RUNNING
+        self.store.save_subtask(piece)
+        from agentkernel.tools import _record_qc_verdict
+        ctx = ToolContext(
+            role="QC", company_id=self.cid, bus=self.bus,
+            tasks=self.store, state=_State(), meter=None,
+            current_task_id=self.job_id,
+            current_subtask_id=piece.id,
+        )
+        asyncio.run(_record_qc_verdict(
+            self.store.get_subtask(piece.id), "fail",
+            "that page is not good enough either", path, ctx))
+        return piece, path
+
+    def _revision_for(self, original: Subtask, path: str) -> Subtask:
+        """A revision of ``original`` that owns ``path``."""
+        revision = Subtask.new(
+            parent_id=self.job_id,
+            assigned_to="Programmer",
+            title="%s (revision)" % original.title,
+            spec={"output_path": path,
+                  "revision_of": original.id,
+                  "qc_feedback": "the page is not good enough"},
+            final=True,
+        )
+        revision.state = SubtaskState.RUNNING
+        self.store.save_subtask(revision)
+        return revision
+
     def _revision(self, piece_id: str = "", spec_extra: dict | None = None
                   ) -> Subtask:
         spec = {"output_path": self.page,
@@ -316,6 +362,43 @@ class TestTheCapIsTheJobs(unittest.TestCase):
         self.assertEqual(
             after.state, SubtaskState.FAILED,
             "three refusals of the worker's own must still fail the piece")
+
+    def test_two_files_with_the_same_name_do_not_share_a_count(self) -> None:
+        """v2.2.289. ONE KEY FOR THE SAME FILE.
+
+        The house has ALREADY been burned by a basename comparison on
+        this very job: [10.242] (v2.2.242) fixed the same mistake for
+        the ownership reader, because "backend/src/config.ts" was never
+        the same file as "config.ts" and a piece that wrote one of them
+        owned NOTHING.
+
+        So the cap must not compare by name either. ``frontend/
+        index.html`` and ``public/index.html`` are TWO files, and a job
+        that has both must not give up on one of them because the other
+        was refused.
+        """
+        first = self._revision()
+        for _ in range(self.MAX):
+            self._age_the_refusals(first)
+            self._refuse_once(first)
+        self._age_the_refusals(first)
+        self._refuse_once(first)
+        self.assertEqual(
+            self.store.get_subtask(first.id).state, SubtaskState.FAILED,
+            "the first file must have been capped")
+
+        original, path = self._second_page("public")
+        second = self._revision_for(original, path)
+        handed, sent, _ = self._refuse_once(second)
+        self.assertFalse(handed,
+                         "the rejected bytes must not go to the QC")
+        self.assertEqual(sent, [])
+        after = self.store.get_subtask(second.id)
+        self.assertEqual(
+            after.state, SubtaskState.RUNNING,
+            "the other file has been refused ONCE and has had no chances "
+            "of its own -- it must not inherit the other file's refusals "
+            "because they share a NAME")
 
 
 class TestOnlyARoleThatCanWriteOwnsAPiece(unittest.TestCase):

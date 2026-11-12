@@ -1737,7 +1737,8 @@ def job_file_refusal_count(tasks: Any, task_id: str, sub: Any,
     if tasks is None or sub is None:
         return 0
     try:
-        want = _file_key(path) or _file_key(_piece_file_of(sub))
+        want = (_file_key(path, task_id)
+                or _file_key(_piece_file_of(sub), task_id))
     except Exception:  # noqa: BLE001
         want = ""
     if not want:
@@ -1767,7 +1768,7 @@ def job_file_refusal_count(tasks: Any, task_id: str, sub: Any,
                 ids.add(oid)
                 changed = True
                 continue
-            if _file_key(_piece_file_of(other)) == want:
+            if _file_key(_piece_file_of(other), task_id) == want:
                 ids.add(oid)
                 changed = True
     # The refusals on every piece of that file, with the burst window
@@ -1811,19 +1812,46 @@ def _piece_file_of(sub: Any) -> str:
         spec, str(getattr(sub, "deliverable_path", "") or "")) or "")
 
 
-def _file_key(path: str) -> str:
-    """The name of a file, for comparing two paths that name it.
+def _file_key(path: str, task_id: str = "") -> str:
+    """The key for "the same file", as the JOB sees it.
 
-    The job's paths are relative and the pieces' are absolute (or the
-    other way round), and the same file is named both ways in the same
-    job. So the key is the FILE NAME -- and the name carries the
-    extension, because two files of the same job can share a stem
-    (``app.ts`` and ``app.js``).
+    v2.2.289. ONE KEY FOR THE SAME FILE.
+
+    This used to be the file's NAME, and the house had ALREADY been
+    burned by that: [10.242] (v2.2.242) is the same job -- LumiGreet
+    (8d350c8a) -- and the same mistake. The kernel compared the paths by
+    BASENAME, so ``backend/src/config.ts`` was never the same file as
+    ``config.ts``, and a piece that wrote one of them owned NOTHING. The
+    reader that fixed it is ``paths.job_relative_name`` (v2.2.242): the
+    key is the path INSIDE the job folder.
+
+    So the cap uses it, and the cap answers one question the same way
+    the rest of the kernel does.
+
+    The live spellings this must cover (read off the customer's own job
+    on 2026-11-12): 805 pieces spell their file
+    ``jobs/<task_id>/<rel>``, 65 spell it the same way in
+    ``deliverable_path``, and 4 spell it as the bare job-relative path
+    ``<rel>``. All three read as the SAME key.
+
+    And the point of the whole thing: ``frontend/index.html`` and
+    ``public/index.html`` are TWO files, and a job that has both must
+    not give up on one because the other was refused.
     """
-    text = str(path or "").replace("\\", "/").rstrip("/")
+    from .paths import job_relative_name
+    text = str(path or "").replace("\\", "/").strip()
     if not text:
         return ""
-    return text.rsplit("/", 1)[-1]
+    try:
+        key = job_relative_name(text, str(task_id or ""))
+    except Exception:  # noqa: BLE001
+        key = ""
+    if key:
+        return key
+    # The reader could not name it (a path that belongs to another
+    # job's folder reads as nothing). Fall back to the name, which is
+    # what the reader would have answered for a bare file name.
+    return text.rstrip("/").rsplit("/", 1)[-1]
 
 
 def rejected_bytes_on_disk(tasks: Any, company_id: str, task_id: str,

@@ -11029,6 +11029,44 @@ on an import. The two that pass on both trees are the old cases: the
 watchdog touches nothing else about a job that is not parked, and a job
 with no marker is left alone.
 
+### 10.193 ONE KEY FOR THE SAME FILE (v2.2.289)
+
+**Problem.** Found while proving the v2.2.286 cap on the customer's own
+job. The cap is per FILE, and the key it used was the file's **NAME**.
+
+The house has ALREADY been burned by that, on this very job.
+[10.242] (v2.2.242) fixed the same mistake for the ownership reader,
+because `backend/src/config.ts` was never the same file as
+`config.ts`, and a piece that wrote one of them owned NOTHING.
+
+So the cap used a second, worse answer to a question the kernel already
+answers once. `frontend/index.html` and `public/index.html` are TWO
+files, and a job that has both would give up on one of them because the
+other was refused -- a false cap, on a file that has had no chances of
+its own.
+
+**The fix.** The cap reads its key through `paths.job_relative_name` --
+the reader v2.2.242 put in place: the path **inside the job folder**.
+
+The live spellings it has to cover were read off the customer's own job
+on 2026-11-12:
+
+```
+spec.output_path:   jobs/<id>/...                 805 pieces
+deliverable_path:   jobs/<id>/...                  65 pieces
+deliverable_path:   job-relative (with folder)      4 pieces
+```
+
+and all three read as the same key.
+
+#### Measured
+
+`agentkernel/tests/test_v2286_only_a_role_that_can_write_owns_a_piece.py`
+-- **1 of 11 checks fails on the pre-fix tree**, on the assertion and
+not on an import. The pre-fix tree capped `public/index.html` after
+**one** refusal, because `index.html` in another folder had already
+been refused three times.
+
 ### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.173)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -11801,16 +11839,20 @@ with a known defect is not the build that ships.**
 
 **What this run did not measure.** The last complete run measured the
 **v2.2.161** build, and this release ships **v2.2.164** through
-**v2.2.276** on top of it -- the job list, the README, the readable
+**v2.2.288** on top of it -- the job list, the README, the readable
 conversation, the orphan sweep that caused the v2.2.165 zero, the NULL
 pin that put a seam in the middle of the list, the dead-edge repair
 that caused the v2.2.170 zero, the fingerprint the QC now records, the
 cap on the refusal that followed, the recovered v2.2.174-v2.2.274
-batch (one file, one owner, one piece), the job's own conversation, and
-the quality bar. All
+batch (one file, one owner, one piece), the job's own conversation, the
+quality bar, the hand-over gate, a pass that carries a reason, a state
+that follows the job, a job that follows its company, a late answer
+that is an answer, one job with one home, a revive that cannot be
+killed by one bad record, only a role that can write owning a piece,
+and a throttle instead of a hammer. All
 of them land AFTER that run, so it is not the measurement of the build
 that ships: the run that closes the release is taken on the deployed
-**v2.2.276** build, and it is the one the tables above are waiting for.
+**v2.2.287** build, and it is the one the tables above are waiting for.
 <!-- measurement:findings END -->
 
 <!-- measurement:comparison START -->

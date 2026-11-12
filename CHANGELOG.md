@@ -2580,6 +2580,34 @@ on an import. The two that pass on both trees are the old cases: the
 watchdog touches nothing else about a job that is not parked, and a job
 with no marker is left alone.
 
+## v2.2.289 -- 2026-11-12
+
+**ONE KEY FOR THE SAME FILE.**
+
+Found while proving the v2.2.286 cap on the customer's own job. The cap
+is per FILE, and the key it used was the file's **NAME**. The house has
+ALREADY been burned by that, on this very job: [10.242] (v2.2.242) fixed
+the same mistake for the ownership reader, because
+`backend/src/config.ts` was never the same file as `config.ts`, and a
+piece that wrote one of them owned NOTHING.
+
+So the cap used a second, worse answer to a question the kernel already
+answers once. `frontend/index.html` and `public/index.html` are TWO
+files, and a job that has both would give up on one of them because the
+other was refused -- a false cap, on a file that has had no chances of
+its own.
+
+The cap now reads the key through `paths.job_relative_name`, the reader
+v2.2.242 put in place: the path INSIDE the job folder. The live
+spellings it has to cover were read off the customer's own job -- 805
+pieces spell their file `jobs/<task_id>/<rel>`, 65 spell it the same way
+in `deliverable_path`, and 4 spell it as the bare job-relative path --
+and all three read as the same key. [10.193]
+
+`agentkernel/tests/test_v2286_only_a_role_that_can_write_owns_a_piece.py`
+-- **1 of 11 checks fails on the pre-fix tree**, on the assertion and
+not on an import.
+
 ## The measurement -- v2.2.145 to v2.2.277 -- 2026-10-26
 
 **Five briefs, sixteen runs, and the number the product actually earns.**
