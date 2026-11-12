@@ -4928,6 +4928,55 @@ def _assign_the_files_the_pieces_claim(ctx: Any, task_id: str,
     return out
 
 
+def failed_pieces_for_a_file(task_id: str, failed_subs: list[Any],
+                             out_path: str) -> list[Any]:
+    """Every FAILED piece that owned this file.
+
+    v2.2.291. THE FILE IS THE PATH INSIDE THE JOB FOLDER.
+
+    The comparison used to be by BASENAME, and a basename is not a
+    file: "backend/migrations/001_initial.sql" and
+    "seed/001_initial.sql" are two files, and the plan that replaced one
+    of them was taken for a revision of the other.
+
+    The key is the one the rest of the kernel uses (v2.2.242): the path
+    relative to the job folder. A path in ANOTHER job's folder is not
+    this job's file at all and reads as nothing.
+
+    And EVERY piece that owned the file is returned, not just the first
+    one. One file can have several failed attempts, and the job cannot
+    ship while ANY of them is FAILED -- the ship gate skips the job on a
+    failed piece (v2.2.57). So replacing only the first one left the
+    others FAILED, and the job could neither ship nor fail: it spun.
+
+    Live proof -- the customer's LumiGreet job (8d350c8a), measured on
+    the v2.2.289 build. TWO failed pieces owned
+    "backend/migrations/001_initial.sql" (28041195 and df68c9a0) and a
+    third owned "frontend/public/manifest.webmanifest". The gate logged
+    "has FAILED subtask; skipping" 91 times, the kernel said four times
+    that it was "failing the piece so the COO can re-plan", and the COO
+    was never asked: the plan was locked, and the re-plan the COO would
+    have sent would have replaced ONE of the two and left the other
+    FAILED for ever.
+
+    The list is ordered oldest first, so the LAST one is the direct
+    predecessor -- the attempt the new piece replaces.
+    """
+    rel = job_relative_name(out_path, task_id) if out_path else ""
+    if not rel:
+        return []
+    owned: list[Any] = []
+    for fs in failed_subs or []:
+        fs_path = piece_output_path(
+            getattr(fs, "spec", None) or {},
+            str(getattr(fs, "deliverable_path", "") or ""))
+        fs_rel = job_relative_name(fs_path, task_id) if fs_path else ""
+        if fs_rel and fs_rel == rel:
+            owned.append(fs)
+    owned.sort(key=lambda s: float(getattr(s, "created_at", 0) or 0))
+    return owned
+
+
 @tool(
     name="submit_plan",
     description=(
@@ -5119,59 +5168,78 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             # of the locked plan.
             out_path = piece_output_path(
                 ispec, str(item.get("output_path") or ""))
-            out_name = out_path.rsplit("/", 1)[-1].strip() if out_path else ""
-            if not out_name:
+            # v2.2.291. THE FILE IS THE PATH INSIDE THE JOB FOLDER, AND
+            # EVERY FAILED PIECE THAT OWNED IT IS REPLACED.
+            #
+            # The reader is ``failed_pieces_for_a_file`` -- one reader
+            # for one contract -- and the reason it exists is in that
+            # function's docstring: the comparison used to be by
+            # BASENAME, and one file can have SEVERAL failed attempts.
+            # Replacing only the first left the others FAILED, and the
+            # ship gate skips a job on a failed piece, so the job could
+            # neither ship nor fail.
+            owned_by = failed_pieces_for_a_file(
+                task_id, failed_subs, out_path)
+            if not owned_by:
                 continue
-            for fs in failed_subs:
-                fs_path = piece_output_path(
-                    getattr(fs, "spec", None) or {},
-                    str(getattr(fs, "deliverable_path", "") or ""))
-                fs_name = fs_path.rsplit("/", 1)[-1].strip() if fs_path else ""
-                if fs_name and fs_name == out_name:
-                    is_revision = True
-                    revision_targets.add(fs.id)
-                    # Stamp it on the item so the rest of the flow
-                    # (and the worker) sees it too.
-                    ispec["revision_of"] = fs.id
-                    if not ispec.get("qc_feedback"):
-                        # v2.2.239. THE NOTES MUST DESCRIBE THE FILE ON
-                        # DISK, HERE TOO.
-                        #
-                        # This path stamped the failed piece's own
-                        # ``last_notes`` -- the reviewer's verdict on the
-                        # version that piece wrote -- with no word about
-                        # whether that version is still on disk. The ONE
-                        # reader (``paths.piece_redo_notes``) now answers
-                        # that question, and it also says when the file
-                        # has moved on, so the worker is not sent to
-                        # re-fix bytes that are already gone.
-                        #
-                        # Live proof -- the Neuragreet web-app job
-                        # (13f6a6c9), measured on the v2.2.237 build: the
-                        # replacement piece carried the reviewer's real
-                        # verdict ("four defects remain") but told the
-                        # worker "the file on disk is the version that was
-                        # rejected", which it was not -- the four defects
-                        # were already fixed in the file on disk.
-                        try:
-                            from .paths import piece_redo_notes
-                            _hash = _file_content_hash(
-                                str(getattr(ctx, "company_id", "") or ""),
-                                str(task_id or ""), out_path)
-                        except Exception:  # noqa: BLE001
-                            _hash = ""
-                        try:
-                            ispec["qc_feedback"] = piece_redo_notes(
-                                ctx.tasks, str(task_id or ""), fs.id,
-                                current_hash=_hash)
-                        except Exception:  # noqa: BLE001
-                            ispec["qc_feedback"] = fs.last_notes
-                    log.info(
-                        "submit_plan: inferred a revision of subtask %s "
-                        "(the plan reuses its output_path)",
-                        fs.id[:8],
-                    )
-                    break
+            is_revision = True
+            # The most recent attempt is the direct predecessor -- the one
+            # the worker is replacing -- and every earlier attempt for the
+            # same file is superseded with it.
+            for fs in owned_by:
+                revision_targets.add(fs.id)
+            fs = owned_by[-1]
+            # Stamp it on the item so the rest of the flow
+            # (and the worker) sees it too.
+            ispec["revision_of"] = fs.id
+            if not ispec.get("qc_feedback"):
+                # v2.2.239. THE NOTES MUST DESCRIBE THE FILE ON
+                # DISK, HERE TOO.
+                #
+                # This path stamped the failed piece's own
+                # ``last_notes`` -- the reviewer's verdict on the
+                # version that piece wrote -- with no word about
+                # whether that version is still on disk. The ONE
+                # reader (``paths.piece_redo_notes``) now answers
+                # that question, and it also says when the file
+                # has moved on, so the worker is not sent to
+                # re-fix bytes that are already gone.
+                #
+                # Live proof -- the Neuragreet web-app job
+                # (13f6a6c9), measured on the v2.2.237 build: the
+                # replacement piece carried the reviewer's real
+                # verdict ("four defects remain") but told the
+                # worker "the file on disk is the version that was
+                # rejected", which it was not -- the four defects
+                # were already fixed in the file on disk.
+                try:
+                    from .paths import piece_redo_notes
+                    _hash = _file_content_hash(
+                        str(getattr(ctx, "company_id", "") or ""),
+                        str(task_id or ""), out_path)
+                except Exception:  # noqa: BLE001
+                    _hash = ""
+                try:
+                    ispec["qc_feedback"] = piece_redo_notes(
+                        ctx.tasks, str(task_id or ""), fs.id,
+                        current_hash=_hash)
+                except Exception:  # noqa: BLE001
+                    ispec["qc_feedback"] = fs.last_notes
+            log.info(
+                "submit_plan: inferred a revision of subtask %s "
+                "(the plan reuses its output_path)",
+                fs.id[:8],
+            )
+            if len(owned_by) > 1:
+                # v2.2.291. Every earlier attempt at the SAME file is
+                # superseded with it -- otherwise one of them stays
+                # FAILED and the ship gate skips the job for ever.
+                log.info(
+                    "submit_plan: the revision also replaces %d earlier "
+                    "failed attempt(s) of the same file: %s",
+                    len(owned_by) - 1,
+                    ", ".join(s.id[:8] for s in owned_by[:-1]),
+                )
             if is_revision:
                 break
 
@@ -7993,6 +8061,47 @@ def _delivers_the_whole_set(ctx: Any, sub: Any, parent_id: str,
         siblings = []
     if not siblings:
         return True
+    # v2.2.294. ONE SHIPPER.
+    #
+    # The rule below reads "if the plan marked a piece final, that piece
+    # delivers the set". With ONE final piece that is right. With SEVERAL
+    # final pieces it is wrong twice over: every one of them owns the whole
+    # set, so a problem with the set is reported to all of them, and none
+    # of them is the shipper anybody can name.
+    #
+    # Live proof -- the customer's LumiGreet job (8d350c8a), measured on
+    # the v2.2.289 build. The job had 27 pieces marked final -- every
+    # revision inherited the flag -- and TWO of them were live: 1ae1ff7a
+    # (backend/src/worker.ts) and c10bc214 (infra/compose.production.yaml).
+    # Both owned all 28 declared files, so the production bar told BOTH
+    # of them "the deliverable has no proof of a server component", and
+    # the force-progress gate told BOTH of them to fix it. Two workers
+    # were each told to fix a problem that is the WHOLE SET's, and the
+    # set's shipper was nobody in particular.
+    #
+    # The v2.2.160 rule already answers this: when the plan does not say
+    # who ships, the shipper is the LAST live claimant, because the
+    # shipper assembles last. That rule is used here -- and only here --
+    # when the plan names more than one live shipper, which is the only
+    # case where "the piece the plan marked final" does not name ONE
+    # piece.
+    #
+    # A plan with zero or one live final piece behaves exactly as before.
+    # A piece that is superseded or failed cannot ship anything: it will
+    # never write another byte. So the shipper is always a LIVE piece.
+    _sub_state = str(getattr(getattr(sub, "state", ""), "value",
+                              getattr(sub, "state", "")) or "")
+    if _sub_state in ("superseded", "failed"):
+        return False
+    live_finals = [
+        s for s in siblings
+        if getattr(s, "final", False)
+        and str(getattr(getattr(s, "state", ""), "value",
+                        getattr(s, "state", "")) or "") not in
+        ("superseded", "failed")
+    ]
+    if len(live_finals) > 1:
+        return _ships_by_claim(ctx, sub, parent_id, siblings, declared)
     if any(getattr(s, "final", False) for s in siblings):
         return bool(getattr(sub, "final", False))
     return _ships_by_claim(ctx, sub, parent_id, siblings, declared)

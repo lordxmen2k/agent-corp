@@ -36,6 +36,38 @@ from . import task_flow
 # the company subprocess the first time the log hit the rotation cap.
 log = logging.getLogger("agentkernel.bus")
 
+
+def _max_replan_asks() -> int:
+    """How many times the kernel may ask the COO to re-plan one job.
+
+    v2.2.290. The asks are an INTERVENTION, and an intervention with no
+    cap is a loop: the gate runs every fifteen seconds, so an uncapped
+    ask is a message every fifteen seconds for ever.
+
+    The cap ends in a STATE -- the job FAILS with the truth -- because a
+    job that cannot ship must not spin for ever. Three is the same number
+    the stall watchdog gives a worker, and it is the same number the
+    hand-over refusal gives a piece (v2.2.279).
+    """
+    try:
+        return max(1, int(os.environ.get("AGENT_REPLAN_MAX", "3")))
+    except (TypeError, ValueError):
+        return 3
+
+
+def _replan_backoff_seconds() -> float:
+    """How long the kernel waits before asking the COO again.
+
+    v2.2.290. The COO is a worker like any other: it may be mid-turn. A
+    backoff of five minutes is long enough for a plan to be written and
+    short enough that a job is not left for hours.
+    """
+    try:
+        return max(0.0, float(
+            os.environ.get("AGENT_REPLAN_BACKOFF_SECONDS", "300")))
+    except (TypeError, ValueError):
+        return 300.0
+
 # v2.2.275: the file a JOB's conversation is kept in, next to its
 # deliverable, and the cap on that file.
 #
@@ -1349,6 +1381,26 @@ class MessageBus:
                                            cid, str(t.get("id") or ""), s)]
                     if blocking_failed:
                         log.info("auto-deliver: task %s has FAILED subtask; skipping", t["id"][:8])
+                        # v2.2.290. THE KERNEL ASKS.
+                        #
+                        # The gate is the thing that KNOWS this job cannot
+                        # ship while a piece is FAILED, and it knows it
+                        # every fifteen seconds. So it asks the COO to
+                        # re-plan -- ONCE per window, with a durable
+                        # count, and at the cap the job FAILS with the
+                        # truth instead of spinning.
+                        #
+                        # Live proof -- the customer's LumiGreet job
+                        # (8d350c8a), measured on the v2.2.289 build: the
+                        # gate logged this line NINETY-ONE times and the
+                        # COO was never asked. Not once, in nine hours.
+                        try:
+                            await self._request_a_replan_for_failed_pieces(
+                                str(t.get("id") or ""))
+                        except Exception:  # noqa: BLE001
+                            log.exception(
+                                "auto-deliver: could not ask the COO to "
+                                "re-plan %s", t["id"][:8])
                         continue
                     # v2.2.8: do NOT ship while QC has not ruled yet.
                     #
@@ -2700,7 +2752,7 @@ class MessageBus:
         return True
 
     async def _fail_stalled_task(self, task_id: str, role: str,
-                                 tries: int) -> None:
+                                 tries: int, because: str = "") -> None:
         """Give up on a job nobody is working on, and say so.
 
         v2.2.42. The stall watchdog could re-ask a worker forever. A
@@ -2772,6 +2824,12 @@ class MessageBus:
                 "after %d re-asks (limit %d): %s"
                 % (names, tries, _max_stall_reasks(), notes)
             )
+        # v2.2.290. The caller knows WHY it is giving up, and the customer
+        # reads this reason -- so the caller's reason wins over the
+        # default one. There is ONE place that ends a job, and the
+        # reason it writes is the truth about that job.
+        if because:
+            reason = because
         try:
             t = store.get(task_id)
         except Exception:  # noqa: BLE001
@@ -2970,6 +3028,206 @@ class MessageBus:
             ids.append(s.id)
             feedback[s.id] = _failure_reason(s)
         return ids, feedback
+
+    async def _publish_a_revision_request(self, task_id: str) -> bool:
+        """Ask the COO to re-plan a job that owes a revision.
+
+        v2.2.290. ONE REQUEST, TWO CALLERS.
+
+        The stall watchdog has always asked the COO this question. The
+        auto-deliver gate asks it too now -- because the gate is the
+        thing that KNOWS a job cannot ship while a piece is FAILED, and
+        it knows it every fifteen seconds.
+
+        Live proof -- the customer's LumiGreet job (8d350c8a), measured
+        on the v2.2.289 build. The gate logged "auto-deliver: task
+        8d350c8a has FAILED subtask; skipping" NINETY-ONE times, and
+        the kernel said four times that it was "failing the piece so the
+        COO can re-plan". The COO was never asked. Not once, in nine
+        hours: the company log holds 416,606 lines and the job never
+        moved.
+
+        The request says exactly what to do and carries the plan items
+        ready to be copied into the next submit_plan call, so the COO is
+        not left to work out which file a replacement has to write.
+        """
+        from .message import Message, MessageKind
+
+        task = None
+        getter = getattr(self, "_task_lookup_fn", None)
+        if getter is not None:
+            try:
+                task = getter(task_id)
+            except Exception:  # noqa: BLE001
+                task = None
+        if task is None:
+            return False
+        spec = task.spec if isinstance(task.spec, dict) else {"text": str(task.spec or "")}
+        failed, feedback = self._failed_subtasks(task_id)
+        if not failed:
+            # The watchdog DETECTED the stall and the recovery found no
+            # failed piece to replace. That is a contradiction, and it
+            # must be visible: the silent return here is exactly what
+            # let the Verdem job hang while the log said "re-asking
+            # COO".
+            log.warning(
+                "stall watchdog: task %s owes a revision but no "
+                "failed subtask was found; nobody was re-asked",
+                task_id[:8])
+            return False
+        body = {
+            "text": ("Revision needed. A piece of this job failed "
+                     "-- the notes for each failed subtask say "
+                     "why. Call submit_plan ONCE with a "
+                     "replacement subtask per failed subtask: same "
+                     "role, same output_path, "
+                     "spec.revision_of=<old subtask_id>, "
+                     "spec.qc_feedback=<the failure notes "
+                     "verbatim>."),
+            "task_id": task_id,
+            "title": getattr(task, "title", ""),
+            "failed_subtask_ids": failed,
+            "qc_feedback": feedback,
+            "brief": brief_contract.brief_text(spec),
+            "shared_brief": spec.get("shared_brief", ""),
+            "limits": spec.get("limits", {}),
+            "is_revision": True,
+            "stall_recovery": True,
+        }
+        # v2.2.159: NAME THE FILE, and hand over the replacement payload.
+        #
+        # The request above says "same output_path" and never says WHICH
+        # path. The live Tico Coffee brew calculator (job db281b55)
+        # proved what that costs: the COO reported it could not work out
+        # the path ("there is no edit path to an existing subtask, so
+        # deliverable_path cannot be set"), gave up, and the job sat in
+        # qc_review with a failed deliverable until the eval gave up on
+        # it.
+        #
+        # The kernel KNOWS the path -- it is the piece's own file, read
+        # by the one reader -- so the request says it, and it carries the
+        # plan items ready to be copied into the next submit_plan call.
+        store = getattr(self, "_task_store", None)
+        replacements = failed_piece_replacements(
+            store, task_id, hash_reader=self._hash_reader(task_id))
+        if replacements:
+            paths_by_id = {
+                r["subtask_id"]: r["output_path"] for r in replacements
+            }
+            named = "; ".join(
+                "%s -> %s" % (sid[:8], p or "(no path declared)")
+                for sid, p in paths_by_id.items())
+            body["text"] += (
+                " The output_path each replacement MUST reuse is: "
+                + named + ".")
+            body["output_paths"] = paths_by_id
+            body["replacements"] = replacements
+            body["subtasks"] = replacement_plan_payload(replacements)
+        await self.publish(Message.new(
+            from_role="HARNESS", to_role="COO", kind=MessageKind.REQUEST,
+            body=body, task_id=task_id,
+            company_id=self._company_id_for(task_id) or "",
+        ))
+        return True
+
+    async def _request_a_replan_for_failed_pieces(self, task_id: str) -> bool:
+        """Ask the COO to re-plan a job whose piece failed, ONCE.
+
+        v2.2.290. THE KERNEL PROMISES, AND NOW IT ASKS.
+
+        The kernel fails a piece "so the COO can re-plan it". That
+        sentence is a PROMISE, and for nine hours the customer's job was
+        kept on the strength of it -- while nothing asked the COO
+        anything at all.
+
+        So the gate that finds the job blocked asks. It asks ONCE per
+        job per window, it counts the asks DURABLY (the bus is
+        recreated, and a cap that resets on a restart is not a cap), and
+        at the cap it ends in a STATE: the job FAILS with the truth in a
+        note, because a job that cannot ship must not spin for ever.
+
+        Returns whether a request was published.
+        """
+        if not task_id:
+            return False
+        asked = int(self._replan_asked.get(task_id, 0))
+        max_asks = _max_replan_asks()
+        if asked > max_asks:
+            # The job has already been failed. Asking again is the loop.
+            return False
+        if asked >= max_asks:
+            # v2.2.290. THE CAP ENDS IN A STATE.
+            #
+            # The COO was asked and did not re-plan. Asking again is the
+            # loop. The job cannot ship while a piece is FAILED, so the
+            # job FAILS -- with the truth, so the customer is not left
+            # waiting for a delivery that is never coming.
+            await self._fail_a_job_that_cannot_be_replanned(task_id)
+            # One past the cap: the job is failed and must not be failed
+            # again on the next tick.
+            self._replan_asked[task_id] = asked + 1
+            self._save_state()
+            return False
+        backoff = _replan_backoff_seconds()
+        last = float(self._replan_asked_at.get(task_id, 0.0) or 0.0)
+        now = time.time()
+        if last and (now - last) < backoff:
+            return False
+        published = False
+        try:
+            published = await self._publish_a_revision_request(task_id)
+        except Exception:  # noqa: BLE001
+            log.exception("auto-deliver: could not ask the COO to re-plan %s",
+                          task_id[:8])
+        if published:
+            self._replan_asked[task_id] = asked + 1
+            self._replan_asked_at[task_id] = now
+            self._save_state()
+            try:
+                self.crutch_counters["replan_requested_for_failed_piece"] = (
+                    self.crutch_counters.get(
+                        "replan_requested_for_failed_piece", 0) + 1)
+            except Exception:  # noqa: BLE001
+                pass
+            log.info(
+                "auto-deliver: task %s has a FAILED piece; asked the COO to "
+                "re-plan it (ask %d of %d)",
+                task_id[:8], asked + 1, max_asks,
+            )
+        return published
+
+    async def _fail_a_job_that_cannot_be_replanned(self, task_id: str) -> None:
+        """End a job whose piece failed and whose plan nobody would fix.
+
+        v2.2.290. A job that cannot ship must not spin for ever.
+
+        There is ONE place that ends a job -- ``_fail_stalled_task`` --
+        and it closes the open pieces, records the reason and tells the
+        owner. This method is the caller that knows WHY, so it passes the
+        reason and lets that place do the work.
+        """
+        try:
+            failed, feedback = self._failed_subtasks(task_id)
+        except Exception:  # noqa: BLE001
+            failed, feedback = [], {}
+        names = ", ".join(f[:8] for f in failed) or "(none)"
+        reason = (
+            "the job could not be completed: %d piece(s) of it failed and "
+            "the plan was never replaced after %d request(s) to the COO, "
+            "so the deliverable is still owed for: %s"
+            % (len(failed), int(self._replan_asked.get(task_id, 0)), names)
+        )
+        if feedback:
+            first = sorted(feedback.items())[:2]
+            reason += " -- " + "; ".join(
+                "%s: %s" % (sid[:8], str(note)[:200]) for sid, note in first)
+        try:
+            await self._fail_stalled_task(
+                task_id, "COO", int(self._replan_asked.get(task_id, 0)),
+                because=reason)
+        except Exception:  # noqa: BLE001
+            log.exception("auto-deliver: could not fail the un-replannable "
+                          "job %s", task_id[:8])
 
     def _blocked_by_dead_dependency(self, task_id: str) -> list[tuple[str, str]]:
         """The pieces that are blocked on a dependency that cannot pass.
@@ -3956,75 +4214,13 @@ class MessageBus:
                 # by the COO itself -- and the COO is the one reading
                 # this. A request that misstates why would have the COO
                 # look for a QC verdict that does not exist.
-                failed, feedback = self._failed_subtasks(task_id)
-                if not failed:
-                    # The watchdog DETECTED the stall and the recovery
-                    # found no failed piece to replace. That is a
-                    # contradiction, and it must be visible: the silent
-                    # return here is exactly what let the Verdem job
-                    # hang while the log said "re-asking COO".
-                    log.warning(
-                        "stall watchdog: task %s owes a revision but no "
-                        "failed subtask was found; nobody was re-asked",
-                        task_id[:8])
-                    return False
-                body = {
-                    "text": ("Revision needed. A piece of this job failed "
-                             "-- the notes for each failed subtask say "
-                             "why. Call submit_plan ONCE with a "
-                             "replacement subtask per failed subtask: same "
-                             "role, same output_path, "
-                             "spec.revision_of=<old subtask_id>, "
-                             "spec.qc_feedback=<the failure notes "
-                             "verbatim>."),
-                    "task_id": task_id,
-                    "title": getattr(task, "title", ""),
-                    "failed_subtask_ids": failed,
-                    "qc_feedback": feedback,
-                    "brief": brief_contract.brief_text(spec),
-                    "shared_brief": spec.get("shared_brief", ""),
-                    "limits": spec.get("limits", {}),
-                    "is_revision": True,
-                    "stall_recovery": True,
-                }
-                # v2.2.159: NAME THE FILE, and hand over the replacement
-                # payload.
+                # v2.2.290. THE REQUEST IS BUILT IN ONE PLACE.
                 #
-                # The request above says "same output_path" and never
-                # says WHICH path. The live Tico Coffee brew calculator
-                # (job db281b55) proved what that costs: the COO
-                # reported it could not work out the path ("there is no
-                # edit path to an existing subtask, so deliverable_path
-                # cannot be set"), gave up, and the job sat in
-                # qc_review with a failed deliverable until the eval
-                # gave up on it.
-                #
-                # The kernel KNOWS the path -- it is the piece's own
-                # file, read by the one reader -- so the request says
-                # it, and it carries the plan items ready to be copied
-                # into the next submit_plan call.
-                store = getattr(self, "_task_store", None)
-                replacements = failed_piece_replacements(
-                    store, task_id, hash_reader=self._hash_reader(task_id))
-                if replacements:
-                    paths_by_id = {
-                        r["subtask_id"]: r["output_path"] for r in replacements
-                    }
-                    named = "; ".join(
-                        "%s -> %s" % (sid[:8], p or "(no path declared)")
-                        for sid, p in paths_by_id.items())
-                    body["text"] += (
-                        " The output_path each replacement MUST reuse is: "
-                        + named + ".")
-                    body["output_paths"] = paths_by_id
-                    body["replacements"] = replacements
-                    body["subtasks"] = replacement_plan_payload(replacements)
-                await self.publish(Message.new(
-                    from_role="HARNESS", to_role="COO", kind=MessageKind.REQUEST,
-                    body=body, task_id=task_id,
-                    company_id=self._company_id_for(task_id) or "",
-                ))
-                return True
+                # The auto-deliver gate asks the same question for the
+                # same reason -- a job whose piece failed cannot ship --
+                # and the two requests must not drift apart. So both ask
+                # through this one builder.
+                return await self._publish_a_revision_request(task_id)
             body = self._build_coo_delegation_body(
                 task_id=task_id,
                 barrier_id="",
@@ -4265,6 +4461,11 @@ class MessageBus:
             # inside a turn, and the job dies with nothing to show.
             # Live: the LumiGreet job 6c9ecc95, twice.
             "piece_too_broad_refused": 0,
+            # v2.2.290. THE KERNEL ASKED THE COO TO RE-PLAN. It is an
+            # INTERVENTION, so it counts against the quality budget: the
+            # kernel had to step in because a piece failed and the job
+            # could not ship.
+            "replan_requested_for_failed_piece": 0,
             "ceo_fanout_turn_end": 0,        # CEO turn ended after asking Sales+CFO
             # v2.2.125: the kernel watched the declared deliverable and
             # counted the times the worker replaced it.
@@ -4588,6 +4789,19 @@ class MessageBus:
         # a task. The watchdog had no cap, so a worker that could not
         # produce its file was re-asked forever and the job hung.
         self._stall_reask_count: dict[str, int] = {}
+
+        # v2.2.290. HOW MANY TIMES THE KERNEL HAS ASKED THE COO TO
+        # RE-PLAN A JOB.
+        #
+        # A job whose piece failed is a job the COO must re-plan, and the
+        # kernel has to ASK. The count is per job and it is DURABLE: the
+        # bus is recreated, and a cap that resets on a restart is not a
+        # cap.
+        self._replan_asked: dict[str, int] = {}
+
+        # v2.2.290. WHEN the kernel last asked, so the asks are spaced
+        # out instead of arriving every fifteen seconds.
+        self._replan_asked_at: dict[str, float] = {}
 
         # v2.2.19: restore the persisted kernel state LAST, so every
         # dictionary it writes into already exists. See the note at
@@ -5915,6 +6129,19 @@ class MessageBus:
                     self._stall_reask_count[str(task_id)] = int(tries)
                 except (TypeError, ValueError):
                     continue
+            # v2.2.290. The re-plan asks are durable for the same
+            # reason the stall re-asks are: a cap that resets on a
+            # restart is not a cap.
+            for task_id, tries in (state.get("replan_asked") or {}).items():
+                try:
+                    self._replan_asked[str(task_id)] = int(tries)
+                except (TypeError, ValueError):
+                    continue
+            for task_id, when in (state.get("replan_asked_at") or {}).items():
+                try:
+                    self._replan_asked_at[str(task_id)] = float(when)
+                except (TypeError, ValueError):
+                    continue
         except Exception as e:
             import logging
             logging.getLogger("agentkernel").warning(
@@ -5935,6 +6162,11 @@ class MessageBus:
                 "crutch_counters": self.crutch_counters,
                 "task_abandoned": self._task_abandoned,
                 "barrier_timeout_count": self._barrier_timeout_count,
+                # v2.2.290. How many times the COO was asked to re-plan
+                # each job. Durable: the bus is recreated, and a cap that
+                # resets on a restart is not a cap.
+                "replan_asked": self._replan_asked,
+                "replan_asked_at": self._replan_asked_at,
                 "all_final_passed_emitted": self._all_final_passed_emitted,
                 "quality_budget_escalated": sorted(self._quality_budget_escalated),
                 "crutch_per_task": self.crutch_counters.per_task,

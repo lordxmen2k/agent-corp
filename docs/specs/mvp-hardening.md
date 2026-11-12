@@ -11067,6 +11067,181 @@ not on an import. The pre-fix tree capped `public/index.html` after
 **one** refusal, because `index.html` in another folder had already
 been refused three times.
 
+### 10.194 THE KERNEL PROMISES, AND NOW IT ASKS (v2.2.290)
+
+**Problem.** The customer's LumiGreet job (`8d350c8a`) could not ship for
+nine hours. The company log holds **416,606 lines** and the whole of the
+story is in four of them.
+
+The kernel fails a piece "so the COO can re-plan it". That sentence
+appears **four times**. The COO was asked to re-plan: **zero times**.
+
+The ship gate logged `auto-deliver: task 8d350c8a has FAILED subtask;
+skipping` **ninety-one times** -- every fifteen seconds, for nine hours
+-- and each time it found the job blocked by a failed piece and asked
+nobody. The COO sat in `run[COO]: waiting for event` the whole time.
+
+So the job could neither ship nor fail. The three failed pieces
+(`28041195`, `df68c9a0`, `8d98d694`) owned files no live piece owned, the
+plan was locked with one item, and nothing was ever asked to unlock it.
+
+The contract "a failed piece is a piece the COO re-plans" was stated in
+the kernel, honoured by the failure path, and **discharged by nobody**.
+
+**The fix.** The gate that finds a job blocked by a failed piece now
+**asks**:
+
+- the request carries the failed piece ids, the failure notes verbatim,
+  the `output_path` each replacement MUST reuse, and the plan items
+  ready to be copied into the next `submit_plan` call -- the payload
+  v2.2.159 built for the stall watchdog, now built in **one place** and
+  asked by both callers;
+- it asks **once per window** (`AGENT_REPLAN_BACKOFF_SECONDS`, 300 s),
+  not every fifteen seconds;
+- the count of the asks is **durable**: the bus is recreated when the
+  company starts, and a cap that resets on a restart is not a cap;
+- **the cap ends in a STATE.** After `AGENT_REPLAN_MAX` asks (3) the job
+  **FAILS with the truth** -- the pieces that are still owed, named, with
+  their notes -- so the customer is not left waiting for a delivery that
+  is never coming. There is one place that ends a job
+  (`_fail_stalled_task`) and the reason it writes is the truth about
+  that job.
+
+**Measured.**
+
+`agentkernel/tests/test_v2290_the_kernel_asks_the_coo_to_replan.py` --
+**5 of 7 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
+### 10.195 THE FILE IS THE PATH INSIDE THE JOB FOLDER (v2.2.291)
+
+**Problem.** The customer's job had **two** failed pieces that owned the
+same file -- `backend/migrations/001_initial.sql` (`28041195` and
+`df68c9a0`) -- and the ship gate skips a job that has a failed piece
+(v2.2.57). So the job needed a re-plan.
+
+And the re-plan could never work, for two reasons the old code had baked
+in:
+
+1. The plan lock decides "is this a revision?" by comparing the plan's
+   `output_path` with the failed piece's path **BY BASENAME**. One file,
+   several failed attempts, one match: the plan was taken for a revision
+   of the **first**, and the second stayed FAILED for ever.
+2. Even the matching was wrong. `backend/migrations/001_initial.sql` and
+   `seed/001_initial.sql` are two DIFFERENT files, and the basename said
+   they were the same.
+
+**The fix.** The comparison now uses the one key the rest of the kernel
+uses (`paths.job_relative_name`, v2.2.242): the path **inside the job
+folder**. A path in another job's folder is not this job's file at all.
+
+And **every** failed piece that owned the file is replaced, not just the
+first one. The reader is `tools.failed_pieces_for_a_file` -- one reader
+for one contract -- and it returns the list oldest first, so the LAST
+attempt is the direct predecessor the new piece replaces.
+
+**Measured.**
+
+`agentkernel/tests/test_v2291_the_file_is_the_path_inside_the_job_folder.py`
+-- **8 of 8 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
+### 10.196 THE ASK IS CAPPED, AND IT SAYS WHAT IS WRONG (v2.2.292, v2.2.293)
+
+**Problem.** The kernel has three asks that tell a worker its deliverable
+is wrong:
+
+| ask | capped? | ends in a state? |
+|---|---|---|
+| "which file is owed" (v2.2.146) | yes, 3 per file | yes -- the piece fails |
+| "write it again" (v2.2.253) | yes, 3 per file | yes -- the piece fails |
+| **"your deliverable does not hang together"** | **NO** | **NO** |
+
+The third one told the worker the same sentence about the same set every
+two seconds for nine hours. 171 of those lines are in the company's log,
+and the job never moved.
+
+And the sentence was wrong. It ended with three sentences about a **web
+page** -- "Every class the page uses must have a rule in the stylesheet,
+every selector the script queries must exist in the page, and the page
+must load only files that are part of the deliverable." The customer's
+deliverable is a **TypeScript API and a PostgreSQL schema**. It has no
+page and no stylesheet, so the advice was not merely useless -- it was a
+sentence about a product that does not exist.
+
+**The fix.** The ask is counted the way the other two are counted: on the
+**JOB**, per file, per round, by the same module (`set_nudges`) -- one
+reader, one writer, one contract. At the cap the piece **FAILS**, so the
+COO re-plans it: a failure is a plan somebody can see, and a refusal that
+repeats for ever is a job nobody is steering.
+
+The ask itself now carries the **problem** and nothing else. The problems
+name the file (10.198), so the worker knows what to write.
+
+**Measured.**
+
+`agentkernel/tests/test_v2292_the_ask_is_capped_and_says_what_is_wrong.py`
+-- **3 of 5 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
+### 10.197 ONE SHIPPER (v2.2.294)
+
+**Problem.** The customer's job had **27** pieces marked `final` -- every
+revision inherited the flag -- and **two** of them were live: `1ae1ff7a`
+(`backend/src/worker.ts`) and `c10bc214`
+(`infra/compose.production.yaml`).
+
+The rule that reads "the piece the plan marked final is the piece that
+ships the set" therefore said BOTH of them ship the set. So both owned
+all 28 declared files, so a problem with the set was reported to BOTH of
+them, and neither of them was the shipper anybody could name.
+
+**The fix.** When the plan names **more than one live shipper**, the
+v2.2.160 rule decides: the **LAST live claimant** ships, because the
+shipper assembles last. And a piece that is superseded or failed is
+**never** the shipper -- it will never write another byte.
+
+A plan with zero or one live final piece behaves exactly as before.
+
+**Measured.**
+
+`agentkernel/tests/test_v2294_one_shipper.py` -- **3 of 6 fail on the
+pre-fix tree**, on the assertion and not on an import.
+
+### 10.198 THE PRODUCTION BAR NAMES THE FILE (v2.2.295)
+
+**Problem.** The customer's deliverable declared 28 files. One of them --
+`backend/src/server.ts` -- was **forty-seven bytes** of
+`/* draft placeholder - replaced immediately */`.
+
+The production bar was RIGHT: the set had no proof of a server component.
+But the finding said only "the deliverable has no proof of a server
+component" -- a statement about the whole set with no file in it.
+
+And a finding that names no file is a problem with the set as a whole,
+which only the piece that ships the set can fix (v2.2.174). So it went
+to the shipper -- which could not do anything with it, because **the file
+it had to write was never named**.
+
+So `server.ts` stayed a placeholder while the job spun for nine hours,
+and the contract's own placeholder rule never fired either: the owner of
+`server.ts` was a superseded piece, so there was nobody to send back.
+
+**The fix.** Every component now names the **declared file** that must
+carry its proof. The reader is `production.component_carrier` -- one
+reader for one contract -- and the finding carries that file, so the
+finding reaches the piece that owns it and the shipper is told which file
+to write.
+
+A component with no declared file to carry it stays a statement about
+the set, exactly as before. The bar is not lowered.
+
+**Measured.**
+
+`agentkernel/tests/test_v2295_the_production_bar_names_the_file.py` --
+**8 of 13 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
 ### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.173)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -11836,6 +12011,33 @@ deterministic rejections into that same loop. That is [10.177].
 The v2.2.171 run got one brief and one zero, and it was stopped on
 purpose for the same reason the two runs before it were: **a build
 with a known defect is not the build that ships.**
+
+**And the customer's OWN job was measured too -- not by a rubric, by the
+customer.** The LumiGreet job (`8d350c8a`) is the one piece of work on
+this box that a real person is waiting for, and it is the reason this
+release exists. Its record, before this release and after it:
+
+- **BEFORE.** The customer's resume returned `{"resumed": true}` and
+  revived **NOTHING**: one piece of the job has a spec that is a
+  STRING, the read raised `AttributeError: 'str' object has no
+  attribute 'get'`, and the whole revive died with the exception
+  swallowed one level up ([10.189]). The job had **821 pieces**,
+  **792** of them SUPERSEDED, and the loop in its own log was refuse ->
+  cap -> re-plan -> supersede -> refuse. **All 28** of the job's
+  declared files were on disk and none was empty: the work was DONE and
+  the job could not close ([10.190]). The provider was answering HTTP
+  429 and the kernel's answer was to retry it in one second
+  ([10.191]). And the task's record said `state=qc_review` AND
+  `parked_provider=minimax` at the same time ([10.192]).
+- **AFTER.** The park marker is off, and the record agrees with itself.
+  The refusal cap counts the refusals for that FILE across the WHOLE
+  job -- and the first capped piece said **"after 49 refusals"**, where
+  the old code would have said 3. That is the treadmill, counted
+  honestly, and it is bounded: the piece FAILS, the COO re-plans it, and
+  the job moves on. The job walked `submitted` -> `quoting` ->
+  `qc_review` -> `awaiting_user_approval` with the QC's verdicts
+  landing and the capped pieces failing -- which is a state somebody
+  can act on.
 
 **What this run did not measure.** The last complete run measured the
 **v2.2.161** build, and this release ships **v2.2.164** through

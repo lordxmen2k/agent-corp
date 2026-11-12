@@ -85,6 +85,22 @@ def _rounds_by_file(task: Any, kind: str = "set_nudge") -> dict[str, set[str]]:
 #: JOB, per file, per round.
 MAX_REDO_ASKS = 3
 
+#: v2.2.292. How many ROUNDS the kernel may tell a worker that its
+#: deliverable does not hang together.
+#:
+#: The "does not hang together" ask is the same kind of thing as the
+#: other two: it is an instruction to a worker, it starts a turn, and
+#: it costs the customer money. It was the ONLY one of the three with
+#: no cap at all, and it was the one that spun.
+#:
+#: Live proof -- the customer's LumiGreet job (8d350c8a), measured on
+#: the v2.2.289 build. The company log holds 171 force-progress lines
+#: for that one job, and the "does not hang together" one is the ask
+#: that repeats: the kernel told the worker the same sentence about
+#: the same set for NINE HOURS, every two seconds, and the job never
+#: moved.
+MAX_CONSISTENCY_NUDGES = 3
+
 
 def counts(task: Any) -> dict[str, int]:
     """How many ROUNDS the kernel has asked for each file, on this JOB."""
@@ -141,18 +157,25 @@ def redo_record(store: Any, task_id: str, path: str, role: str,
         return False
 
 
-def rounds_for(task: Any, path: str) -> set[str]:
+def rounds_for(task: Any, path: str, kind: str = "set_nudge") -> set[str]:
     """The rounds in which this file was asked for."""
-    return set(_rounds_by_file(task).get(str(path), set()))
+    return set(_rounds_by_file(task, kind).get(str(path), set()))
 
 
 def record(store: Any, task_id: str, path: str, role: str,
-           round_id: str | None = None) -> bool:
+           round_id: str | None = None,
+           kind: str = "set_nudge") -> bool:
     """Count one ask for a file, on the JOB.
 
     One ask per (FILE, ROUND): if this round already asked for this
     file, this is the SECOND publisher in the same turn and it is not a
     new ask -- it is the same one, counted once.
+
+    v2.2.292. The ``kind`` says WHICH ask this is. The "which file is
+    owed" ask and the "your deliverable does not hang together" ask
+    are different instructions about the same file, so they are counted
+    separately -- but they are counted the SAME way, on the same job,
+    by the same module.
     """
     if not task_id or not path:
         return False
@@ -164,12 +187,12 @@ def record(store: Any, task_id: str, path: str, role: str,
         return False
     rnd = str(round_id or "")
     try:
-        if rnd and rnd in rounds_for(task, path):
+        if rnd and rnd in rounds_for(task, path, kind):
             return False
         task.notes.append({
             "at": time.time(),
             "by": role,
-            "kind": "set_nudge",
+            "kind": kind,
             "file": str(path),
             "round": rnd,
             "text": f"the kernel asked for {path}",
@@ -178,6 +201,25 @@ def record(store: Any, task_id: str, path: str, role: str,
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def consistency_counts(task: Any) -> dict[str, int]:
+    """How many ROUNDS the kernel told this worker its file does not hang
+    together.
+
+    v2.2.292. The count is on the JOB, per FILE, per ROUND -- the same
+    shape as the other two asks, because they are all the same thing: an
+    instruction to a worker that costs the customer money.
+    """
+    return {path: len(rounds) for path, rounds in
+            _rounds_by_file(task, "consistency_nudge").items()}
+
+
+def consistency_record(store: Any, task_id: str, path: str, role: str,
+                       round_id: str | None = None) -> bool:
+    """Count one "does not hang together" ask for a file, on the JOB."""
+    return record(store, task_id, path, role, round_id,
+                  kind="consistency_nudge")
 
 
 def was_capped(task: Any, piece_id: str) -> bool:

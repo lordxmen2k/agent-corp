@@ -201,6 +201,21 @@ _PIECE_REDISPATCH_MAX = 2
 # bounded by the SAME number as the agent -- two publishers, one cap.
 _SET_NUDGE_MAX = set_nudges.MAX_SET_NUDGES
 
+# v2.2.292: how many times the kernel may tell a worker that its
+# deliverable does not hang together.
+#
+# The "which file is owed" ask above has a cap, and the "write it again"
+# ask (the redo) has one. The THIRD ask -- "your deliverable does not
+# hang together" -- had NONE, and it was the one that spun: the
+# customer's LumiGreet job (8d350c8a) was told the same sentence about
+# the same set every two seconds for nine hours, and the company log
+# grew to 416,606 lines without the job moving.
+#
+# It is the same kind of thing as the other two -- an instruction to a
+# worker, a turn, and the customer's money -- so it is counted the same
+# way, by the same module, on the same job.
+_CONSISTENCY_NUDGE_MAX = set_nudges.MAX_CONSISTENCY_NUDGES
+
 
 def _same_call(a, b) -> bool:
     """Do two tool-call entries describe the same call?"""
@@ -5917,18 +5932,72 @@ class Agent:
         except Exception:  # noqa: BLE001
             problems = ""
         if problems:
+            # v2.2.292. THE ASK IS CAPPED, AND THE CAP ENDS IN A STATE.
+            #
+            # The "which file is owed" ask right above has a cap and a
+            # state: after three asks per file the kernel stops asking
+            # and FAILS the piece, so the COO re-plans it. This ask had
+            # neither. It told the worker the same sentence about the
+            # same set for ever, and the job could neither ship nor
+            # fail.
+            #
+            # Live proof -- the customer's LumiGreet job (8d350c8a),
+            # measured on the v2.2.289 build: the company log holds
+            # 416,606 lines, 171 of them this force-progress ask, and
+            # the ask is the one that repeats every two seconds. The
+            # job was nine hours in and had not moved.
+            #
+            # The count is on the JOB, per FILE, per ROUND, in the same
+            # module that counts the other two asks -- one reader, one
+            # writer, one contract.
+            _rel = ""
+            try:
+                from .paths import job_relative_name as _job_rel
+                _rel = _job_rel(str(path or ""), self.current_task_id or "")
+            except Exception:  # noqa: BLE001
+                _rel = str(path or "")
+            _piece_id = str(getattr(sub, "id", "") or "")
+            if _rel and self._set_was_capped(_piece_id):
+                # The kernel already gave up on this piece's set.
+                # Asking again is the loop.
+                return False
+            if _rel and self._consistency_nudge_counts().get(_rel, 0) \
+                    >= _CONSISTENCY_NUDGE_MAX:
+                self._fail_piece_with_an_incomplete_set(
+                    [_rel],
+                    reason=(
+                        "the deliverable does not hang together and the "
+                        f"kernel was told {_CONSISTENCY_NUDGE_MAX} times: "
+                        f"{problems}. The kernel stopped asking."
+                    ),
+                )
+                return False
+            if _rel:
+                self._record_consistency_nudge(_rel)
             log.warning(
                 "force-progress: the code deliverable for %s does not hang "
                 "together -- telling the worker instead of handing it over",
                 self.current_task_id[:8],
             )
+            # v2.2.293. THE WORKER IS TOLD WHAT IS WRONG, IN THE
+            # DELIVERABLE'S OWN TERMS.
+            #
+            # The old sentence ended with three sentences about a WEB
+            # PAGE: "Every class the page uses must have a rule in the
+            # stylesheet, every selector the script queries must exist
+            # in the page, and the page must load only files that are
+            # part of the deliverable." The customer's LumiGreet job is
+            # a TypeScript API and a PostgreSQL schema -- it has no
+            # page and no stylesheet -- so the advice was not merely
+            # useless, it was a sentence about a product that does not
+            # exist.
+            #
+            # The problems above already say what is wrong, and they
+            # name the file (v2.2.295). So the ask says ONE thing to do.
             await self._publish_to_self(
                 "Your deliverable is written, but it does not hang "
                 "together. Fix this and write the file again: "
-                f"{problems}. Every class the page uses must have a rule in "
-                "the stylesheet, every selector the script queries must "
-                "exist in the page, and the page must load only files that "
-                "are part of the deliverable.")
+                f"{problems}")
             return False
         brief = ""
         for src in (spec, getattr(self.tasks.get(self.current_task_id), "spec", None)):
@@ -6690,6 +6759,12 @@ class Agent:
         must still be able to hand over (v2.2.129). The question is
         whether the KERNEL gave up on this piece's set -- not whether
         the piece is finished.
+
+        v2.2.292. The marker is ONE marker for the whole set of asks:
+        "which file is owed" and "your deliverable does not hang
+        together" are two instructions about the same piece's set, and a
+        piece the kernel has given up on is a piece the kernel does not
+        ask again -- whichever ask it would have used.
         """
         task = None
         try:
@@ -6699,7 +6774,38 @@ class Agent:
             task = None
         return set_nudges.was_capped(task, piece_id)
 
-    def _fail_piece_with_an_incomplete_set(self, capped: list[str]) -> None:
+    def _consistency_nudge_counts(self) -> dict[str, int]:
+        """How many rounds the kernel has told this worker that its
+        deliverable does not hang together.
+
+        v2.2.292. The reader lives in ``set_nudges`` -- one reader for
+        one contract -- and the count is on the JOB, per file, per
+        round, so it survives the agent being recreated every turn.
+        """
+        task = None
+        try:
+            if self.current_task_id:
+                task = self.tasks.get(self.current_task_id)
+        except Exception:  # noqa: BLE001
+            task = None
+        return set_nudges.consistency_counts(task)
+
+    def _record_consistency_nudge(self, path: str) -> bool:
+        """Count one "does not hang together" ask, on the JOB.
+
+        v2.2.292. The writer lives in ``set_nudges`` too, and it counts
+        one ask per (FILE, ROUND) -- the second publisher in the same
+        turn is the SAME ask.
+        """
+        if not self.current_task_id:
+            return False
+        return set_nudges.consistency_record(
+            self.tasks, self.current_task_id, path, self.config.role,
+            self._turn_round or None,
+        )
+
+    def _fail_piece_with_an_incomplete_set(self, capped: list[str],
+                                           reason: str = "") -> None:
         """Stop asking for files the worker cannot produce, and say so.
 
         v2.2.146. The worker has been asked for each of these files
@@ -6710,8 +6816,13 @@ class Agent:
 
         The job is not failed: the rest of the set may be fine, and the
         human gets the truth about what is missing.
+
+        v2.2.292. ``reason`` says WHY, when the reason is not "these
+        files could not be produced" -- the "does not hang together"
+        ask ends in the same state for the same reason: a piece that
+        cannot be fixed by asking is a piece somebody else has to plan.
         """
-        reason = (
+        reason = reason or (
             "the deliverable is a SET and these files could not be "
             f"produced after {_SET_NUDGE_MAX} asks each: "
             f"{', '.join(capped)}. The kernel stopped asking for them."

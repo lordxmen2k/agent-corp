@@ -2608,6 +2608,157 @@ and all three read as the same key. [10.193]
 -- **1 of 11 checks fails on the pre-fix tree**, on the assertion and
 not on an import.
 
+## v2.2.290 -- 2026-11-12
+
+**THE KERNEL PROMISES, AND NOW IT ASKS.**
+
+The customer's LumiGreet job (`8d350c8a`) could not ship for nine hours.
+The company log holds **416,606 lines** and the whole of the story is in
+four of them.
+
+The kernel fails a piece "so the COO can re-plan it". That sentence
+appears **four times**. The COO was asked to re-plan: **zero times**. The
+ship gate logged `auto-deliver: task 8d350c8a has FAILED subtask;
+skipping` **ninety-one times** -- every fifteen seconds -- and each time
+it found the job blocked by a failed piece and asked nobody. The COO sat
+in `run[COO]: waiting for event` the whole time.
+
+So the job could neither ship nor fail. The three failed pieces owned
+files no live piece owned, the plan was locked, and nothing was ever
+asked to unlock it.
+
+- The gate that finds a job blocked by a failed piece now **asks the COO
+  to re-plan it** -- with the failed piece ids, the failure notes
+  verbatim, the `output_path` each replacement must reuse, and the plan
+  items ready to be copied into the next `submit_plan` call.
+- It asks **once per window**, not every fifteen seconds, and the count
+  is **durable**: the bus is recreated, and a cap that resets on a
+  restart is not a cap.
+- **The cap ends in a STATE.** After `AGENT_REPLAN_MAX` asks (3) the job
+  **FAILS with the truth** -- the pieces that are still owed, named -- so
+  the customer is not left waiting for a delivery that is never coming.
+- The request is built in **ONE place**, and the stall watchdog asks the
+  same question through it. [10.194]
+
+`agentkernel/tests/test_v2290_the_kernel_asks_the_coo_to_replan.py` --
+**5 of 7 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
+## v2.2.291 -- 2026-11-12
+
+**THE FILE IS THE PATH INSIDE THE JOB FOLDER.**
+
+The customer's job had **two** failed pieces that owned the same file --
+`backend/migrations/001_initial.sql` (`28041195` and `df68c9a0`) -- and
+the ship gate skips a job that has a failed piece. So the job needed a
+re-plan, and the re-plan could never work: the plan lock decides "is
+this a revision?" by comparing the plan's `output_path` with the failed
+piece's path **BY BASENAME**, and it stopped at the **FIRST** match.
+
+One file, several failed attempts, one match: the plan was taken for a
+revision of the first, and the second stayed FAILED for ever.
+
+- The comparison now uses the one key the rest of the kernel uses
+  (`paths.job_relative_name`, v2.2.242): the path **inside the job
+  folder**. `backend/migrations/001_initial.sql` and
+  `seed/001_initial.sql` are two files.
+- **Every** failed piece that owned the file is replaced, not just the
+  first one -- the reader is `tools.failed_pieces_for_a_file`, one reader
+  for one contract, and the list is ordered oldest first so the LAST
+  attempt is the direct predecessor. [10.195]
+
+`agentkernel/tests/test_v2291_the_file_is_the_path_inside_the_job_folder.py`
+-- **8 of 8 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
+## v2.2.292 -- 2026-11-12
+
+**THE ASK IS CAPPED, AND THE CAP ENDS IN A STATE.**
+
+The kernel has three asks that tell a worker its deliverable is wrong:
+"which file is owed" (capped), "write it again" (capped), and "your
+deliverable does not hang together" (**uncapped**). The third one told
+the worker the same sentence about the same set every two seconds for
+nine hours -- 171 of those lines in the company's log.
+
+- The count is on the **JOB**, per file, per round, in the same module
+  that counts the other two asks -- one reader, one writer, one
+  contract.
+- At the cap the piece **FAILS**, so the COO re-plans it. A failure is a
+  plan somebody can see; a refusal that repeats for ever is a job nobody
+  is steering. [10.196]
+
+`agentkernel/tests/test_v2292_the_ask_is_capped_and_says_what_is_wrong.py`
+-- **3 of 5 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
+## v2.2.293 -- 2026-11-12
+
+**THE ASK SAYS WHAT IS WRONG, IN THE DELIVERABLE'S OWN TERMS.**
+
+The "does not hang together" ask ended with three sentences about a **web
+page**: "Every class the page uses must have a rule in the stylesheet,
+every selector the script queries must exist in the page, and the page
+must load only files that are part of the deliverable."
+
+The customer's deliverable is a **TypeScript API and a PostgreSQL
+schema**. It has no page and no stylesheet, so the advice was not merely
+useless -- it was a sentence about a product that does not exist.
+
+- The ask now carries the **problem** and nothing else. The problems
+  name the file (v2.2.295), so the worker knows what to write. [10.196]
+
+## v2.2.294 -- 2026-11-12
+
+**ONE SHIPPER.**
+
+The customer's job had **27** pieces marked `final` -- every revision
+inherited the flag -- and **two** of them were live: `1ae1ff7a`
+(`backend/src/worker.ts`) and `c10bc214`
+(`infra/compose.production.yaml`).
+
+The rule that reads "the piece the plan marked final is the piece that
+ships the set" therefore said BOTH of them ship the set. So both owned
+all 28 declared files, so a problem with the set was reported to BOTH of
+them, and neither of them was the shipper anybody could name.
+
+- When the plan names **more than one live shipper**, the v2.2.160 rule
+  decides: the **LAST live claimant** ships, because the shipper
+  assembles last.
+- A piece that is superseded or failed is **never** the shipper -- it
+  will never write another byte.
+- A plan with zero or one live final piece behaves exactly as before. [10.197]
+
+`agentkernel/tests/test_v2294_one_shipper.py` -- **3 of 6 fail on the
+pre-fix tree**, on the assertion and not on an import.
+
+## v2.2.295 -- 2026-11-12
+
+**THE PRODUCTION BAR NAMES THE FILE.**
+
+The customer's deliverable declared 28 files. One of them --
+`backend/src/server.ts` -- was **forty-seven bytes** of
+`/* draft placeholder - replaced immediately */`.
+
+The production bar was RIGHT: the set had no proof of a server
+component. But the finding said only "the deliverable has no proof of a
+server component" -- a statement about the whole set with no file in it.
+A finding that names no file is a problem with the set, and only the
+piece that ships the set can fix it -- so it went to the shipper, which
+could not do anything with it, because **the file it had to write was
+never named**.
+
+- Every component now names the **declared file** that must carry its
+  proof (`production.component_carrier`, one reader for one contract),
+  and the finding carries that file. So the finding reaches the piece
+  that owns it, and the shipper is told which file to write.
+- A component with no declared file to carry it stays a statement about
+  the set, exactly as before. The bar is not lowered. [10.198]
+
+`agentkernel/tests/test_v2295_the_production_bar_names_the_file.py` --
+**8 of 13 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
 ## The measurement -- v2.2.145 to v2.2.277 -- 2026-10-26
 
 **Five briefs, sixteen runs, and the number the product actually earns.**

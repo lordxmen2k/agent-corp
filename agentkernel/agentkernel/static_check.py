@@ -1331,11 +1331,18 @@ def production_findings(files: dict[str, str],
     v2.2.273. ``extra_names`` are the names of the files the DELIVERABLE
     ships. A Dockerfile that ships is proof of a container build, whatever
     the contract's file list says.
+
+    v2.2.295. THE FINDING NAMES THE FILE. A finding that names no file
+    is a problem with the set as a whole, and only the piece that ships
+    the set can fix it -- but the shipper cannot fix a file it was never
+    told the name of. So the bar names the declared file that has to
+    carry the proof, and the finding goes to the piece that owns it.
     """
-    from .production import production_findings as _details
+    from .production import production_findings_named as _details
     return [
-        Finding(kind="not_a_product", severity="error", detail=detail)
-        for detail in _details(files, brief_text, extra_names)
+        Finding(kind="not_a_product", severity="error", detail=detail,
+                file=file)
+        for detail, file in _details(files, brief_text, extra_names)
     ]
 
 

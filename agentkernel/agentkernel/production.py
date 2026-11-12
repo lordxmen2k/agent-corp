@@ -52,10 +52,12 @@ from typing import Any
 __all__ = [
     "COMPONENTS",
     "PRODUCTION_RULE",
+    "component_carrier",
     "is_static_only",
     "missing_components",
     "present_components",
     "production_findings",
+    "production_findings_named",
     "required_components",
 ]
 
@@ -309,6 +311,50 @@ _DB_FILE = re.compile(
     re.IGNORECASE,
 )
 
+# --------------------------------------------------------------------------
+# v2.2.295. THE FILE THAT CARRIES EACH PROOF.
+#
+# The production bar says WHAT is missing. These say WHICH FILE has to
+# carry it, so the finding can reach the piece that owns that file
+# instead of the whole set.
+#
+# The order is the order of preference: the first pattern that matches
+# a declared file wins. A pattern is matched against the file's path
+# relative to the job folder, lowercased.
+# --------------------------------------------------------------------------
+_COMPONENT_CARRIER_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
+    "server": (
+        # "server.ts", "server/app.py" -- the file whose NAME is the server.
+        re.compile(r"(^|/)server\.[A-Za-z]+$"),
+        re.compile(r"(^|/)server/"),
+        # "app.ts", "api.ts" -- the other names a server goes by.
+        re.compile(r"(^|/)(app|api)\.(ts|tsx|js|mjs|cjs|py|rb|go|java)$"),
+        re.compile(r"(^|/)main\.(ts|js|py)$"),
+    ),
+    "database": (
+        re.compile(r"(^|/)migrations?/"),
+        re.compile(r"(^|/)schema\.[A-Za-z]+$"),
+        re.compile(r"(^|/)(db|database)/"),
+        re.compile(r"\.sql$"),
+    ),
+    "container": (
+        re.compile(r"(^|/)(dockerfile|containerfile)$"),
+    ),
+    "orchestration": (
+        re.compile(r"(^|/)(docker-)?compose(\.[A-Za-z]+)?$"),
+        re.compile(r"(^|/)infra/"),
+        re.compile(r"(^|/)(deploy|k8s|helm|terraform)/"),
+    ),
+    "tests": (
+        re.compile(r"(^|/)tests?/"),
+        re.compile(r"\.(test|spec)\.[A-Za-z]+$"),
+    ),
+    "ci": (
+        re.compile(r"(^|/)\.github/workflows/"),
+        re.compile(r"(^|/)(ci|jenkinsfile|pipeline|gitlab-ci)[^/]*$"),
+    ),
+}
+
 
 def present_components(files: dict[str, str] | None,
                        extra_names: Any = ()) -> set[str]:
@@ -398,9 +444,79 @@ def production_findings(files: dict[str, str] | None,
     carries what the brief asked for, or the brief asked for nothing this
     check can judge.
     """
-    return [
-        (f"the brief asks for {label}, and the deliverable has no proof "
-        f"of it -- a set of static files is not the product the brief "
-        f"describes")
-        for label in missing_components(files, brief_text, extra_names)
-    ]
+    return [detail for detail, _file in production_findings_named(
+        files, brief_text, extra_names)]
+
+
+def component_carrier(files: dict[str, str] | None, key: str) -> str:
+    """The file that should carry this component's proof.
+
+    v2.2.295. THE FINDING MUST NAME A FILE.
+
+    The production bar used to say only "the deliverable has no proof of
+    a server component" -- a statement about the WHOLE SET, with no file
+    in it. A finding that names no file is a problem with the set as a
+    whole, and only the piece that ships the set can fix it (v2.2.174).
+    So the finding went to the shipper, and the shipper could not do
+    anything with it: it did not know WHICH file was missing the proof,
+    and the file it had to write was not even named.
+
+    Live proof -- the customer's LumiGreet job (8d350c8a), measured on
+    the v2.2.289 build. The deliverable declared 28 files and one of them
+    -- ``backend/src/server.ts`` -- was FORTY-SEVEN BYTES of
+    "/* draft placeholder - replaced immediately */". The production bar
+    was right: the set had no proof of a server. And nobody was told
+    which file had to carry it, so ``server.ts`` stayed a placeholder
+    while the job spun for nine hours.
+
+    So the component names the file that should carry its proof, and the
+    finding names that file. The file is looked for among the DECLARED
+    files: a file the job does not declare is not a file anybody was
+    asked to write, so it cannot be the one that must carry the proof.
+
+    Returns "" when no declared file fits -- the finding then stays a
+    statement about the set, exactly as before.
+    """
+    patterns = _COMPONENT_CARRIER_PATTERNS.get(key, ())
+    if not patterns:
+        return ""
+    names = sorted(str(n).replace("\\", "/") for n in (files or {}))
+    lowered = [(n, n.lower()) for n in names]
+    for pattern in patterns:
+        for original, low in lowered:
+            if pattern.search(low):
+                return original
+    return ""
+
+
+def production_findings_named(files: dict[str, str] | None,
+                              brief_text: Any,
+                              extra_names: Any = ()) -> list[tuple[str, str]]:
+    """The sentences, and the FILE each one is about.
+
+    v2.2.295. ONE deciding place. ``production_findings`` is this
+    function's projection -- the sentences without the files -- so the
+    two cannot disagree about what the bar says.
+
+    A file is named only when it is a DECLARED file of this set: the
+    finding has to reach a piece that can write it.
+    """
+    required = required_components(brief_text)
+    if not required:
+        return []
+    present = present_components(files, extra_names)
+    out: list[tuple[str, str]] = []
+    for key, label, _proof in COMPONENTS:
+        if key not in required or key in present:
+            continue
+        carrier = component_carrier(files, key)
+        if carrier:
+            detail = (f"the brief asks for {label}, and {carrier} has no "
+                      f"proof of it -- a set of static files is not the "
+                      f"product the brief describes")
+        else:
+            detail = (f"the brief asks for {label}, and the deliverable has "
+                      f"no proof of it -- a set of static files is not the "
+                      f"product the brief describes")
+        out.append((detail, carrier))
+    return out

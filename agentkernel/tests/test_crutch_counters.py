@@ -194,6 +194,10 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.280: a PASS whose notes named nothing that was checked
             # was refused. Same shape again.
             "pass_without_a_reason_refused",
+            # v2.2.290: the kernel asked the COO to re-plan a job whose
+            # piece had failed. The ask is counted so the cap survives a
+            # restart -- a cap that resets on a restart is not a cap.
+            "replan_requested_for_failed_piece",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 
