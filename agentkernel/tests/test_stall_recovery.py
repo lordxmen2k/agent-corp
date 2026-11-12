@@ -173,7 +173,7 @@ class TestVerdictIsFinal(unittest.TestCase):
         else:
             os.environ["AGENT_CORP_DATA"] = self._old_env
 
-    def _verdict(self, verdict: str, notes: str = "n") -> dict[str, Any]:
+    def _verdict(self, verdict: str, notes: str = "the copy meets the brief") -> dict[str, Any]:
         from agentkernel.tools import _qc_verdict
         return asyncio.new_event_loop().run_until_complete(
             _qc_verdict.fn({"verdict": verdict, "notes": notes,
@@ -327,8 +327,9 @@ class TestQCFailEvent(unittest.TestCase):
     def test_a_pass_verdict_emits_no_qc_fail_event(self) -> None:
         from agentkernel.tools import _qc_verdict
         asyncio.new_event_loop().run_until_complete(
-            _qc_verdict.fn({"verdict": "pass", "notes": "good",
-                             "subtask_id": self.sub.id}, self.ctx)
+            _qc_verdict.fn({"verdict": "pass",
+                            "notes": "the copy meets the brief",
+                            "subtask_id": self.sub.id}, self.ctx)
         )
         q = self.bus.get_wakeup_queue("CEO")
         while not q.empty():

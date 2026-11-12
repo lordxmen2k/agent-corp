@@ -187,9 +187,9 @@ class TestParallelQCSafety(unittest.TestCase):
         async def go():
             from agentkernel.tools import _record_qc_verdict
             await asyncio.gather(
-                _record_qc_verdict(self.a, "pass", "ok",
+                _record_qc_verdict(self.a, "pass", "the deliverable meets the brief",
                                     f"jobs/{self.task.id}/a.md", self.ctx),
-                _record_qc_verdict(self.b, "pass", "ok",
+                _record_qc_verdict(self.b, "pass", "the deliverable meets the brief",
                                     f"jobs/{self.task.id}/b.md", self.ctx),
             )
 
@@ -220,10 +220,10 @@ class TestParallelQCSafety(unittest.TestCase):
             async def go():
                 await asyncio.gather(
                     tools._record_qc_verdict(
-                        self.a, "pass", "ok",
+                        self.a, "pass", "the deliverable meets the brief",
                         f"jobs/{self.task.id}/a.md", self.ctx),
                     tools._record_qc_verdict(
-                        self.b, "pass", "ok",
+                        self.b, "pass", "the deliverable meets the brief",
                         f"jobs/{self.task.id}/b.md", self.ctx),
                 )
 
@@ -246,7 +246,7 @@ class TestParallelQCSafety(unittest.TestCase):
 
         async def go():
             first = await _record_qc_verdict(
-                self.a, "pass", "ok", f"jobs/{self.task.id}/a.md", self.ctx)
+                self.a, "pass", "the deliverable meets the brief", f"jobs/{self.task.id}/a.md", self.ctx)
             second = await _record_qc_verdict(
                 self.a, "fail", "changed my mind",
                 f"jobs/{self.task.id}/a.md", self.ctx)
@@ -283,9 +283,9 @@ class TestParallelQCSafety(unittest.TestCase):
         from agentkernel.tools import _record_qc_verdict
 
         async def go():
-            await _record_qc_verdict(self.a, "pass", "ok",
+            await _record_qc_verdict(self.a, "pass", "the deliverable meets the brief",
                                      f"jobs/{self.task.id}/a.md", self.ctx)
-            await _record_qc_verdict(self.b, "pass", "ok",
+            await _record_qc_verdict(self.b, "pass", "the deliverable meets the brief",
                                      f"jobs/{self.task.id}/b.md", self.ctx)
             wakeups = self.bus.get_wakeup_queue("CEO")
             first = 0
@@ -302,7 +302,7 @@ class TestParallelQCSafety(unittest.TestCase):
             rev.state = SubtaskState.IN_QC
             rev.deliverable_path = f"jobs/{self.task.id}/a.md"
             self.store.save_subtask(rev)
-            await _record_qc_verdict(rev, "pass", "ok",
+            await _record_qc_verdict(rev, "pass", "the deliverable meets the brief",
                                      f"jobs/{self.task.id}/a.md", self.ctx)
             second = 0
             while not wakeups.empty():

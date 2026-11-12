@@ -10509,6 +10509,160 @@ not on an import: the old reader returned the file. The 2 that pass on
 both trees are the old cases that must not change -- the deliverable is
 still readable, and only the JOB's transcript is refused.
 
+### 10.183 THE HAND-OVER GATE RUNS WHEREVER A HAND-OVER HAPPENS (v2.2.279)
+
+**Problem.** Found LIVE, by the FINAL measurement's drip-arcade brief
+(company `178ad5f5cb64`, job `49fcbc7e-b916-45ab-812c-48ac93543ea9`),
+on the build that ships.
+
+The QC rejected the Designer's visual design specification with a precise
+correction: seven contrast ratios with the WCAG formula and their true
+values, and the geometry of the Start-game button band. The revision piece
+(`2d79175b`) was dispatched to redo the work. The job's own transcript says
+what happened next, and it says it in milliseconds:
+
+```
+1794329119.087  HARNESS  -> Designer  request
+  "This is a REVISION. The file at jobs/49fcbc7e-.../drip-dash-visual-
+   design-spec.md is still the version the QC REJECTED -- it has not
+   changed since the QC ruled on it. Redo the work: ..."
+1794329119.088  Designer -> QC       request
+  "Deliverable ready for review."        (subtask_id = 2d79175b)
+```
+
+The worker was told, in the same millisecond, to redo the work -- and it
+handed the file over instead. The file was never rewritten (mtime
+1794328562, 33,077 bytes, still carrying `1.50:1` and `1.44:1` and the old
+button band), the QC passed it with the notes `placeholder`, and the job
+shipped a specification the QC had already refused.
+
+**Why the gate did not fire.** The kernel has TWO hand-over paths, and only
+one of them had the gate:
+
+1. the AUTO hand-off (`agent.py::_hand_off_code_deliverable`), which asks
+   "is the file on disk the version the QC rejected?" when the worker's turn
+   ends -- and which refused, correctly, in the transcript above;
+2. the EXPLICIT hand-over (`tools.py::_send_message`), where the worker
+   calls `send_message(to="QC")` itself -- and which checked NOTHING.
+
+The worker chose path 2, so the gate did not exist on the path it used. A
+gate that exists on one path and not on the other is not a gate.
+
+**The fix.** The gate now stands on ONE reader -- `tools.rejected_bytes_on_disk`
+-- and the MESSAGE path asks it too, before the piece is moved to `in_qc`
+and before the reviewer is told. The reader, the counter and the refusal
+writer moved out of `agent.py` into `tools.py`, so the two paths cannot
+disagree and the cap (v2.2.173) counts a refusal wherever it happened.
+
+Three things follow from one reader:
+
+* the refusal is recorded on the PIECE (kind `revision_handoff_refused`),
+  so the refusal cap counts it -- and the cap still ends in a STATE (the
+  piece fails, the COO re-plans it);
+* the reviewer is never asked to rule on bytes it has already refused;
+* and a pass on the rejected bytes is refused as well, because the second
+  door (a review request that was already waiting) must not be the way in.
+
+#### Measured
+
+`agentkernel/tests/test_v2279_the_handoff_gate_runs_wherever_a_handoff_happens.py`
+-- **7 of its 8 checks fail on the pre-fix tree**, on the assertion and not
+on an import: the old message path moved the piece to `in_qc` and published
+the review request whatever was on disk. The check that passes on both trees
+is the old case that must not change -- a worker that really redid the work
+is still handed over, and still passed.
+
+### 10.184 A PASS MUST CARRY A REASON (v2.2.280)
+
+**Problem.** Found LIVE, in the same job as [10.183]. The QC's own verdict,
+at 1794329800:
+
+```
+QC -> CEO   response
+  verdict: pass
+  notes:   placeholder
+```
+
+`placeholder` is not a reason. It is the word a document leaves behind when
+the author did not write it -- and it is ALSO the word the kernel bans from
+a deliverable (every role card bans it in the files a piece owns). So the
+QC accepted the work with the one piece of text that means "nothing was
+written here".
+
+What the pass cost, in that job: the QC passed the unchanged bytes, the
+piece passed, the job's own notes then claimed "both round-1 must-fixes
+are addressed" about a file that still carried `1.50:1` and `1.44:1`, and
+the customer received it.
+
+**The fix.** A verdict is a claim about CONTENT, so a pass must name what
+was checked. The kernel refuses a pass whose notes are empty or name nothing
+(`placeholder`, `ok`, `n/a`, `none`, `approved`, `tbd`, ...), and it says
+what to do instead: rule again, with notes that name what you checked
+against the brief. The refusal is a CORRECTION, not a dead end, and it is
+not counted as a stuck error (house rule: a refusal that says how to fix it
+is not a failure).
+
+One reader, one place: the check lives in `_record_qc_verdict`, so the
+`qc_verdict` tool and the older message path cannot disagree -- and a pass
+that was refused is never published to the CEO as a verdict.
+
+A FAIL is left alone. A rejection needs no reason to stand, and refusing
+one would strand the piece in `in_qc` with nobody able to move it: a
+rejection is the safe direction.
+
+#### Measured
+
+`agentkernel/tests/test_v2280_a_pass_must_carry_a_reason.py` -- **7 of its
+8 checks fail on the pre-fix tree**, on the assertion and not on an import:
+the old tree recorded the pass and the piece was PASSED. The check that
+passes on both trees is the old case that must not change -- a pass with a
+real reason is still recorded, and the CEO is still told.
+
+Four existing kernel tests used filler notes that the new rule refuses
+(`ok`, `good`, `n`). Their INTENT is unchanged and their notes now name
+what was checked: the verdict is recorded, the CEO is woken, the duplicate
+is blocked. What changed is the CONTRACT, not the subject under test.
+
+### 10.185 THE THREAD'S STATE FOLLOWS THE JOB (v2.2.281)
+
+**Problem.** Found LIVE, in the same job as [10.183]. The job's own state
+file said `qc_review`. The thread row said `working:failed`. The customer
+looked at the dashboard and asked the only question a customer asks: "the
+job says failed -- why doesn't it work?"
+
+**Why the row said "failed".** The state the customer sees was composed
+from two sources: the JOB's own state (`tasks.json`) and the last
+`task_event` in the message tail. The job's own state is the truth about
+where the job is; the event tail is a notification about where the job WAS.
+They drifted apart, and the tail won:
+
+* the QC rejected a piece, the job moved to `failed`, and that move
+  published a `task_event` with `to: "failed"`;
+* the COO re-planned the piece, the job moved on to `qc_review` -- and
+  THAT move published no event, because the phase change that follows a
+  hand-over to the reviewer is made in code, not through the model's
+  `update_task` call.
+
+So the tail kept the older news, the poll read it, and the row said
+"working:failed" for a job that was working. And the row was never
+corrected afterwards: the state was written when the piece failed, and
+nothing moved it when the piece passed.
+
+**The fix.** The phase comes from the JOB. The event tail is the fallback
+for a job whose own state cannot be read at all. The in-flight state is the
+plain `working` (v2.2.265 already decided that shape, and the dashboard
+says "Working on it" for every phase); the phase itself is reported next to
+it as `legacy_task_state`, so nothing is lost.
+
+#### Measured
+
+`control-plane/tests/test_v2281_the_thread_state_follows_the_job.py` -- **4
+of its 6 checks fail on the pre-fix tree**, on the assertion and not on an
+import: the old poll composed "working:failed" out of the stale event. The
+2 that pass on both trees are the old cases that must not change -- a job
+that really failed still says `failed`, and a delivered job still says
+`done`.
+
 ### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.173)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -11542,7 +11696,7 @@ that ships: the run that closes the release is taken on the deployed
   skips it ("a subtask QC has not ruled on yet"), and the re-ask the
   stall watchdog wants to publish does not reach the worker.
 
-#### The general rules, and the forty-nine instances behind them
+#### The general rules, and the fifty-two instances behind them
 
 Every rule below was found by a live run and written down in the section
 that found it -- [10.145] through [10.177]. The tally the spec keeps --
@@ -11674,3 +11828,19 @@ much of this is evidence rather than opinion.
   delegation, into every piece's brief, and into the README. And an
   UNSCORED job has no verdict at all, because "not scored yet" is not
   "below the bar".
+* **the gate must stand where the action is.** A check that exists on one
+  path and not on the other is not a check: the worker had two ways to
+  hand a piece over, the gate was on one of them, and the rejected bytes
+  went to the reviewer through the other -- one millisecond after the
+  kernel told the worker to redo the work. So the reader, the counter and
+  the refusal live in ONE place, and every path that hands over asks them.
+* **a verdict with nothing in it is not a verdict.** A pass is a claim
+  about content, so it has to name what was checked; "placeholder" is the
+  word a document leaves behind when the author did not write it, and the
+  kernel bans it from the files a piece owns. A refusal that says what to
+  do instead is a correction, not a dead end -- and a rejection is left
+  alone, because a rejection needs no reason to stand.
+* **the state of a job is read from the job.** The event tail says where
+  the job WAS; the job's own state says where it IS. A phase change that
+  publishes no event leaves the tail behind, and a row that follows the
+  tail tells the customer the job failed while it is working.

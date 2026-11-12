@@ -106,7 +106,7 @@ class TestQcVerdictTool(unittest.TestCase):
         self.assertIn("missing the CTA", sub.last_notes)
 
     def test_the_ceo_is_notified(self) -> None:
-        self._rule({"verdict": "pass", "notes": "ok"})
+        self._rule({"verdict": "pass", "notes": "the copy meets the brief"})
         self.assertFalse(self.ceo_q.empty(), "the CEO must be told")
         msg = self.ceo_q.get_nowait()
         self.assertEqual(msg.to_role, "CEO")
@@ -144,7 +144,7 @@ class TestQcVerdictTool(unittest.TestCase):
         self.assertIn("error", out)
 
     def test_all_finals_passed_wakes_the_ceo(self) -> None:
-        self._rule({"verdict": "pass", "notes": "ok"})
+        self._rule({"verdict": "pass", "notes": "the copy meets the brief"})
         # the task must now be reviewable by the CEO
         self.assertEqual(self.store.get(self.task.id).state, TaskState.CEO_REVIEW)
 

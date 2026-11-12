@@ -4225,6 +4225,18 @@ class MessageBus:
             # STATISTIC_COUNTERS): the kernel caught it before the
             # reviewer did, so the job was never at risk.
             "revision_handoff_refused": 0,
+            # v2.2.279: a PASS on the bytes the QC had already rejected
+            # was refused. The kernel caught it before the piece could be
+            # marked passed, so the job never shipped the rejected work:
+            # the same shape as "revision_handoff_refused" -- a statistic,
+            # not a rescue.
+            "rejected_bytes_pass_refused": 0,
+            # v2.2.280: a PASS whose notes named nothing that was checked
+            # was refused ("placeholder", "ok", "n/a"...). The kernel
+            # caught it before the piece could be marked passed, so the
+            # job never shipped a rubber-stamped piece: the same shape
+            # as "revision_handoff_refused".
+            "pass_without_a_reason_refused": 0,
             # v2.2.133: a worker answered with prose and produced no
             # file. The kernel corrected it in-turn ("piece_correction_
             # given"), re-dispatched the piece ("piece_redispatched"),

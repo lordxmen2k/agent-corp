@@ -781,13 +781,42 @@ def poll_thread(thread_id: str) -> dict:
         state = v2_map[legacy_task_state]
         derived_from = "legacy_task_state"
     else:
-        # In-flight: derive from the most recent task_event's `to`
-        # field so the dashboard still shows "Working on it" with
-        # the right worker name. Only enter this branch when
-        # `legacy_task_state` is None (file missing) or non-terminal
-        # (submitted/sales_review/coo_assigned/...). When the legacy
-        # task is terminal we trust its state over the latest event.
-        if lines:
+        # v2.2.281. THE JOB'S OWN STATE IS THE TRUTH ABOUT THE PHASE.
+        #
+        # The event tail says where the job WAS; the job's own state says
+        # where it IS. They drift apart, because a phase change does not
+        # always publish an event -- a hand-over to the reviewer changes
+        # the phase in code, not through the model's update_task call --
+        # and then the tail keeps the OLDER news and the row follows it.
+        #
+        # Live proof -- the Drip Dash job (49fcbc7e, thread
+        # a35bf3f0cf6b), 2026-11-11. The QC rejected a piece, so the job
+        # moved to "failed" and published a task_event with to="failed".
+        # The COO re-planned the piece and the job moved on to
+        # "qc_review" -- with no event. The thread row therefore said
+        # "working:failed" for a job that was working, and the customer
+        # asked the only question a customer asks: "the job says failed
+        # -- why doesn't it work?".
+        #
+        # The row is also never corrected afterwards: the state was
+        # written when the piece failed, and nothing moved it when the
+        # piece passed.
+        #
+        # So the phase comes from the JOB. The event tail is the
+        # fallback for a job whose own state cannot be read.
+        #
+        # The in-flight state is the plain "working" (v2.2.265): the
+        # dashboard says "Working on it" for every phase, and the phase
+        # itself is reported next to it as ``legacy_task_state``. One
+        # name for one thing -- and the state can no longer carry a
+        # stale "failed" from a failure the job has moved on from.
+        _phase = (legacy_task_state or "").strip()
+        if _phase:
+            state = "working"
+            derived_from = "legacy_task_state"
+        elif lines:
+            # The job's own state cannot be read: the event tail is all
+            # there is, and it still says the job is in flight.
             for line in reversed(lines):
                 try:
                     m = json.loads(line)
@@ -798,7 +827,7 @@ def poll_thread(thread_id: str) -> dict:
                     if isinstance(body, dict):
                         recent_to = body.get("to")
                         if recent_to:
-                            state = f"working:{recent_to}"
+                            state = "working"
                             derived_from = "task_event"
                             break
         # v2.2.265. A JOB THAT IS NOT WAITING FOR THE PROVIDER IS NOT

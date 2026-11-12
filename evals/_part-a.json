@@ -30,9 +30,14 @@
       "threshold": 0.8,
       "passed": false,
       "issues": [
-        "the run failed: HTTP Error 502: Bad Gateway"
+        "the job did not ship before the 2400s timeout; last state: open"
       ],
-      "words": 0
+      "words": 0,
+      "state": "open",
+      "thread_id": "7efac15ced09",
+      "task_id": "5b317440-ee0b-4db2-a64c-9102cb759a59",
+      "timed_out": true,
+      "attached": false
     }
   ]
 }

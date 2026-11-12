@@ -305,7 +305,9 @@ class TestSubtaskAttribution(unittest.TestCase):
     def test_a_qc_verdict_without_a_subtask_id_is_attributed(self) -> None:
         self.h.sub.transition(SubtaskState.IN_QC, by="Copywriter")
         self.h.store.save_subtask(self.h.sub)
-        self._send("QC", "CEO", "response", {"verdict": "pass", "notes": "good"},
+        self._send("QC", "CEO", "response",
+                   {"verdict": "pass",
+                    "notes": "the copy meets the brief"},
                    current_subtask_id=self.h.sub.id)
         self.assertEqual(self.h.store.get_subtask(self.h.sub.id).state,
                          SubtaskState.PASSED)

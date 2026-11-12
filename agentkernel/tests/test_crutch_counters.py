@@ -177,6 +177,14 @@ class TestCrutchCounters(unittest.TestCase):
             # same shape as "piece_failed_no_work": the kernel stopped a
             # loop and the job's plan changed.
             "revision_handoff_refusal_capped",
+            # v2.2.279: a PASS on the bytes the QC had already rejected was
+            # refused. The kernel caught it before the piece could be
+            # marked passed, so the job never shipped the rejected work:
+            # the same shape as "revision_handoff_refused".
+            "rejected_bytes_pass_refused",
+            # v2.2.280: a PASS whose notes named nothing that was checked
+            # was refused. Same shape again.
+            "pass_without_a_reason_refused",
         }
         self.assertEqual(set(self.bus.crutch_counters.keys()), expected)
 

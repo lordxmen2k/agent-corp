@@ -1500,6 +1500,404 @@ def rejected_version_hash(old: Any, current_file_hash: str,
     return ""
 
 
+# ---------------------------------------------------------------------------
+# v2.2.279. THE HAND-OVER GATE, AND THE READERS IT STANDS ON.
+# ---------------------------------------------------------------------------
+#
+# The gate asks ONE question: "is the file on disk the version the QC
+# rejected?". It has to be asked the same way wherever a hand-over
+# happens -- and there are TWO hand-over paths:
+#
+#   1. the AUTO hand-off (agent.py::_hand_off_code_deliverable), which
+#      asks it when the worker's turn ends;
+#   2. the EXPLICIT hand-over (tools.py::_send_message), where the
+#      worker calls send_message(to="QC") itself.
+#
+# Live proof -- the Drip Dash job (49fcbc7e-b916-45ab-812c-48ac93543ea9),
+# 2026-11-11, on the build that ships. The QC rejected the Designer's
+# visual design specification (seven contrast ratios with the WCAG
+# formula and their true values, and the geometry of the Start-game
+# button band). The revision piece was dispatched to redo the work, and
+# the job's own transcript says what happened next:
+#
+#     1794329119.087  HARNESS  -> Designer  request
+#       "This is a REVISION. The file at ... is still the version the QC
+#        REJECTED -- it has not changed since the QC ruled on it. Redo
+#        the work: ..."
+#     1794329119.088  Designer -> QC       request
+#       "Deliverable ready for review."
+#
+# The worker was told to redo the work and handed the file over in the
+# same millisecond. The file was never rewritten (mtime 1794328562,
+# 33,077 bytes, still carrying "1.50:1" and "1.44:1"), the QC passed it
+# with the notes "placeholder", and the job shipped a specification the
+# QC had already refused.
+#
+# So the gate now stands on ONE reader, and the MESSAGE path asks it
+# too. The constants live here because this is where the hand-over is.
+
+REVISION_REFUSAL_WINDOW = 30.0
+REVISION_HANDOFF_REFUSAL_MAX = 3
+
+
+def revision_refusal_count(piece: Any) -> int:
+    """How many times the hand-over of the REJECTED file was refused.
+
+    v2.2.173. The count lives on the PIECE (in its notes), because the
+    piece is the thing that is being asked again -- the agent is
+    recreated per turn, the piece is not. A cap that resets each turn is
+    not a cap.
+
+    v2.2.226. A BURST OF REFUSALS IS ONE REFUSAL.
+
+    Live proof -- the LumiGreet job (69d124c5), measured on the
+    v2.2.223 build. The Programmer role has a POOL: three instances of
+    it were live, and each one that picked the piece up found the file
+    on disk unchanged and refused the hand-over. THREE REFUSALS LANDED
+    INSIDE SEVENTEEN SECONDS and the cap of three fired, so the piece
+    failed -- not because the worker had refused three times over three
+    attempts, but because three instances of the same worker had refused
+    at once.
+
+    So a refusal only counts when the LAST COUNTED refusal is at least
+    ``REVISION_REFUSAL_WINDOW`` seconds old. A burst is one refusal; a
+    worker that really is stuck is counted once per window, which still
+    ends the piece -- and ends it on evidence rather than on a
+    coincidence.
+
+    v2.2.279. ONE counter for BOTH hand-over paths, so a refusal on the
+    message path and a refusal on the auto hand-off path are the same
+    refusal as far as the cap is concerned.
+    """
+    if piece is None:
+        return 0
+    notes = getattr(piece, "notes", None)
+    if not isinstance(notes, list):
+        return 0
+    ats: list[float] = []
+    for n in notes:
+        if not (isinstance(n, dict)
+                and n.get("kind") == "revision_handoff_refused"):
+            continue
+        try:
+            ats.append(float(n.get("at") or 0.0))
+        except (TypeError, ValueError):
+            continue
+    if not ats:
+        return 0
+    ats.sort()
+    counted = 1
+    last = ats[0]
+    for at in ats[1:]:
+        if at - last >= REVISION_REFUSAL_WINDOW:
+            counted += 1
+            last = at
+    return counted
+
+
+def rejected_bytes_on_disk(tasks: Any, company_id: str, task_id: str,
+                            sub: Any, path: str) -> str:
+    """The rejected content hash, when this file IS the rejected version.
+
+    v2.2.279. ONE reader, so the gate on the AUTO hand-over path and the
+    gate on the MESSAGE path cannot disagree about what "the rejected
+    bytes" are.
+
+    The chain of facts:
+
+    1. a revision piece's spec carries ``revision_of``: the id of the
+       piece it replaces;
+    2. the rejected piece carries ``qc_file_hash``: the hash of the ONE
+       file the QC judged (v2.2.174);
+    3. so "did the worker redo the work?" is answered by comparing the
+       CURRENT hash of the file with the hash the QC recorded.
+
+    The chain is walked up: a revision replaces a revision, and only the
+    piece the reviewer actually ruled on carries a hash (v2.2.197).
+
+    When the piece is not a revision, or the QC never recorded a hash,
+    or the file cannot be read, the answer is ``""``: do not guess. A
+    false "unchanged" would block a legitimate hand-over.
+    """
+    spec = getattr(sub, "spec", None)
+    spec = spec if isinstance(spec, dict) else {}
+    if not str(spec.get("revision_of") or ""):
+        return ""
+    try:
+        old = tasks.get_subtask(str(spec.get("revision_of") or ""))
+    except Exception:  # noqa: BLE001
+        return ""
+    if old is None:
+        return ""
+    current_file = _file_content_hash(
+        str(company_id or ""), str(task_id or ""), str(path or ""))
+    if current_file:
+        cursor: Any = old
+        seen: set[str] = set()
+        while cursor is not None:
+            cursor_id = str(getattr(cursor, "id", "") or "")
+            if cursor_id in seen:
+                break
+            seen.add(cursor_id)
+            if str(getattr(cursor, "qc_file_hash", "") or ""):
+                answer = rejected_version_hash(cursor, current_file)
+                if answer:
+                    return answer
+            rev = str((getattr(cursor, "spec", None) or {}).get(
+                "revision_of") or "")
+            if not rev:
+                break
+            try:
+                cursor = tasks.get_subtask(rev)
+            except Exception:  # noqa: BLE001
+                cursor = None
+    rejected_file = str(getattr(old, "qc_file_hash", "") or "")
+    if rejected_file and current_file:
+        return rejected_version_hash(old, current_file)
+    rejected = str(getattr(old, "qc_content_hash", "") or "")
+    if not rejected:
+        # The QC never recorded a hash for the piece this revises, so
+        # there is nothing to compare against. Do NOT guess.
+        return ""
+    try:
+        effective = effective_deliverable_spec(
+            str(company_id or ""), str(task_id or ""),
+            getattr(old, "spec", None) or {}, tasks)
+        current = _deliverable_fingerprint(
+            str(company_id or ""), str(task_id or ""),
+            str(path or ""), effective)
+    except Exception:  # noqa: BLE001
+        log.exception("could not fingerprint the deliverable of %s",
+                      str(task_id or "")[:8])
+        return ""
+    if not current or current != rejected:
+        # The content changed (or cannot be read): the worker wrote a
+        # new version.
+        return ""
+    return rejected_version_hash(old, "", current)
+
+
+async def fail_unchanged_revision(bus: Any, tasks: Any, task_id: str,
+                                  company_id: str, piece: Any,
+                                  reason: str) -> bool:
+    """Fail a revision piece the worker refuses to redo.
+
+    v2.2.173. The refusal is right; refusing for ever is not. When the
+    cap is reached the piece fails, so the COO re-plans it, and the job
+    can move on. A failure is a plan somebody can see.
+
+    v2.2.279. ONE implementation, so the cap ends in the same STATE
+    whichever hand-over path reached it.
+    """
+    from .task import SubtaskState
+
+    if piece is None:
+        return False
+    try:
+        piece.transition(SubtaskState.FAILED, by="harness", note=reason)
+        tasks.save_subtask(piece)
+    except Exception:  # noqa: BLE001
+        log.exception("could not fail the unchanged revision piece %s",
+                      str(getattr(piece, "id", ""))[:8])
+        return False
+    try:
+        bus.crutch_counters["revision_handoff_refusal_capped"] = (
+            bus.crutch_counters.get(
+                "revision_handoff_refusal_capped", 0) + 1)
+    except Exception:  # noqa: BLE001
+        pass
+    log.warning(
+        "hand-off on disk REFUSED and CAPPED for %s: %s -- failing the "
+        "piece so the COO can re-plan it",
+        str(task_id or "")[:8], reason,
+    )
+    try:
+        await bus.publish(Message.new(
+            from_role="HARNESS",
+            to_role="COO",
+            kind=MessageKind.REQUEST,
+            body={
+                "text": (
+                    f"PIECE FAILED -- a new plan is needed for task "
+                    f"{task_id}. The piece "
+                    f"\"{getattr(piece, 'title', '')}\" was a revision "
+                    f"of work the QC rejected, and the worker never "
+                    f"redid it: {reason}. Re-plan it (a fresh piece, or "
+                    f"a role that can serve it)."),
+                "task_id": task_id,
+                "subtask_id": str(getattr(piece, "id", "")),
+                "failed_piece": True,
+            },
+            task_id=task_id,
+            company_id=company_id,
+        ))
+    except Exception:  # noqa: BLE001
+        log.exception("could not tell the COO that the piece failed")
+    return True
+
+
+async def refuse_rejected_handoff(bus: Any, tasks: Any, task_id: str,
+                                  company_id: str, role: str, piece: Any,
+                                  path: str, rejected_hash: str) -> dict:
+    """Record a refused hand-over of the REJECTED bytes, and end it in a
+    STATE when the cap is reached.
+
+    v2.2.279. The refusal is written on the PIECE, so the cap (v2.2.173)
+    counts it -- and the cap is the same cap the AUTO hand-off uses,
+    because the counter is ONE counter.
+
+    Returns the refusal the caller hands back to the model.
+    """
+    refusals = revision_refusal_count(piece)
+    if refusals >= REVISION_HANDOFF_REFUSAL_MAX:
+        # The piece has had its chances. Fail it so the job can move on:
+        # a failed piece is a piece the COO re-plans.
+        reason = (
+            f"the worker did not redo the work the QC asked for after "
+            f"{refusals} refusals (the file on disk is still the version "
+            f"the QC rejected)"
+        )
+        await fail_unchanged_revision(bus, tasks, task_id, company_id,
+                                       piece, reason)
+        return {
+            "refused": "revision_handoff_refused",
+            "capped": True,
+            "piece_failed": True,
+            "error": reason,
+            "note": reason,
+            "message": reason,
+        }
+    try:
+        notes = getattr(piece, "notes", None)
+        if not isinstance(notes, list):
+            notes = []
+            piece.notes = notes
+        notes.append({
+            "kind": "revision_handoff_refused",
+            "at": time.time(),
+            "by": role,
+            "attempt": refusals + 1,
+            "content_hash": rejected_hash,
+        })
+        tasks.save_subtask(piece)
+    except Exception:  # noqa: BLE001
+        log.exception("could not record the refused hand-over of piece %s",
+                      str(getattr(piece, "id", ""))[:8])
+    try:
+        bus.crutch_counters["revision_handoff_refused"] = (
+            bus.crutch_counters.get("revision_handoff_refused", 0) + 1)
+    except Exception:  # noqa: BLE001
+        pass
+    note = (
+        f"the hand-over was REFUSED: the file at {path} is byte for byte "
+        f"the version the QC REJECTED (content hash {rejected_hash}), so "
+        f"there is nothing new to review. Redo the work the QC asked for "
+        f"and WRITE THE FILE AGAIN -- write_file(path=\"{path}\") -- and "
+        f"only then hand it over. The QC will not be asked to rule on the "
+        f"bytes it has already refused."
+    )
+    return {
+        "refused": "revision_handoff_refused",
+        "capped": False,
+        "attempt": refusals + 1,
+        "content_hash": rejected_hash,
+        "error": note,
+        "note": note,
+        "message": note,
+    }
+
+
+async def _refuse_rejected_handoff(ctx: Any, body: dict,
+                                    sub_id: str | None) -> dict | None:
+    """The hand-over gate, on the MESSAGE path.
+
+    v2.2.279. The worker may hand the piece over itself -- one
+    ``send_message(to="QC")`` -- instead of letting the kernel hand it
+    over at the end of its turn. THAT path had no gate, so a revision
+    whose file had never been rewritten went to the reviewer byte for
+    byte.
+
+    Returns the refusal, or None when the hand-over may go ahead.
+    """
+    if not sub_id:
+        return None
+    try:
+        sub = ctx.tasks.get_subtask(str(sub_id))
+    except Exception:  # noqa: BLE001
+        sub = None
+    if sub is None:
+        return None
+    spec = getattr(sub, "spec", None)
+    spec = spec if isinstance(spec, dict) else {}
+    if not str(spec.get("revision_of") or ""):
+        # Not a revision: there is no rejected version to hand over.
+        return None
+    path = _resolve_deliverable_path(
+        ctx, sub, str(body.get("deliverable_path")
+                     or getattr(sub, "deliverable_path", "") or ""))
+    if not path:
+        return None
+    task_id = str(getattr(ctx, "current_task_id", "") or "")
+    company_id = str(getattr(ctx, "company_id", "") or "")
+    rejected = rejected_bytes_on_disk(ctx.tasks, company_id, task_id,
+                                       sub, path)
+    if not rejected:
+        return None
+    log.warning(
+        "qc hand-over REFUSED for %s: the file at %s is the version the QC "
+        "REJECTED (content hash %s). The reviewer will not be asked to "
+        "rule on bytes it has already refused.",
+        task_id[:8], path, rejected,
+    )
+    return await refuse_rejected_handoff(
+        ctx.bus, ctx.tasks, task_id, company_id,
+        str(getattr(ctx, "role", "") or ""), sub, path, rejected)
+
+
+# ---------------------------------------------------------------------------
+# v2.2.280. A PASS MUST CARRY A REASON.
+# ---------------------------------------------------------------------------
+#
+# "placeholder" is not a reason. It is the word a document leaves behind
+# when the author did not write it -- and it is ALSO the word the kernel
+# bans from a deliverable (every role card bans it in the files a piece
+# owns). So a pass whose notes are "placeholder" is a claim with nothing
+# in it, and the kernel cannot tell it apart from a rubber stamp.
+#
+# Live proof -- the Drip Dash job (49fcbc7e), 2026-11-11: the QC's own
+# verdict was ``verdict: pass, notes: placeholder`` on a revision whose
+# file had never been rewritten. The job shipped a specification whose
+# contrast ratios the QC had already refused.
+#
+# A FAIL is left alone: a rejection needs no reason to stand, and
+# refusing one would strand the piece in in_qc with nobody able to move
+# it. A rejection is the safe direction.
+
+_PASS_NOTES_THAT_SAY_NOTHING = frozenset({
+    "", "-", "--", "...", "n/a", "na", "n.a.", "none", "nil", "nothing",
+    "placeholder", "todo", "tbd", "fixme", "xxx", "ok", "okay", "k",
+    "fine", "good", "yes", "y", "no", "n", "pass", "passed", "lgtm",
+    "approved", "approve", "ok!", "asdf", "test", "testing",
+    "no notes", "no comment", "no comments", "nothing to add",
+    "see above", "as above", "same as above", "done", "👍", "thanks",
+})
+
+
+def pass_has_no_reason(notes: str) -> bool:
+    """True when the notes of a pass name NOTHING that was checked.
+
+    v2.2.280. ONE reader, so the tool path and the message path agree.
+    """
+    text = str(notes or "").strip().lower()
+    if not text:
+        return True
+    if text in _PASS_NOTES_THAT_SAY_NOTHING:
+        return True
+    # A note that is only punctuation, or only a word with no content.
+    stripped = "".join(ch for ch in text if ch.isalnum() or ch.isspace())
+    return not stripped.strip()
+
+
 def _ctx_hash_reader(ctx: Any) -> Any:
     """The reader that answers "are these the same bytes?" for a context.
 
@@ -1751,6 +2149,79 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
             "already_ruled": True,
             "verdict": sub.last_verdict,
             "notes": sub.last_notes,
+        }
+
+    # v2.2.279. THE REVIEWER MAY NOT PASS THE REJECTED BYTES.
+    #
+    # The hand-over gate stops the rejected bytes from reaching the
+    # reviewer. This is the SECOND door: a review request may already be
+    # waiting, and the piece may be handed over by another path. Either
+    # way, a pass on bytes the QC has already refused is a false pass --
+    # and the job ships them.
+    #
+    # Live proof -- the Drip Dash job (49fcbc7e), 2026-11-11: the QC
+    # passed a revision whose file had never been rewritten, and the
+    # job's own notes then claimed "both round-1 must-fixes are
+    # addressed" about a file that still carried 1.50:1 and 1.44:1.
+    if verdict == "pass":
+        _path = str(deliverable_path
+                    or getattr(sub, "deliverable_path", "") or "")
+        _rejected = rejected_bytes_on_disk(
+            ctx.tasks, str(getattr(ctx, "company_id", "") or ""),
+            str(getattr(ctx, "current_task_id", "") or ""), sub, _path)
+        if _rejected:
+            _note = (
+                f"the verdict was REFUSED: the file at {_path} is byte for "
+                f"byte the version the QC REJECTED (content hash "
+                f"{_rejected}), so there is nothing new to pass. Redo the "
+                f"work the QC asked for and write the file again, then "
+                f"rule on the new content -- and say in your notes WHAT you "
+                f"checked."
+            )
+            ctx.bus.crutch_counters["rejected_bytes_pass_refused"] = (
+                ctx.bus.crutch_counters.get(
+                    "rejected_bytes_pass_refused", 0) + 1)
+            log.warning(
+                "qc pass REFUSED for %s: the file at %s is the version the "
+                "QC already rejected (content hash %s).",
+                str(getattr(sub, "id", ""))[:8], _path, _rejected,
+            )
+            return {
+                "recorded": False,
+                "refused": "rejected_bytes_passed",
+                "note": _note,
+            }
+
+    # v2.2.280. A PASS MUST CARRY A REASON.
+    #
+    # "placeholder" is not a reason -- it is the word a document leaves
+    # behind when the author did not write it, and it is the word the
+    # kernel bans from every file a piece owns. A pass whose notes name
+    # nothing that was checked is a rubber stamp.
+    #
+    # Live proof -- the Drip Dash job (49fcbc7e), 2026-11-11: the QC's
+    # own verdict was ``verdict: pass, notes: placeholder``.
+    if verdict == "pass" and pass_has_no_reason(notes):
+        _note = (
+            "the verdict was REFUSED: a pass must say WHAT it checked. "
+            f"Your notes were {notes!r}, which names nothing that was "
+            "checked -- and a verdict with nothing in it cannot tell a "
+            "finished piece from a rubber stamp. Rule again with notes "
+            "that name what you checked against the brief (the sections "
+            "you read, the numbers you recomputed, the requirements you "
+            "confirmed)."
+        )
+        ctx.bus.crutch_counters["pass_without_a_reason_refused"] = (
+            ctx.bus.crutch_counters.get(
+                "pass_without_a_reason_refused", 0) + 1)
+        log.warning(
+            "qc pass REFUSED for %s: the notes name nothing that was "
+            "checked (%r).", str(getattr(sub, "id", ""))[:8], notes,
+        )
+        return {
+            "recorded": False,
+            "refused": "pass_without_a_reason",
+            "note": _note,
         }
 
     if verdict == "pass":
@@ -2067,6 +2538,24 @@ async def _qc_verdict(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
     # disagree.
     recorded = await _record_qc_verdict(sub, verdict, notes, path, ctx)
 
+    if recorded.get("refused"):
+        # v2.2.279 / v2.2.280. The verdict was refused, and the QC is
+        # told what to do instead. The piece keeps its state: nothing was
+        # ruled, so nothing stands.
+        _note = str(recorded.get("note") or "")
+        return {
+            "refused": recorded["refused"],
+            "recorded": False,
+            "verdict": None,
+            "notes": _note,
+            "subtask_id": sub.id,
+            "task_id": sub.parent_id,
+            "deliverable_path": path,
+            "error": _note,
+            "note": _note,
+            "message": _note,
+        }
+
     if not recorded.get("recorded"):
         # The verdict already stood and the file has not changed.
         return {
@@ -2306,6 +2795,21 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     incomplete_refusal: dict[str, Any] | None = None
     if (to_norm == "QC" and kind_enum == MessageKind.REQUEST
             and isinstance(body, dict)):
+        # v2.2.279. THE HAND-OVER GATE RUNS HERE TOO.
+        #
+        # The worker may hand the piece over ITSELF -- one
+        # ``send_message(to="QC")`` -- instead of letting the kernel hand
+        # it over at the end of its turn. That path had no gate, so a
+        # revision whose file had never been rewritten went to the
+        # reviewer byte for byte, and the reviewer passed it.
+        #
+        # Live proof -- the Drip Dash job (49fcbc7e), 2026-11-11: the
+        # worker was told "this is a REVISION, the file is still the
+        # version the QC REJECTED, redo the work" and handed the file
+        # over in the same millisecond.
+        refusal = await _refuse_rejected_handoff(ctx, body, resolved_sub_id)
+        if refusal is not None:
+            return refusal
         # v2.2.91: the consistency check runs where the HAND-OFF happens.
         #
         # The kernel's auto hand-off has always checked that a web
@@ -3039,10 +3543,27 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         if verdict in ("pass", "fail") and sub_id:
             sub = ctx.tasks.get_subtask(sub_id)
             if sub is not None:
-                await _record_qc_verdict(
+                recorded = await _record_qc_verdict(
                     sub, verdict, str(body.get("notes", "")),
                     str(body.get("deliverable_path") or ""), ctx,
                 )
+                if recorded.get("refused"):
+                    # v2.2.279 / v2.2.280. The verdict was refused, so it
+                    # is NOT published: the CEO must never be told that a
+                    # piece passed on a rubber stamp.
+                    _note = str(recorded.get("note") or "")
+                    return {
+                        "refused": recorded["refused"],
+                        "recorded": False,
+                        # NOT "sent": a refusal must never look like a
+                        # delivery.
+                        "sent": False,
+                        "subtask_id": sub.id,
+                        "task_id": sub.parent_id,
+                        "error": _note,
+                        "note": _note,
+                        "message": _note,
+                    }
 
     # v2.2.13: handing a deliverable to QC IS the "delivered" step.
     #

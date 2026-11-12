@@ -41,6 +41,12 @@ from .task import TaskState
 from .tools import (
     BUILTIN_TOOLS, Tool, ToolContext, capability_tools_for,
     declared_output_path, piece_output_path, to_openai_tool_schema,
+    # v2.2.279: the hand-over gate's constants and its readers live in
+    # tools.py, because that is where the hand-over is. They are imported
+    # under their old names here so the two hand-over paths -- this file's
+    # AUTO hand-off and the MESSAGE path in tools.py -- cannot disagree.
+    REVISION_HANDOFF_REFUSAL_MAX as _REVISION_HANDOFF_REFUSAL_MAX,
+    REVISION_REFUSAL_WINDOW as _REVISION_REFUSAL_WINDOW,
 )
 from . import tools as tools_mod
 from . import task_flow
@@ -175,15 +181,10 @@ _PIECE_REDISPATCH_MAX = 2
 # then the piece fails so the COO re-plans it. A failure is a plan the
 # COO can see; a refusal that repeats for ever is a job nobody is
 # steering.
-_REVISION_HANDOFF_REFUSAL_MAX = 3
-
-# v2.2.226. HOW FAR APART TWO REFUSALS HAVE TO BE TO COUNT AS TWO.
 #
-# A role is a POOL: the Programmer has more than one instance, and each
-# one that picks the piece up finds the file on disk unchanged and
-# refuses the hand-over. Three instances refusing inside the same
-# breath is ONE refusal seen three times -- not three attempts.
-_REVISION_REFUSAL_WINDOW = 30.0
+# v2.2.279: the constant itself now lives in tools.py, next to the
+# hand-over it caps, and is imported at the top of this file. It is
+# still named here, so every reader of this file finds it where it was.
 
 # v2.2.146: how many times the kernel may ask for ONE missing file of a
 # set before it stops asking.
@@ -4248,31 +4249,14 @@ class Agent:
         refusal; a worker that really is stuck is counted once per
         window, which still ends the piece -- and ends it on evidence
         rather than on a coincidence.
+
+        v2.2.279. ONE COUNTER for both hand-over paths, so a refusal on
+        the message path and a refusal on the auto hand-off path are the
+        same refusal as far as the cap is concerned. The implementation
+        moved to ``tools.revision_refusal_count``.
         """
-        if piece is None:
-            return 0
-        notes = getattr(piece, "notes", None)
-        if not isinstance(notes, list):
-            return 0
-        ats: list[float] = []
-        for n in notes:
-            if not (isinstance(n, dict)
-                    and n.get("kind") == "revision_handoff_refused"):
-                continue
-            try:
-                ats.append(float(n.get("at") or 0.0))
-            except (TypeError, ValueError):
-                continue
-        if not ats:
-            return 0
-        ats.sort()
-        counted = 1
-        last = ats[0]
-        for at in ats[1:]:
-            if at - last >= _REVISION_REFUSAL_WINDOW:
-                counted += 1
-                last = at
-        return counted
+        from .tools import revision_refusal_count
+        return revision_refusal_count(piece)
 
     def _piece_takeover_count(self) -> int:
         """How many times the kernel has TAKEN OVER on this piece.
@@ -4340,53 +4324,15 @@ class Agent:
         v2.2.173. The refusal is right; refusing for ever is not. When
         the cap is reached the piece fails, so the COO re-plans it, and
         the job can move on. A failure is a plan somebody can see.
-        """
-        from .message import Message, MessageKind
-        from .task import SubtaskState
 
-        if piece is None:
-            return False
-        try:
-            piece.transition(SubtaskState.FAILED, by="harness", note=reason)
-            self.tasks.save_subtask(piece)
-        except Exception:  # noqa: BLE001
-            log.exception("could not fail the unchanged revision piece %s",
-                          str(getattr(piece, "id", ""))[:8])
-            return False
-        try:
-            self.bus.crutch_counters["revision_handoff_refusal_capped"] = (
-                self.bus.crutch_counters.get(
-                    "revision_handoff_refusal_capped", 0) + 1)
-        except Exception:  # noqa: BLE001
-            pass
-        log.warning(
-            "hand-off on disk REFUSED and CAPPED for %s: %s -- failing the "
-            "piece so the COO can re-plan it",
-            self.current_task_id[:8], reason,
-        )
-        try:
-            await self.bus.publish(Message.new(
-                from_role="HARNESS",
-                to_role="COO",
-                kind=MessageKind.REQUEST,
-                body={
-                    "text": (
-                        f"PIECE FAILED -- a new plan is needed for task "
-                        f"{self.current_task_id}. The piece "
-                        f"\"{getattr(piece, 'title', '')}\" was a revision "
-                        f"of work the QC rejected, and the worker never "
-                        f"redid it: {reason}. Re-plan it (a fresh piece, or "
-                        f"a role that can serve it)."),
-                    "task_id": self.current_task_id,
-                    "subtask_id": str(getattr(piece, "id", "")),
-                    "failed_piece": True,
-                },
-                task_id=self.current_task_id,
-                company_id=self.config.company_id,
-            ))
-        except Exception:  # noqa: BLE001
-            log.exception("could not tell the COO that the piece failed")
-        return True
+        v2.2.279. The implementation moved to
+        ``tools.fail_unchanged_revision``, so the cap ends in the SAME
+        STATE whichever hand-over path reached it.
+        """
+        from .tools import fail_unchanged_revision
+        return await fail_unchanged_revision(
+            self.bus, self.tasks, str(self.current_task_id or ""),
+            self.config.company_id or "", piece, reason)
 
     async def _deliverable_already_on_disk(self, rel_path: str) -> bool:
         """True when the worker has ALREADY written this file.
@@ -4463,110 +4409,22 @@ class Agent:
         When the piece is not a revision, or the QC never recorded a
         hash, or the file cannot be read, the answer is ``""``: do not
         guess. A false "unchanged" would block a legitimate hand-over.
+
+        v2.2.279. ONE READER.
+
+        The implementation moved to ``tools.rejected_bytes_on_disk``,
+        because the MESSAGE path asks the same question -- a worker may
+        hand its own piece over with one ``send_message(to="QC")``, and
+        that path had no gate at all (live proof: the Drip Dash job
+        49fcbc7e, where the worker was told the file was still the
+        rejected one and handed it over in the same millisecond). Two
+        readers would be two answers to one question, so there is one
+        reader and this method is its name in this file.
         """
-        spec = getattr(sub, "spec", None)
-        spec = spec if isinstance(spec, dict) else {}
-        revision_of = str(spec.get("revision_of") or "")
-        if not revision_of:
-            return ""
-        try:
-            old = self.tasks.get_subtask(revision_of)
-        except Exception:  # noqa: BLE001
-            return ""
-        if old is None:
-            return ""
-        # v2.2.174. THE FILE, NOT THE SET.
-        #
-        # The rejected hash is the hash of the WHOLE SET when the piece
-        # declares one (v2.2.121), so it answers "did the SET change?".
-        # The question this method exists to answer is "did the worker
-        # redo the work?" -- and the work is ONE FILE. When another file
-        # of the set moves, the set hash changes, the reader says "the
-        # content changed", and the REJECTED bytes go back to the
-        # reviewer.
-        #
-        # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
-        # 2026-10-27. The QC rejected the Designer's styles.css
-        # (b068bbdc73d2063e12362f3876221170 -- the set hash). The worker
-        # never touched styles.css again; README.md appeared a few minutes
-        # later, so the set hash moved to e906feb9... and the rejected
-        # styles.css was handed back to the QC byte for byte. The QC
-        # rejected it again and the job looped.
-        #
-        # So the piece carries the hash of ITS OWN FILE (v2.2.174), and
-        # that is what is compared first. The set hash stays as the
-        # fallback for the pieces judged before the file hash existed.
-        # v2.2.197. THE WHOLE CHAIN OF REVISIONS.
-        #
-        # A revision replaces a revision replaces a revision, and only
-        # the piece the reviewer actually ruled on carries a hash. So
-        # the reader walks UP the chain until it finds a piece that was
-        # judged, and compares the file with THAT hash.
-        #
-        # Live proof -- the Neuragreet web-app job (13f6a6c9), deployed
-        # 2026-10-27: the job looped for hours without a byte changing.
-        # Every worker ended its turn in ten seconds ("the deliverable
-        # is on disk and no longer changing; handing it to the
-        # reviewer"), the reviewer rejected the bytes it had already
-        # rejected, the COO re-planned, and the job went round for ever.
-        # The direct predecessor of each piece had never been judged,
-        # so the reader found no hash, found nothing to compare against,
-        # and said "the worker did the work".
-        current_file = self._file_content_hash(path)
-        if current_file:
-            from .tools import rejected_version_hash
-            cursor: Any = old
-            seen: set[str] = set()
-            while cursor is not None:
-                cursor_id = str(getattr(cursor, "id", "") or "")
-                if cursor_id in seen:
-                    break
-                seen.add(cursor_id)
-                if str(getattr(cursor, "qc_file_hash", "") or ""):
-                    answer = rejected_version_hash(cursor, current_file)
-                    if answer:
-                        return answer
-                rev = str((getattr(cursor, "spec", None) or {}).get(
-                    "revision_of") or "")
-                if not rev:
-                    break
-                try:
-                    cursor = self.tasks.get_subtask(rev)
-                except Exception:  # noqa: BLE001
-                    cursor = None
-        rejected_file = str(getattr(old, "qc_file_hash", "") or "")
-        if rejected_file:
-            if current_file:
-                from .tools import rejected_version_hash
-                return rejected_version_hash(old, current_file)
-        rejected = str(getattr(old, "qc_content_hash", "") or "")
-        if not rejected:
-            # The QC never recorded a hash for the piece this revises,
-            # so there is nothing to compare against. Do NOT guess.
-            return ""
-        try:
-            from .tools import (_deliverable_fingerprint,
-                                effective_deliverable_spec)
-            company_id = self.config.company_id or ""
-            # The EFFECTIVE spec of the piece that was JUDGED: the same
-            # resolution the bus's own fingerprint uses, so the two
-            # sides cannot disagree about what the set contains.
-            effective = effective_deliverable_spec(
-                company_id, self.current_task_id or "",
-                getattr(old, "spec", None) or {}, self.tasks)
-            current = _deliverable_fingerprint(
-                company_id, self.current_task_id or "",
-                str(path or ""), effective)
-        except Exception:  # noqa: BLE001
-            log.exception("could not fingerprint the deliverable of %s",
-                          self.current_task_id[:8])
-            return ""
-        if not current or current != rejected:
-            # The content changed (or cannot be read): the worker wrote
-            # a new version.
-            return ""
-        from .tools import rejected_version_hash
-        return rejected_version_hash(old, "", current)
+        from .tools import rejected_bytes_on_disk
+        return rejected_bytes_on_disk(
+            self.tasks, self.config.company_id or "",
+            str(self.current_task_id or ""), sub, path)
 
     # ------------------------------------------------------------------
     # v2.2.133: A WORKER THAT ANSWERS WITH PROSE HAS NOT DONE ITS PIECE
@@ -5771,34 +5629,21 @@ class Agent:
             # piece is the thing being asked again -- the agent is
             # recreated per turn, the piece is not. A cap that resets
             # each turn is not a cap.
-            refusals = self._revision_refusal_count(sub)
-            if refusals >= _REVISION_HANDOFF_REFUSAL_MAX:
-                # The piece has had its chances. Fail it so the job can
-                # move on: a failed piece is a piece the COO re-plans.
-                reason = (
-                    f"the worker did not redo the work the QC asked for "
-                    f"after {refusals} refusals (the file on disk is still "
-                    f"the version the QC rejected)"
-                )
-                await self._fail_unchanged_revision(sub, reason)
+            # v2.2.279. ONE REFUSAL WRITER.
+            #
+            # The refusal on this path and the refusal on the MESSAGE path
+            # are the same refusal: the same note, on the same piece, and
+            # the same cap. The implementation moved to
+            # ``tools.refuse_rejected_handoff``.
+            from .tools import refuse_rejected_handoff
+            refusal = await refuse_rejected_handoff(
+                self.bus, self.tasks, str(self.current_task_id or ""),
+                self.config.company_id or "", self.config.role, sub,
+                path, unchanged)
+            if refusal.get("capped"):
+                # The piece has had its chances and it failed, so the job
+                # can move on: a failed piece is a piece the COO re-plans.
                 return False
-            try:
-                notes = getattr(sub, "notes", None)
-                if not isinstance(notes, list):
-                    notes = []
-                    sub.notes = notes
-                notes.append({
-                    "kind": "revision_handoff_refused",
-                    "at": time.time(),
-                    "by": self.config.role,
-                    "attempt": refusals + 1,
-                    "content_hash": unchanged,
-                })
-                self.tasks.save_subtask(sub)
-            except Exception:  # noqa: BLE001
-                log.exception(
-                    "could not record the refused hand-over of piece %s",
-                    str(getattr(sub, "id", "") or "")[:8])
             # ONE thing to do: redo the work the QC asked for. The
             # note is the SAME one the bus's unchanged-revision
             # detector gives (one builder, so the worker cannot be
