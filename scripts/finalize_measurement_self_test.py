@@ -105,6 +105,37 @@ def _synthetic_final() -> dict:
     }
 
 
+def _synthetic_final_current_shape() -> dict:
+    """A final report in the shape the CURRENT runner writes.
+
+    v2.2.300. ``rubric.aggregate`` -- the function the live runner and
+    the final runner both call -- writes ``mean_total`` and writes NO
+    ``spread`` at all. ``scripts/run_eval_spread.py`` writes ``mean``
+    and ``spread``.
+
+    The writer read ``mean`` and ``spread``. On a report the current
+    runner produces it found NEITHER, so it wrote 0.000 into both cells:
+    the final run would have printed a mean of 0.000 and a spread of
+    0.000 no matter what the product actually earned.
+
+    This report is the shape the FINAL run will produce, so the writer
+    has to read it.
+    """
+    return {
+        "mode": "live",
+        "engine": "company",
+        "summary": {"briefs": 2, "passed": 1, "pass_rate": 0.5,
+                    "mean_total": 0.75,
+                    "dimensions": {"contract": 1.0, "structure": 0.75}},
+        "results": [
+            {"id": "neuragreet-system-spec", "total": 1.0, "passed": True,
+             "issues": [], "timed_out": False},
+            {"id": "ticoshop-roast-calculator", "total": 0.5, "passed": False,
+             "issues": ["a broken deliverable"], "timed_out": False},
+        ],
+    }
+
+
 # --------------------------------------------------------------------------
 # the checks
 # --------------------------------------------------------------------------
@@ -243,8 +274,58 @@ def check_comparison_shape() -> None:
     briefs = {ln.split("`")[1] for ln in rows}
     check("one row per brief that was run", len(rows) == len(briefs),
           f"{len(rows)} rows")
-    check("the table names five briefs at most", len(briefs) <= 5,
-          str(sorted(briefs)))
+    # v2.2.300. The table used to be checked with "five briefs at most",
+    # which was an ASSUMPTION about the set rather than a contract: the
+    # recovered v2.2.297 report carries the CUSTOMER'S Neuragreet brief,
+    # so the table now names six briefs and always will. The contract is
+    # the stronger one: the table names every brief a report holds, and
+    # not one that no report holds.
+    reported_briefs = set()
+    for label, rel in fm.RUNS:
+        report = fm.load_report(rel)
+        if report is None:
+            continue
+        for entry in fm.entries(report):
+            bid = str(entry.get("id") or "")
+            if bid:
+                reported_briefs.add(bid)
+    check("the table names every brief a report holds",
+          briefs == reported_briefs,
+          f"{len(briefs)} briefs in the table, {len(reported_briefs)} in the "
+          f"reports: {sorted(briefs ^ reported_briefs)}")
+
+
+def check_the_writer_reads_the_numbers_the_runner_writes() -> None:
+    """The writer reads the shape the CURRENT runner writes.
+
+    v2.2.300. The final report is written by ``run_final_measurement.py``
+    through ``rubric.aggregate``, which writes ``mean_total`` and no
+    ``spread``. The writer read ``mean`` and ``spread``, so on the real
+    report it found nothing and printed 0.000 for both -- a number that
+    has nothing to do with the run.
+
+    The old check above did not catch it: its synthetic report was in the
+    OLD shape, which is the one the writer already understood.
+    """
+    print("8. the writer reads the numbers the runner writes")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        _sandbox(tmp, final_report=_synthetic_final_current_shape())
+        try:
+            table = fm.final_table(fm.final_data())
+            status = fm.status_text(fm.final_data(), "2026-11-12", True)
+            rows = [ln for ln in fm.summary_table().splitlines()
+                    if ln.startswith("| %s " % fm.FINAL_LABEL)]
+        finally:
+            _restore()
+    check("the mean is the report's mean_total", "mean 0.750" in table, table)
+    check("the spread is the spread of the scores",
+          "spread 0.500" in table, table)
+    check("the summary row carries the mean",
+          bool(rows) and "0.750" in rows[0], str(rows))
+    check("the summary row is not a zero",
+          bool(rows) and "| 0.000 |" not in rows[0], str(rows))
+    check("the status carries the mean", "mean 0.750" in status, status)
 
 
 def main() -> int:
@@ -255,6 +336,7 @@ def main() -> int:
     check_final_table_carries_the_numbers()
     check_prose_survives()
     check_comparison_shape()
+    check_the_writer_reads_the_numbers_the_runner_writes()
 
     failures = [name for name, ok, _ in CHECKS if not ok]
     print()

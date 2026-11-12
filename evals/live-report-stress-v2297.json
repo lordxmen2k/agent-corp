@@ -1,0 +1,60 @@
+{
+  "summary": {
+    "briefs": 1,
+    "passed": 0,
+    "pass_rate": 0.0,
+    "mean_total": 0.95,
+    "dimensions": {
+      "contract": 1.0,
+      "structure": 0.8333,
+      "substance": 1.0,
+      "fidelity": 1.0,
+      "completeness": 1.0,
+      "constraints": 1.0
+    }
+  },
+  "results": [
+    {
+      "id": "neuragreet-system-spec",
+      "title": "Neuragreet: Project Overview & System Specification",
+      "role": "Writer",
+      "scores": {
+        "contract": 1.0,
+        "structure": 0.8333333333333334,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": false,
+        "substance": true,
+        "fidelity": true
+      },
+      "failed_gates": [
+        "structure"
+      ],
+      "total": 0.95,
+      "threshold": 0.9,
+      "passed": false,
+      "issues": [
+        "missing section(s): Security, Privacy and the Zero-Log Architecture"
+      ],
+      "words": 2999,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "the brief asked for nothing",
+        "constraints": "the brief asked for nothing"
+      },
+      "state": "done",
+      "thread_id": "dac7eb8f4b32",
+      "task_id": "0eb85227-0d07-4085-9015-846c010bd07d",
+      "timed_out": false,
+      "attached": true
+    }
+  ]
+}

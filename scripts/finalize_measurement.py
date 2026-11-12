@@ -77,7 +77,22 @@ RUNS: list[tuple[str, str | None]] = [
     # was never flushed. Its numbers are in UNREPORTED: read off the
     # live run, not invented.
     ("v2.2.287", None),
-    # v2.2.297: the FINAL run, on the build that ships: the recovered
+    # v2.2.297: the run that was STOPPED for the same reason. It was
+    # measuring v2.2.297 and the read-the-bytes fix (v2.2.298) and the
+    # revive fix (v2.2.299) replaced that build -- so the runner was
+    # cancelled while its first brief was still going.
+    #
+    # v2.2.300. IT HAD SHIPPED. The runner was killed before it scored
+    # the brief and flushed the report, but the JOB was already there:
+    # the control plane's own record has the brief's thread
+    # (dac7eb8f4b32) and its job (0eb85227) in state ``delivered``, 293
+    # s after the job was created. The same rubric, run against that
+    # job through ``run_eval.py --attach``, gives the number the
+    # cancelled run would have written -- and it is NOT a zero: 0.950,
+    # failing on one missing section. So this row carries a real report
+    # now, not a placeholder.
+    ("v2.2.297", "evals/live-report-stress-v2297.json"),
+    # v2.2.301: the FINAL run, on the build that ships: the recovered
     # v2.2.174-v2.2.274 batch, the job's own conversation (v2.2.275), the
     # quality bar (v2.2.276), the kernel's own files (v2.2.277), the job's
     # transcript (v2.2.278), the hand-over gate (v2.2.279), a pass that
@@ -92,9 +107,12 @@ RUNS: list[tuple[str, str | None]] = [
     # ask that is capped and says what is wrong (v2.2.292, v2.2.293),
     # one shipper (v2.2.294), a production bar that names the file
     # (v2.2.295), a render that is never written over a declared file
-    # (v2.2.296) and a declared-file check that reads the bytes
-    # (v2.2.297).
-    ("v2.2.297", "evals/live-report-stress-v2297.json"),
+    # (v2.2.296), a declared-file check that reads the bytes (v2.2.297),
+    # a reader that does not crash on a file that is not text
+    # (v2.2.298), a revived job that gets a fresh set of asks
+    # (v2.2.299), a reader that does not tell the model to ruin a good
+    # file (v2.2.301).
+    ("v2.2.301", "evals/live-report-stress-v2301.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -118,11 +136,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.297"
-FINAL_REPORT = "evals/live-report-stress-v2297.json"
+FINAL_LABEL = "v2.2.301"
+FINAL_REPORT = "evals/live-report-stress-v2301.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.297"
+FINAL_BUILD = "v2.2.301"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -162,7 +180,10 @@ FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"deliverable's OWN terms, whose job has exactly ONE shipper, "
               f"whose production bar NAMES the file that must carry the "
               f"proof, and whose render is never written over a file the "
-              f"job declared.")
+              f"job declared, whose reader does not CRASH on a file that "
+              f"is not text, and does not tell the model to ruin a file "
+              f"that is right, and whose revived job gets a fresh set of "
+              f"asks.")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.
@@ -202,6 +223,50 @@ def entries(data: dict | None) -> list[dict]:
     return list(data.get("results") or data.get("briefs") or [])
 
 
+def report_numbers(data: dict | None) -> dict | None:
+    """The headline numbers of a report, whatever shape the report is in.
+
+    v2.2.300. THE WRITER MUST READ THE NUMBER THE RUNNER WROTE.
+
+    Two tools write these report files and they do not write the same
+    summary: ``scripts/run_eval_spread.py`` writes ``mean`` and
+    ``spread``, while ``rubric.aggregate`` -- the function the live
+    runner and the final runner both call -- writes ``mean_total`` and
+    writes NO ``spread`` at all.
+
+    The writer read ``mean`` and ``spread``. On a report the CURRENT
+    runner produces it found neither key, and every number became 0.000:
+    the final run would have printed a mean of 0.000 and a spread of
+    0.000 no matter what the product actually earned. The self-test did
+    not catch it, because its synthetic report was in the old shape --
+    the one shape the writer already understood.
+
+    So there is ONE reader here, and it reads both shapes.
+
+    The spread, when the report does not carry one, is the spread OF THE
+    SCORES: the largest total minus the smallest. That is the same
+    definition ``run_eval_spread.py`` uses (min 0.9387, max 1.000,
+    spread 0.0613), so a report with a spread and a report without one
+    are read the same way.
+    """
+    if not data:
+        return None
+    s = data.get("summary") or {}
+    mean = s.get("mean_total")
+    if mean is None:
+        mean = s.get("mean")
+    spread = s.get("spread")
+    if spread is None:
+        totals = [float(e.get("total") or 0.0) for e in entries(data)]
+        spread = (max(totals) - min(totals)) if totals else 0.0
+    return {
+        "briefs": s.get("briefs"),
+        "passed": s.get("passed"),
+        "mean": float(mean or 0.0),
+        "spread": float(spread or 0.0),
+    }
+
+
 def summary_of(label: str, rel: str | None) -> dict | None:
     """The headline numbers for one run, or ``None`` if it was not measured."""
     if label in UNREPORTED:
@@ -209,13 +274,7 @@ def summary_of(label: str, rel: str | None) -> dict | None:
     data = load_report(rel)
     if data is None:
         return None
-    s = data.get("summary") or {}
-    return {
-        "briefs": s.get("briefs"),
-        "passed": s.get("passed"),
-        "mean": float(s.get("mean") or 0.0),
-        "spread": float(s.get("spread") or 0.0),
-    }
+    return report_numbers(data)
 
 
 def final_data() -> dict | None:
@@ -289,7 +348,7 @@ def final_table(data: dict | None) -> str:
         else:
             note = "did not pass"
         lines.append(f"| `{entry.get('id')}` | **{score}** | {note} |")
-    s = data.get("summary") or {}
+    s = report_numbers(data) or {}
     lines.append("")
     lines.append(f"**{s.get('briefs')} briefs, {s.get('passed')} passed, "
                  f"mean {float(s.get('mean') or 0):.3f}, "
@@ -365,7 +424,7 @@ def status_text(data: dict | None, when: str, heading: bool) -> str:
                 f"    {line}" for line in QUOTA_ERROR)
         title = "#### The final run: PENDING the build that ships"
     else:
-        s = data.get("summary") or {}
+        s = report_numbers(data) or {}
         body = _wrap(
             f"It was taken on {when} against the deployed **{FINAL_BUILD}** "
             f"build: {s.get('briefs')} briefs, {s.get('passed')} passed, "
@@ -388,11 +447,12 @@ def changelog_status(data: dict | None, when: str) -> str:
     if data is None:
         return _wrap(
             f"{lead} because that run has not been taken yet. The "
-            f"{FINAL_LABEL} row is the final run: the same five briefs on "
-            f"the deployed **{FINAL_BUILD}** build -- the build that moves "
-            f"on from the defect the run before it found. A measurement is "
-            f"only worth taking on the build that ships.")
-    s = data.get("summary") or {}
+            f"{FINAL_LABEL} row is the final run: the six briefs -- the "
+            f"customer's Neuragreet brief FIRST and then the same five "
+            f"standard ones -- on the deployed **{FINAL_BUILD}** build, the "
+            f"build that moves on from the defect the run before it found. "
+            f"A measurement is only worth taking on the build that ships.")
+    s = report_numbers(data) or {}
     return _wrap(
         f"{lead} because that run was never taken. The {FINAL_LABEL} row is "
         f"the final run: taken on {when} against the deployed "

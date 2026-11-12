@@ -11330,11 +11330,207 @@ contract the brief did not ask for. A real `compose.yaml` and a real
 -- the same file, the same 4 of 11 failing on the pre-fix tree on the
 assertion and not on an import.
 
-### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.173)
+### 10.201 THE READER CRASHED ON A PICTURE (v2.2.298)
+
+**Problem.** The customer's job still could not ship, and the reason
+was in the company's own log: **77 UnicodeDecodeError tracebacks**,
+**93 "stuck-on-errors" events**, and **988 superseded pieces**.
+
+```
+Traceback (most recent call last):
+  File ".../agentkernel/tools.py", line 10040, in _read_file
+    content = p.read_text(encoding="utf-8")
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0
+```
+
+The file every one of them read was the job's **ENTRY**, `compose.yaml`
+-- a JPEG (v2.2.296 is why it is a JPEG). So:
+
+* a worker told "redo this file" read the file, got an **exception**
+  instead of an answer, wrote nothing, and its piece failed;
+* the QC could not rule on it either;
+* and the kernel told the model `UnicodeDecodeError: 'utf-8' codec
+  can't decode byte 0xff` -- a fact about the **codec**, not about the
+  file the model has to write.
+
+This is the treadmill's root cause: the worker could not do the work
+because the file it had to rewrite was a picture, and the kernel could
+not tell it so.
+
+v2.2.160 already fixed this shape for a FOLDER -- "asking for one must
+not CRASH the reader". A file that is not text is the same shape.
+
+**The fix.** The read never raises. A file that is not UTF-8 is said out
+loud, and when it is an image the kernel says **which image**: the
+reader already knows, because `imagecheck` is the one reader of what a
+file actually is.
+
+The note **names the file** (v2.2.295): a correction that names no file
+cannot be acted on, and this one has to be acted on -- the file has to
+be written again. Reading a text file is unchanged.
+
+**Measured.**
+
+`agentkernel/tests/test_v2298_a_file_that_is_not_text_is_not_a_crash.py`
+-- **3 of 5 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
+### 10.202 A REVIVED JOB GETS A FRESH SET OF ASKS (v2.2.299)
+
+**Problem.** The re-plan counter (v2.2.290) is DURABLE, and it must
+be: a cap that resets on a restart is not a cap.
+
+But the customer's job was asked three times -- "ask 1 of 3", "ask 2 of
+3", "ask 3 of 3" -- the cap ended in a STATE and the job **FAILED**, and
+the count went to **four**, one past the cap. The customer then pressed
+RESUME and the job came back to life.
+
+The gate that asks the COO then found the count at four: past the cap,
+so it asked **nothing** and failed **nothing**. The job was alive and
+mute at the same time -- the exact shape v2.2.290 was written to
+remove.
+
+**The fix.** A revive is a **new attempt**, and the counter belongs to
+the attempt. The resume clears the count and says so in the log.
+
+**Measured.**
+
+`agentkernel/tests/test_v2298_a_file_that_is_not_text_is_not_a_crash.py`
+-- the same file, the same 3 of 5 failing on the pre-fix tree on the
+assertion and not on an import.
+
+### 10.203 THE WRITER MUST READ THE NUMBER THE RUNNER WROTE (v2.2.300)
+
+**Problem.** The measurement writer read the summary keys `mean` and
+`spread`. Two tools write these report files and they do not write the
+same summary:
+
+* `scripts/run_eval_spread.py` writes `mean` and `spread`;
+* `rubric.aggregate` -- the function the live runner AND the final
+  runner both call -- writes `mean_total` and writes **no** `spread` at
+  all.
+
+So on a report the CURRENT runner produces, the writer found neither
+key and every number became `0.000`. The final run would have printed a
+mean of 0.000 and a spread of 0.000 **no matter what the product
+actually earned**.
+
+The self-test did not catch it, and that is the part worth keeping:
+its synthetic report was in the **old** shape -- the one shape the
+writer already understood -- so a green self-test proved the writer
+could read a shape it was never going to be given.
+
+**The fix.** There is ONE reader, `report_numbers`, and it reads both
+shapes. When the report carries no spread, the spread is the spread OF
+THE SCORES: the largest total minus the smallest, which is the same
+definition `run_eval_spread.py` uses (min 0.9387, max 1.000, spread
+0.0613). Every consumer -- the summary table, the run bullets, the
+final table, the spec's status line and the CHANGELOG's -- goes through
+it, so there is one answer to "what did this run score".
+
+**Measured.**
+
+`scripts/finalize_measurement_self_test.py` -- **5 of the 26 checks
+fail on the pre-fix tree**, on the assertion and not on an import. The
+old writer's own output said the defect out loud: a report whose mean
+was 0.750 came back as `mean 0.000, spread 0.000`.
+
+### 10.204 THE v2.2.297 RUN HAD SHIPPED (v2.2.300)
+
+**Problem.** The v2.2.297 measurement run was cancelled because its
+build was about to change. Its report was never flushed, so the row in
+the table read as a zero -- and the zero was **wrong**.
+
+The control plane's own record says what actually happened:
+
+| what | when (epoch) | what it was |
+|---|---|---|
+| the v2.2.297 commit | 1794518877 | the build |
+| the image was built | 1794518934 | 57 s later |
+| the container started | 1794518950 | 16 s later |
+| the runner started | 1794519021 | the customer's Neuragreet brief |
+| the job was created | 1794519023 | `0eb85227` |
+| **the job DELIVERED** | **1794519315** | **293 s after it was created** |
+
+The job shipped. The runner was killed before it scored the brief and
+wrote the report, so the number was lost -- not the deliverable.
+
+**The fix.** `run_eval.py --attach` scores a thread that was already
+dispatched. The same rubric, run against the same job, on the same
+build, gives the number the cancelled run would have written:
+
+```
+brief                           role           con  str  sub  fid  cmp  cst   total
+-------------------------------------------------------------------------------------
+neuragreet-system-spec          Writer        1.00 0.83 1.00 1.00 1.00 1.00   0.950  FAIL
+      - missing section(s): Security, Privacy and the Zero-Log Architecture
+```
+
+So the v2.2.297 row is **1 brief, 0 passed, mean 0.950, spread 0.000** --
+not a zero. The number was **read off the product**, not invented to
+fill a cell, and the report file is `evals/live-report-stress-v2297.json`.
+
+**What it says about the product.** Five of the six dimensions are
+1.000 and the sixth is 0.833: the deliverable missed one required
+section and the **structure gate** said so, so the brief did not pass.
+The product shipped a document that did not carry every section the
+brief demanded -- and the rubric is what caught it, not the kernel.
+
+### 10.205 THE READER MUST NOT TELL THE MODEL TO RUIN A GOOD FILE (v2.2.301)
+
+**Problem.** v2.2.298 made the reader stop CRASHING on a file that is
+not text. The note it wrote said the same thing for **every** file that
+is not text:
+
+```
+compose.yaml is NOT text -- it is a JPEG image (96 x 96). It cannot be
+read as a text file, and it is not the file the job declared. If the job
+declared this path as code, the file has to be WRITTEN again as the file
+the job declared.
+```
+
+Read the middle sentence against a job that **declared a picture**:
+
+```
+icon.png is NOT text -- it is a PNG image (1024 x 1024). ... it is not
+the file the job declared ... the file has to be WRITTEN again
+```
+
+That is a **false instruction**. The file IS the file the job declared,
+it is correct, and the model is being told to write over it -- with
+text, because text is all the model can write.
+
+**The fix.** The name is the claim and the bytes are the truth
+(v2.2.297). So the note asks **one** reader -- does the NAME promise
+text? -- and only a file whose name promised text is told to be written
+again. A file that is simply not text is described, and nothing more is
+owed: the kernel does not invent a contract the brief did not ask for,
+which is the same rule v2.2.297 states.
+
+`_name_claims_text` is the **one** reader of the text-claiming
+extensions, and the check that looks at a file's bytes
+(`_lies_about_what_it_is`) uses it too, so the reader and the note
+cannot disagree about what a name claims.
+
+**The old cases still hold.**
+
+* A picture wearing a **text** name is still owed -- that is the defect
+  v2.2.298 was built for.
+* A binary file under a **text** name is still owed: the name promised
+  text and the bytes are not text.
+* The note still says what the file **is** and still **names** it.
+
+**Measured.**
+
+`agentkernel/tests/test_v2301_the_reader_does_not_tell_the_model_to_ruin_a_good_file.py`
+-- **1 of 4 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
+### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
 `defect` -- a change to the reference deliverable that a reviewer would
-catch. Five of them were run against the live product, over four
+catch. Six of them were run against the live product, over four
 different axes, because a set where every brief is hard in the same way
 measures one thing:
 
@@ -11345,8 +11541,9 @@ measures one thing:
 | `saltcreek-teaser-package` | a media package | a cut sheet and an .srt with timecodes |
 | `sablewood-logo-suite` | exact structure | three SVGs with the right canvas, the right inks, live text, and forbidden elements |
 | `grayling-settlement-reconciliation` | exact arithmetic | a settlement statement whose fee is the per-row floored sum, and a memo that agrees with it to the cent |
+| `neuragreet-system-spec` | the customer's own brief | a project overview and a system specification, with the exact sections the brief names |
 
-**Sixteen runs, the last fifteen on the same briefs**, so they can be
+**Twenty runs, most of them on the same briefs**, so they can be
 read side by side. The first one is a single brief, and it is the one
 that failed hardest. The v2.2.152 run got three of its five briefs
 before MiniMax's Token Plan window ran out and the rest of them parked;
@@ -11947,7 +12144,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.297** build -- the
+The final run is six briefs on the deployed **v2.2.301** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -11967,7 +12164,10 @@ re-plan a job whose piece failed (and whose ask is capped and ends in a
 STATE), whose file is the path INSIDE the job folder, whose ask says
 what is wrong in the deliverable's OWN terms, whose job has exactly ONE
 shipper, whose production bar NAMES the file that must carry the proof,
-and whose render is never written over a file the job declared.
+and whose render is never written over a file the job declared, whose
+reader does not CRASH on a file that is not text, and does not tell the
+model to ruin a file that is right, and whose revived job gets a fresh
+set of asks.
 
 It has not been taken yet. The run before it found a defect, the fix for
 that defect is the build this run measures, and a measurement is only
@@ -12151,15 +12351,16 @@ that ships: the run that closes the release is taken on the deployed
 <!-- measurement:findings END -->
 
 <!-- measurement:comparison START -->
-#### All 13 runs, side by side
+#### All 14 runs, side by side
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - |
-| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 | v2.2.297 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | - |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - | - |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - | - |
+| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - |
+| `neuragreet-system-spec` | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.950 FAIL (1 issue) |
 <!-- measurement:comparison END -->
 
 <!-- measurement:runs START -->
@@ -12181,14 +12382,32 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.171**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.172**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.287**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.297**: not taken yet.
+* **v2.2.297**: 1 briefs, 0 passed, mean 0.950, spread 0.000.
+* **v2.2.301**: not taken yet.
 <!-- measurement:runs END -->
+
+#### What those zeros are, and what the 0.950 is
+
+Three rows in the table above are zeros, and they are not the same
+zero.
+
+The **v2.2.172** brief finished and TIMED OUT: that `0.000` was
+**measured**. The **v2.2.287** brief was killed with its run and never
+shipped: that `0.000` means "did not ship", and no score was ever
+computed for it.
+
+The **v2.2.297** row used to be a third kind of zero -- a run that was
+cancelled before it wrote its report -- and it is **not a zero any
+more**. The job that cancelled run had started had already **shipped**
+(§10.204), and re-scoring that job with the same rubric on the same
+build gives **0.950**, failing on one missing section. The number was
+read off the product; it was not invented to fill a cell.
 
 #### What still does not work
 
-* **Five briefs out of thirty-six have been run against the live
-  product.** The other thirty-one have been scored in fixture mode only
-  -- the reference deliverable against its own rubric. A spread over five
+* **Six briefs out of thirty-six have been run against the live
+  product.** The other thirty have been scored in fixture mode only
+  -- the reference deliverable against its own rubric. A spread over six
   briefs is a spread, but it is not the whole set, and this section says
   so rather than letting the mean speak for thirty-six.
 * **A plan that marks no shipper leaves every piece answerable for the

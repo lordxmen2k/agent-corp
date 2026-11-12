@@ -8188,6 +8188,23 @@ _TEXT_CLAIMING_EXTENSIONS = {
 _MAX_SNIFF_BYTES = 64 * 1024 * 1024
 
 
+def _name_claims_text(name: str) -> bool:
+    """Does this NAME claim that the file is TEXT?
+
+    v2.2.301. ONE reader of the text-claiming extensions, so the reader
+    that checks a file and the note that explains it cannot disagree
+    about what a name claims.
+
+    The rule is deliberately about NAMES and not about contents: the
+    extension is the claim, and the bytes are the truth (v2.2.297).
+    """
+    try:
+        suffix = Path(str(name or "")).suffix.lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return suffix in _TEXT_CLAIMING_EXTENSIONS
+
+
 def _lies_about_what_it_is(path: Path, name: str) -> str:
     """Is this file an IMAGE wearing the name of a TEXT file?
 
@@ -8209,11 +8226,7 @@ def _lies_about_what_it_is(path: Path, name: str) -> str:
     check and the reviewer cannot disagree about a file.
     """
     from . import imagecheck
-    try:
-        suffix = Path(str(name or "")).suffix.lower()
-    except Exception:  # noqa: BLE001
-        return ""
-    if suffix not in _TEXT_CLAIMING_EXTENSIONS:
+    if not _name_claims_text(name):
         return ""
     try:
         if path.stat().st_size > _MAX_SNIFF_BYTES:
@@ -10037,7 +10050,101 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
                 }
     except Exception:  # noqa: BLE001
         pass
-    content = p.read_text(encoding="utf-8")
+    # v2.2.298. A FILE THAT IS NOT TEXT IS A FACT ABOUT THE FILE.
+    #
+    # v2.2.160 refused a FOLDER the way a missing file is refused, because
+    # asking for one must not CRASH the reader. The same is true of a file
+    # that is not text: the reader raised UnicodeDecodeError, the tool
+    # returned an error result, and it did that FOUR TIMES -- the
+    # stuck-on-errors guard broke the turn and the worker died with
+    # "think_and_act exited via stuck detection with no tool calls
+    # completed".
+    #
+    # Live proof -- the customer's LumiGreet job (8d350c8a), measured on
+    # the deployed build: 77 UnicodeDecodeError tracebacks in the
+    # company's own log, 93 "stuck-on-errors" events, and 988
+    # superseded pieces. The file every one of them read was the job's
+    # ENTRY, compose.yaml -- a JPEG (v2.2.296 is why it is a JPEG).
+    #
+    # The worker that was told "redo this file" read the file, got an
+    # exception instead of an answer, wrote nothing, and the piece
+    # failed. The QC could not rule on it either. And the kernel told
+    # the model "UnicodeDecodeError: 'utf-8' codec can't decode byte
+    # 0xff" -- a fact about the CODEC, not about the file the model has
+    # to write.
+    #
+    # So the read never raises. A file that is not UTF-8 is said out
+    # loud -- and when it is an image, the kernel says WHAT IMAGE it is,
+    # because the reader already knows (imagecheck is the one reader).
+    try:
+        # The TEXT path reads exactly what it read before: read_text
+        # translates the line endings, and a file's line endings are
+        # part of what the model sees.
+        content = p.read_text(encoding="utf-8")
+        not_text = False
+    except UnicodeDecodeError:
+        not_text = True
+        try:
+            raw = p.read_bytes()
+        except OSError as exc:
+            return {"error": "could not read %s: %s" % (p, exc), "path": str(p)}
+        content = raw.decode("utf-8", errors="replace")
+    except OSError as exc:
+        return {"error": "could not read %s: %s" % (p, exc), "path": str(p)}
+    what = ""
+    is_picture = False
+    if not_text:
+        try:
+            from . import imagecheck
+            info = imagecheck.read_image(p)
+        except Exception:  # noqa: BLE001
+            info = None
+        if info is not None:
+            is_picture = True
+            what = ("a %s image (%d x %d)" % (info.fmt.upper(),
+                                              info.width, info.height))
+        else:
+            what = "a binary file"
+    extra: dict[str, Any] = {}
+    if not_text:
+        # v2.2.298. The note NAMES the file (v2.2.295): a correction that
+        # names no file cannot be acted on, and this one has to be acted
+        # on -- the file has to be WRITTEN again.
+        #
+        # v2.2.301. BUT ONLY WHEN THE NAME PROMISED TEXT.
+        #
+        # The note used to say "it is not the file the job declared" and
+        # "the file has to be WRITTEN again" for EVERY file that is not
+        # text -- including a PNG the job DECLARED and that is perfectly
+        # good. That is a FALSE INSTRUCTION, and a model that believes it
+        # writes nonsense over a correct file.
+        #
+        # So the note asks ONE reader -- ``_name_claims_text`` -- and only
+        # a file whose NAME promised text is told to be written again. A
+        # file that is simply not text is described, and nothing more is
+        # owed: the kernel does not invent a contract the brief did not
+        # ask for (the same rule v2.2.297 states).
+        if _name_claims_text(p.name):
+            if is_picture:
+                note = (
+                    "%s is NOT text -- it is %s. The name claims text and "
+                    "the contents are a picture, so the file has to be "
+                    "WRITTEN again as the file the job declared."
+                    % (p.name, what))
+            else:
+                note = (
+                    "%s is NOT text -- it is %s. The name claims text and "
+                    "the contents are not, so the file has to be WRITTEN "
+                    "again as the file the job declared." % (p.name, what))
+        else:
+            note = (
+                "%s is not a text file -- it is %s, so it cannot be read "
+                "as text. Its name does not claim to be text either, so "
+                "there is nothing owed for it." % (p.name, what))
+        extra = {
+            "not_text": True,
+            "note": note,
+        }
     if ctx._read_counts[key] > 1:
         # v2.2.14: the hint names the NEXT action for the role. A
         # generic "stop reading" made the QC re-read the deliverable
@@ -10064,12 +10171,13 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         return {
             "path": str(p),
             "content": content,
+            **extra,
             "_hint": (
                 f"You have already read this file {ctx._read_counts[key]-1} time(s). "
                 f"{nxt}"
             ),
         }
-    return {"path": str(p), "content": content}
+    return {"path": str(p), "content": content, **extra}
 
 
 @tool(

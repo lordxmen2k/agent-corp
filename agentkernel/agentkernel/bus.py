@@ -818,6 +818,47 @@ class _DeliverableContext:
         self.current_task_id = str(task_id or "")
 
 
+def _start_a_new_attempt(bus: Any, task_id: str) -> None:
+    """The re-plan counters of a revived job start again.
+
+    v2.2.299. A REVIVE IS A NEW ATTEMPT.
+
+    The re-plan counter (v2.2.290) is DURABLE, and it must be: a cap
+    that resets on a restart is not a cap. But a durable cap that
+    survives a REVIVE is a cap that has already been spent.
+
+    Live proof -- the customer's LumiGreet job (8d350c8a), measured on
+    the deployed build: the kernel asked the COO to re-plan three times
+    ("ask 1 of 3", "ask 2 of 3", "ask 3 of 3"), the cap ended in a STATE
+    and the job FAILED -- and the count went to four, one past the cap.
+    The customer then pressed RESUME, the job came back to life, and
+    the gate that asks the COO found the count at four: past the cap, so
+    it asked NOTHING and failed NOTHING. The job was alive and mute at
+    the same time.
+
+    The counter belongs to the ATTEMPT, not to the job's id for ever.
+
+    It is a module-level function and it CANNOT RAISE: the resume is
+    the customer's way of saying "carry on", and a resume that raises
+    because a counter is missing would lose the customer's work -- which
+    is the class of bug this project keeps meeting.
+    """
+    asked = getattr(bus, "_replan_asked", None)
+    if not isinstance(asked, dict) or task_id not in asked:
+        return
+    asked[task_id] = 0
+    at = getattr(bus, "_replan_asked_at", None)
+    if isinstance(at, dict):
+        at[task_id] = 0.0
+    try:
+        bus._save_state()
+    except Exception:  # noqa: BLE001
+        log.exception("could not save the new attempt of %s", task_id[:8])
+        return
+    log.info("the resume of %s starts a new attempt: the re-plan asks are "
+             "counted from zero again", task_id[:8])
+
+
 class MessageBus:
     def _hash_reader(self, task_id: str = "") -> Any:
         """The reader that answers "are these the same bytes?".
@@ -2639,6 +2680,20 @@ class MessageBus:
 
         Returns True when the job was resumed (a plan went through).
         """
+        # v2.2.299. A REVIVED JOB GETS A FRESH SET OF ASKS.
+        #
+        # The re-plan counter (v2.2.290) is DURABLE, and it must be: a
+        # cap that resets on a restart is not a cap. But a durable cap
+        # that survives a REVIVE is a cap that has already been spent.
+        #
+        # The reset lives in ``_start_a_new_attempt`` -- a module-level
+        # function that CANNOT RAISE. This method is BORROWED by the
+        # tests' partial buses, and a borrowed method must not demand a
+        # state field the borrower does not have: when the reset was
+        # written inline it raised AttributeError on a bus without
+        # ``_replan_asked``, and the customer's resume died before it
+        # could plan anything.
+        _start_a_new_attempt(self, task_id)
         # v2.2.206. THE CUSTOMER'S RESUME LIFTS THE ABANDONMENT.
         #
         # The kernel marks a task abandoned when the CEO's fan-out
