@@ -952,7 +952,20 @@ def recreate_company(company_id: str):
         log.warning("recreate: adopting the stranded jobs failed "
                     "(non-fatal): %s", e)
     try:
-        carried = adoption.carry_over_jobs(old_volume, new_volume)
+        # v2.2.284. ONE JOB, ONE HOME.
+        #
+        # Only the jobs whose home is the NEW company are carried over.
+        # A job whose thread names another company is that company's
+        # work -- copying it here is how one customer's job ended up in
+        # two live company volumes, with neither company able to finish
+        # it.
+        #
+        # The override is needed because the old company is marked
+        # superseded AFTER this step, so the replacement chain does not
+        # yet say who replaced it.
+        only = adoption.jobs_homed_at(old_volume, new_id,
+                                       override={old.id: new_id})
+        carried = adoption.carry_over_jobs(old_volume, new_volume, only=only)
         repointed = adoption.repoint_threads(old.id, new_id)
         if carried["jobs"] or carried["tasks"] or repointed:
             log.warning(

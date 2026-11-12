@@ -70,13 +70,21 @@ RUNS: list[tuple[str, str | None]] = [
     # about to change. Its report was never flushed, so its numbers are in
     # UNREPORTED -- read off the live run, not invented.
     ("v2.2.172", None),
-    # v2.2.281: the FINAL run, on the build that ships: the recovered
+    # v2.2.287: the FINAL run, on the build that ships: the recovered
     # v2.2.174-v2.2.274 batch, the job's own conversation (v2.2.275), the
     # quality bar (v2.2.276), the kernel's own files (v2.2.277), the job's
     # transcript (v2.2.278), the hand-over gate (v2.2.279), a pass that
-    # carries a reason (v2.2.280) and the state that follows the job
-    # (v2.2.281).
-    ("v2.2.283", "evals/live-report-stress-v2283.json"),
+    # carries a reason (v2.2.280), the state that follows the job
+    # (v2.2.281), a job that follows its company (v2.2.282), a late
+    # answer that is an answer (v2.2.283), one job with one home
+    # (v2.2.284), a revived piece that never crashes the revive
+    # (v2.2.285), only a role that can write owns a piece (v2.2.286) and
+    # a throttle rather than a hammer (v2.2.287).
+    #
+    # The v2.2.283 run was never taken: the build it would have measured
+    # changed before it could start, and a measurement is only worth
+    # taking on the build that ships.
+    ("v2.2.287", "evals/live-report-stress-v2287.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -93,11 +101,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.283"
-FINAL_REPORT = "evals/live-report-stress-v2283.json"
+FINAL_LABEL = "v2.2.287"
+FINAL_REPORT = "evals/live-report-stress-v2287.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.283"
+FINAL_BUILD = "v2.2.287"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -124,7 +132,13 @@ FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"exactly ONE owner, whose QC records the content it judged, "
               f"whose hand-over gate runs on EVERY path that hands a piece "
               f"over, whose pass has to carry a reason, and whose state "
-              f"follows the job.")
+              f"follows the job, whose job follows its company and has "
+              f"exactly ONE home, whose revive cannot be killed by one "
+              f"bad record, whose refusal cap is counted per FILE across "
+              f"the whole job and is never charged to a worker for the "
+              f"provider's rate limit, whose pieces that own a file are "
+              f"owned by a role that can write, and whose client throttles "
+              f"itself instead of hammering the provider.")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.

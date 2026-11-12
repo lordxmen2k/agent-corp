@@ -24,7 +24,7 @@ from .budgets import (EXT_LIMIT, EXT_MAX, HARD_CAP, MAX_REVIEW_EVENT_CHARS,
 from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
 from .paths import (failed_piece_replacements, job_relative_name,
-                    piece_claimed_files, piece_output_path,
+                    piece_claimed_files, piece_output_path, piece_spec,
                     replacement_plan_payload)
 from .task import SubtaskState, Task, TaskState
 from . import brief as brief_contract
@@ -96,6 +96,97 @@ def _assignment_refusal(ctx: "ToolContext", assigned_to: str) -> dict[str, Any] 
         ),
         "assigned_to": assigned_to,
         "assignable_roles": legal,
+    }
+
+
+def writable_role_for(live_roles: list[str] | None,
+                      preferred: str = "") -> str:
+    """A role that can WRITE, for a piece that owns a file.
+
+    v2.2.286. The role a piece is given must be able to write the file
+    the piece owns.
+
+    The preferred role wins when it can write. When it cannot -- the
+    live LumiGreet job had pieces assigned to QC, the REVIEWER -- the
+    role is replaced by one this company staffs AND that can write.
+
+    ONE reader for the question (``prompts.role_can_write``) and ONE
+    place that picks the replacement, so the plan gate, the piece gate
+    and the change-request path cannot disagree.
+    """
+    from .prompts import role_can_write
+    wanted = str(preferred or "").strip()
+    if wanted and role_can_write(wanted):
+        return wanted
+    try:
+        candidates = role_roster.assignable_roles(live_roles or [])
+    except Exception:  # noqa: BLE001
+        candidates = []
+    for role in candidates:
+        if role_can_write(role):
+            return role
+    if wanted:
+        return wanted
+    return ""
+
+
+def _write_capability_refusal(assigned_to: str, spec: Any,
+                               deliverable_path: str = "") -> dict[str, Any] | None:
+    """Refuse a piece that owns a FILE to a role that cannot WRITE.
+
+    v2.2.286. ONE QUESTION, ONE ANSWER: can this role write a file?
+
+    The answer lives in ``prompts.ROLE_TOOL_ALLOWLIST`` -- the same table
+    that hands the tools to the role -- so the gate and the grant cannot
+    disagree.
+
+    The gate fires only when the piece OWNS A FILE. A piece with no
+    output path has nothing to write, so it is not gated: the reviewer
+    ruling on work is a real job with no file to produce.
+
+    Live proof -- the LumiGreet job (8d350c8a): eight pieces were
+    assigned to QC (the REVIEWER), which has no ``write_file``. A
+    revision owned by such a role can never change the file it owns, so
+    the hand-over gate refuses it, the COO re-plans it as a fresh piece
+    to the same role, and the job goes round for ever.
+
+    The refusal names the roles that CAN write, so it is a CORRECTION
+    the COO can act on in this turn.
+    """
+    role = str(assigned_to or "").strip()
+    if not role:
+        return None
+    from .prompts import role_can_write, writable_roles
+    if role_can_write(role):
+        return None
+    owns_file = False
+    try:
+        from .paths import piece_output_path, piece_spec
+        # The spec may arrive as a dict (a plan item) or as an object
+        # (a piece). ``piece_spec`` reads the object case; a dict is
+        # already the spec.
+        spec_map = spec if isinstance(spec, dict) else piece_spec(spec)
+        if str(piece_output_path(spec_map, str(deliverable_path or "")) or ""):
+            owns_file = True
+    except Exception:  # noqa: BLE001
+        owns_file = False
+    if not owns_file and str(deliverable_path or "").strip():
+        owns_file = True
+    if not owns_file:
+        # The piece owns no file: there is nothing it cannot write.
+        return None
+    legal = writable_roles()
+    return {
+        "error": (
+            f"assigned_to '{role}' cannot write files, and this piece owns "
+            f"a file -- so the piece could never produce it, and the job "
+            f"would spin on it for ever. Assign a role that writes: "
+            f"{', '.join(legal) if legal else '(none)'}. If the piece owns "
+            f"no file, drop its output_path and keep the role."
+        ),
+        "assigned_to": role,
+        "writable_roles": legal,
+        "write_capability_refused": True,
     }
 
 
@@ -430,6 +521,18 @@ class ToolContext:
     # and the cap counts rounds, so the two publishers of that message
     # cannot charge the worker twice for one ask.
     round_id: str | None = None
+    # v2.2.286. DID THE PROVIDER REFUSE THIS TURN?
+    #
+    # A turn whose model call was refused by the provider is a turn the
+    # worker never really got: it had no chance to rewrite the file. So
+    # when the hand-over gate refuses the hand-over, the refusal must
+    # not be charged to the worker -- the worker did not refuse to do
+    # anything.
+    #
+    # The Agent owns the flag (it is the thing that talks to the
+    # provider) and hands it down through the context, so the MESSAGE
+    # path and the AUTO hand-off path read the SAME fact.
+    turn_provider_refused: bool = False
 
 
 # ---- ONE company root ------------------------------------------------------
@@ -1595,6 +1698,134 @@ def revision_refusal_count(piece: Any) -> int:
     return counted
 
 
+def job_file_refusal_count(tasks: Any, task_id: str, sub: Any,
+                           path: str) -> int:
+    """How many times THIS JOB has been refused the same FILE.
+
+    v2.2.286. THE CAP IS PER FILE AND IT SPANS THE WHOLE JOB.
+
+    The old counter (``revision_refusal_count``) counts the refusals
+    written on ONE piece. The piece is re-created every round -- the
+    COO re-plans the failed file as a fresh piece -- so a fresh piece
+    starts at zero and the cap never bounds anything at the JOB level.
+
+    Live proof -- the LumiGreet job (``8d350c8a``), 2026-11-12: 2440
+    pieces, 792 of them SUPERSEDED, 1844 carrying a ``supersedes``
+    link. The company's own log shows the loop, once per round::
+
+        hand-off on disk REFUSED for 8d350c8a: piece a27ed84e is a
+        revision and the worker wrote nothing this turn
+        hand-off on disk REFUSED and CAPPED for 8d350c8a: the worker
+        did not redo the work the QC asked for after 3 refusals
+        plan-reconcile: task 8d350c8a -- superseded 1 orphan piece(s)
+
+    Three refusals fail a piece, the COO re-plans the SAME FILE as a
+    new piece, the new piece is refused three more times, and the job
+    spins for ever. ALL 28 of the job's declared files were on disk
+    and none was empty: the work was DONE and the job could not close.
+
+    So the count is now read across the WHOLE JOB for the SAME FILE:
+    every piece that owns that file, whatever round it came from. The
+    pieces that share a file are found by the file they own -- the
+    deliverable path -- and by the ``supersedes`` chain, so a piece
+    that inherited the file through a re-plan counts too.
+
+    The count is per FILE and not per job on purpose: a job with
+    thirty files and one stubborn file must not give up on the other
+    twenty-nine.
+    """
+    if tasks is None or sub is None:
+        return 0
+    try:
+        want = _file_key(path) or _file_key(_piece_file_of(sub))
+    except Exception:  # noqa: BLE001
+        want = ""
+    if not want:
+        # The file cannot be named: fall back to the piece's own
+        # count, which is the old behaviour and is never worse.
+        return revision_refusal_count(sub)
+    try:
+        parent_id = str(getattr(sub, "parent_id", "") or "")
+        pieces = list(tasks.all_subtasks(parent_id=parent_id) or [])
+    except Exception:  # noqa: BLE001
+        try:
+            pieces = list(tasks.all_subtasks() or [])
+        except Exception:  # noqa: BLE001
+            pieces = [sub]
+    # The chain of pieces that own this file: the piece itself, the
+    # pieces it supersedes, and the pieces that supersede it.
+    ids = {str(getattr(sub, "id", "") or "")}
+    changed = True
+    while changed:
+        changed = False
+        for other in pieces:
+            oid = str(getattr(other, "id", "") or "")
+            if not oid or oid in ids:
+                continue
+            rev = str(piece_spec(other).get("revision_of") or "")
+            if rev and rev in ids and oid not in ids:
+                ids.add(oid)
+                changed = True
+                continue
+            if _file_key(_piece_file_of(other)) == want:
+                ids.add(oid)
+                changed = True
+    # The refusals on every piece of that file, with the burst window
+    # applied across ALL of them -- a burst is one refusal.
+    ats: list[float] = []
+    for other in pieces:
+        oid = str(getattr(other, "id", "") or "")
+        if oid not in ids:
+            continue
+        for n in (getattr(other, "notes", None) or []):
+            if not (isinstance(n, dict)
+                    and n.get("kind") == "revision_handoff_refused"):
+                continue
+            # v2.2.286. A refusal the PROVIDER caused is not the
+            # worker's refusal. The worker never got a turn, so it
+            # never had the chance to rewrite the file; counting it
+            # charges the worker for the provider's rate limit.
+            if n.get("provider_refused"):
+                continue
+            try:
+                ats.append(float(n.get("at") or 0.0))
+            except (TypeError, ValueError):
+                continue
+    if not ats:
+        return 0
+    ats.sort()
+    counted = 1
+    last = ats[0]
+    for at in ats[1:]:
+        if at - last >= REVISION_REFUSAL_WINDOW:
+            counted += 1
+            last = at
+    return counted
+
+
+def _piece_file_of(sub: Any) -> str:
+    """The file a piece owns. ONE reader."""
+    from .paths import piece_output_path, piece_spec
+    spec = piece_spec(sub)
+    return str(piece_output_path(
+        spec, str(getattr(sub, "deliverable_path", "") or "")) or "")
+
+
+def _file_key(path: str) -> str:
+    """The name of a file, for comparing two paths that name it.
+
+    The job's paths are relative and the pieces' are absolute (or the
+    other way round), and the same file is named both ways in the same
+    job. So the key is the FILE NAME -- and the name carries the
+    extension, because two files of the same job can share a stem
+    (``app.ts`` and ``app.js``).
+    """
+    text = str(path or "").replace("\\", "/").rstrip("/")
+    if not text:
+        return ""
+    return text.rsplit("/", 1)[-1]
+
+
 def rejected_bytes_on_disk(tasks: Any, company_id: str, task_id: str,
                             sub: Any, path: str) -> str:
     """The rejected content hash, when this file IS the rejected version.
@@ -1643,8 +1874,10 @@ def rejected_bytes_on_disk(tasks: Any, company_id: str, task_id: str,
                 answer = rejected_version_hash(cursor, current_file)
                 if answer:
                     return answer
-            rev = str((getattr(cursor, "spec", None) or {}).get(
-                "revision_of") or "")
+            # v2.2.285. ONE reader: a spec that is not a dict is an
+            # empty spec. A bare ``.get`` here raised on the live
+            # string-spec piece and killed the chain walk.
+            rev = str(piece_spec(cursor).get("revision_of") or "")
             if not rev:
                 break
             try:
@@ -1738,7 +1971,8 @@ async def fail_unchanged_revision(bus: Any, tasks: Any, task_id: str,
 
 async def refuse_rejected_handoff(bus: Any, tasks: Any, task_id: str,
                                   company_id: str, role: str, piece: Any,
-                                  path: str, rejected_hash: str) -> dict:
+                                  path: str, rejected_hash: str,
+                                  provider_refused: bool = False) -> dict:
     """Record a refused hand-over of the REJECTED bytes, and end it in a
     STATE when the cap is reached.
 
@@ -1746,11 +1980,31 @@ async def refuse_rejected_handoff(bus: Any, tasks: Any, task_id: str,
     counts it -- and the cap is the same cap the AUTO hand-off uses,
     because the counter is ONE counter.
 
+    v2.2.286. TWO changes, and both of them are about the JOB rather
+    than the piece.
+
+    1. THE CAP IS THE JOB'S, PER FILE. The count is read across every
+       piece of the job that owns the same file
+       (``job_file_refusal_count``), because a re-planned piece is a
+       FRESH piece and a fresh piece started at zero -- which is how
+       one job ended up with 792 superseded pieces and a deliverable
+       that was already finished. The cap now ends the job's work on
+       that file instead of the piece's work on it.
+
+    2. A PROVIDER REFUSAL IS NOT THE WORKER'S FAULT. When the
+       provider refused the request, the worker never got a turn: it
+       never had the chance to write the file. Counting that as "the
+       worker did not redo the work" charges the worker -- and the
+       customer -- for the provider's rate limit, and the cap then
+       fails a piece that nobody refused to do anything. Such a
+       refusal is recorded (it happened, and the log should say so)
+       but it does NOT count toward the cap.
+
     Returns the refusal the caller hands back to the model.
     """
-    refusals = revision_refusal_count(piece)
+    refusals = job_file_refusal_count(tasks, task_id, piece, path)
     if refusals >= REVISION_HANDOFF_REFUSAL_MAX:
-        # The piece has had its chances. Fail it so the job can move on:
+        # The file has had its chances. Fail it so the job can move on:
         # a failed piece is a piece the COO re-plans.
         reason = (
             f"the worker did not redo the work the QC asked for after "
@@ -1778,6 +2032,10 @@ async def refuse_rejected_handoff(bus: Any, tasks: Any, task_id: str,
             "by": role,
             "attempt": refusals + 1,
             "content_hash": rejected_hash,
+            # v2.2.286. THE PROVIDER REFUSED, NOT THE WORKER. The
+            # refusal is kept (it happened) but it is marked, so the
+            # count can skip it.
+            "provider_refused": bool(provider_refused),
         })
         tasks.save_subtask(piece)
     except Exception:  # noqa: BLE001
@@ -1786,21 +2044,40 @@ async def refuse_rejected_handoff(bus: Any, tasks: Any, task_id: str,
     try:
         bus.crutch_counters["revision_handoff_refused"] = (
             bus.crutch_counters.get("revision_handoff_refused", 0) + 1)
+        if provider_refused:
+            bus.crutch_counters["revision_handoff_refused_by_provider"] = (
+                bus.crutch_counters.get(
+                    "revision_handoff_refused_by_provider", 0) + 1)
     except Exception:  # noqa: BLE001
         pass
-    note = (
-        f"the hand-over was REFUSED: the file at {path} is byte for byte "
-        f"the version the QC REJECTED (content hash {rejected_hash}), so "
-        f"there is nothing new to review. Redo the work the QC asked for "
-        f"and WRITE THE FILE AGAIN -- write_file(path=\"{path}\") -- and "
-        f"only then hand it over. The QC will not be asked to rule on the "
-        f"bytes it has already refused."
-    )
+    if provider_refused:
+        # v2.2.286. Say the TRUE thing to the worker: the provider
+        # refused the request, so the file was never rewritten. Telling
+        # the worker it "wrote nothing" is telling it a lie about its
+        # own turn, and the model cannot act on a correction it cannot
+        # understand.
+        note = (
+            f"the hand-over was NOT made: the PROVIDER refused the "
+            f"request for this turn, so the file at {path} was never "
+            f"rewritten (it is still the version the QC rejected, "
+            f"content hash {rejected_hash}). This is not your doing. The "
+            f"request will be made again."
+        )
+    else:
+        note = (
+            f"the hand-over was REFUSED: the file at {path} is byte for byte "
+            f"the version the QC REJECTED (content hash {rejected_hash}), so "
+            f"there is nothing new to review. Redo the work the QC asked for "
+            f"and WRITE THE FILE AGAIN -- write_file(path=\"{path}\") -- and "
+            f"only then hand it over. The QC will not be asked to rule on the "
+            f"bytes it has already refused."
+        )
     return {
         "refused": "revision_handoff_refused",
         "capped": False,
         "attempt": refusals + 1,
         "content_hash": rejected_hash,
+        "provider_refused": bool(provider_refused),
         "error": note,
         "note": note,
         "message": note,
@@ -1851,7 +2128,8 @@ async def _refuse_rejected_handoff(ctx: Any, body: dict,
     )
     return await refuse_rejected_handoff(
         ctx.bus, ctx.tasks, task_id, company_id,
-        str(getattr(ctx, "role", "") or ""), sub, path, rejected)
+        str(getattr(ctx, "role", "") or ""), sub, path, rejected,
+        provider_refused=bool(getattr(ctx, "turn_provider_refused", False)))
 
 
 # ---------------------------------------------------------------------------
@@ -4236,6 +4514,26 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     refusal = _assignment_refusal(ctx, str(assigned_to))
     if refusal is not None:
         return refusal
+    # v2.2.286. ONLY A ROLE THAT CAN WRITE OWNS A PIECE.
+    #
+    # A piece that OWNS A FILE must be owned by a role that can write
+    # that file. A role with no ``write_file`` can never produce the
+    # file, so the piece can only fail -- and a revision that cannot
+    # change the file is refused by the hand-over gate, re-planned by
+    # the COO, and refused again: the job goes round for ever.
+    #
+    # Live proof -- the LumiGreet job (8d350c8a): eight pieces were
+    # assigned to QC, the REVIEWER, which has no ``write_file``.
+    #
+    # A piece that owns NO file is not gated: the reviewer ruling on
+    # work is a real job, and it has no file to write.
+    #
+    # The refusal names the roles that CAN write, so it is a
+    # CORRECTION the COO can act on in this turn (v2.2.153).
+    write_refusal = _write_capability_refusal(
+        str(assigned_to), spec, str(args.get("deliverable_path") or ""))
+    if write_refusal is not None:
+        return write_refusal
     # v3.8: reject subtask-as-parent. If parent_id matches a known
     # subtask but NOT a known task, the model is creating nested
     # subtasks (an infinite recursion bug we hit on the Ledgerline
@@ -4382,7 +4680,7 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
         all_subs = {s.id: s for s in ctx.tasks.all_subtasks(parent_id=parent_id)}
         all_subs[sub.id] = sub  # include self for the just-created one
         candidates = [
-            (s.id, s.title or "", (s.spec or {}).get("output_path", "") or "")
+            (s.id, s.title or "", piece_spec(s).get("output_path", "") or "")
             for s in all_subs.values() if s.id != sub.id
         ]
         resolved_deps = []
@@ -5285,10 +5583,9 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             # "refused to dispatch subtask e4516d9c -- the READY
             # transition was refused (state=passed)". The job sat with
             # twenty-six files owed and no plan that could move.
-            _new_file = str((item.get("spec") or {}).get("output_path")
+            _new_file = str(piece_spec(item).get("output_path")
                             or item.get("output_path") or "")
-            _ex_file = str((getattr(s, "spec", None) or {}).get("output_path")
-                           or "")
+            _ex_file = str(piece_spec(s).get("output_path") or "")
             if not _same_declared_file(_new_file, _ex_file):
                 continue
             ex_norm = (s.title or "").strip().lower()
@@ -5365,7 +5662,7 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # cannot be resolved is not a plan: it is rolled back whole, and the
     # COO is told what it may call the pieces.
     candidates: list[tuple[str, str, str]] = [
-        (s.id, s.title or "", (s.spec or {}).get("output_path", "") or "")
+        (s.id, s.title or "", piece_spec(s).get("output_path", "") or "")
         for s, _item in created
     ]
     for sub, item in created:
@@ -5528,7 +5825,7 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             for sib in all_subs.values():
                 if sib.id == sub.id:
                     continue
-                sib_out = (sib.spec or {}).get("output_path", "")
+                sib_out = piece_spec(sib).get("output_path", "")
                 if sib_out and sib_out.split("/")[-1] == dep_basename:
                     resolved = sib.id
                     break

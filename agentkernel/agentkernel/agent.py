@@ -1959,6 +1959,18 @@ class Agent:
         self._turn_stop_reason: str | None = None
         # v2.2.267. WHAT HAPPENS TO THE REQUEST NOW THAT THE TURN ENDED.
         self._turn_outcome: str | None = None
+        # v2.2.286. DID THE PROVIDER REFUSE THIS TURN?
+        #
+        # A turn whose model call was refused is a turn the worker never
+        # really got: it had no chance to write the file it owns. So when
+        # the hand-over gate refuses the hand-over, the refusal must not
+        # be charged to the worker -- it did not refuse to do anything.
+        #
+        # The flag is PER TURN (it is set in the model-call handler and
+        # read by the hand-over gate) and it is handed down to the tools
+        # through the ToolContext, so the MESSAGE path and the AUTO
+        # hand-off path read the SAME fact.
+        self._turn_provider_refused = False
         # v2.2.139: did a submit_plan in THIS turn fail? A plan that did
         # not go through is not a plan, and the job must not be orphaned
         # by it.
@@ -2264,6 +2276,20 @@ class Agent:
                 except Exception as e:
                     model_time_spent += time.monotonic() - _call_started
                     last_err = e
+                    # v2.2.286. THE PROVIDER REFUSED THIS TURN.
+                    #
+                    # Every exception out of the model call is the
+                    # provider refusing the request -- a dead key, an
+                    # exhausted window, a rate limit, a 500. The worker
+                    # did not get its turn, so the hand-over gate must
+                    # not charge the worker for the file it never had a
+                    # chance to rewrite.
+                    #
+                    # The flag is set HERE (the one place that talks to
+                    # the provider) and read by the hand-over gate, so
+                    # there is ONE answer to "did the provider refuse
+                    # this turn".
+                    self._turn_provider_refused = True
                     # v2.2.141. A DEAD KEY is not a blip.
                     #
                     # The live proof: the OpenAI key depleted mid-job
@@ -5639,7 +5665,18 @@ class Agent:
             refusal = await refuse_rejected_handoff(
                 self.bus, self.tasks, str(self.current_task_id or ""),
                 self.config.company_id or "", self.config.role, sub,
-                path, unchanged)
+                path, unchanged,
+                # v2.2.286. If the provider refused this turn, the worker
+                # never got to rewrite the file -- so the refusal is the
+                # provider's, not the worker's, and it does not count
+                # toward the cap.
+                #
+                # The flag is read with ``getattr``: a hand-over can
+                # happen OUTSIDE a turn (the kernel's own probes, the
+                # tests), and a hand-off with no turn had no provider to
+                # refuse it.
+                provider_refused=bool(getattr(
+                    self, "_turn_provider_refused", False)))
             if refusal.get("capped"):
                 # The piece has had its chances and it failed, so the job
                 # can move on: a failed piece is a piece the COO re-plans.
@@ -6368,6 +6405,11 @@ class Agent:
             # v2.2.147: this turn's round id, so the ask the bus
             # publishes is counted once per round.
             round_id=self._turn_round or None,
+            # v2.2.286: did the provider refuse this turn? The hand-over
+            # gate needs it so it does not charge the worker for a file
+            # the provider kept it from writing.
+            turn_provider_refused=bool(getattr(
+                self, "_turn_provider_refused", False)),
         )
         available = self._available_tools()
         available_names = {t.name for t in available}

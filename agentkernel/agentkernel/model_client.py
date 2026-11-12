@@ -1088,6 +1088,583 @@ class DeadProviderRegistry:
 DEAD_PROVIDERS = DeadProviderRegistry()
 
 
+# ---------- v2.2.287: A THROTTLE, NOT A HAMMER ----------
+#
+# The company runs many agents -- CEO, COO, QC, Programmer, Designer,
+# Copywriter -- inside ONE OS process, and every one of them calls the
+# SAME provider with the SAME key. So the limit that matters is the
+# limit on the KEY, not the limit on one agent's turn. A per-agent
+# limiter would let twenty agents each stay inside their own budget
+# and the key would still be hammered.
+#
+# Live, on the deployed product (2026-11-12), MiniMax answered:
+#
+#     Error code: 429 - Token Plan rate limit reached: Upgrade your
+#     Token Plan or switch to pay-as-you-go API usage. (2062)
+#
+# and the kernel's only answer was to RETRY it -- ``2 ** attempt``
+# seconds, four attempts -- which is the one thing the provider said
+# not to do. MiniMax's own words for error 2062 are: "Please lower
+# your request rate and concurrency and retry, or upgrade your plan
+# or switch to pay-as-you-go API usage."
+#
+# Retrying a rate limit is not retrying. The request was refused
+# because the KEY was used too fast, so asking again one second later
+# asks the same question the same fast way. Twenty agents doing that
+# at once is twenty questions at once -- which is how a company of
+# agents turns one key into a 429.
+#
+# So the CLIENT slows down BEFORE the provider has to refuse:
+#
+#   * a RATE WINDOW -- at most N requests per 60 seconds, per provider.
+#     A call that finds the window full WAITS for a slot. It does not
+#     fail, and it does not go looking for another provider.
+#   * a CONCURRENCY CAP -- at most N requests in flight, per provider,
+#     because the provider's advice names concurrency too.
+#
+# The limits MiniMax publishes for MiniMax-M3 and MiniMax-M3.1-Flash
+# (https://platform.minimax.io/docs/guides/rate-limits, read
+# 2026-11-12) are RPM = 200 and TPM = 10,000,000. The kernel counts
+# REQUESTS and not TOKENS: the client cannot know a prompt's token
+# count before it sends it, so the token ceiling stays with the
+# provider and the request ceiling is held here, where it CAN be.
+#
+# HOW THE THROTTLE IS SWITCHED OFF
+#
+# ``AGENT_PROVIDER_RPM=0`` (or "off", "none", "disabled") turns the
+# RATE WINDOW off; ``AGENT_PROVIDER_MAX_CONCURRENCY=0`` (or the same
+# words) turns the CONCURRENCY CAP off. Zero means OFF and not "send
+# nothing": the offline runs, the test suite and the operator who
+# wants the old behaviour all need a switch that says "do not
+# throttle me", and "zero requests a minute" is not that.
+#
+# A per-provider name wins over the global one:
+# ``AGENT_PROVIDER_RPM_MINIMAX`` beats ``AGENT_PROVIDER_RPM``.
+
+
+#: The requests-per-minute ceiling per provider, when nothing is set.
+#:
+#: MiniMax's is the published number (200). The others are
+#: deliberately conservative: the point of the throttle is to sit
+#: UNDER the ceiling, because the ceiling is what the provider
+#: enforces by refusing.
+PROVIDER_RPM_DEFAULTS: dict[str, int] = {
+    "minimax": 200,
+    "openai": 300,
+    "anthropic": 300,
+    "google": 150,
+    "custom": 60,
+}
+
+#: The cap on requests in flight at once, per provider.
+#:
+#: Eight is conservative on purpose: the provider's advice for error
+#: 2062 is to lower the request rate AND the concurrency, and a cap
+#: of eight keeps a dozen agents from holding a dozen sockets open
+#: against one key.
+PROVIDER_CONCURRENCY_DEFAULTS: dict[str, int] = {
+    "minimax": 8,
+    "openai": 8,
+    "anthropic": 8,
+    "google": 6,
+    "custom": 4,
+}
+
+#: The ceiling for a provider nobody has a number for.
+DEFAULT_PROVIDER_RPM = 60
+DEFAULT_PROVIDER_CONCURRENCY = 4
+
+#: The width of the rate window, in seconds.
+DEFAULT_RATE_WINDOW = 60.0
+
+#: How long a call may WAIT for a slot before the throttle refuses it.
+#:
+#: The wait is bounded because a turn is bounded: a call that waits
+#: for ever is a turn that never ends, and the owner sees a company
+#: that stopped. Ninety seconds is longer than the rate window, so a
+#: window that is merely full still resolves; a throttle that cannot
+#: give a slot in that time is telling the truth about the provider.
+DEFAULT_THROTTLE_MAX_WAIT = 90.0
+
+#: How long the company waits after the provider refused the request
+#: rate, before that refusal is allowed to reach the agent's retry.
+#:
+#: The agent's own backoff is ``2 ** attempt`` seconds -- 1, 2, 4 --
+#: and a rate limit answered with one second IS the hammer this
+#: version is here to stop. Fifteen seconds is long enough for the
+#: provider's window to breathe and short enough that a turn
+#: survives it.
+DEFAULT_RATE_LIMIT_BACKOFF = 15.0
+
+#: The ceiling on that backoff. The wait is bounded on purpose.
+RATE_LIMIT_BACKOFF_CAP = 120.0
+
+#: The provider's own words for "you are asking too fast".
+RATE_LIMIT_PHRASES = (
+    "rate limit",
+    "rate_limit",
+    "too many requests",
+    "too_many_requests",
+    "request rate limit",
+)
+
+#: The provider's own codes for "you are asking too fast".
+#:
+#: MiniMax's is 2062: "M Plan rate limit reached ... Please lower
+#: your request rate and concurrency and retry".
+RATE_LIMIT_ERROR_CODES = frozenset({
+    "2062",
+    "rate_limit_exceeded",
+    "too_many_requests",
+    "requests_exceeded",
+})
+
+
+def _env_int(var: str) -> int | None:
+    """A limit from the environment. None means "not set".
+
+    The words "off", "none", "disabled", "no" and "false" mean ZERO,
+    and for every limit in this file zero means "switched off" (see
+    the note above the constants).
+    """
+    raw = str(os.environ.get(var, "") or "").strip().lower()
+    if raw == "":
+        return None
+    if raw in ("off", "none", "disabled", "no", "false"):
+        return 0
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return None
+
+
+def _env_float(var: str, default: float) -> float:
+    """A number of seconds from the environment. "off" means zero."""
+    raw = str(os.environ.get(var, "") or "").strip().lower()
+    if raw == "":
+        return default
+    if raw in ("off", "none", "disabled", "no", "false"):
+        return 0.0
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def provider_rpm(provider: str) -> int:
+    """The requests-per-minute ceiling for this provider. 0 is OFF."""
+    specific = _env_int(f"AGENT_PROVIDER_RPM_{provider.upper()}")
+    if specific is not None:
+        return max(0, specific)
+    overall = _env_int("AGENT_PROVIDER_RPM")
+    if overall is not None:
+        return max(0, overall)
+    return PROVIDER_RPM_DEFAULTS.get(provider, DEFAULT_PROVIDER_RPM)
+
+
+def provider_max_concurrency(provider: str) -> int:
+    """The in-flight ceiling for this provider. 0 is OFF."""
+    specific = _env_int(f"AGENT_PROVIDER_MAX_CONCURRENCY_{provider.upper()}")
+    if specific is not None:
+        return max(0, specific)
+    overall = _env_int("AGENT_PROVIDER_MAX_CONCURRENCY")
+    if overall is not None:
+        return max(0, overall)
+    return PROVIDER_CONCURRENCY_DEFAULTS.get(provider,
+                                             DEFAULT_PROVIDER_CONCURRENCY)
+
+
+def provider_rate_window() -> float:
+    """The width of the rate window, in seconds."""
+    return max(0.0, _env_float("AGENT_PROVIDER_RATE_WINDOW",
+                               DEFAULT_RATE_WINDOW))
+
+
+def provider_throttle_max_wait() -> float:
+    """How long a call may wait for a slot before it is refused."""
+    return max(0.0, _env_float("AGENT_THROTTLE_MAX_WAIT",
+                               DEFAULT_THROTTLE_MAX_WAIT))
+
+
+def provider_rate_limit_backoff() -> float:
+    """How long the company waits after the provider refused the rate."""
+    value = _env_float("AGENT_RATE_LIMIT_BACKOFF",
+                       DEFAULT_RATE_LIMIT_BACKOFF)
+    return max(0.0, min(value, RATE_LIMIT_BACKOFF_CAP))
+
+
+#: What the throttle did, counted.
+#:
+#: The counters are the operator's evidence that the throttle is
+#: doing something: a company that waits is a company that is not
+#: being refused. They are process-wide, like the throttle itself.
+#:
+#: * ``rate_waited`` -- calls that waited for room in the rate window.
+#: * ``concurrency_waited`` -- calls that waited for an in-flight slot.
+#: * ``refused`` -- calls the throttle could not give a slot to.
+#: * ``rate_limited`` -- refusals the provider handed back (a 429).
+THROTTLE_COUNTERS: dict[str, int] = {
+    "rate_waited": 0,
+    "concurrency_waited": 0,
+    "refused": 0,
+    "rate_limited": 0,
+}
+
+
+def throttle_counters() -> dict[str, int]:
+    """What the throttle has done, for the operator's counter dump."""
+    return dict(THROTTLE_COUNTERS)
+
+
+class ProviderThrottleRefused(Exception):
+    """The throttle could not get this call a slot in time.
+
+    v2.2.287. The rate window was full (or the concurrency cap was
+    saturated) and the bounded wait ran out. This is NOT a provider
+    refusal: the provider never saw the request. It carries a 429 so
+    the agent's retry loop reads it as TRANSIENT -- worth another try
+    in a moment -- and not as a request that would be refused the same
+    way again.
+    """
+
+    def __init__(self, provider: str, detail: str = "") -> None:
+        self.provider = provider
+        self.detail = redact_secrets(detail)
+        # The status is what makes the agent's classifier call this
+        # transient. The kernel's retry loop must not give up on a
+        # provider that is merely busy.
+        self.status_code = 429
+        super().__init__(self.describe())
+
+    def describe(self) -> str:
+        """One line an operator can act on."""
+        out = (f"the {self.provider} provider is over its request rate and "
+               f"the throttle could not get a slot")
+        if self.detail:
+            out += f": {self.detail}"
+        return out
+
+
+def is_rate_limit_error(exc: BaseException) -> bool:
+    """True when the provider refused because the request rate was too
+    high.
+
+    v2.2.287. This is a SEPARATE question from
+    ``classify_provider_error``, and it is asked separately on
+    purpose: the classifier's contract is one of four verdicts and it
+    does not change. A rate limit is a TRANSIENT failure that deserves
+    a LONG wait, and the classifier cannot say "long" -- so this says
+    "rate", and the throttle does the waiting.
+
+    The provider's own words are the evidence: HTTP 429, MiniMax's
+    code 2062, and the phrase "Token Plan rate limit reached".
+    """
+    if isinstance(exc, ProviderThrottleRefused):
+        # That is the throttle's own doing, not the provider's. It
+        # must not turn into a second penalty on top of the first.
+        return False
+    if _status_of(exc) == 429:
+        return True
+    blob = " ".join([
+        str(exc).lower(),
+        _code_of(exc).lower(),
+        type(exc).__name__.lower(),
+    ])
+    if any(code in blob for code in RATE_LIMIT_ERROR_CODES):
+        return True
+    return any(phrase in blob for phrase in RATE_LIMIT_PHRASES)
+
+
+class _ThrottleSlot:
+    """What one call holds while its request is on the wire.
+
+    v2.2.287. The slot carries the semaphore it took, so a release
+    always goes back to the semaphore the permit came from -- even if
+    the limit was changed while the call was running.
+    """
+
+    def __init__(self, throttle: "ProviderThrottle",
+                 semaphore: asyncio.Semaphore | None) -> None:
+        self._semaphore = semaphore
+        self._released = False
+
+    def release(self) -> None:
+        """Give the concurrency slot back. Safe to call twice."""
+        if self._released:
+            return
+        self._released = True
+        if self._semaphore is not None:
+            self._semaphore.release()
+
+
+class ProviderThrottle:
+    """One provider's request rate and concurrency, for the process.
+
+    v2.2.287. Process-wide on purpose, like the dead-provider
+    registry: the limit belongs to the CREDENTIAL, not to the agent
+    that happened to trip over it. If only one agent remembered the
+    rate, the next agent would walk straight into the same wall -- and
+    the whole company would do it at once.
+
+    The window and the cap are per PROVIDER, so a busy OpenAI never
+    slows MiniMax down and one provider's traffic cannot block
+    another's.
+    """
+
+    def __init__(self, provider: str) -> None:
+        self.provider = provider
+        # When each request STARTED. A request that started more than
+        # one window ago is not in the window any more.
+        self._starts: list[float] = []
+        # A rate-limit refusal parks the provider for a while: no
+        # request goes out until the penalty is over.
+        self._penalty_until: float = 0.0
+        # An asyncio primitive binds to the loop it is first used in,
+        # and a lock that belongs to a closed loop raises "is bound to
+        # a different event loop" the moment anybody touches it. So
+        # the primitives are made LAZILY, inside the running loop, and
+        # made again when the loop changes.
+        self._lock: asyncio.Lock | None = None
+        self._lock_loop: Any = None
+        self._semaphore: asyncio.Semaphore | None = None
+        self._semaphore_loop: Any = None
+        self._semaphore_limit: int = 0
+
+    # ---- the limits ----
+
+    def rpm(self) -> int:
+        """The requests-per-minute ceiling. 0 means the window is OFF."""
+        return provider_rpm(self.provider)
+
+    def max_concurrency(self) -> int:
+        """The in-flight ceiling. 0 means the cap is OFF."""
+        return provider_max_concurrency(self.provider)
+
+    def window(self) -> float:
+        """The width of the rate window, in seconds."""
+        return provider_rate_window()
+
+    def max_wait(self) -> float:
+        """How long a call may wait for a slot before it is refused."""
+        return provider_throttle_max_wait()
+
+    # ---- the primitives ----
+
+    def _lock_for(self) -> asyncio.Lock:
+        """The lock, made for the loop that is running right now."""
+        loop = asyncio.get_running_loop()
+        lock = self._lock
+        if lock is None or self._lock_loop is not loop:
+            lock = asyncio.Lock()
+            self._lock = lock
+            self._lock_loop = loop
+        return lock
+
+    def _semaphore_for(self, limit: int) -> asyncio.Semaphore:
+        """The semaphore, made for the loop that is running right now."""
+        loop = asyncio.get_running_loop()
+        sem = self._semaphore
+        if (sem is None or self._semaphore_loop is not loop
+                or self._semaphore_limit != limit):
+            sem = asyncio.Semaphore(limit)
+            self._semaphore = sem
+            self._semaphore_loop = loop
+            self._semaphore_limit = limit
+        return sem
+
+    # ---- taking a slot ----
+
+    async def acquire(self) -> _ThrottleSlot:
+        """Take a slot for one request.
+
+        The CONCURRENCY cap is taken first and the rate window
+        second, and the order matters. The concurrency cap is what
+        keeps the queue for the rate window short -- at most
+        ``max_concurrency`` agents waiting -- so when the window opens
+        the company does not wake up all at once and blow straight
+        through it.
+
+        A call that cannot get a slot within the bounded wait is
+        REFUSED, with an error that says so. It is never made to wait
+        for ever: a turn that waits for ever is a company that stopped.
+        """
+        rpm = self.rpm()
+        concurrency = self.max_concurrency()
+        if rpm <= 0 and concurrency <= 0:
+            # The throttle is switched off. Nothing to take, nothing to
+            # give back.
+            return _ThrottleSlot(self, None)
+        deadline = time.monotonic() + self.max_wait()
+        semaphore: asyncio.Semaphore | None = None
+        if concurrency > 0:
+            semaphore = await self._take_concurrency_slot(concurrency,
+                                                          deadline)
+        try:
+            if rpm > 0:
+                await self._take_window_slot(rpm, deadline)
+        except BaseException:
+            if semaphore is not None:
+                semaphore.release()
+            raise
+        return _ThrottleSlot(self, semaphore)
+
+    async def _take_concurrency_slot(self, limit: int,
+                                     deadline: float) -> asyncio.Semaphore:
+        """Wait for one of the in-flight permits."""
+        sem = self._semaphore_for(limit)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            self._refuse("there was no time left to wait for a "
+                         "concurrency slot")
+        started = time.monotonic()
+        try:
+            await asyncio.wait_for(sem.acquire(), timeout=remaining)
+        except (asyncio.TimeoutError, TimeoutError):
+            self._refuse(f"no concurrency slot was free within "
+                         f"{self.max_wait():.0f}s")
+        # The wait is counted when it was a WAIT: an uncontended
+        # permit is taken in microseconds, and a contended one takes
+        # milliseconds at the very least.
+        if time.monotonic() - started > 0.005:
+            THROTTLE_COUNTERS["concurrency_waited"] += 1
+        return sem
+
+    async def _take_window_slot(self, rpm: int, deadline: float) -> None:
+        """Wait for room in the rate window."""
+        window = self.window()
+        counted = False
+        while True:
+            async with self._lock_for():
+                now = time.monotonic()
+                self._prune(now, window)
+                penalty = self._penalty_until
+                if now >= penalty and len(self._starts) < rpm:
+                    self._starts.append(now)
+                    return
+                wait = 0.0
+                if now < penalty:
+                    # A rate-limit refusal is holding the provider.
+                    wait = penalty - now
+                elif self._starts:
+                    # The oldest request in the window leaves it here.
+                    wait = (self._starts[0] + window) - now
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._refuse(f"the rate window stayed full for "
+                             f"{self.max_wait():.0f}s")
+            if not counted:
+                THROTTLE_COUNTERS["rate_waited"] += 1
+                counted = True
+            # The sleep is OUTSIDE the lock, so the waiters do not
+            # queue up on the lock; they queue up on the window, and
+            # the window hands out one slot at a time.
+            await asyncio.sleep(min(max(wait, 0.01), remaining))
+
+    def _prune(self, now: float, window: float) -> None:
+        """Drop the requests that have left the window."""
+        if not self._starts:
+            return
+        cutoff = now - window
+        if self._starts[0] > cutoff:
+            return
+        self._starts = [s for s in self._starts if s > cutoff]
+
+    def _refuse(self, detail: str) -> None:
+        """Refuse the call, and say why."""
+        THROTTLE_COUNTERS["refused"] += 1
+        raise ProviderThrottleRefused(self.provider, detail)
+
+    # ---- the provider said no ----
+
+    async def back_off_after_rate_limit(self, exc: BaseException) -> None:
+        """The provider refused the request rate: slow the company down.
+
+        v2.2.287. The wait happens HERE, inside the client, because
+        the agent's retry loop cannot be changed from this file -- and
+        because a wait here is a wait for EVERY agent: the penalty
+        sits on the shared throttle, so the whole company pauses
+        instead of every agent discovering the limit on its own.
+
+        The agent's retry then finds the throttle already satisfied,
+        which is the whole point: the refusal is not answered with
+        another refusal.
+        """
+        seconds = provider_rate_limit_backoff()
+        THROTTLE_COUNTERS["rate_limited"] += 1
+        detail = redact_secrets(str(exc))[:200]
+        if seconds <= 0:
+            return
+        seconds = min(seconds, self.max_wait())
+        until = time.monotonic() + seconds
+        async with self._lock_for():
+            self._penalty_until = max(self._penalty_until, until)
+        log.warning(
+            "the %s provider refused the request rate (%s); the company "
+            "waits %.0fs before it asks again",
+            self.provider, detail, seconds)
+        await asyncio.sleep(seconds)
+
+    # ---- the operator's view ----
+
+    def snapshot(self) -> dict[str, Any]:
+        """What this throttle is doing right now."""
+        return {
+            "provider": self.provider,
+            "rpm": self.rpm(),
+            "max_concurrency": self.max_concurrency(),
+            "window": self.window(),
+            "in_window": len(self._starts),
+            "penalized_for": max(0.0, self._penalty_until - time.monotonic()),
+        }
+
+    def reset(self) -> None:
+        """Forget the window and the penalty. Tests and operators."""
+        self._starts = []
+        self._penalty_until = 0.0
+
+
+class ProviderThrottleRegistry:
+    """One throttle per provider, for the whole process.
+
+    v2.2.287. The same argument as the dead-provider registry: the
+    rate limit belongs to the CREDENTIAL, and the company shares one
+    credential. A throttle per agent would be a throttle that does
+    not exist.
+    """
+
+    def __init__(self) -> None:
+        self._throttles: dict[str, ProviderThrottle] = {}
+
+    def for_provider(self, provider: str) -> ProviderThrottle:
+        """The throttle for this provider, made on first use."""
+        key = str(provider or "openai").strip().lower()
+        throttle = self._throttles.get(key)
+        if throttle is None:
+            throttle = ProviderThrottle(key)
+            self._throttles[key] = throttle
+        return throttle
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """Every throttle's state, for the operator's counter dump."""
+        return [t.snapshot() for t in self._throttles.values()]
+
+    def clear(self) -> None:
+        """Forget every window, penalty and counter.
+
+        Used by the tests (one test's window must not be the next
+        test's problem) and by an operator who has just changed the
+        limits.
+        """
+        for throttle in self._throttles.values():
+            throttle.reset()
+        for name in THROTTLE_COUNTERS:
+            THROTTLE_COUNTERS[name] = 0
+
+
+#: One registry for the whole process.
+PROVIDER_THROTTLES = ProviderThrottleRegistry()
+
+
 class ModelClient(Protocol):
     async def call(
         self,
@@ -1571,20 +2148,48 @@ class RealModelClient:
                                     company_id=company_id,
                                     attributes={"provider": prov,
                                                 "attempt": attempt}) as span:
+                # v2.2.287. The throttle is bound BEFORE the try, so the
+                # handler below always knows WHICH provider's throttle it
+                # is talking to -- even when the failure came from the
+                # throttle itself.
+                throttle = PROVIDER_THROTTLES.for_provider(prov)
                 try:
-                    if prov == "openai":
-                        resp = await self._call_openai(m_id, messages, tools, temperature, max_tokens)
-                    elif prov == "anthropic":
-                        resp = await self._call_anthropic(m_id, messages, tools, temperature, max_tokens)
-                    elif prov == "google":
-                        resp = await self._call_google(m_id, messages, tools, temperature, max_tokens)
-                    elif prov == "minimax":
-                        resp = await self._call_minimax(m_id, messages, tools, temperature, max_tokens, thinking_mode=m_think, role=role)
-                    elif prov == "custom":
-                        resp = await self._call_custom(m_id, messages, tools, temperature, max_tokens)
-                    else:
-                        raise RuntimeError(f"Unknown provider for model {m_id!r}")
+                    # v2.2.287. THE THROTTLE GOES IN HERE, AROUND THE
+                    # PROVIDER CALL AND NOT AROUND THE CHAIN.
+                    #
+                    # The window and the cap are per PROVIDER, so a
+                    # chain that walks from MiniMax to OpenAI is not
+                    # throttled twice for one request, and a busy
+                    # OpenAI never slows MiniMax down.
+                    slot = await throttle.acquire()
+                    try:
+                        if prov == "openai":
+                            resp = await self._call_openai(m_id, messages, tools, temperature, max_tokens)
+                        elif prov == "anthropic":
+                            resp = await self._call_anthropic(m_id, messages, tools, temperature, max_tokens)
+                        elif prov == "google":
+                            resp = await self._call_google(m_id, messages, tools, temperature, max_tokens)
+                        elif prov == "minimax":
+                            resp = await self._call_minimax(m_id, messages, tools, temperature, max_tokens, thinking_mode=m_think, role=role)
+                        elif prov == "custom":
+                            resp = await self._call_custom(m_id, messages, tools, temperature, max_tokens)
+                        else:
+                            raise RuntimeError(f"Unknown provider for model {m_id!r}")
+                    finally:
+                        slot.release()
                 except Exception as e:
+                    # v2.2.287. A RATE LIMIT IS A SIGNAL TO SLOW DOWN,
+                    # NOT A HICCUP TO ANSWER IN A SECOND.
+                    #
+                    # The wait happens HERE, inside the client, so the
+                    # agent's own retry loop -- which cannot be edited
+                    # from this file -- finds the throttle already
+                    # satisfied when it fires again. Before this, a 429
+                    # was retried with ``2 ** attempt`` seconds, which
+                    # is the hammer the provider's own error 2062
+                    # asks the company not to swing.
+                    if is_rate_limit_error(e):
+                        await throttle.back_off_after_rate_limit(e)
                     # v2.2.141. A refusal that names the CREDENTIAL is
                     # not a blip. Say so, block the provider, and let the
                     # chain move on -- instead of spending the customer's

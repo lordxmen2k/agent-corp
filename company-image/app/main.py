@@ -895,6 +895,36 @@ async def _resume_parked_jobs(s, now: float) -> None:
             if getattr(t, "state", None) is None:
                 continue
             if t.state.value != "parked":
+                # v2.2.288. A STALE PARK MARKER IS NOT A MARKER.
+                #
+                # A job that has MOVED ON can still carry the marker the
+                # park left on it, and then the record contradicts
+                # itself: the task is in qc_review and it also says it is
+                # parked on a provider. The dashboard reads the marker,
+                # the customer reads the state, and the two disagree.
+                #
+                # Live proof -- the customer's LumiGreet job (8d350c8a):
+                # its record carried state=qc_review together with
+                # parked_provider='minimax' and a parked_at. The job was
+                # not parked; it was waiting for a verdict. Nothing ever
+                # cleared the marker, because this loop only ever looked
+                # at jobs whose state IS parked.
+                #
+                # So: a job that is not parked and still carries the
+                # marker has the marker taken off it. A marker is a
+                # FACT about a job that is parked, and it is only true
+                # while the job is.
+                if (str(getattr(t, "parked_provider", "") or "")
+                        or str(getattr(t, "parked_reason", "") or "")
+                        or float(getattr(t, "parked_at", 0.0) or 0.0)):
+                    t.parked_provider = ""
+                    t.parked_reason = ""
+                    t.parked_at = 0.0
+                    s.tasks.save(t)
+                    log.warning(
+                        "parked-resume: task %s is %s and carried a stale "
+                        "park marker -- the marker is off",
+                        str(t.id)[:8], str(t.state.value))
                 continue
             provider = str(getattr(t, "parked_provider", "") or "")
             deadline = float(getattr(t, "deadline_at", 0.0) or 0.0)

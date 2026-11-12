@@ -10773,6 +10773,262 @@ timeout in the barrier's record, and told the planner a role never
 answered. The check that passes on both trees is the old case: a reply
 that arrives in time is part of the delegation, not an addendum.
 
+### 10.188 ONE JOB, ONE HOME (v2.2.284)
+
+**Problem.** Found LIVE, in the customer's own LumiGreet job
+(`8d350c8a`), on the build that ships. The adoption ([10.182], v2.2.282)
+copies a stranded job into the replacement of **every** superseded
+company that holds a copy of it. That job had travelled through two
+recreates, so it landed in two live company volumes at once.
+
+Two companies working the same customer's file is not a recovery. It is
+two companies that both believe they own the file, and neither can
+finish it, because the other one is also writing to it.
+
+**The fix.** The home of a job is decided by the **thread** that carries
+it. The customer asked for the job in a conversation, and that
+conversation names the company the job belongs to:
+
+* a job whose thread names another live company is **not** copied into
+  this one -- it is that company's work;
+* a job with no thread falls back to the company it was worked in, which
+  is what the recreate needs;
+* and the thread follows its job: a thread whose job lives at another
+  company is re-pointed at **that** company, not at the replacement of
+  the one it used to name.
+
+The recreate path passes the same answer. It needs one override, and the
+override is a fact rather than a guess: the old company is marked
+`superseded` **after** the carry happens, so at carry time the
+replacement chain does not yet say who replaced it.
+
+**Idempotence is unchanged.** The adoption runs at every boot, so it
+must be safe to run again: a job already in the live volume is not
+copied again, and a record already there is not overwritten.
+
+### 10.189 A REVIVED PIECE NEVER CRASHES THE REVIVE (v2.2.285)
+
+**Problem.** Found LIVE, in the customer's own LumiGreet job
+(`8d350c8a`). One piece of it -- `f128b7ae` -- has a **spec that is a
+string**. It is the model's own sentence, stored where a spec belongs:
+
+```
+URGENT - the manifest still on disk is the OLD rejected revision.
+Overwrite it now with write_file(path="frontend/public/manifest.webmanifest").
+```
+
+The resume reads every piece's spec to work out which files the job
+still OWES, and it read it like this:
+
+```python
+(getattr(sub, "spec", None) or {}).get("output_path")
+```
+
+A string has no `.get`. So the read raised:
+
+```
+AttributeError: 'str' object has no attribute 'get'
+```
+
+and the **whole revive died** -- every piece of every job in that
+company stopped being revived. The exception was swallowed one level up,
+so the customer's resume returned `{"resumed": true}` and **nothing
+happened**: the job sat with all 28 of its files on disk and could not
+be finished.
+
+**The fix.** A spec that is not a dict is an **empty spec**, and the
+reader that says so already existed -- `paths.piece_spec` ([10.266]) --
+and this call site had simply never been moved onto it. It has been, and
+so have the other unsafe readers: six in `tools.py` and one in
+`changes.py` (where a local variable named `paths` was shadowing the
+module, which is how the bare `.get` survived there).
+
+One bad record must not close a door for the customer.
+
+#### Measured
+
+`agentkernel/tests/test_v2285_a_revived_piece_never_crashes_the_revive.py`
+-- **both checks fail on the pre-fix tree**, on the assertion and not on
+an import, with the live error in the message:
+
+```
+AssertionError: the revive died on a piece whose spec is a string
+(AttributeError: 'str' object has no attribute 'get')
+```
+
+### 10.190 ONLY A ROLE THAT CAN WRITE OWNS A PIECE (v2.2.286)
+
+**Problem.** Found LIVE, in the customer's own LumiGreet job
+(`8d350c8a`): **2,440 pieces, 792 of them SUPERSEDED**, 1844 carrying a
+`supersedes` link -- and **all 28** of the job's declared files on disk,
+none of them empty. The work was DONE. The job could not close.
+
+The company's own log shows the loop, once per round:
+
+```
+hand-off on disk REFUSED for 8d350c8a: piece a27ed84e is a revision
+and the worker wrote nothing this turn
+hand-off on disk REFUSED and CAPPED for 8d350c8a: the worker did not
+redo the work the QC asked for after 3 refusals
+plan-reconcile: task 8d350c8a -- superseded 1 orphan piece(s)
+```
+
+**THREE THINGS ARE WRONG, and only the first one looks like the cause.**
+
+**1. THE CAP WAS COUNTED PER PIECE.** The COO re-plans the same file as
+a **fresh** piece, and a fresh piece starts at zero -- so three refusals
+fail one piece, and the next three fail the next piece, for ever. The cap
+never bounded the JOB. It is now read across the whole job for the
+**same file**: the pieces that share a file are found by the file they
+own and by the `supersedes` chain, and the burst window is applied
+across all of them. A file that has been refused three times is a file
+the job has had its chances on, whichever piece was holding it that time.
+
+The count is per FILE and not per job on purpose: a job with thirty
+files and one stubborn file must not give up on the other twenty-nine.
+
+**2. A PROVIDER REFUSAL IS NOT THE WORKER'S FAULT.** MiniMax was
+answering HTTP 429 -- "Token Plan rate limit reached" -- so the worker
+never got a turn, and never had the chance to rewrite the file. Counting
+that as "the worker did not redo the work" charges the worker -- and the
+customer -- for the provider's rate limit, and then fails a piece that
+nobody refused to do anything. Such a refusal is **recorded** (it
+happened, and the log should say so) and counted **separately**, and the
+worker is told the truth: *"This is not your doing."*
+
+**3. A PIECE THAT OWNS A FILE MUST BE OWNED BY A ROLE THAT CAN WRITE.**
+Eight pieces were assigned to **QC** -- the REVIEWER, which has no
+`write_file`. Such a piece can never produce its file, so it can only
+ever fail, and the job spins on it.
+
+`create_subtask` had **no check at all**: it refused an assignment to a
+role with no AGENT, and said nothing about a role that cannot WRITE. It
+has one now. The answer lives in `prompts.ROLE_TOOL_ALLOWLIST` -- the
+**same table that hands the tools to the role** -- so the gate and the
+grant cannot disagree, and the lookup is case-insensitive because the
+live stores carry `qc`, `QC`, `programmer`, `PROGRAMMER` and `designer`
+alike.
+
+A piece that owns **no** file is not gated: the reviewer ruling on work
+is a real job, and it has no file to produce.
+
+The change-request path copies the original piece's role onto the
+revision, so it re-reads the role too. And the plan gate is left exactly
+where it was -- it already refuses an orchestrator's piece, and its
+message ("the reviewer is not a worker") is the better one.
+
+#### Measured
+
+`agentkernel/tests/test_v2286_only_a_role_that_can_write_owns_a_piece.py`
+-- **6 of 10 checks fail on the pre-fix tree**, on the assertion and not
+on an import. The four that pass on both trees are the old cases: a
+worker's own refusals still count and still cap, a piece that owns no
+file is not gated, a role that can write keeps its piece, and the plan
+still refuses an orchestrator's piece.
+
+### 10.191 A THROTTLE, NOT A HAMMER (v2.2.287)
+
+**Problem.** Found LIVE, on the deployed product, 2026-11-12. MiniMax
+answered:
+
+```
+Error code: 429 - Token Plan rate limit reached: Upgrade your Token
+Plan or switch to pay-as-you-go API usage. (2062)
+```
+
+and the kernel's only answer was to **retry** it -- `2 ** attempt`
+seconds, four attempts -- which is the one thing the provider said not
+to do. MiniMax's own words for error 2062 are: *"Please lower your
+request rate and concurrency and retry, or upgrade your plan or switch
+to pay-as-you-go API usage."*
+
+Every agent in a company calls the **same** provider with the **same**
+key, so the limit that matters is the limit on the KEY. A per-agent
+limiter would let twenty agents each stay inside their own budget and
+the key would still be hammered -- which is how one company of agents
+turns one key into a 429.
+
+**The fix.** The client slows down **before** the provider has to
+refuse:
+
+* a **rate window** -- at most N requests per 60 seconds, per provider.
+  A call that finds the window full WAITS for a slot. It does not fail,
+  and it does not go looking for another provider.
+* a **concurrency cap** -- at most N requests in flight, per provider,
+  because the provider's advice names concurrency too.
+
+The limits MiniMax publishes for MiniMax-M3 and MiniMax-M3.1-Flash
+(https://platform.minimax.io/docs/guides/rate-limits, read 2026-11-12)
+are **RPM = 200** and **TPM = 10,000,000**. The kernel counts REQUESTS:
+the client cannot know a prompt's token count before it sends it, so the
+token ceiling stays with the provider and the request ceiling is held
+here, where it CAN be.
+
+A 429 or a 2062 backs off **inside the client** -- 15 s, capped at
+120 s -- so the agent's own retry loop finds the throttle already
+satisfied. The penalty sits on the shared throttle, so the whole company
+pauses instead of every agent discovering the limit on its own.
+
+**What does NOT change.** `classify_provider_error` keeps its four
+verdicts (`dead_key`, `periodic`, `transient`, `permanent`). A rate
+limit is a TRANSIENT failure that deserves a LONG wait, and the
+classifier cannot say "long" -- so the throttle asks its own question
+(`is_rate_limit_error`) and does the waiting. A refusal that cannot get
+a slot in the bounded wait is a 429, so the agent's retry loop reads it
+as transient rather than as a request that would be refused the same
+way again.
+
+**The switch.** `AGENT_PROVIDER_RPM=0` (or "off", "none", "disabled",
+"no", "false") turns the rate window off, and
+`AGENT_PROVIDER_MAX_CONCURRENCY=0` turns the concurrency cap off. Zero
+means **OFF** and not "send nothing": the offline runs, the test suite
+and an operator who wants the old behaviour all need a switch that says
+"do not throttle me".
+
+#### Measured
+
+`agentkernel/tests/test_v2287_a_throttle_not_a_hammer.py` -- **8 of 9
+checks fail on the pre-fix tree**, on the assertion and not on an
+import. The check that passes on both trees is the contract that must
+not move: the classifier still answers four verdicts.
+
+### 10.192 A STALE PARK MARKER IS NOT A MARKER (v2.2.288)
+
+**Problem.** Found LIVE, in the customer's own LumiGreet job
+(`8d350c8a`). Its task record carried:
+
+```
+state           = qc_review
+parked_provider = minimax
+parked_at       = 1793...
+```
+
+Two facts that cannot both be true. The job was not parked -- it was
+waiting for a verdict on a file -- and the marker was never cleared,
+because the watchdog only ever looked at jobs whose state **is**
+`parked`. So a job that MOVED ON kept the marker the park left on it for
+ever.
+
+And the marker is what the dashboard reads. So the customer saw a job
+that says it is waiting for MiniMax, on a job that is waiting for a
+reviewer, and the two answers disagree.
+
+**The fix.** A marker is a **fact about a job that is parked**, and it
+is only true while the job is parked. So a job that is not parked and
+still carries the marker has the marker taken off it.
+
+The watchdog touches nothing else about the job: the state is not
+changed, and the CEO is not woken. A job that is not parked is somebody
+else's business -- it is just not *parked* business any more.
+
+#### Measured
+
+`company-image/tests/test_v2288_a_stale_park_marker_is_not_a_marker.py`
+-- **1 of 3 checks fails on the pre-fix tree**, on the assertion and not
+on an import. The two that pass on both trees are the old cases: the
+watchdog touches nothing else about a job that is not parked, and a job
+with no marker is left alone.
+
 ### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.173)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -10813,8 +11069,10 @@ is not a report.
 The comparison table below has **twelve** columns and not sixteen,
 because the v2.2.154 run was stopped before the runner wrote its report
 file, the v2.2.157 run was never taken, the v2.2.159 run was stopped
-before its first brief finished, and the v2.2.171 run -- the final one --
-has not been taken yet. Those
+before its first brief finished, and the v2.2.171 run was never taken
+either -- the build it would have measured changed before it could
+start, and so did the build after it, four times over, until the build
+that ships. Those
 runs' FINDINGS are in this section, in full; what is missing is a table
 cell, and a cell is marked as missing rather than filled in with a
 number nobody measured.
@@ -11388,7 +11646,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.283** build -- the
+The final run is six briefs on the deployed **v2.2.287** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -11398,7 +11656,12 @@ promise the customer makes before the work starts and the finished job
 is read against, whose plan reconcile gives every file exactly ONE
 owner, whose QC records the content it judged, whose hand-over gate runs
 on EVERY path that hands a piece over, whose pass has to carry a reason,
-and whose state follows the job.
+and whose state follows the job, whose job follows its company and has
+exactly ONE home, whose revive cannot be killed by one bad record, whose
+refusal cap is counted per FILE across the whole job and is never
+charged to a worker for the provider's rate limit, whose pieces that own
+a file are owned by a role that can write, and whose client throttles
+itself instead of hammering the provider.
 
 It has not been taken yet. The run before it found a defect, the fix for
 that defect is the build this run measures, and a measurement is only
@@ -11580,7 +11843,7 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.170**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.171**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.172**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.283**: not taken yet.
+* **v2.2.287**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What still does not work

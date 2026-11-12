@@ -25,6 +25,29 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      # v2.2.287. THE THROTTLE, AND THE ARITHMETIC BEHIND IT.
+      #
+      # MiniMax publishes RPM = 200 for MiniMax-M3 and M3.1-Flash
+      # (https://platform.minimax.io/docs/guides/rate-limits). The limit
+      # belongs to the API KEY, and every company in this stack calls
+      # the same key -- so the per-process ceiling has to leave room for
+      # the OTHER companies.
+      #
+      # The stack normally runs TWO live company processes at once (the
+      # customer's own job, and the company a measurement brief is in),
+      # and the measurement runs one brief at a time on purpose. So:
+      #
+      #     2 live processes x 90 requests a minute = 180 <= 200
+      #
+      # Ninety a minute per process, and the published ceiling still has
+      # room. The concurrency cap is six a process for the same reason:
+      # MiniMax's own words for error 2062 are "Please lower your
+      # request rate and concurrency and retry" -- and 2 x 6 = 12
+      # requests on the wire at once against one key.
+      #
+      # Set either to 0 to switch that half of the throttle off.
+      AGENT_PROVIDER_RPM: "${AGENT_PROVIDER_RPM:-90}"
+      AGENT_PROVIDER_MAX_CONCURRENCY: "${AGENT_PROVIDER_MAX_CONCURRENCY:-6}"
     networks:
       - agent-corp-net
     restart: unless-stopped

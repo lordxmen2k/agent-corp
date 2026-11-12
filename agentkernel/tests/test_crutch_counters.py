@@ -177,6 +177,12 @@ class TestCrutchCounters(unittest.TestCase):
             # same shape as "piece_failed_no_work": the kernel stopped a
             # loop and the job's plan changed.
             "revision_handoff_refusal_capped",
+            # v2.2.286: the refusal was the PROVIDER's, not the worker's.
+            # The provider refused the turn, so the worker never got the
+            # chance to rewrite the file. The refusal is recorded and
+            # counted separately, so the customer's job is not charged
+            # for the provider's rate limit.
+            "revision_handoff_refused_by_provider",
             # v2.2.283: a reply that arrived AFTER its barrier window
             # closed was forwarded to the planner. The same shape again.
             "late_barrier_reply_forwarded",

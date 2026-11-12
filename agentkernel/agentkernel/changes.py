@@ -1901,9 +1901,14 @@ def _deliverable_subtask(tasks: Any, task_id: str,
     if target:
         want = str(target).replace("\\", "/").lstrip("/")
         for s in passed:
-            paths = [str(getattr(s, "deliverable_path", "") or ""),
-                     str((getattr(s, "spec", None) or {}).get("output_path") or "")]
-            for p in paths:
+            # v2.2.285. ONE reader: a spec that is not a dict is an
+            # empty spec. (The local list used to be named ``paths``
+            # and shadowed the module -- so the reader had to be
+            # reached another way, which is how the bare ``.get``
+            # survived here.)
+            owned = [str(getattr(s, "deliverable_path", "") or ""),
+                     str(paths.piece_spec(s).get("output_path") or "")]
+            for p in owned:
                 if p and p.replace("\\", "/").lstrip("/").endswith(want):
                     return s
     finals = [s for s in passed if getattr(s, "final", False)]
@@ -2063,9 +2068,33 @@ async def open_change_request(
     cr.version = live + 1
     st.add(cr)
 
+    # v2.2.286. THE PIECE THAT IS BORN HERE MUST BE OWNED BY A ROLE
+    # THAT CAN WRITE.
+    #
+    # This copies the ORIGINAL piece's role onto the revision. When the
+    # original was owned by a role that cannot write -- the live
+    # LumiGreet job had pieces owned by QC, the REVIEWER -- the
+    # revision is owned by it too, and a revision owned by a role that
+    # cannot write can never change the file it owns. So the hand-over
+    # gate refuses it, the job re-plans it, and the job spins.
+    #
+    # The role is therefore re-read: the original when it can write, and
+    # otherwise a role this company staffs that can.
+    try:
+        from .tools import writable_role_for
+        _live_roles: list[str] = []
+        try:
+            _live_roles = [str(r) for r in (bus.live_roles() or [])]
+        except Exception:  # noqa: BLE001
+            _live_roles = []
+        _assigned_to = writable_role_for(
+            _live_roles, str(getattr(sub, "assigned_to", "") or "Programmer"))
+    except Exception:  # noqa: BLE001
+        _assigned_to = str(getattr(sub, "assigned_to", "") or "Programmer")
+
     new_sub = Subtask.new(
         parent_id=task_id,
-        assigned_to=str(getattr(sub, "assigned_to", "") or "Programmer"),
+        assigned_to=_assigned_to,
         title="%s (customer change)" % str(getattr(sub, "title", "") or "the work"),
         spec=old_spec,
         final=bool(getattr(sub, "final", False)),

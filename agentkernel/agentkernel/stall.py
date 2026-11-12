@@ -31,11 +31,22 @@ import time
 from typing import Any
 
 from .paths import piece_output_path
+from .prompts import role_can_write
 
 #: v2.2.254. The roles that never PRODUCE A FILE: they rule, they plan,
 #: they advise. A piece assigned to one of them is not a worker that is
 #: late with a file, so the stall detector must not treat it as one.
-_REVIEWER_ROLES = frozenset({"QC", "CEO", "COO", "CFO", "Sales"})
+#:
+#: v2.2.286. ONE LIST FOR THE CONCEPT.
+#:
+#: This was a hard-coded set -- a SECOND answer to "can this role
+#: produce a file", and it could drift from the tool grant. The answer
+#: now lives in ``prompts.ROLE_TOOL_ALLOWLIST`` (the table that hands
+#: the tools to the role) and is read through ``role_can_write``.
+#:
+#: It was also CASE-SENSITIVE while the live stores carry ``qc`` and
+#: ``QC`` alike, so a piece assigned to ``qc`` was treated as a worker
+#: late with a file -- the opposite of the rule, on a spelling.
 
 # Which role owes a reply in which phase.
 PHASE_OWNER: dict[str, str] = {
@@ -199,8 +210,7 @@ def stalled_tasks(
             # file was never written, because the piece was killed before
             # the worker got to it.
             without_file = [s for s in without_file
-                            if str(s.get("assigned_to") or "") not in
-                            _REVIEWER_ROLES]
+                            if role_can_write(str(s.get("assigned_to") or ""))]
             if without_file:
                 changed = phase_changed_at(t)
                 waited = now - changed if changed else 0.0

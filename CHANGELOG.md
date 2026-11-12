@@ -2407,6 +2407,179 @@ checks fail on the pre-fix tree**, on the assertion and not on an import.
 The check that passes on both trees is the old case: a reply that arrives
 in time is part of the delegation, not an addendum.
 
+## v2.2.284 -- 2026-11-12
+
+**ONE JOB, ONE HOME.**
+
+Found LIVE, in the customer's own LumiGreet job. The adoption (v2.2.282)
+copies a stranded job into the replacement of EVERY superseded company
+that held a copy of it -- so a job that had travelled through two
+recreates landed in two live company volumes at once. Two companies
+working the same customer's file is not a recovery: it is two companies
+that both believe they own it, and neither can finish it, because the
+other one is also writing to it.
+
+The home of a job is now decided by the THREAD that carries it: the
+customer asked for the job in a conversation, and that conversation
+names the company the job belongs to. A job whose thread names another
+live company is NOT copied here. And the thread follows its job -- a
+thread whose job lives at another company is re-pointed at THAT company,
+not at the replacement of the one it used to name. [10.188]
+
+`control-plane/app/adoption.py` -- the adoption is still idempotent: a
+job already in the live volume is not copied again, and a record already
+there is not overwritten.
+
+## v2.2.285 -- 2026-11-12
+
+**A REVIVED PIECE NEVER CRASHES THE REVIVE.**
+
+Found LIVE, in the customer's own LumiGreet job. One piece of it
+(`f128b7ae`) has a SPEC THAT IS A STRING -- the model's own sentence,
+stored where a spec belongs:
+
+    URGENT - the manifest still on disk is the OLD rejected revision.
+    Overwrite it now with write_file(...)
+
+The resume reads every piece's spec to work out which files the job
+still OWES, and it read it with a bare `.get`:
+
+    (getattr(sub, "spec", None) or {}).get("output_path")
+
+A string has no `.get`. So the read raised `AttributeError: 'str' object
+has no attribute 'get'` and the WHOLE REVIVE died -- every piece of
+every job in that company stopped being revived. The exception was
+swallowed one level up, so the customer's resume returned `{"resumed":
+true}` and NOTHING HAPPENED: the job sat with all 28 of its files on
+disk and could not be finished.
+
+The reader that never raises already existed -- `paths.piece_spec`
+(v2.2.266) -- and this call site had simply never been moved onto it.
+Now it has, and so have the other unsafe readers: six in `tools.py` and
+one in `changes.py`. [10.189]
+
+`agentkernel/tests/test_v2285_a_revived_piece_never_crashes_the_revive.py`
+-- **both checks fail on the pre-fix tree**, on the assertion and not on
+an import, with the live error in the message.
+
+## v2.2.286 -- 2026-11-12
+
+**ONLY A ROLE THAT CAN WRITE OWNS A PIECE.**
+
+Found LIVE, in the customer's own LumiGreet job: 2,440 pieces, 792 of
+them SUPERSEDED, 1844 carrying a `supersedes` link -- and ALL 28 of the
+job's declared files on disk, none of them empty. The work was DONE and
+the job could not close.
+
+The log shows the loop, once per round:
+
+    hand-off on disk REFUSED ... the worker wrote nothing this turn
+    hand-off on disk REFUSED and CAPPED ... after 3 refusals
+    plan-reconcile: superseded 1 orphan piece(s)
+
+**THE CAP WAS COUNTED PER PIECE.** The COO re-plans the same file as a
+FRESH piece, and a fresh piece starts at zero -- so three refusals fail
+one piece and the next three fail the next piece, for ever. The cap
+never bounded the JOB. It is now read across the whole job for the
+SAME FILE: a file that has been refused three times is a file the job
+has had its chances on, whichever piece was holding it that time.
+
+**A PROVIDER REFUSAL IS NOT THE WORKER'S FAULT.** MiniMax was
+answering HTTP 429 ("Token Plan rate limit reached"), so the worker
+never got a turn and never had the chance to rewrite the file. Counting
+that against the worker charges the customer for the provider's rate
+limit. A provider-caused refusal is recorded (it happened) and counted
+SEPARATELY, and the worker is told the truth: "This is not your doing."
+
+**A PIECE THAT OWNS A FILE MUST BE OWNED BY A ROLE THAT CAN WRITE.**
+Eight pieces were assigned to QC -- the REVIEWER, which has no
+`write_file`. Such a piece can never produce its file, so it can only
+fail, and the job spins on it. `create_subtask` had NO check at all; it
+has one now, and the answer lives in the same table that hands the tools
+to the role, so the gate and the grant cannot disagree. The change
+request path copies the original piece's role onto the revision, so it
+re-reads the role too. [10.190]
+
+`agentkernel/tests/test_v2286_only_a_role_that_can_write_owns_a_piece.py`
+-- **6 of 10 checks fail on the pre-fix tree**, on the assertion and not
+on an import. The four that pass on both trees are the old cases: a
+worker's own refusals still count, a piece that owns no file is not
+gated, a role that can write keeps its piece, and the plan still refuses
+an orchestrator's piece.
+
+## v2.2.287 -- 2026-11-12
+
+**A THROTTLE, NOT A HAMMER.**
+
+Found LIVE, on the deployed product. MiniMax answered:
+
+    Error code: 429 - Token Plan rate limit reached: Upgrade your Token
+    Plan or switch to pay-as-you-go API usage. (2062)
+
+and the kernel's only answer was to RETRY it -- `2 ** attempt` seconds,
+four attempts -- which is the one thing the provider said not to do.
+MiniMax's own words for error 2062 are: "Please lower your request rate
+and concurrency and retry." Every agent in the company calls the SAME
+provider with the SAME key, so the limit that matters is the limit on
+the KEY: twenty agents each retrying in one second is twenty requests
+in one second.
+
+So the CLIENT slows down before the provider has to refuse: a RATE
+WINDOW (at most N requests per 60 seconds, per provider) and a
+CONCURRENCY CAP (at most N requests in flight, per provider). A call
+that finds the window full WAITS for a slot. A 429 or a 2062 backs off
+INSIDE the client -- 15 s, capped at 120 s -- so the agent's own retry
+loop finds the throttle already satisfied. The penalty sits on the
+shared throttle, so the whole company pauses instead of every agent
+discovering the limit on its own.
+
+The limits MiniMax publishes for MiniMax-M3 and MiniMax-M3.1-Flash are
+RPM = 200 and TPM = 10,000,000. The kernel counts REQUESTS: the client
+cannot know a prompt's token count before it sends it, so the token
+ceiling stays with the provider and the request ceiling is held where it
+CAN be.
+
+`classify_provider_error` keeps its four verdicts -- a rate limit is a
+TRANSIENT failure that deserves a LONG wait, and the classifier cannot
+say "long", so the throttle asks its own question (`is_rate_limit_error`)
+and does the waiting. `AGENT_PROVIDER_RPM=0` switches the window off:
+zero means OFF, not "send nothing". [10.191]
+
+`agentkernel/tests/test_v2287_a_throttle_not_a_hammer.py` -- **8 of 9
+checks fail on the pre-fix tree**, on the assertion and not on an import.
+The check that passes on both trees is the contract that must not move:
+the classifier still answers four verdicts.
+
+## v2.2.288 -- 2026-11-12
+
+**A STALE PARK MARKER IS NOT A MARKER.**
+
+Found LIVE, in the customer's own LumiGreet job. Its task record carried:
+
+    state           = qc_review
+    parked_provider = minimax
+    parked_at       = 1793...
+
+Two facts that cannot both be true. The job was not parked -- it was
+waiting for a verdict on a file -- and the marker was never cleared,
+because the watchdog only ever looked at jobs whose state **is**
+`parked`. So a job that moved on kept the marker the park left on it.
+
+And the marker is what the dashboard reads. So the customer saw a job
+that says it is waiting for MiniMax, on a job that is waiting for a
+reviewer, and the two answers disagree.
+
+A marker is a fact about a job that is parked, and it is only true while
+the job is parked. A job that is not parked and still carries the marker
+has the marker taken off it. The watchdog does not touch anything else
+about the job. [10.192]
+
+`company-image/tests/test_v2288_a_stale_park_marker_is_not_a_marker.py`
+-- **1 of 3 checks fails on the pre-fix tree**, on the assertion and not
+on an import. The two that pass on both trees are the old cases: the
+watchdog touches nothing else about a job that is not parked, and a job
+with no marker is left alone.
+
 ## The measurement -- v2.2.145 to v2.2.277 -- 2026-10-26
 
 **Five briefs, sixteen runs, and the number the product actually earns.**
@@ -2435,7 +2608,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.170 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.171 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.172 | 1 | 0 | 0.000 | 0.000 |
-| v2.2.283 | -- | -- | -- | -- |
+| v2.2.287 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -2443,9 +2616,9 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.283 rows are empty because that run has not
-been taken yet. The v2.2.283 row is the final run: the same five briefs
-on the deployed **v2.2.283** build -- the build that moves on from the
+The v2.2.157, v2.2.159, v2.2.287 rows are empty because that run has not
+been taken yet. The v2.2.287 row is the final run: the same five briefs
+on the deployed **v2.2.287** build -- the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

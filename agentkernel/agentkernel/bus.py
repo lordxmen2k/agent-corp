@@ -24,7 +24,7 @@ from typing import Any, AsyncIterator
 from .message import Message, MessageKind, OWNER
 from .package import EXCLUDED_NAMES as _KERNEL_OWN_FILE_NAMES
 from .paths import (REJECTION_STILL_OWES, failed_piece_replacements,
-                    piece_output_path, reviewer_notes_only,
+                    piece_output_path, piece_spec, reviewer_notes_only,
                     replacement_plan_payload)
 from .budgets import max_stall_reasks as _max_stall_reasks
 from . import brief as brief_contract
@@ -493,6 +493,17 @@ STATISTIC_COUNTERS = frozenset({
     # the quality budget a measure of the kernel's own gate, which is
     # exactly the mistake v2.2.54 fixed.
     "revision_handoff_refused",
+    # v2.2.286: the refusal was the PROVIDER's, not the worker's. The
+    # provider refused the turn, so the worker never got the chance to
+    # rewrite the file.
+    #
+    # This is a statistic for the same reason "revision_handoff_refused"
+    # is one -- the kernel caught it before the reviewer did -- and for
+    # one more: it is ALREADY counted by "revision_handoff_refused",
+    # which is incremented beside it. Counting it against the quality
+    # budget as well would charge the job twice for one refusal, and
+    # charge it for the PROVIDER's rate limit.
+    "revision_handoff_refused_by_provider",
     # v2.2.133: the kernel told the worker, inside its own turn, that
     # the piece was not done -- the model had answered with prose
     # instead of writing the file. The kernel caught it BEFORE the
@@ -1142,7 +1153,25 @@ class MessageBus:
                                     "id": s.id,
                                     "state": s.state.value,
                                     "deliverable_path": s.deliverable_path,
-                                    "spec": s.spec or {},
+                                    # v2.2.285. A SPEC THAT IS NOT A DICT
+                                    # IS AN EMPTY SPEC.
+                                    #
+                                    # This read `s.spec or {}`, and a spec
+                                    # that is a STRING is truthy -- so the
+                                    # string survived into the dict and the
+                                    # file check below raised
+                                    # `AttributeError: 'str' object has no
+                                    # attribute 'get'`. The exception was
+                                    # caught by the watchdog's OUTER
+                                    # handler, which aborted the whole
+                                    # tick -- so ONE bad record stopped
+                                    # every job in the company from being
+                                    # delivered, every 15 seconds, for
+                                    # ever.
+                                    #
+                                    # Live proof -- the LumiGreet job
+                                    # (8d350c8a), piece f128b7ae.
+                                    "spec": piece_spec(s),
                                     "title": s.title,
                                 }
                                 for s in live_subs
@@ -1350,7 +1379,12 @@ class MessageBus:
                     all_files_exist = bool(workspace_files_for_task) if not parent_subs else True
                     missing_files = []
                     for s in parent_subs:
-                        dp = s.get("deliverable_path") or s.get("spec", {}).get("output_path", "")
+                        # v2.2.285. The reader that never raises. A spec
+                        # that is not a dict is an empty spec -- the
+                        # piece still owns its deliverable_path, so the
+                        # check below still asks the right question.
+                        dp = (s.get("deliverable_path")
+                              or piece_spec(s).get("output_path", ""))
                         if not dp:
                             # v2.2.178. A PIECE THAT OWNS NO FILE IS NOT A
                             # BLOCKER.
@@ -2382,9 +2416,26 @@ class MessageBus:
                              SubtaskState.PASSED.value):
                 continue
             names = set()
+            # v2.2.285. A SPEC THAT IS NOT A DICT IS AN EMPTY SPEC.
+            #
+            # This line read the piece's spec with a bare
+            # ``(getattr(sub, "spec", None) or {}).get("output_path")``,
+            # and a spec that is a STRING has no ``.get`` -- so it raised
+            # ``AttributeError: 'str' object has no attribute 'get'``
+            # and the WHOLE REVIVE died. The job could not be
+            # resumed at all, and the exception was swallowed one
+            # level up, so the customer saw "resumed" and nothing
+            # happened.
+            #
+            # Live proof -- the LumiGreet job (8d350c8a), piece
+            # f128b7ae, whose spec is the model's own sentence ("URGENT
+            # - the manifest still on disk is the OLD rejected
+            # revision. Overwrite it now with write_file..."). The
+            # reader ``paths.piece_spec`` already existed for exactly
+            # this record (v2.2.266); this call site had simply never
+            # been moved onto it. ONE reader, and it never raises.
             for raw in (str(getattr(sub, "deliverable_path", "") or ""),
-                        str((getattr(sub, "spec", None) or {}).get(
-                            "output_path") or "")):
+                        str(piece_spec(sub).get("output_path") or "")):
                 name = raw.rsplit("/", 1)[-1].strip()
                 if name and "." in name:
                     names.add(name)
@@ -4225,6 +4276,13 @@ class MessageBus:
             # STATISTIC_COUNTERS): the kernel caught it before the
             # reviewer did, so the job was never at risk.
             "revision_handoff_refused": 0,
+            # v2.2.286: the refusal was the PROVIDER's, not the worker's.
+            # The provider refused the turn, so the worker never got the
+            # chance to rewrite the file. The refusal is recorded (it
+            # happened) and counted SEPARATELY, because a counter that
+            # charges the worker for the provider's rate limit charges
+            # the customer for it too.
+            "revision_handoff_refused_by_provider": 0,
             # v2.2.283: a reply that arrived AFTER its barrier window
             # closed was forwarded to the planner, so the plan is not
             # built without a verdict the CEO asked for. The same shape

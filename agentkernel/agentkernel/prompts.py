@@ -341,6 +341,58 @@ ROLE_TOOL_ALLOWLIST: dict[str, set[str]] = {
 }
 
 
+# ---------------------------------------------------------------------------
+# v2.2.286. ONLY A ROLE THAT CAN WRITE OWNS A PIECE.
+# ---------------------------------------------------------------------------
+#
+# A PIECE OWNS A FILE. The role that owns a piece is the role that has to
+# WRITE that file, and a role that cannot write can never produce the
+# file -- so a piece assigned to such a role is a piece that can only
+# ever fail, and the job that owns it can only ever spin.
+#
+# Live proof -- the LumiGreet job (8d350c8a): eight pieces were assigned
+# to a role that has no ``write_file`` (QC -- the reviewer), and a
+# revision assigned to a role that cannot write is a revision that can
+# never change the file, so the hand-over gate refuses it, the COO
+# re-plans it, and the job goes round for ever.
+#
+# The source of truth is ``ROLE_TOOL_ALLOWLIST`` -- the SAME table that
+# hands the tools to the role -- so there is ONE answer to "can this
+# role write a file", and the answer cannot drift from the grant.
+#
+# The lookup is CASE-INSENSITIVE: the live stores carry ``qc``, ``QC``,
+# ``programmer``, ``PROGRAMMER`` and ``designer``, and a gate that
+# matched only the exact spelling would let the deadlock straight
+# through.
+
+_ROLE_CAN_WRITE: dict[str, bool] = {
+    name.lower(): ("write_file" in tools)
+    for name, tools in ROLE_TOOL_ALLOWLIST.items()
+}
+
+
+def role_can_write(role: str) -> bool:
+    """Can this role WRITE a deliverable file?
+
+    ONE reader for the question, so the plan gate, the piece gate and
+    the tool grant cannot disagree.
+
+    An UNKNOWN role can write: the agent hands an unknown role every
+    tool (``_available_tools``'s fallback), so refusing it here would
+    be refusing a role that can in fact do the work.
+    """
+    key = str(role or "").strip().lower()
+    if not key:
+        return False
+    return _ROLE_CAN_WRITE.get(key, True)
+
+
+def writable_roles() -> list[str]:
+    """The roles that can write a deliverable file."""
+    return sorted(name for name, tools in ROLE_TOOL_ALLOWLIST.items()
+                  if "write_file" in tools)
+
+
 ROLE_PROMPTS: dict[str, str] = {
     "CEO": """You are the CEO: project manager and final shipper. You coordinate; you never produce deliverables.
 

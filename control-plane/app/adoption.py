@@ -70,7 +70,8 @@ TASK_STORES = (("tasks.json", "tasks"), ("subtasks.json", "subtasks"))
 # The work
 # ---------------------------------------------------------------------------
 
-def carry_over_jobs(old_volume: Path, new_volume: Path) -> dict[str, list[str]]:
+def carry_over_jobs(old_volume: Path, new_volume: Path,
+                    only: set[str] | None = None) -> dict[str, list[str]]:
     """Copy the JOBS of one company volume into another.
 
     A job is the folder under ``workspace/jobs/<task_id>``: the files the
@@ -78,6 +79,9 @@ def carry_over_jobs(old_volume: Path, new_volume: Path) -> dict[str, list[str]]:
     revisions. A job that is already in the new volume is NOT copied
     again -- the new company may have moved it on, and a copy would
     overwrite work with work.
+
+    ``only`` limits the copy to the named job ids (a job belongs to ONE
+    live company -- see ``adopt_stranded_jobs``).
 
     Returns a summary of what was carried::
 
@@ -104,6 +108,8 @@ def carry_over_jobs(old_volume: Path, new_volume: Path) -> dict[str, list[str]]:
             log.warning("adoption: could not read %s: %s", old_jobs, exc)
             names = []
         for job_id in names:
+            if only is not None and job_id not in only:
+                continue
             src = old_jobs / job_id
             dst = new_jobs / job_id
             if not src.is_dir() or dst.exists():
@@ -118,16 +124,19 @@ def carry_over_jobs(old_volume: Path, new_volume: Path) -> dict[str, list[str]]:
 
     for filename, key in TASK_STORES:
         added = _merge_task_store(old_volume / filename,
-                                  new_volume / filename, key)
+                                  new_volume / filename, key, only)
         summary[key] = added
     return summary
 
 
-def _merge_task_store(src: Path, dst: Path, key: str) -> list[str]:
+def _merge_task_store(src: Path, dst: Path, key: str,
+                      only: set[str] | None = None) -> list[str]:
     """Merge the records of one task store into another.
 
     A record that is already in the destination is NOT overwritten: the
     live company may have moved the job on, and the newer record wins.
+
+    ``only`` limits the merge to the named job ids.
     """
     if not src.exists():
         return []
@@ -156,6 +165,8 @@ def _merge_task_store(src: Path, dst: Path, key: str) -> list[str]:
         rid = str(rec.get("id") or "")
         if not rid or rid in known:
             continue
+        if only is not None and rid not in only:
+            continue
         new_records.append(rec)
         known.add(rid)
         added.append(rid)
@@ -178,6 +189,111 @@ def _merge_task_store(src: Path, dst: Path, key: str) -> list[str]:
 # The threads
 # ---------------------------------------------------------------------------
 
+def _thread_bindings() -> list[tuple[str, str, str]]:
+    """Every thread that names a company: (thread id, job id, company id).
+
+    A thread records TWO things that decide where its work lives:
+    ``legacy_job_id`` (the job the conversation is about) and
+    ``assigned_bots`` (the company, as ``legacy:<company_id>``).
+
+    v2.2.284. This is the reader that answers "whose job is this?".
+    """
+    try:
+        from app.bot_models import Thread, get_bot_session
+    except Exception as exc:  # noqa: BLE001
+        log.warning("adoption: could not import the bot models: %s", exc)
+        return []
+    out: list[tuple[str, str, str]] = []
+    try:
+        with get_bot_session() as s:
+            for t in s.query(Thread).all():
+                tid = str(getattr(t, "id", "") or "")
+                job_id = str(getattr(t, "legacy_job_id", "") or "")
+                company = ""
+                for b in list(getattr(t, "assigned_bots", None) or []):
+                    text = str(b or "")
+                    if text.startswith("legacy:"):
+                        company = text[len("legacy:"):].strip()
+                        break
+                if tid:
+                    out.append((tid, job_id, company))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("adoption: could not read the thread bindings: %s", exc)
+    return out
+
+
+def home_company_for_job(job_id: str, fallback: str = "",
+                         override: dict[str, str] | None = None) -> str:
+    """The ONE live company that owns this job.
+
+    v2.2.284. ONE JOB, ONE HOME.
+
+    The home is decided by the THREAD BINDING: the customer asked for
+    the job in a conversation, and that conversation names the company
+    the job belongs to. So the job lives with that company -- and when
+    that company is replaced, the job follows the replacement chain.
+
+    A job with no binding falls back to the company being carried over
+    (``fallback``), which is the case the recreate path needs: a job
+    nobody wrote a thread about still belongs to the company it was
+    worked in.
+
+    ``override`` maps a company id to the company that replaces it for
+    the purpose of this call. The recreate needs it, because the old
+    company is marked superseded AFTER the carry happens -- so at carry
+    time the chain does not yet say who replaced it.
+    """
+    job = str(job_id or "").strip()
+    if not job:
+        return str(fallback or "").strip()
+    for _tid, tid_job, company in _thread_bindings():
+        if tid_job != job or not company:
+            continue
+        target = company
+        if override:
+            target = override.get(target, target)
+        live = live_company_id(target)
+        if live:
+            return live
+        return target
+    return str(fallback or "").strip()
+
+
+def job_ids_in_volume(volume: Path) -> list[str]:
+    """The job ids a company volume holds."""
+    try:
+        jobs = Path(volume) / "workspace" / "jobs"
+        if not jobs.is_dir():
+            return []
+        return sorted(name for name in os.listdir(jobs)
+                      if (jobs / name).is_dir())
+    except Exception as exc:  # noqa: BLE001
+        log.warning("adoption: could not list the jobs of %s: %s",
+                    volume, exc)
+        return []
+
+
+def jobs_homed_at(volume: Path, company_id: str,
+                  override: dict[str, str] | None = None) -> set[str]:
+    """The jobs in this volume whose HOME is this company.
+
+    A job whose home is another company is NOT copied here: a job
+    belongs to ONE live company, and a second copy in another company
+    is two companies working the same customer's file -- which is how
+    the LumiGreet job (``8d350c8a``) ended up in two company volumes
+    and could never be finished by either.
+    """
+    home = str(company_id or "").strip()
+    if not home:
+        return set()
+    out: set[str] = set()
+    for job_id in job_ids_in_volume(volume):
+        owner = home_company_for_job(job_id, fallback=home, override=override)
+        if owner == home:
+            out.add(job_id)
+    return out
+
+
 def repoint_threads(old_company_id: str, new_company_id: str) -> int:
     """The threads that named the old company now name the new one.
 
@@ -185,6 +301,12 @@ def repoint_threads(old_company_id: str, new_company_id: str) -> int:
     ``legacy:<company_id>``. A thread that still names a company that was
     REPLACED is a thread the dashboard reads from a company that is not
     running -- so the customer sees a job that cannot move.
+
+    v2.2.284. THE THREAD FOLLOWS ITS JOB. A thread that names a job
+    whose home is ANOTHER live company is re-pointed at THAT company:
+    the conversation belongs to the work, and the work has one home.
+    A thread with no job is re-pointed at the replacement, which is the
+    old behaviour and is right -- the conversation follows the company.
     """
     if not old_company_id or not new_company_id:
         return 0
@@ -194,6 +316,7 @@ def repoint_threads(old_company_id: str, new_company_id: str) -> int:
         log.warning("adoption: could not import the bot models: %s", exc)
         return 0
     marker = "legacy:" + old_company_id
+    override = {old_company_id: new_company_id}
     moved = 0
     try:
         with get_bot_session() as s:
@@ -201,7 +324,12 @@ def repoint_threads(old_company_id: str, new_company_id: str) -> int:
                 bots = list(getattr(t, "assigned_bots", None) or [])
                 if marker not in bots:
                     continue
-                t.assigned_bots = ["legacy:" + new_company_id
+                job_id = str(getattr(t, "legacy_job_id", "") or "")
+                target = home_company_for_job(
+                    job_id, fallback=new_company_id, override=override)
+                if not target:
+                    target = new_company_id
+                t.assigned_bots = ["legacy:" + target
                                    if b == marker else b for b in bots]
                 moved += 1
             if moved:
@@ -280,6 +408,15 @@ def adopt_stranded_jobs() -> dict[str, Any]:
     company boots with the adopted jobs in its store and the kernel's
     own boot recovery resumes them -- parked jobs included.
 
+    v2.2.284. ONE JOB, ONE HOME.
+
+    A job is copied into ONE live company: the one its THREAD names.
+    Before this, the adoption copied a job into the replacement of
+    EVERY superseded company that held a copy of it -- so the customer's
+    LumiGreet job (``8d350c8a``) ended up in two live company volumes,
+    and neither company could finish it, because the other one was
+    also working the same file.
+
     Idempotent: a job that is already in the live volume is not copied
     again, and a record that is already there is not overwritten.
     """
@@ -308,7 +445,11 @@ def adopt_stranded_jobs() -> dict[str, Any]:
             continue
         if not old_volume.is_dir():
             continue
-        carried = carry_over_jobs(old_volume, live_volume)
+        # v2.2.284. Only the jobs whose HOME is the live company are
+        # copied. A job homed somewhere else is another company's work,
+        # and copying it here is how one job became two.
+        only = jobs_homed_at(old_volume, live_id)
+        carried = carry_over_jobs(old_volume, live_volume, only=only)
         moved = repoint_threads(old_id, live_id)
         if carried["jobs"] or carried["tasks"] or moved:
             summary["companies"].append(old_id)
