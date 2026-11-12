@@ -4225,6 +4225,12 @@ class MessageBus:
             # STATISTIC_COUNTERS): the kernel caught it before the
             # reviewer did, so the job was never at risk.
             "revision_handoff_refused": 0,
+            # v2.2.283: a reply that arrived AFTER its barrier window
+            # closed was forwarded to the planner, so the plan is not
+            # built without a verdict the CEO asked for. The same shape
+            # as "revision_handoff_refused": the kernel caught a gap
+            # before the work went out without it.
+            "late_barrier_reply_forwarded": 0,
             # v2.2.279: a PASS on the bytes the QC had already rejected
             # was refused. The kernel caught it before the piece could be
             # marked passed, so the job never shipped the rejected work:
@@ -4941,7 +4947,11 @@ class MessageBus:
                     to_role="CEO",
                     kind=MessageKind.RESPONSE,
                     body={
-                        "text": f"({sender} did not respond in time — auto-failing the barrier)",
+                        # v2.2.283. THE WINDOW CLOSED -- NOT "they never
+                        # answered". A role that answers late is a role
+                        # that answered, and the planner is told so (the
+                        # late answer is forwarded to it).
+                        "text": f"({sender} did not answer within the window — auto-failing the barrier)",
                         "verdict": "fail",
                         "timed_out": True,
                     },
@@ -5091,6 +5101,15 @@ class MessageBus:
                 target_b = b
                 break
         if target_b is None:
+            # v2.2.283. A LATE ANSWER IS AN ANSWER.
+            #
+            # The barrier's window closed before this reply landed, so no
+            # OPEN barrier wanted it -- and it was on its way to being
+            # dropped on the floor, with the planner already working
+            # without the verdict the CEO asked for. (Live: the Neuragreet
+            # job, 2026-11-11 -- the CEO had to forward the recovered
+            # Sales and CFO verdicts by hand, twenty seconds later.)
+            self._record_late_barrier_reply(msg)
             return False
         # Consume this message into the barrier; the CEO will only be
         # woken once via barrier_complete.
@@ -5169,6 +5188,106 @@ class MessageBus:
                     )
                     pass
         return True
+
+    def _record_late_barrier_reply(self, msg: Message) -> None:
+        """A reply that arrives after its barrier's window closed.
+
+        v2.2.283. A LATE ANSWER IS AN ANSWER.
+
+        The barrier collects the replies of the roles the CEO fanned out
+        to, and its window is bounded so the job cannot wait for ever.
+        But a role that answers AFTER the window closed has still
+        answered -- and the answer was being thrown away, with the
+        planner already working without the verdict the CEO asked for.
+
+        Live proof -- the Neuragreet job, 2026-11-11. The CEO fanned out
+        to Sales and CFO; the window closed at +480 s; the kernel
+        auto-delegated to the COO with "Sales did not respond in time /
+        CFO did not respond in time", which was not true. Both answers
+        landed in the next seconds, and the CEO had to notice the gap
+        and forward them by hand, twenty seconds later.
+
+        So:
+          * the barrier's record is corrected -- the synthesized timeout
+            is replaced by the reply that actually arrived, so the
+            summary of the barrier tells the truth;
+          * and the PLANNER is told, because it is already planning and
+            must not plan without a verdict the CEO asked for.
+
+        A reply that arrived INSIDE the window is never touched here: it
+        is part of the delegation already.
+        """
+        if not msg.task_id:
+            return
+        for b in self._barriers.values():
+            if not b.completed or b.task_id != msg.task_id:
+                continue
+            if msg.from_role not in b.expected:
+                continue
+            recorded = b.by_sender.get(msg.from_role)
+            if recorded is None:
+                continue
+            rbody = recorded.body if isinstance(recorded.body, dict) else {}
+            if not rbody.get("timed_out"):
+                # The real reply was already recorded: this is a second
+                # answer, and the first one wins (v2.2.11).
+                continue
+            # 1. the record becomes honest.
+            b.by_sender[msg.from_role] = msg
+            try:
+                b.received[b.received.index(recorded)] = msg
+            except ValueError:
+                b.received.append(msg)
+            # 2. the planner is told.
+            self._forward_late_reply_to_planner(msg, b)
+            return
+
+    def _forward_late_reply_to_planner(self, msg: Message, b: Any) -> None:
+        """Tell the planner about a reply that arrived after the window.
+
+        v2.2.283. The COO is already planning (the kernel auto-delegated
+        to it when the window closed), so it is told directly -- the
+        same thing the CEO had to do by hand on the live job.
+
+        If the kernel did NOT auto-delegate, the CEO has the reply in its
+        inbox and can forward it itself; the kernel does not talk over
+        the CEO.
+        """
+        if not self._auto_delegated.get(b.task_id):
+            return
+        body = msg.body if isinstance(msg.body, dict) else {}
+        text = str(body.get("text") or body.get("summary") or "")[:2000]
+        verdict = str(body.get("verdict") or "")
+        addendum = Message.new(
+            from_role="HARNESS",
+            to_role="COO",
+            kind=MessageKind.REQUEST,
+            body={
+                "text": (
+                    "PLAN INPUT ADDENDUM (not a new brief) -- a reply from "
+                    f"{msg.from_role} arrived AFTER the barrier window "
+                    "closed, so the delegation you received could not "
+                    "include it. Fold it into the plan: "
+                    + (f"verdict {verdict}. " if verdict else "")
+                    + text),
+                "verdict": verdict,
+                "late_reply": True,
+                "late_reply_from": msg.from_role,
+                "barrier_id": b.barrier_id,
+            },
+            task_id=b.task_id,
+            company_id=self._company_id_for(b.task_id) or "",
+        )
+        self.count_crutch("late_barrier_reply_forwarded", b.task_id)
+        try:
+            loop = asyncio.get_running_loop()
+            fut = asyncio.ensure_future(self.publish(addendum))
+            self._auto_delegate_futures[b.task_id] = fut
+        except RuntimeError as e:
+            import logging
+            logging.getLogger("agentkernel").warning(
+                "late barrier reply: no running loop: %s", e,
+            )
 
     def _peek_task_status(self, task_id: str) -> str:
         """Read task state. The bus doesn't own the task table, so

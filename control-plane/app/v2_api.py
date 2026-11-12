@@ -1735,6 +1735,24 @@ def thread_resume(thread_id: str, request: Request = None):
     if not legacy_id or not task_id:
         raise HTTPException(409, "this thread has no running job to resume")
 
+    # v2.2.284. THE RESUME FOLLOWS THE CHAIN.
+    #
+    # The thread names the company it was dispatched to. If that company
+    # was RECREATED, the thread still names a company that is not running
+    # -- and the resume was posted into the dark ("the company could not
+    # be reached"). So the resume follows the replacements to the company
+    # that is live now: the job came with it (v2.2.282), so this is the
+    # same work, not a new one.
+    replaced_by = ""
+    try:
+        from app import adoption
+        live_id = adoption.live_company_id(legacy_id)
+        if live_id and live_id != legacy_id:
+            replaced_by = legacy_id
+            legacy_id = live_id
+    except Exception as e:  # noqa: BLE001
+        log.warning("resume: could not follow the replacement chain: %s", e)
+
     base = ""
     try:
         from app.db import Company, make_session
@@ -1766,6 +1784,8 @@ def thread_resume(thread_id: str, request: Request = None):
     except Exception:  # noqa: BLE001
         out = {"resumed": True}
     return {"thread_id": thread_id, "task_id": task_id, "resumed": True,
+            "company_id": legacy_id,
+            "company_replaced": replaced_by,
             "result": out}
 
 

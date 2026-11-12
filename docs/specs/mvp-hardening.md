@@ -10663,6 +10663,116 @@ import: the old poll composed "working:failed" out of the stale event. The
 that really failed still says `failed`, and a delivered job still says
 `done`.
 
+### 10.186 A JOB FOLLOWS ITS COMPANY (v2.2.282)
+
+**Problem.** Found LIVE, in the customer's own work. The customer's
+LumiGreet job (`8d350c8a`) was dispatched on 2026-11-10 to the company
+`cd08aa95e7e7`. That company was then RECREATED -- the box went down,
+the stack came back, the company was replaced -- which gave the job a
+new sibling company and left the job itself in the old volume. The old
+company was marked `superseded`, and boot recovery skips a superseded
+company. So the job:
+
+* could not be resumed: the company it belonged to was not running;
+* could not be seen: the dashboard reads the LIVE company's volume;
+* and nothing said so. It simply sat there, parked, for ever.
+
+The recreate carried over the CONVERSATION and nothing else. The jobs --
+`tasks.json`, the workspace, the files already written -- stayed in the
+old volume. The customer had work that no living company could see and
+no living company could finish.
+
+**The fix, in three parts.**
+
+1. **A RECREATED COMPANY INHERITS ITS JOBS.** The recreate copies the
+   jobs into the new volume BEFORE the new company starts, so it boots
+   with the work already in its store and the kernel's own boot recovery
+   resumes it -- a parked job included.
+
+2. **THE JOBS STRANDED BY AN EARLIER RECREATE ARE ADOPTED.** The jobs an
+   earlier recreate left behind are adopted at boot, BEFORE the companies
+   start: they are copied into the live company and the threads that
+   named the old company are re-pointed at the live one. A replacement
+   that drops the work of the companies it replaced drops the customer's
+   work.
+
+3. **THE RESUME FOLLOWS THE CHAIN.** A thread whose company was
+   replaced resumes against the company that replaced it. Before this,
+   the resume was posted into the dark: "the company could not be
+   reached".
+
+Every rule is idempotent, because the adoption runs at every boot: a job
+already in the live volume is not copied again, and a record already
+there is not overwritten (the live company may have moved the job on,
+and the newer record wins).
+
+**One trap, worth the paragraph.** The company database has a
+THREAD-SCOPED session (`db.get_session()`), and closing it detaches
+every object the CALLER is holding. The first version of this fix
+closed the caller's session inside a helper, and the recreate's "mark
+the old company superseded" write was silently lost -- the row it was
+writing had been detached by the helper. The old tree's own test
+(`test_v088_recreate`) caught it. So the adoption uses `db.make_session()`:
+a session of its own, which it closes without touching anybody else's.
+
+#### Measured
+
+`control-plane/tests/test_v2282_a_job_follows_its_company.py` -- **4 of its
+4 checks fail on the pre-fix tree**, on the assertion and not on an
+import: the old tree carried over `log.jsonl` and nothing else, dropped
+the stranded job, and posted the resume at the dead company
+(`http://localhost:1`).
+
+### 10.187 A LATE ANSWER IS AN ANSWER (v2.2.283)
+
+**Problem.** Found LIVE, in the FINAL measurement's own Neuragreet brief,
+on the build that ships. The CEO fanned out to Sales and CFO at +7.9 s.
+Both made their first tool call within a minute (CFO +36.0 s, Sales
++62.9 s) -- but the model calls that carried their VERDICTS were slow,
+and the barrier window closed at +480 s. The kernel then auto-delegated
+to the COO with:
+
+```
+Replies from ['HARNESS'].
+ **HARNESS** (fail): (Sales did not respond in time -- auto-failing the barrier)
+ **HARNESS** (fail): (CFO did not respond in time -- auto-failing the barrier)
+```
+
+Two things are wrong with that. It is a **lie** -- both roles did
+answer; their answers landed after the window closed. And the answers
+were **dropped**: the COO was planning without the two verdicts the CEO
+had asked for, and the CEO had to notice the gap and forward the
+recovered verdicts by hand, twenty seconds later, in a message titled
+"PLAN INPUT ADDENDUM".
+
+So the kernel made the CEO do by hand the work the kernel should have
+done, and told a lie while doing it.
+
+**The fix.** A reply that arrives after its barrier closed is still an
+answer:
+
+* the barrier's record is corrected -- the synthesized timeout is
+  replaced by the reply that actually arrived, so the summary of the
+  barrier tells the truth;
+* the PLANNER is told, because it is already planning and must not plan
+  without a verdict the CEO asked for. (If the kernel did not
+  auto-delegate, the CEO has the reply in its inbox and can forward it
+  itself; the kernel does not talk over the CEO.)
+* and the timeout text says what actually happened: the role "did not
+  answer within the window" -- not "did not respond in time".
+
+A reply that arrived INSIDE the window is never touched by this path: it
+is part of the delegation already.
+
+#### Measured
+
+`agentkernel/tests/test_v2283_a_late_answer_is_an_answer.py` -- **3 of its
+4 checks fail on the pre-fix tree**, on the assertion and not on an
+import: the old tree dropped the late answer, kept the synthesized
+timeout in the barrier's record, and told the planner a role never
+answered. The check that passes on both trees is the old case: a reply
+that arrives in time is part of the delegation, not an addendum.
+
 ### 11.16 The measurement: what the five briefs really measured (v2.2.145 - v2.2.173)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -11278,7 +11388,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.276** build -- the
+The final run is six briefs on the deployed **v2.2.283** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -11286,8 +11396,9 @@ README, whose conversation is readable by a human and is kept by the JOB
 itself (so a rotated log cannot take it away), whose quality bar is a
 promise the customer makes before the work starts and the finished job
 is read against, whose plan reconcile gives every file exactly ONE
-owner, whose QC records the content it judged, and whose refusal to hand
-over a rejected file is capped.
+owner, whose QC records the content it judged, whose hand-over gate runs
+on EVERY path that hands a piece over, whose pass has to carry a reason,
+and whose state follows the job.
 
 It has not been taken yet. The run before it found a defect, the fix for
 that defect is the build this run measures, and a measurement is only
@@ -11469,7 +11580,7 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.170**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.171**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.172**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.276**: not taken yet.
+* **v2.2.283**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What still does not work
@@ -11696,7 +11807,7 @@ that ships: the run that closes the release is taken on the deployed
   skips it ("a subtask QC has not ruled on yet"), and the re-ask the
   stall watchdog wants to publish does not reach the worker.
 
-#### The general rules, and the fifty-two instances behind them
+#### The general rules, and the fifty-four instances behind them
 
 Every rule below was found by a live run and written down in the section
 that found it -- [10.145] through [10.177]. The tally the spec keeps --
@@ -11844,3 +11955,13 @@ much of this is evidence rather than opinion.
   the job WAS; the job's own state says where it IS. A phase change that
   publishes no event leaves the tail behind, and a row that follows the
   tail tells the customer the job failed while it is working.
+* **the work follows the company.** A job whose company was replaced
+  used to sit in a volume nobody read, under a company nobody ran: it
+  could not be resumed, its files could not be seen, and nothing said
+  so. The company that replaces a company inherits its work -- and the
+  work of the companies IT replaced.
+* **a late answer is an answer.** A barrier's window is bounded so a job
+  cannot wait for ever; but a role that answers after the window closed
+  has answered, and the planner must not be left working without the
+  verdict. So the answer is kept, the planner is told, and the record
+  says "the window closed" -- not "they never answered".

@@ -49,6 +49,7 @@ if str(_AGENTKERNEL_PATH) not in sys.path:
     sys.path.insert(0, str(_AGENTKERNEL_PATH))
 
 from app import catalog as catalog_mod
+from app import adoption
 from app import docker_ops
 from app import keys
 from app.db import (
@@ -264,6 +265,25 @@ async def lifespan(app: FastAPI):
     # fix for "every company dies on the next up" — the subprocesses
     # are children of the control-plane container and were reaped when
     # it exited; without this loop they would stay dead forever.
+    #
+    # v2.2.283. THE JOBS STRANDED BY AN EARLIER RECREATE ARE ADOPTED
+    # FIRST. A job whose company was replaced used to sit in the old
+    # volume for ever: the company was gone (boot recovery skips a
+    # superseded company), so the job could not be resumed and its files
+    # could not be seen. The adoption copies those jobs into the live
+    # company and re-points the threads — and it has to happen BEFORE
+    # the companies start, so the live company boots with the adopted
+    # jobs and the kernel's own boot recovery resumes them (a parked job
+    # included).
+    try:
+        adopted = await asyncio.to_thread(adoption.adopt_stranded_jobs)
+        if adopted.get("jobs") or adopted.get("threads"):
+            log.warning(
+                "adoption: %d job(s) and %d thread(s) adopted into the "
+                "live company/companies", len(adopted.get("jobs") or []),
+                adopted.get("threads") or 0)
+    except Exception as e:
+        log.error("adoption failed (non-fatal): %s", e)
     try:
         boot_summary = await asyncio.to_thread(
             docker_ops.respawn_all_dead, make_session
@@ -909,6 +929,38 @@ def recreate_company(company_id: str):
             api_key=api_key_plain,
         ))
     docker_ops.write_providers(new_volume, providers)
+
+    # 4b. v2.2.282. THE JOBS COME WITH THE COMPANY.
+    #
+    # "Recreate" used to carry over the CONVERSATION and nothing else:
+    # the jobs (tasks.json, the workspace, the files the customer is
+    # paying for) stayed in the old volume, and the old company was
+    # marked superseded -- which boot recovery skips. The result was a
+    # job nobody could finish and nobody could see.
+    #
+    # So the WORK comes with the company, and the threads that named the
+    # old company are re-pointed at the new one. This happens BEFORE the
+    # spawn, so the new company boots with the jobs already in its store
+    # and the kernel's own boot recovery resumes them.
+    #
+    # And FIRST, the jobs stranded by an EARLIER recreate join this
+    # company: they are the work of the companies this one replaced, and
+    # a replacement that drops their jobs drops the customer's work.
+    try:
+        adoption.adopt_stranded_jobs()
+    except Exception as e:  # noqa: BLE001
+        log.warning("recreate: adopting the stranded jobs failed "
+                    "(non-fatal): %s", e)
+    try:
+        carried = adoption.carry_over_jobs(old_volume, new_volume)
+        repointed = adoption.repoint_threads(old.id, new_id)
+        if carried["jobs"] or carried["tasks"] or repointed:
+            log.warning(
+                "recreate: %d job(s) and %d task(s) carried over from %s, "
+                "%d thread(s) re-pointed",
+                len(carried["jobs"]), len(carried["tasks"]), old.id, repointed)
+    except Exception as e:  # noqa: BLE001
+        log.warning("recreate: carrying the jobs over failed (non-fatal): %s", e)
 
     # 5. Spawn the new container. This goes through the SAME path as
     # create_company, so docker/subprocess is decided by the spawn

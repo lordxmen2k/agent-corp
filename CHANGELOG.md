@@ -2335,6 +2335,78 @@ of 6 checks fail on the pre-fix tree**, on the assertion and not on an
 import. The 2 that pass on both trees are the old cases: a job that really
 failed still says `failed`, and a delivered job still says `done`.
 
+## v2.2.282 -- 2026-11-11
+
+**A JOB FOLLOWS ITS COMPANY.**
+
+Found LIVE, in the customer's own work. The customer's LumiGreet job
+(`8d350c8a`) was dispatched on 2026-11-10 to the company `cd08aa95e7e7`.
+That company was then RECREATED -- the box went down, the stack came
+back, the company was replaced -- which gave the job a new sibling
+company and left the job itself in the old volume. The old company was
+marked `superseded`, and boot recovery skips a superseded company. So the
+job could not be resumed, its files could not be seen, and nothing said
+so: it simply sat there, parked, for ever.
+
+The recreate carried over the CONVERSATION and nothing else. The jobs --
+`tasks.json`, the workspace, the files already written -- stayed in the
+old volume.
+
+Three parts, one rule:
+
+* a RECREATED company inherits its jobs: they are copied into the new
+  volume BEFORE it starts, so it boots with the work and the kernel's
+  own boot recovery resumes it (a parked job included);
+* the jobs STRANDED by an earlier recreate are ADOPTED at boot, before
+  the companies start: they are copied into the live company and the
+  threads that named the old company are re-pointed at the live one;
+* the RESUME follows the chain: a thread whose company was replaced
+  resumes against the company that replaced it.
+
+Every rule is idempotent, because the adoption runs at every boot: a job
+already in the live volume is not copied again, and a record already
+there is not overwritten (the newer record wins).
+
+One trap worth naming: the company database has a THREAD-SCOPED session,
+and closing it detaches every object the CALLER is holding. The first
+version of this fix closed the caller's session inside a helper, and the
+recreate's "mark the old company superseded" write was silently lost.
+The old tree's own test caught it. [10.186]
+
+`control-plane/tests/test_v2282_a_job_follows_its_company.py` -- **4 of 4
+checks fail on the pre-fix tree**, on the assertion and not on an import.
+The old tree carried over `log.jsonl` and nothing else, dropped the
+stranded job, and posted the resume at the dead company.
+
+## v2.2.283 -- 2026-11-11
+
+**A LATE ANSWER IS AN ANSWER.**
+
+Found LIVE, in the FINAL measurement's own Neuragreet brief. The CEO
+fanned out to Sales and CFO; both made their first tool call within a
+minute, but the model calls carrying their VERDICTS were slow, and the
+barrier window closed at +480 s. The kernel auto-delegated to the COO
+with "Sales did not respond in time / CFO did not respond in time" --
+which was not true -- and dropped the answers that landed seconds later.
+The CEO had to notice the gap and forward the recovered verdicts by
+hand, twenty seconds later, in a message titled "PLAN INPUT ADDENDUM".
+
+So the kernel made the CEO do by hand the work the kernel should have
+done, and told a lie while doing it.
+
+Now a reply that arrives after its barrier closed is still an answer: the
+barrier's record is corrected to hold the REAL reply, the PLANNER is
+told (it is already planning and must not plan without a verdict the CEO
+asked for), and the timeout text says what happened -- the role "did not
+answer within the window", not "did not respond in time". A reply that
+arrived inside the window is untouched: it is part of the delegation
+already. [10.187]
+
+`agentkernel/tests/test_v2283_a_late_answer_is_an_answer.py` -- **3 of 4
+checks fail on the pre-fix tree**, on the assertion and not on an import.
+The check that passes on both trees is the old case: a reply that arrives
+in time is part of the delegation, not an addendum.
+
 ## The measurement -- v2.2.145 to v2.2.277 -- 2026-10-26
 
 **Five briefs, sixteen runs, and the number the product actually earns.**
@@ -2363,7 +2435,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.170 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.171 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.172 | 1 | 0 | 0.000 | 0.000 |
-| v2.2.276 | -- | -- | -- | -- |
+| v2.2.283 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 row is here and its report file is not: that run was stopped
@@ -2371,9 +2443,9 @@ before the runner wrote the report, and a number nobody measured is not
 invented to fill a cell.
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.276 rows are empty because that run has not
-been taken yet. The v2.2.276 row is the final run: the same five briefs
-on the deployed **v2.2.276** build -- the build that moves on from the
+The v2.2.157, v2.2.159, v2.2.283 rows are empty because that run has not
+been taken yet. The v2.2.283 row is the final run: the same five briefs
+on the deployed **v2.2.283** build -- the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

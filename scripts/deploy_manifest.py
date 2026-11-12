@@ -132,6 +132,11 @@ PAIRS: list[tuple[str, str]] = [
     ("control-plane/app/bot_models.py", "/app/app/bot_models.py"),
     ("control-plane/app/avatars.py", "/app/app/avatars.py"),
     ("control-plane/app/docker_ops.py", "/app/app/docker_ops.py"),
+    # v2.2.282: the adoption. It is imported by main.py (the recreate and
+    # the boot) and by v2_api.py (the resume), so a control plane without
+    # it dies on boot -- and the jobs stranded by an earlier recreate
+    # would stay stranded for ever.
+    ("control-plane/app/adoption.py", "/app/app/adoption.py"),
     # v2.2.275: the modules the CONTROL PLANE imports at run time and the
     # image does not carry.
     #

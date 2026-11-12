@@ -30,12 +30,12 @@
       "threshold": 0.8,
       "passed": false,
       "issues": [
-        "the job did not ship before the 2400s timeout; last state: open"
+        "the job did not ship before the 2400s timeout; last state: working"
       ],
       "words": 0,
-      "state": "open",
-      "thread_id": "7efac15ced09",
-      "task_id": "5b317440-ee0b-4db2-a64c-9102cb759a59",
+      "state": "working",
+      "thread_id": "e3993ff68a48",
+      "task_id": "9549bd33-cf62-4893-bcc5-af5e26896607",
       "timed_out": true,
       "attached": false
     }
