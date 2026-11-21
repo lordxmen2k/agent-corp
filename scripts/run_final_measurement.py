@@ -40,7 +40,7 @@ sys.path.insert(0, str(REPO / "evals"))
 import rubric  # noqa: E402
 
 TIMEOUT = 2400
-OUT = REPO / "evals" / "live-report-stress-v2301.json"
+OUT = REPO / "evals" / "live-report-stress-v2302.json"
 PARTS = REPO / "evals" / "_parts"
 
 CUSTOMER_FIRST = ["neuragreet-system-spec"]

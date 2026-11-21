@@ -422,6 +422,36 @@ def _pin_deliverable_filename(spec: dict[str, Any], parent_task: Any,
     current = str(spec.get("output_path") or "")
     if current == wanted_path:
         return spec
+    # v2.2.302. THE SHIPPER OF A PACKAGED JOB DOES NOT OWN THE ENTRY.
+    #
+    # A piece that delivers the PACKAGE -- the archive, the manifest, a
+    # package report -- owns no file of the set the customer asked for,
+    # and THE KERNEL BUILDS THE PACKAGE at delivery. So the entry
+    # belongs to the piece that WRITES it.
+    #
+    # The pin gave it the entry anyway, so the packaging piece was told
+    # "you own compose.yaml" and "do not rewrite another piece's source
+    # file" in the same breath. The kernel asked it for that file three
+    # times, the piece failed, and the job could not ship.
+    #
+    # Live proof -- the customer's LumiGreet job (8d350c8a): 27 of the
+    # 28 declared files were on disk and correct, and the 28th -- the
+    # entry -- was owned by the one piece in the job that was forbidden
+    # to write it.
+    #
+    # So a packaging piece owns the JOB FOLDER (v2.2.182): it is a
+    # check, not a file, and the set it ships is the set the other
+    # pieces wrote.
+    try:
+        from .paths import piece_is_a_packaging_piece
+        declared_now = list((contract or {}).get("required_files") or [])
+        if declared_now and piece_is_a_packaging_piece(spec, declared_now):
+            spec = dict(spec)
+            spec["output_path"] = f"jobs/{parent_id}/"
+            return spec
+    except Exception:  # noqa: BLE001
+        log.exception("could not tell whether the final piece is a "
+                      "packaging piece")
     spec = dict(spec)
     spec["output_path"] = wanted_path
     return spec

@@ -92,7 +92,15 @@ RUNS: list[tuple[str, str | None]] = [
     # failing on one missing section. So this row carries a real report
     # now, not a placeholder.
     ("v2.2.297", "evals/live-report-stress-v2297.json"),
-    # v2.2.301: the FINAL run, on the build that ships: the recovered
+    # v2.2.301: the run that was STOPPED for the same reason. It was
+    # measuring the v2.2.301 build and the packaging-piece fix
+    # (v2.2.302) replaced that build -- so the runner was cancelled
+    # while its first brief (the customer's Neuragreet brief) was still
+    # going. Its report was never flushed, and no brief of it had
+    # finished, so it has NO numbers at all: the row is a GAP, and the
+    # prose says the run was stopped and why.
+    ("v2.2.301", None),
+    # v2.2.302: the FINAL run, on the build that ships: the recovered
     # v2.2.174-v2.2.274 batch, the job's own conversation (v2.2.275), the
     # quality bar (v2.2.276), the kernel's own files (v2.2.277), the job's
     # transcript (v2.2.278), the hand-over gate (v2.2.279), a pass that
@@ -111,8 +119,9 @@ RUNS: list[tuple[str, str | None]] = [
     # a reader that does not crash on a file that is not text
     # (v2.2.298), a revived job that gets a fresh set of asks
     # (v2.2.299), a reader that does not tell the model to ruin a good
-    # file (v2.2.301).
-    ("v2.2.301", "evals/live-report-stress-v2301.json"),
+    # file (v2.2.301), and a packaging piece that does not own the job's
+    # entry (v2.2.302).
+    ("v2.2.302", "evals/live-report-stress-v2302.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -136,11 +145,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.301"
-FINAL_REPORT = "evals/live-report-stress-v2301.json"
+FINAL_LABEL = "v2.2.302"
+FINAL_REPORT = "evals/live-report-stress-v2302.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.301"
+FINAL_BUILD = "v2.2.302"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.

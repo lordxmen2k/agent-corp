@@ -1439,6 +1439,19 @@ def owed_declared_files(tasks: Any, task_id: str,
         state = getattr(s, "state", None)
         state = getattr(state, "value", state)
         spec = getattr(s, "spec", None) or {}
+        # v2.2.302. A PIECE THAT DELIVERS THE PACKAGE OWNS NO FILE OF THE
+        # SET. It owns the archive and the manifest, and the kernel
+        # builds both at delivery. So it cannot be the owner of the
+        # job's ENTRY, and a file it does not own is OWED -- which is
+        # how the kernel knows to plan a piece that writes it.
+        #
+        # Live proof -- the customer's LumiGreet job (8d350c8a): the
+        # entry, compose.yaml, was owned by the packaging piece, whose
+        # own brief forbade it to rewrite another piece's source file.
+        # The file was owed, nobody was on the hook for it, and the job
+        # could not ship.
+        if piece_is_a_packaging_piece(spec, names):
+            continue
         path = piece_output_path(
             spec, str(getattr(s, "deliverable_path", "") or ""))
         if not path:
@@ -1524,6 +1537,111 @@ _OWNERSHIP_CLAIM = re.compile(
     r"|\byour\s+(?:file|deliverable|output)\b",
     re.IGNORECASE,
 )
+
+#: v2.2.302. A name that LOOKS like a file: something with an extension.
+#:
+#: It is used to tell a PIECE THAT DELIVERS A FILE from a piece that
+#: delivers a PACKAGE: the packaging piece names the archive and the
+#: manifest, and neither of those is a file of the set the customer
+#: asked for.
+_FILE_LIKE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,8}\b")
+
+#: v2.2.302. A line of a LIST: "- deliverable.zip", "* README.md",
+#: "1. app.js". The ownership claim is very often the HEAD of a list
+#: ("Deliverables you own (you may write these, and only these):") and
+#: the names are the items under it, so a reader that stops at the end
+#: of the claim's line cannot see WHAT is claimed.
+_LIST_ITEM = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+")
+
+
+def _ownership_sentences(spec: Any) -> list[str]:
+    """The CLAIMS a piece makes about what it owns. ONE reader.
+
+    v2.2.302. The ASSIGNMENT is read as well as the brief: a piece is
+    very often told what it owns in the assignment ("Deliverables you
+    own (you may write these, and only these): ...") and not in the
+    brief, and a reader that only looks at the brief cannot see it.
+
+    A claim is a LINE that says "you own ..." -- and the things it
+    claims are the LIST ITEMS UNDER IT. So a claim is read as the line
+    plus the list items that follow it, because the claim and its
+    names are one thought written on two lines::
+
+        Deliverables you own (you may write these, and only these):
+        - deliverable.zip at the job root.
+        - deliverable.zip.manifest.json at the job root.
+
+    Reading the claim alone would find no file in it, and the piece
+    that ships the package would look like a piece that owns nothing.
+    """
+    if not isinstance(spec, dict):
+        return []
+    out: list[str] = []
+    for key in ("brief", "assignment"):
+        text = str(spec.get(key) or "")
+        if not text:
+            continue
+        lines = text.splitlines()
+        i = 0
+        while i < len(lines):
+            if not _OWNERSHIP_CLAIM.search(lines[i]):
+                i += 1
+                continue
+            block = [lines[i]]
+            j = i + 1
+            while j < len(lines) and _LIST_ITEM.match(lines[j]):
+                block.append(lines[j])
+                j += 1
+            out.append("\n".join(block))
+            i = j
+    return out
+
+
+def piece_is_a_packaging_piece(spec: Any, declared: Any) -> bool:
+    """Does this piece deliver the PACKAGE instead of a file of the set?
+
+    v2.2.302. THE SHIPPER OF A PACKAGED JOB DOES NOT OWN THE ENTRY.
+
+    A piece that says "you own X" owns X. A piece that says "you own
+    deliverable.zip, deliverable.zip.manifest.json and a package report"
+    owns the PACKAGE -- and the kernel builds the package itself, at
+    delivery, from the files the other pieces wrote. So it owns NO file
+    of the set the customer asked for, and the job's ENTRY belongs to
+    the piece that WRITES it.
+
+    The answer has THREE states, and the reader returns the one that
+    matters:
+
+    * the piece names a DECLARED file in an ownership sentence -- it
+      owns that file (``claims``);
+    * the piece names files in an ownership sentence and NONE of them
+      is declared -- it owns the PACKAGE (``packages``);
+    * the piece names no file at all in an ownership sentence -- it owns
+      the file its ``output_path`` names, which is what the kernel has
+      always believed (``silent``).
+
+    Live proof -- the customer's LumiGreet job (8d350c8a), measured on
+    the deployed build. The job declared 28 files and 27 of them were on
+    disk and correct. The 28th -- the ENTRY, ``compose.yaml`` -- was
+    owned by the packaging piece, whose own brief said "Do not rewrite
+    another piece's source file" and "a non-YAML compose.yaml ... is a
+    defect [to be] listed, not papered over". The kernel asked that
+    piece for the file three times, the piece failed, and the job could
+    not ship: the entry was owned by the one piece in the job that was
+    forbidden to write it.
+    """
+    sentences = _ownership_sentences(spec)
+    if not sentences:
+        return False
+    names = [str(d) for d in (declared or []) if str(d)]
+    for sentence in sentences:
+        low = sentence.lower()
+        for name in names:
+            if name.lower() in low:
+                return False
+    # It claims SOMETHING. If what it claims is not a file at all, the
+    # claim is too vague to take a file away from anybody else.
+    return any(_FILE_LIKE.search(sentence) for sentence in sentences)
 
 
 def piece_claimed_files(spec: Any, declared: Any) -> list[str]:

@@ -2957,6 +2957,66 @@ section and the **structure gate** said so, so the brief did not pass.
 The product shipped a document that did not carry every section the
 brief demanded -- and the rubric is what caught it, not the kernel.
 
+## v2.2.302 -- 2026-11-12
+
+**THE JOB'S ENTRY WAS OWNED BY THE ONE PIECE THAT WAS FORBIDDEN TO
+WRITE IT.**
+
+- The story, the rule and the measurement: [10.206].
+
+The customer's LumiGreet job (`8d350c8a`), measured on the deployed
+v2.2.301 build, declared **28** files. **27** of them were on disk and
+correct. The 28th -- the **ENTRY**, `compose.yaml` -- was a 96,114-byte
+JPEG (1024 x 1024), and no one could write it.
+
+The owner was the **packaging** piece. Its assignment said:
+
+```
+Deliverables you own (you may write these, and only these):
+- deliverable.zip at the job root (rebuilt from the real tree).
+- deliverable.zip.manifest.json at the job root (regenerated FROM the
+  zip you just built).
+- a package report md at jobs/<task>/package-report.md.
+```
+
+and its brief said: *"Do not rewrite another piece's source file. If you
+find a defect in one (for example a non-YAML compose.yaml, ...), list it
+with its path and what it should be -- defects are listed, not papered
+over."*
+
+So the kernel told it "you own `compose.yaml`" and "do not rewrite
+another piece's source file" in the same breath. It asked **three**
+times, the piece failed, and the job could not ship.
+
+**Where it came from.** `tools._pin_deliverable_filename` (v2.2.9) pins
+the job's declared deliverable onto the FINAL piece, so the COO cannot
+name the wrong file. It **overwrote** the packaging piece's path with
+the job's entry.
+
+**The fix.** A piece that delivers the **package** owns the archive and
+the manifest -- and **the kernel builds the package at delivery** -- so
+it owns **no file** of the set the customer asked for, and the entry
+belongs to the piece that **writes** it. A packaging piece owns the
+**JOB FOLDER** (v2.2.182): a check, not a file.
+
+* `paths.piece_is_a_packaging_piece` -- the ONE reader that tells a
+  packaging piece from a piece that writes a file. It reads the
+  **assignment** as well as the brief, and it reads a claim as **the
+  line plus the list items under it**, because "Deliverables you own:"
+  and the three bullets under it are one thought written on four lines.
+* `paths.owed_declared_files` -- it now continues past a packaging
+  piece, so the entry is **OWED** (v2.2.224) and the kernel plans a
+  piece that writes it.
+
+**The old cases still hold.** A plain final piece still gets the entry;
+a final piece that claims a declared file still gets it; a file a real
+piece writes is still not owed.
+
+**Measured.**
+`agentkernel/tests/test_v2302_the_shipper_of_a_packaged_job_does_not_own_the_entry.py`
+-- **5 of 8 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
 ## v2.2.301 -- 2026-11-12
 
 **THE READER TOLD THE MODEL TO RUIN A GOOD FILE.**
@@ -3033,6 +3093,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.287 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.297 | 1 | 0 | 0.950 | 0.000 |
 | v2.2.301 | -- | -- | -- | -- |
+| v2.2.302 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 and v2.2.287 rows are here and their report files are not:
@@ -3043,12 +3104,12 @@ run had started had already **shipped**, and re-scoring that job with
 the same rubric on the same build gives **0.950** (see [10.204]).
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.301 rows are empty because that run has not
-been taken yet. The v2.2.301 row is the final run: the six briefs -- the
-customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.301** build, the build that moves on from the
-defect the run before it found. A measurement is only worth taking on
-the build that ships.
+The v2.2.157, v2.2.159, v2.2.301, v2.2.302 rows are empty because that
+run has not been taken yet. The v2.2.302 row is the final run: the six
+briefs -- the customer's Neuragreet brief FIRST and then the same five
+standard ones -- on the deployed **v2.2.302** build, the build that
+moves on from the defect the run before it found. A measurement is only
+worth taking on the build that ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->

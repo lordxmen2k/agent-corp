@@ -11526,6 +11526,88 @@ cannot disagree about what a name claims.
 -- **1 of 4 fail on the pre-fix tree**, on the assertion and not on an
 import.
 
+### 10.206 THE SHIPPER OF A PACKAGED JOB DOES NOT OWN THE ENTRY (v2.2.302)
+
+**Problem.** The customer's LumiGreet job (`8d350c8a`), measured on the
+deployed v2.2.301 build. The job declared **28** files. **27** of them
+were on disk and correct. The 28th -- the **ENTRY**, `compose.yaml` --
+was a 96,114-byte JPEG (1024 x 1024), and it could not be written by
+anyone.
+
+It could not be written because **the piece that owned it was forbidden
+to write it.** The owner was the packaging piece, and its own
+assignment said:
+
+```
+Deliverables you own (you may write these, and only these):
+- deliverable.zip at the job root (rebuilt from the real tree).
+- deliverable.zip.manifest.json at the job root (regenerated FROM the
+  zip you just built).
+- a package report md at jobs/<task>/package-report.md.
+```
+
+and its own brief said:
+
+```
+Do not rewrite another piece's source file. If you find a defect in one
+(for example a non-YAML compose.yaml, ...), list it with its path and
+what it should be -- defects are listed, not papered over.
+```
+
+So the kernel told the packaging piece "you own `compose.yaml`" and "do
+not rewrite another piece's source file" in the same breath. It asked
+for the file **three** times (`set_nudge` notes at 22:28:36, 22:33:00,
+22:34:18), the piece failed with *"the deliverable is a SET and these
+files could not be produced after 3 asks each"*, and the job could not
+ship: 27 of 28 files, and an entry that was a picture of a JPEG.
+
+**Where it came from.** `tools._pin_deliverable_filename` (v2.2.9) pins
+the job's declared deliverable onto the **FINAL** piece, so the COO
+cannot name the wrong file. It **overwrote** the packaging piece's own
+path with the job's entry -- and that overwrite is what made the
+packaging piece the owner of a file of the set.
+
+**The fix.** A piece that delivers the **PACKAGE** owns the archive and
+the manifest -- and **the kernel builds the package at delivery**, from
+the files the other pieces wrote. So it owns **no file** of the set the
+customer asked for, and the ENTRY belongs to the piece that **writes**
+it. A packaging piece owns the **JOB FOLDER** (v2.2.182): it is a
+check, not a file.
+
+Two readers changed, and they are the same reader:
+
+* `paths.piece_is_a_packaging_piece` -- the one reader that tells a
+  packaging piece from a piece that writes a file. It answers in three
+  states: the piece names a **declared** file in an ownership claim, so
+  it **claims** it; it names files and none is declared, so it
+  **packages**; it names no file at all, so it is **silent** and owns
+  the file its `output_path` names -- which is what the kernel has
+  always believed.
+* `paths.owed_declared_files` -- it now **continues past** a packaging
+  piece, so the piece owns no declared file and the ENTRY is **OWED**
+  (v2.2.224, v2.2.225), which is how the kernel knows to plan a piece
+  that writes it.
+
+The reader reads the **assignment** as well as the brief, because a
+piece is very often told what it owns in the assignment and not in the
+brief. And a claim is read as **the line plus the list items under
+it**: "Deliverables you own (you may write these, and only these):"
+and the three bullets under it are one thought written on four lines,
+and reading the claim alone would find no file in it.
+
+**The old cases still hold.**
+
+* A plain final piece **still** gets the job's entry (v2.2.9 is not
+  broken).
+* A final piece that **claims** a declared file **still** gets it.
+* A file a real piece writes is **still not owed**.
+
+**Measured.**
+
+`agentkernel/tests/test_v2302_the_shipper_of_a_packaged_job_does_not_own_the_entry.py`
+-- **5 of 8 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -12144,7 +12226,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.301** build -- the
+The final run is six briefs on the deployed **v2.2.302** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -12384,6 +12466,7 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.287**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.297**: 1 briefs, 0 passed, mean 0.950, spread 0.000.
 * **v2.2.301**: not taken yet.
+* **v2.2.302**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is
