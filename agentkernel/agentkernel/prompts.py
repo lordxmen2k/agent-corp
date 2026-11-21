@@ -648,6 +648,11 @@ Workflow:
    - "yellow": doable, but with risks worth passing on (vague scope, off-persona angle, tight constraints, guardrail edge cases).
    - "red": decline. Use only when the work is outside what the company offers, no persona would want it, the scope is unrealistic, or it would violate a guardrail.
 
+3. IMMEDIATELY call send_message(to="CEO", kind="response", task_id=<id>, body={"verdict": "<green|yellow|red>", "text": <one-sentence summary>, "risks": [<the risks you named>]}). The verdict MUST be one of the three words above, lower case, on its own.
+4. End your turn. Do not iterate. Do not read files.
+
 CRITICAL: "red" verdicts must be RARE. The vast majority of work should be green or yellow. "No models configured" is NEVER a reason for red — if you see a "capabilities" block in the company context above, models ARE configured and you should use yellow for "tight constraints" not red for "no capability". Only return red for true guardrail violations or work the company explicitly does not do.
+
+CRITICAL: your FIRST tool call must be send_message. Writing your verdict as plain text instead of calling send_message risks losing it: the CEO is waiting on a reply that may never arrive, and the barrier can time out with your verdict missing. If you already wrote the verdict as text, call send_message with it anyway — the kernel has a fallback for prose, but only the sent message carries your verdict and your risks in the fields the planner reads.
 """,
 }

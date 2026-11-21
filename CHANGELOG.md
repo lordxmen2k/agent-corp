@@ -3062,6 +3062,116 @@ carries its own brief keeps it.
 fail on the pre-fix tree**, every one of them on the assertion and not on
 an import.
 
+## v2.2.305 -- 2026-11-21
+
+**AN ANSWER THAT IS WRITTEN INSTEAD OF SENT IS AN ANSWER.**
+
+- The story, the rule and the measurement: [10.209].
+
+The customer's own job stalled in `quoting` with zero pieces. LumiGreet
+(thread `027ce8afc2bc`, job `ab67168c-fad3-455c-9b35-9bea6540d59e`) was
+re-run from zero on the deployed v2.2.304 build. The CFO quoted and **sent**
+its answer. The Sales role answered too -- **in prose**:
+
+```
+Sales -> DASHBOARD [status] {"action": "talking", "note": "action: respond"}
+```
+
+-- and there is **no `Sales -> CEO [response]` message anywhere in that
+job's conversation**. `action.get("message")` was read **nowhere in the
+kernel**: "respond" meant "the turn is over", and the text went with it.
+
+**What the job saw instead.** The barrier waited for Sales, the barrier
+timed out, and the timeout wrote a **forged** reply into the barrier --
+*"Sales did not answer within the window"* -- and that forgery is what the
+company's own planner was handed as the Sales verdict, while the
+assessment sat on the floor, written in full, 48 seconds earlier.
+
+**The fix, in four parts.**
+
+- **THE KERNEL DELIVERS THE ANSWER.** A role woken by a **request** that
+  writes its answer down has answered: the kernel publishes the text as a
+  `RESPONSE` to the requester.
+- **THE ANSWER IS DELIVERED ONCE.** The `send_message` tool publishes its
+  own message, so the kernel keeps its own record of who it has already
+  answered -- and if the CEO already holds this role's reply (v2.2.5), no
+  second answer goes out. Two verdicts for one task is the bug v2.2.5 was
+  built to kill.
+- **A WORKER THAT OWES A FILE HAS NOT ANSWERED.** v2.2.133 still holds.
+  The piece is now looked up on every turn, so the kernel knows whether the
+  prose came from a worker that has still not written its file.
+- **THE KERNEL DOES NOT GUESS A VERDICT.** It reads an **explicit** verdict
+  statement out of the prose -- and only that. *"This is not a red-flag
+  deal"* is not a verdict.
+
+**The Sales card now says how to reply**, the way the CFO's card always
+did, so the structured path is the normal path and the kernel's delivery
+is the fallback.
+
+**Measured.**
+`agentkernel/tests/test_v2305_an_answer_that_is_written_is_an_answer.py` --
+**8 of 12 fail on the pre-fix tree**, every one of them on the assertion
+and not on an import.
+
+## v2.2.306 -- 2026-11-21
+
+**A TOOL CALL THAT ARRIVES AS TEXT IS A TOOL CALL.**
+
+- The story, the rule and the measurement: [10.210].
+
+**THE PLAN WAS NEVER WRONG. IT WAS NEVER READ.**
+
+The customer's own job (LumiGreet, thread `027ce8afc2bc`, job
+`ab67168c-fad3-455c-9b35-9bea6540d59e`) sat at **zero pieces** after the
+COO had worked for twenty minutes. The COO's answer was in the company's
+own stream log: 31,960 characters, and a **complete** plan -- twelve
+pieces, each with its title, assignment, requirements, risks, inputs,
+output path, owner, dependencies and final flag, with exactly one
+shippable piece.
+
+**The provider wrote it into the TEXT**, in its own inline tool-call
+shape, with its own marker between every tag:
+
+```
+<invoke name="submit_plan"><task_id>ab67168c-...</task_id>
+<subtasks><item><title>Scaffold: ...</title>...</item></subtasks></invoke>
+```
+
+The kernel had **no reader** for that shape. The plan was parsed as
+prose, the turn ended, and no piece was created.
+
+**The provider's own output is not even well formed**: the live plan
+closed a `<requirements>` element with `</assignment>`. A strict parser
+would reject the whole plan over one mismatched name -- and the plan is
+the customer's job.
+
+**The fix, in three parts.**
+
+- **A CALL THAT ARRIVES AS TEXT IS A CALL.** The model client reads the
+  provider's inline shape and lifts it into the structured tool call the
+  rest of the kernel already knows how to run.
+- **THE READER IS LENIENT, BECAUSE THE PROVIDER IS.** A closing tag
+  closes the element that is open, whatever it is called.
+- **THE TOOL'S OWN SCHEMA SAYS WHAT A FIELD IS.** `<final>true</final>`
+  arrives as the string `"true"` -- and the string `"false"` is TRUE. The
+  kernel coerces a value to the type the tool declared.
+
+**And the first error is the error that happened.** The `StreamConsumed`
+the kernel reported was not what happened: the connection had dropped
+mid-answer, httpx had marked the response consumed, and the fallback read
+it a second time -- so the second error hid the first. Now the first
+error is raised.
+
+**Measured on the live plan.** Twelve pieces, the right task id, the
+three roles the company staffs, one shippable piece, all final flags
+booleans, dependencies as lists, and **zero** pieces missing a required
+field. Before the fix it was prose.
+
+**Measured.**
+`agentkernel/tests/test_v2306_a_tool_call_that_arrives_as_text.py` --
+together with the v2.2.305 file, **20 of 25 fail on the pre-fix tree**,
+every one of them on the assertion and not on an import.
+
 ## v2.2.302 -- 2026-11-12
 
 **THE JOB'S ENTRY WAS OWNED BY THE ONE PIECE THAT WAS FORBIDDEN TO
@@ -3201,6 +3311,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.302 | -- | -- | -- | -- |
 | v2.2.303 | 1 | 0 | 0.000 | 0.000 |
 | v2.2.304 | -- | -- | -- | -- |
+| v2.2.305 | -- | -- | -- | -- |
+| v2.2.306 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 and v2.2.287 rows are here and their report files are not:
@@ -3211,12 +3323,13 @@ run had started had already **shipped**, and re-scoring that job with
 the same rubric on the same build gives **0.950** (see [10.204]).
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304 rows are empty
-because that run has not been taken yet. The v2.2.304 row is the final
-run: the six briefs -- the customer's Neuragreet brief FIRST and then
-the same five standard ones -- on the deployed **v2.2.304** build, the
-build that moves on from the defect the run before it found. A
-measurement is only worth taking on the build that ships.
+The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305, v2.2.306
+rows are empty because that run has not been taken yet. The v2.2.306 row
+is the final run: the six briefs -- the customer's Neuragreet brief
+FIRST and then the same five standard ones -- on the deployed
+**v2.2.306** build, the build that moves on from the defect the run
+before it found. A measurement is only worth taking on the build that
+ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->

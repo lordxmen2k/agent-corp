@@ -11763,6 +11763,196 @@ job that never began.
 fail on the pre-fix tree**, every one of them on the assertion and not on
 an import.
 
+### 10.209 AN ANSWER THAT IS WRITTEN INSTEAD OF SENT IS AN ANSWER (v2.2.305)
+
+**Problem.** The customer's own job stalled in `quoting` with ZERO pieces.
+LumiGreet (thread `027ce8afc2bc`, job
+`ab67168c-fad3-455c-9b35-9bea6540d59e`) was re-run from zero on the
+deployed v2.2.304 build. The CEO fanned out to the CFO and Sales. The CFO
+quoted and **sent** its answer:
+
+```
+CFO -> CEO [response] {"breakdown": "SCOPE: 28 deliverable files; ..."}
+```
+
+The Sales role answered too -- **in prose**:
+
+```
+Sales -> DASHBOARD [status] {"action": "talking", "note": "action: respond"}
+```
+
+and then the turn ended. There is **no `Sales -> CEO [response]` message
+anywhere in that job's conversation**. The answer the model had written
+was thrown away.
+
+**Where it was thrown away.** `_parse_action` puts the text in
+`{"action": "respond", "message": s}` -- and `action.get("message")` was
+read **nowhere in the kernel**. "Respond" meant "the turn is over", and the
+text went with it.
+
+**What the job saw instead.** The barrier waited for Sales, the barrier
+timed out, and the timeout wrote a **forged** reply into the barrier:
+
+```
+HARNESS -> COO [request] "Kernel auto-delegation (barrier ... timeout).
+Replies from ['CFO', 'HARNESS'].
+
+**HARNESS** (fail): (Sales did not answer within the window -- auto-failing
+the barrier)"
+```
+
+So the company's own planner was told, in plain words, that **nobody had
+assessed the brief** -- while the assessment sat on the floor, written in
+full, 48 seconds earlier. The job sat in `quoting` for eight minutes.
+
+**Why the CFO answered and Sales did not.** The CFO's card says, in
+capitals, *"IMMEDIATELY call send_message(to="CEO", kind="response",
+...)"*. The Sales card said only *"reply in ONE turn"* and never said
+**how**. The model wrote prose. The kernel threw it away. Both halves were
+wrong: the card did not say how to reply, and the kernel did not honour an
+answer that was written instead of sent.
+
+**The fix, in four parts.**
+
+1. **THE KERNEL DELIVERS THE ANSWER.** When a role woken by a **request**
+   produces a "respond" action with text, the kernel publishes that text as
+   a `RESPONSE` to the requester (`event.from_role`). An answer that is
+   written instead of sent is an answer.
+2. **THE ANSWER IS DELIVERED ONCE.** The `send_message` tool publishes its
+   own message -- it never appears in `new_messages` -- so the kernel keeps
+   its own record of the recipients it has already answered this turn. And
+   if the CEO already holds this role's reply (`_task_responders`,
+   v2.2.5), no second answer is published: a second verdict for one task
+   is the conflicting-verdict bug.
+3. **A WORKER THAT OWES A FILE HAS NOT ANSWERED.** v2.2.133 still holds.
+   The piece is now looked up on **every** turn, not only while the
+   correction budget lasts, because the kernel has to *know* whether the
+   piece is still owed when the prose arrives. A worker that has not
+   written its file has not answered -- it has failed -- so its prose is
+   not delivered as an answer.
+4. **THE KERNEL DOES NOT GUESS A VERDICT.** The barrier's red-check and the
+   phase ladder both read `body["verdict"]`, so the verdict has to cross
+   from the prose into the field. The kernel reads an **explicit** verdict
+   statement -- the word "verdict" (or "rating") followed by one of the
+   three words the Sales card defines -- and nothing else. A sentence that
+   merely mentions a colour (*"this is not a red-flag deal"*) is not a
+   verdict and is not read as one. The first explicit statement wins.
+
+**The card now says how to reply.** The Sales card carries the CFO's
+instruction -- call `send_message` with the verdict and the risks -- so the
+structured path is the normal path and the kernel's delivery is the
+fallback, not the other way round.
+
+**The old cases still hold.**
+
+* A role that **sent** its answer still sends exactly one answer: the
+  kernel's prose delivery does not add a second one.
+* A worker that owes a piece is still **corrected in-turn** and still has
+  its piece re-dispatched (v2.2.133).
+* A role woken by a **wake-up** event still answers nobody: there is no
+  requester.
+* The CEO's answer to the **customer** now arrives even when it is written
+  in prose -- the owner is not left with silence.
+
+**Measured.**
+
+`agentkernel/tests/test_v2305_an_answer_that_is_written_is_an_answer.py` --
+**8 of 12 fail on the pre-fix tree**, every one of them on the assertion
+and not on an import. The four that pass on the old tree are the bounded
+cases (no double answer, no answer from a worker that owes a file, no
+answer to a wake-up), and they are there to hold the new behaviour in
+place.
+
+### 10.210 A TOOL CALL THAT ARRIVES AS TEXT IS A TOOL CALL (v2.2.306)
+
+**Problem. THE PLAN WAS NEVER WRONG. IT WAS NEVER READ.**
+
+LumiGreet (thread `027ce8afc2bc`, job
+`ab67168c-fad3-455c-9b35-9bea6540d59e`), on the deployed v2.2.304 build.
+The HARNESS delegated to the COO, the COO worked for twenty minutes, and
+the job still had **ZERO** pieces.
+
+The COO's answer was in the company's own stream log. It was 31,960
+characters long and it was a **complete plan**: twelve pieces, each with
+its title, its assignment, its requirements, its risks, its inputs, its
+output path, the role that owns it, its dependencies and its final flag.
+One of the twelve was the shippable one (`final: true`). Every required
+field was there.
+
+**The provider wrote it INTO THE TEXT.** The answer was the provider's
+own inline tool-call shape, with the provider's marker between every tag
+(`]<]\u200bminimax[>[`):
+
+```
+<invoke name="submit_plan"><task_id>ab67168c-...</task_id>
+<subtasks><item><title>Scaffold: root package manifests...</title>
+<spec><assignment>...</assignment><requirements>...</requirements></spec>
+<assigned_to>Programmer</assigned_to><final>false</final></item>
+...</subtasks></invoke>
+```
+
+The kernel had **no reader** for that shape. `_parse_action` saw text
+that was not a JSON action and fell back to
+`{"action": "respond", "message": <the whole 31,960 characters>}` -- and
+`action.get("message")` was read nowhere (v2.2.305). So the plan was
+parsed as prose, the turn ended, and no piece was created. The job sat at
+zero pieces for ever.
+
+**The provider's own output is not even well formed.** The live plan
+closed a `<requirements>` element with `</assignment>`. A strict XML
+parser rejects the **whole** plan over one mismatched name -- and the
+plan is the customer's job.
+
+**And the error that hid it.** Two COO attempts died with
+`StreamConsumed: Attempted to read or stream some content, but the
+content has already been streamed` -- after 280 seconds and after 210
+seconds. That was **not** what happened. The connection had dropped
+mid-answer; httpx had marked the response as consumed; the kernel's
+fallback then iterated the SAME response, which raised a second error,
+and that second error is what the kernel reported. The real failure was
+swallowed.
+
+**The fix, in three parts.**
+
+1. **A CALL THAT ARRIVES AS TEXT IS A CALL.** The model client reads the
+   provider's inline shape and lifts it into the structured `tool_calls`
+   the rest of the kernel already knows how to run. The prose around the
+   call is kept as the answer's text.
+2. **THE READER IS LENIENT, BECAUSE THE PROVIDER IS.** A closing tag
+   closes the element that is open, whatever it is called. The live plan
+   is read the way a person reads it. The kernel does not lose a
+   customer's job over one mismatched name.
+3. **THE TOOL'S OWN SCHEMA SAYS WHAT A FIELD IS.** The provider writes
+   everything as text, so `<final>true</final>` arrives as the STRING
+   `"true"` -- and a string `"false"` is TRUE. The kernel coerces a
+   value to the type the tool declared, and touches nothing the schema
+   does not describe.
+
+**And the first error is the error that happened.** A stream whose body
+could not be read is CONSUMED; asking for it again raises a second error
+that hides the first. So the first error is raised, and the chain sees
+the truth: this link could not answer.
+
+**Measured on the live plan.** The customer's own 31,960-character answer
+is read as: **twelve** pieces, the right task id, the three roles the
+company staffs (Copywriter, Designer, Programmer), **one** shippable
+piece, **all** final flags booleans, dependencies as lists of names, and
+**zero** pieces missing a required field. Before the fix it was prose.
+
+**The old cases still hold.**
+
+* A **structured** tool call is still read from the structured channel
+  first; the inline reader only runs when the structured channel is empty.
+* A call to a tool the model was never **offered** is not a call.
+* Prose with no call in it is still prose.
+* The raw text the provider sent is still kept (v2.2.304).
+
+**Measured.**
+
+`agentkernel/tests/test_v2306_a_tool_call_that_arrives_as_text.py` --
+together with the v2.2.305 file, **20 of 25 fail on the pre-fix tree**,
+every one of them on the assertion and not on an import.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -12381,7 +12571,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.304** build -- the
+The final run is six briefs on the deployed **v2.2.306** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -12624,6 +12814,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.302**: not taken yet.
 * **v2.2.303**: 1 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.304**: not taken yet.
+* **v2.2.305**: not taken yet.
+* **v2.2.306**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

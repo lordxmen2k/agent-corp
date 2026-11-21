@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import traceback
 import uuid
@@ -2134,6 +2135,10 @@ class Agent:
         self._run_output_tokens = 0
         self._recent_tool_calls = []
         self._recent_idempotent_returns = []
+        # v2.2.305: who this role has already answered IN THIS TURN. The
+        # send_message tool publishes its own message, so this is the
+        # only place that knows it.
+        self._responses_sent_this_turn = []
         # v2.2.5: which advisors the CEO has already asked THIS turn.
         # When the set covers Sales+CFO the fan-out is done and the turn
         # ends (see the ceo_fanout_turn_end check in the tool loop).
@@ -3004,6 +3009,22 @@ class Agent:
                             )
                             self._turn_stopped = True
                             self._turn_stop_reason = "role contribution sent (verdict -> CEO)"
+                    # v2.2.305: DID THIS ROLE ALREADY ANSWER, IN THIS TURN?
+                    #
+                    # The send_message tool publishes its message to the
+                    # bus ITSELF (tools.py::_send_message), so that message
+                    # never appears in ``new_messages`` -- the kernel has
+                    # to REMEMBER that it was sent, or a later prose answer
+                    # would be published as a SECOND answer to the same
+                    # requester. That is the conflicting-verdict bug
+                    # v2.2.5 was built to kill.
+                    if (tc.name == "send_message"
+                            and isinstance(out, dict) and out.get("sent")
+                            and not out.get("error")
+                            and str(tc.arguments.get("kind", "")).lower()
+                            == "response"):
+                        self._responses_sent_this_turn.append(
+                            str(tc.arguments.get("to", "")))
                     if (tc.name == "send_message"
                             and isinstance(out, dict) and out.get("sent")
                             and not out.get("error")
@@ -3393,6 +3414,15 @@ class Agent:
                     )
                     if not (isinstance(out, dict) and out.get("error")):
                         made_progress = True
+                    # v2.2.305: the manual-tool path sends too, and the
+                    # message it publishes never reaches new_messages.
+                    if (action.get("name") == "send_message"
+                            and isinstance(out, dict) and out.get("sent")
+                            and not out.get("error")
+                            and str((action.get("args") or {}).get(
+                                "kind", "")).lower() == "response"):
+                        self._responses_sent_this_turn.append(
+                            str((action.get("args") or {}).get("to", "")))
                     if isinstance(out, dict) and out.get("new_message"):
                         new_messages.append(Message.new(
                             from_role=self.config.role,
@@ -3425,16 +3455,38 @@ class Agent:
             # So the kernel says so HERE, while the model is still in
             # the turn and still has the assignment in its context. One
             # sentence, at most twice, then the kernel stops saying it.
+            #
+            # v2.2.305: the piece is looked up on EVERY turn now, not
+            # only while the correction budget lasts, because the
+            # kernel has to KNOW whether the piece is still owed when
+            # the prose arrives: a worker that owes a file has not
+            # answered, it has failed, and its prose must not be
+            # delivered as an answer.
+            _piece_still_owed = False
             if (self.config.role in self._DELIVERABLE_ROLES
-                    and self.current_subtask_id
-                    and self._piece_correction < _PIECE_CORRECTION_MAX):
+                    and self.current_subtask_id):
                 try:
                     _piece = await self._piece_owes_work()
                 except Exception:  # noqa: BLE001
                     _piece = None
                 if _piece is not None:
-                    if await self._correct_unfinished_piece(ctx, _piece):
-                        continue
+                    _piece_still_owed = True
+                    if self._piece_correction < _PIECE_CORRECTION_MAX:
+                        if await self._correct_unfinished_piece(ctx, _piece):
+                            continue
+
+            # v2.2.305: AN ANSWER THAT IS WRITTEN INSTEAD OF SENT IS
+            # AN ANSWER.
+            #
+            # The model wrote its answer and the kernel was about to
+            # throw it away -- because "respond" meant "the turn is
+            # over" and nothing ever read the text. Live: the Sales
+            # role answered the CEO's request in prose, the barrier
+            # timed out, and the job was handed to the COO with a
+            # FORGED "Sales did not answer" verdict. The kernel
+            # delivers the answer instead of discarding it.
+            if not _piece_still_owed:
+                await self._deliver_prose_answer(action, event, new_messages)
 
             # default: a "respond" action ends the loop
             task_complete = True
@@ -4973,6 +5025,102 @@ class Agent:
             f"{path or 'that path'}}}). Do not reply with prose: the "
             "customer receives the file, not the message."
         )
+
+    async def _deliver_prose_answer(
+        self,
+        action: dict[str, Any],
+        event: Message | None,
+        new_messages: list[Message],
+    ) -> bool:
+        """v2.2.305. AN ANSWER THAT IS WRITTEN INSTEAD OF SENT IS AN ANSWER.
+
+        Found LIVE on the deployed v2.2.304 build, on the customer's own
+        job. The Sales role was woken by the CEO's request, thought
+        about the brief, and answered -- in PROSE. The turn ended, and
+        the answer went NOWHERE: ``action.get("message")`` was read
+        nowhere in the kernel, so the text the model had written was
+        thrown away on the floor.
+
+        What the job saw instead was a lie. The barrier waited for
+        Sales, the barrier timed out, and the timeout wrote a FORGED
+        reply into the barrier -- "Sales did not answer within the
+        window" -- and that forgery is what the COO was handed as the
+        Sales verdict. The job sat in ``quoting`` for eight minutes and
+        the company told its own planner that nobody had assessed the
+        brief.
+
+        So the kernel delivers the answer. The rules, and the reasons:
+
+        * ONLY FOR A REQUEST. A role woken by a wake-up event is not
+          answering anyone, so there is nobody to answer.
+        * ONLY ONCE per requester per turn. The ``send_message`` path
+          already publishes a RESPONSE, and the turn stops there; this
+          is the fallback for the model that wrote instead of sending.
+        * NOT TWICE for the same task. If the CEO already holds this
+          role's answer (``_task_responders``), a second one is the
+          conflicting-verdict bug v2.2.5 was built to kill.
+        * NOT FROM A WORKER THAT OWES A FILE. A worker that has not
+          written its piece has not answered -- it has failed (v2.2.133).
+
+        Returns True when the answer was delivered.
+        """
+        text = str((action or {}).get("message") or "").strip()
+        if not text:
+            return False
+        if event is None:
+            return False
+        kind = str(getattr(event.kind, "value", event.kind) or "")
+        if kind != "request":
+            return False
+        requester = str(getattr(event, "from_role", "") or "").strip()
+        if not requester or requester.upper() == "DASHBOARD":
+            return False
+        if requester == self.config.role:
+            return False
+        # Already answered THIS requester in this turn? The send_message
+        # path publishes its own message (so it is not in new_messages),
+        # so the kernel keeps its own record of the recipients it has
+        # already answered this turn.
+        for who in list(getattr(self, "_responses_sent_this_turn", []) or []):
+            if str(who).strip().lower() == requester.lower():
+                return False
+        for m in new_messages:
+            if (getattr(m, "kind", None) == MessageKind.RESPONSE
+                    and str(getattr(m, "to_role", "")).strip().lower()
+                    == requester.lower()):
+                return False
+        # Already answered the CEO for THIS task in an earlier turn?
+        if requester.upper() == "CEO" and self.current_task_id:
+            try:
+                already = self.bus.get_task_responders(self.current_task_id)
+            except Exception:  # noqa: BLE001
+                already = {}
+            if self.config.role in already:
+                return False
+        body: dict[str, Any] = {"text": text}
+        verdict = _verdict_from_prose(text)
+        if verdict:
+            # v2.2.305: the barrier's red-check and the phase ladder
+            # both read body["verdict"]. The verdict is IN the prose --
+            # the role wrote it down -- so the kernel carries it across
+            # and says where it came from.
+            body["verdict"] = verdict
+            body["verdict_source"] = "prose"
+        new_messages.append(Message.new(
+            from_role=self.config.role,
+            to_role=requester,
+            kind=MessageKind.RESPONSE,
+            body=body,
+            task_id=self.current_task_id or getattr(event, "task_id", None),
+            company_id=self.config.company_id,
+        ))
+        log.info(
+            "v2.2.305: %s answered %s in prose; the kernel delivered it "
+            "(%d chars%s)",
+            self.config.role, requester, len(text),
+            (", verdict=%s" % verdict) if verdict else "",
+        )
+        return True
 
     async def _correct_unfinished_piece(self, ctx: list[dict[str, Any]],
                                          piece: Any) -> bool:
@@ -7188,6 +7336,37 @@ def _parse_action(text: str) -> dict[str, Any]:
             except Exception:
                 pass
     return {"action": "respond", "message": s}
+
+
+# v2.2.305. THE VERDICT IN A PROSE ANSWER.
+#
+# A role that was asked for a verdict and answered in PROSE has still
+# answered -- the verdict is in the text. The kernel needs it in a
+# FIELD, because the barrier's red-check and the phase ladder both
+# read ``body["verdict"]``.
+#
+# The kernel does NOT GUESS. It reads an EXPLICIT verdict statement
+# and nothing else: the word "verdict" (or "rating") followed by one
+# of the three words the Sales card defines. A sentence that merely
+# mentions "red" -- "this is not a red-flag deal" -- is not a verdict
+# and is not read as one. When there is no explicit statement, the
+# kernel says nothing and the text carries the answer on its own.
+_VERDICT_PATTERN = re.compile(
+    r"\b(?:verdict|rating)\b[\s:\-\u2013\u2014=]*(?:is|of)?[\s\"'`*_]*"
+    r"(green|yellow|red)\b",
+    re.IGNORECASE,
+)
+
+
+def _verdict_from_prose(text: str) -> str:
+    """Read an EXPLICIT verdict out of a prose answer.
+
+    Returns "green", "yellow", "red", or "" when the prose carries no
+    explicit verdict statement. The FIRST explicit statement wins: a
+    later restatement cannot overturn the answer the role gave first.
+    """
+    m = _VERDICT_PATTERN.search(str(text or ""))
+    return m.group(1).lower() if m else ""
 
 
 def _vision_message(event: Message) -> dict[str, Any] | None:

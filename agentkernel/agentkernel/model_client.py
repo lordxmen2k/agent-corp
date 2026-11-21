@@ -431,6 +431,230 @@ def _parse_tool_arguments(raw: Any) -> tuple[dict[str, Any], str]:
     return parsed, text
 
 
+# ---------------------------------------------------------------------------
+# v2.2.306. A TOOL CALL THAT ARRIVES AS TEXT IS A TOOL CALL.
+# ---------------------------------------------------------------------------
+#
+# Found LIVE, on the customer's own job, on the build that ships.
+#
+# THE PLAN WAS NEVER WRONG. IT WAS NEVER READ. The COO was asked to plan
+# the twenty-eight files of the LumiGreet deliverable. The provider
+# answered with a COMPLETE plan -- twenty-four pieces, each with its
+# title, its assignment, its requirements, its risks, its inputs, its
+# output path, the role that owns it, its dependencies and its final
+# flag -- and it wrote it INTO THE TEXT, in the provider's own XML-ish
+# shape::
+#
+#     <invoke name="submit_plan"><task_id>ab67168c-...</task_id>
+#     <subtasks><item><title>Scaffold: ...</title><spec>...</spec>
+#     <assigned_to>Programmer</assigned_to><final>false</final></item>
+#     ...</subtasks></invoke>
+#
+# with the provider's own marker between every tag::
+#
+#     ]<]\u200bminimax[>[
+#
+# The kernel had no reader for that shape. So the whole plan was parsed as
+# PROSE, the turn ended, no piece was created, and the job sat at ZERO
+# pieces for ever -- the third time this family of defect had cost the
+# customer a job (v2.2.304: the plan was too big to arrive; v2.2.305: the
+# answer was written instead of sent).
+#
+# THE RULE. The provider's answer is the truth, and the truth has MANY
+# SHAPES. A call that arrives as text is a call.
+
+#: The provider's marker between its inline tags.
+#:
+#: It is ``]`` + ``<]`` + ``minimax`` + ``[>`` + ``[``, with a ZERO WIDTH
+#: SPACE after the second ``]``. The leading ``]`` belongs to the marker:
+#: it is what the provider leaves behind when it closes a tag, and leaving
+#: it in the text puts a stray bracket between every tag.
+_MINIMAX_INLINE_MARKER = re.compile(r"\]?<\]\u200b?minimax\[>\[?")
+
+#: The provider's inline call: <invoke name="TOOL"> ... </invoke>.
+#:
+#: Only the OPENING tag is matched here. The closing tag is found by
+#: scanning for the LAST one, because the provider's own closing tags
+#: are not always right and the last one is the end of the call.
+_INLINE_INVOKE_OPEN = re.compile(
+    r"<invoke\s+name=\"([A-Za-z_][A-Za-z0-9_]*)\"\s*>",
+)
+
+#: One tag in the provider's inline text.
+#:
+#: Only a ``<`` that starts a NAME is a tag. A ``<`` in the model's own
+#: words -- "node < 22" -- is prose, and it stays prose.
+_INLINE_TAG = re.compile(r"<(/?)([A-Za-z_][A-Za-z0-9_]*)(?:\s[^<>]*)?>")
+
+
+def _inline_elements(text: str) -> list[dict[str, Any]]:
+    """Every element in the provider's inline text.
+
+    LENIENT ON PURPOSE. The provider's own output is not guaranteed to be
+    well formed: the live plan (the customer's own job, 2026-11-21) closed
+    a ``<requirements>`` element with ``</assignment>``. A strict XML
+    parser rejects the WHOLE plan over one mismatched name -- and the
+    plan IS the customer's job.
+
+    So the closing tag's NAME is not trusted: a closing tag closes the
+    element that is open, whatever it is called. The live plan is read
+    the way a person reads it.
+    """
+    root: list[dict[str, Any]] = []
+    stack: list[dict[str, Any]] = []
+    pos = 0
+    n = len(text)
+
+    def attach(elem: dict[str, Any]) -> None:
+        if stack:
+            stack[-1]["children"].append(elem)
+        else:
+            root.append(elem)
+
+    def add_text(chunk: str) -> None:
+        if chunk and stack:
+            stack[-1]["text"].append(chunk)
+
+    while pos < n:
+        m = _INLINE_TAG.search(text, pos)
+        if not m:
+            add_text(text[pos:])
+            break
+        add_text(text[pos:m.start()])
+        pos = m.end()
+        if m.group(1):
+            # A closing tag closes whatever is open.
+            if stack:
+                attach(stack.pop())
+        else:
+            stack.append({"tag": m.group(2), "text": [], "children": []})
+    # Anything still open is closed here: the provider stopped, and the
+    # content it wrote is still content.
+    while stack:
+        attach(stack.pop())
+    return root
+
+
+def _inline_element_to_json(elem: dict[str, Any]) -> Any:
+    """One element as the JSON the tool asked for.
+
+    * a leaf is its text;
+    * a node whose children are all ``<item>`` is a LIST -- that is how
+      the provider writes a list (``<subtasks><item>...</item></subtasks>``
+      and ``<depends_on><item>...</item></depends_on>``);
+    * anything else is an OBJECT of its children.
+    """
+    children = elem.get("children") or []
+    if not children:
+        return "".join(elem.get("text") or []).strip()
+    if {c.get("tag") for c in children} == {"item"}:
+        return [_inline_element_to_json(c) for c in children]
+    out: dict[str, Any] = {}
+    for child in children:
+        value = _inline_element_to_json(child)
+        tag = str(child.get("tag") or "")
+        if tag in out:
+            if not isinstance(out[tag], list):
+                out[tag] = [out[tag]]
+            out[tag].append(value)
+        else:
+            out[tag] = value
+    return out
+
+
+def _coerce_to_schema(value: Any, schema: Any) -> Any:
+    """Make a value match the shape the TOOL declared.
+
+    The provider writes everything as text, so ``<final>true</final>``
+    arrives as the STRING ``"true"``. The tool's own schema says whether
+    a field is a boolean, a number or a string, so the kernel uses that
+    and nothing else: a field the schema does not describe is left
+    exactly as it arrived.
+    """
+    if not isinstance(schema, dict):
+        return value
+    kind = str(schema.get("type") or "")
+    if kind == "boolean" and isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "false"):
+            return low == "true"
+        return value
+    if kind == "integer" and isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return value
+    if kind == "number" and isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return value
+    if kind == "array":
+        items = schema.get("items") or {}
+        if isinstance(value, list):
+            return [_coerce_to_schema(v, items) for v in value]
+        return value
+    if kind == "object":
+        props = schema.get("properties") or {}
+        if isinstance(value, dict):
+            return {k: _coerce_to_schema(v, props.get(k) or {})
+                    for k, v in value.items()}
+        return value
+    return value
+
+
+def _tool_parameter_schemas(tools: Any) -> dict[str, dict[str, Any]]:
+    """``{tool name: its parameter schema}`` from the OpenAI-shaped list."""
+    out: dict[str, dict[str, Any]] = {}
+    for entry in (tools or []):
+        if not isinstance(entry, dict):
+            continue
+        fn = entry.get("function")
+        fn = fn if isinstance(fn, dict) else entry
+        name = str(fn.get("name") or "")
+        if not name:
+            continue
+        params = fn.get("parameters")
+        out[name] = params if isinstance(params, dict) else {}
+    return out
+
+
+def _inline_tool_call(text: str, tools: Any) -> tuple["ToolCall | None", str]:
+    """Read a tool call the provider wrote INTO THE TEXT.
+
+    Returns ``(the call, the prose that is left over)``. The call is
+    ``None`` when the text carries no inline call -- and also when it
+    carries a call to a tool the model was never offered, because a call
+    to a tool that does not exist is not a call.
+    """
+    raw = str(text or "")
+    if "<invoke" not in raw:
+        return None, raw
+    clean = _MINIMAX_INLINE_MARKER.sub("", raw)
+    open_m = _INLINE_INVOKE_OPEN.search(clean)
+    if not open_m:
+        return None, raw
+    name = open_m.group(1)
+    schemas = _tool_parameter_schemas(tools)
+    if schemas and name not in schemas:
+        return None, raw
+    body = clean[open_m.end():]
+    end = body.rfind("</invoke>")
+    close_at = open_m.end() + (end if end >= 0 else len(body))
+    if end >= 0:
+        body = body[:end]
+    args: dict[str, Any] = {}
+    for child in _inline_elements(body):
+        tag = str(child.get("tag") or "")
+        if not tag:
+            continue
+        args[tag] = _inline_element_to_json(child)
+    args = _coerce_to_schema(args, schemas.get(name) or {})
+    tail = close_at + len("</invoke>") if end >= 0 else close_at
+    prose = (clean[:open_m.start()] + clean[tail:]).strip()
+    return ToolCall(name=name, arguments=args, raw_arguments=raw), prose
+
+
 # ---------- v2.2.141: the kernel owns the retry policy ----------
 #
 # The provider SDKs retry by themselves. The OpenAI SDK's default is
@@ -2772,15 +2996,30 @@ class RealModelClient:
         if response is not None:
             body = ""
             read_failed = False
+            read_error: Exception | None = None
             try:
                 raw = await response.aread()
                 body = raw.decode("utf-8", errors="replace") if raw else ""
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001
                 # v2.2.161: the body could not be read directly. That is
                 # NOT the same as "the body is empty" -- a response that
                 # was already streamed cannot be read again -- and the
                 # two cases must not fall through the same way.
+                #
+                # v2.2.306. AND THE FIRST ERROR IS THE ONE THAT HAPPENED.
+                #
+                # The read failed because the connection dropped after
+                # 280 seconds of generation. httpx had already marked
+                # the response as consumed, so the OLD fallback --
+                # iterate the same stream -- raised a SECOND error
+                # ("the content has already been streamed"), and THAT
+                # second error is what the kernel reported. The real
+                # failure -- the connection that died -- was swallowed.
+                #
+                # So the first error is raised, and the chain sees the
+                # truth: this link could not answer.
                 read_failed = True
+                read_error = e
             if body:
                 if "data:" in body:
                     return _sse_payloads(body.splitlines())
@@ -2795,11 +3034,33 @@ class RealModelClient:
                 # consumed. Iterating it now asks httpx for content it
                 # has already given, and that raises.
                 return []
+            # v2.2.306. The body could not be read. The SDK's iterator
+            # is still the way out (v2.2.161) -- and if IT fails too,
+            # the error it raises hides the first one, so the first one
+            # is what is reported. See below.
         # The SDK's own SSE decoder, as a fallback for a response whose
         # body could not be read directly.
+        #
+        # v2.2.306. AND THE FIRST ERROR IS THE ONE THAT HAPPENED.
+        #
+        # The iterator is still the way out (v2.2.161): a response the
+        # SDK is streaming can be READ through the SDK even when its body
+        # cannot be read directly.
+        #
+        # But when the iterator fails TOO -- and that is the live case:
+        # the connection dropped after 280 seconds of generation, httpx
+        # had marked the response consumed, and the iterator raises
+        # "the content has already been streamed" -- then the second
+        # error HIDES the first. The first error is the truth (the
+        # connection died), so that is what is raised.
         frames: list[Any] = []
-        async for frame in stream:
-            frames.append(frame)
+        try:
+            async for frame in stream:
+                frames.append(frame)
+        except Exception:  # noqa: BLE001
+            if read_error is not None:
+                raise read_error
+            raise
         return frames
 
     async def _minimax_stream_response(
@@ -2893,6 +3154,17 @@ class RealModelClient:
             tool_calls.append(ToolCall(name=_tool_name(slot["name"]),
                                        arguments=arguments,
                                        raw_arguments=raw))
+        if not tool_calls:
+            # v2.2.306. THE PROVIDER WROTE THE CALL INTO THE TEXT.
+            #
+            # The structured channel came back empty, and the answer
+            # carried the call in the provider's own inline shape. That
+            # IS a call: the COO's twenty-four-piece plan was in it,
+            # complete, and the kernel was about to read it as prose.
+            inline, prose = _inline_tool_call(text, kwargs.get("tools"))
+            if inline is not None:
+                tool_calls = [inline]
+                text = prose
         extra: dict[str, Any] = {}
         if reasoning:
             extra["reasoning_details"] = [reasoning[k] for k in sorted(reasoning)]
@@ -2996,6 +3268,13 @@ class RealModelClient:
                     tool_calls.append(ToolCall(name=_tool_name(tc.function.name),
                                                arguments=args,
                                                raw_arguments=raw))
+            if not tool_calls:
+                # v2.2.306. The one-shot shape carries the call in the
+                # text too, when the provider writes it there.
+                inline, prose = _inline_tool_call(text, kwargs.get("tools"))
+                if inline is not None:
+                    tool_calls = [inline]
+                    text = prose
             return ModelResponse(
                 text=text,
                 tool_calls=tool_calls,

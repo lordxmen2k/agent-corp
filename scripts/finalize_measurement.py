@@ -114,11 +114,29 @@ RUNS: list[tuple[str, str | None]] = [
     # gap. The fix batch (v2.2.304) replaced that build, so the FINAL
     # run is the next one.
     ("v2.2.303", "evals/live-report-stress-v2303.json"),
-    # v2.2.304: the FINAL run, on the build that ships: everything above,
-    # and a plan that has to FIT (the brief is not repeated in every
-    # piece, a plan may be submitted in batches, and a call that arrives
-    # with no arguments is refused by saying so).
-    ("v2.2.304", "evals/live-report-stress-v2304.json"),
+    # v2.2.304: the run that was NEVER STARTED. It was measuring the
+    # v2.2.304 build, and the customer's own job -- re-run on that same
+    # build -- found a SECOND defect (a role's prose answer was written
+    # and thrown away, so the barrier timed out and forged a "Sales did
+    # not answer" verdict). The fix batch (v2.2.305) replaced that build
+    # before the runner started, so there is no report and no number: the
+    # row is a GAP.
+    ("v2.2.304", None),
+    # v2.2.305: the run that was NEVER STARTED. It was measuring the
+    # v2.2.305 build, and the customer's own job -- re-run on that same
+    # build -- found a THIRD defect (a tool call the provider wrote
+    # INTO THE TEXT was read as prose and thrown away, so the job never
+    # got a piece). The fix batch (v2.2.306) replaced that build before
+    # the runner started, so there is no report and no number: the row is
+    # a GAP.
+    ("v2.2.305", None),
+    # v2.2.306: the FINAL run, on the build that ships: everything above,
+    # and an answer that is WRITTEN instead of SENT is delivered to the
+    # requester, a tool call that ARRIVES AS TEXT is read as a call, the
+    # reader of it is lenient because the provider is, and a plan that
+    # has to FIT (the brief is not repeated in every piece and a plan may
+    # be submitted in batches).
+    ("v2.2.306", "evals/live-report-stress-v2306.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -142,11 +160,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.304"
-FINAL_REPORT = "evals/live-report-stress-v2304.json"
+FINAL_LABEL = "v2.2.306"
+FINAL_REPORT = "evals/live-report-stress-v2306.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.304"
+FINAL_BUILD = "v2.2.306"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
