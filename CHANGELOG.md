@@ -2957,6 +2957,48 @@ section and the **structure gate** said so, so the brief did not pass.
 The product shipped a document that did not carry every section the
 brief demanded -- and the rubric is what caught it, not the kernel.
 
+## v2.2.303 -- 2026-11-21
+
+**THE REVISION BROUGHT THE ENTRY BACK.**
+
+- The story, the rule and the measurement: [10.207].
+
+v2.2.302 fixed the NEW plan: a packaging piece created by a plan gets the
+JOB FOLDER instead of the job's entry.
+
+A **REPLACEMENT** carries the failed piece's own file -- "a replacement
+that writes a different file is a different job" -- and that path was not
+changed. So when the packaging piece failed and the COO re-planned it,
+the revision came back with the ENTRY.
+
+Live, on the customer's own LumiGreet job (`8d350c8a`), measured on the
+deployed v2.2.302 build. The plan the COO made carried:
+
+```
+"Rebuild and prove the customer package (deliverable.zip +
+ regenerated manifest)"
+output_path: jobs/8d350c8a-.../compose.yaml
+```
+
+So the entry was owned by the shipper of the package again -- the one
+piece in the job whose own brief says *"do not rewrite another piece's
+source file"* -- and the job could not ship. The revision is the path a
+job takes when a piece FAILS, and that path still carried the old answer.
+
+**The fix.** `paths._replacement_output_path` is the ONE reader of "the
+file a replacement owns": it carries the failed piece's file, and for a
+packaging piece it carries the JOB FOLDER. The entry, which nobody owns,
+is OWED (v2.2.224), so the kernel plans a piece that writes it.
+
+**The old cases still hold.** A replacement of an ordinary piece still
+carries its own file, and a job that declared nothing keeps the old
+behaviour exactly.
+
+**Measured.**
+`agentkernel/tests/test_v2303_a_revision_of_a_packaging_piece_does_not_own_the_entry.py`
+-- **1 of 3 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
 ## v2.2.302 -- 2026-11-12
 
 **THE JOB'S ENTRY WAS OWNED BY THE ONE PIECE THAT WAS FORBIDDEN TO
@@ -3094,6 +3136,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.297 | 1 | 0 | 0.950 | 0.000 |
 | v2.2.301 | -- | -- | -- | -- |
 | v2.2.302 | -- | -- | -- | -- |
+| v2.2.303 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 and v2.2.287 rows are here and their report files are not:
@@ -3104,12 +3147,12 @@ run had started had already **shipped**, and re-scoring that job with
 the same rubric on the same build gives **0.950** (see [10.204]).
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.301, v2.2.302 rows are empty because that
-run has not been taken yet. The v2.2.302 row is the final run: the six
-briefs -- the customer's Neuragreet brief FIRST and then the same five
-standard ones -- on the deployed **v2.2.302** build, the build that
-moves on from the defect the run before it found. A measurement is only
-worth taking on the build that ships.
+The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.303 rows are empty
+because that run has not been taken yet. The v2.2.303 row is the final
+run: the six briefs -- the customer's Neuragreet brief FIRST and then
+the same five standard ones -- on the deployed **v2.2.303** build, the
+build that moves on from the defect the run before it found. A
+measurement is only worth taking on the build that ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->

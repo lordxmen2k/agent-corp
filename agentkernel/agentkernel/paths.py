@@ -749,13 +749,77 @@ def failed_piece_replacements(tasks: Any, task_id: str,
             "subtask_id": str(getattr(s, "id", "") or ""),
             "title": str(getattr(s, "title", "") or ""),
             "role": str(getattr(s, "assigned_to", "") or ""),
-            "output_path": piece_output_path(
-                spec, str(getattr(s, "deliverable_path", "") or "")),
+            "output_path": _replacement_output_path(
+                spec, str(getattr(s, "deliverable_path", "") or ""),
+                tasks, task_id),
             "qc_feedback": _notes_about_the_file_on_disk(
                 subs, s, by_id, hash_reader),
             "final": bool(getattr(s, "final", False)),
         })
     return out
+
+
+def _declared_files_of(tasks: Any, task_id: str) -> list[str]:
+    """The files the JOB declared. ONE reader.
+
+    v2.2.303. A piece cannot know whether it is the shipper of a package
+    without knowing what the job asked for, and the job's declared list
+    is the one answer.
+    """
+    try:
+        parent = tasks.get(str(task_id or ""))
+    except Exception:  # noqa: BLE001
+        return []
+    spec = getattr(parent, "spec", None)
+    if not isinstance(spec, dict):
+        return []
+    try:
+        from .brief import contract_for
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        contract = contract_for(spec) or {}
+    except Exception:  # noqa: BLE001
+        return []
+    return [str(f) for f in (contract.get("required_files") or []) if str(f)]
+
+
+def _replacement_output_path(spec: Any, deliverable_path: str, tasks: Any,
+                             task_id: str) -> str:
+    """The FILE a REPLACEMENT piece owns.
+
+    v2.2.303. A REVISION OF A PACKAGING PIECE DOES NOT OWN THE ENTRY.
+
+    The replacement carries the failed piece's own file -- a replacement
+    that writes a different file is a different job. That is right for
+    every piece EXCEPT the one that ships the package: the packaging
+    piece owns the JOB FOLDER (v2.2.181, v2.2.182), and the kernel
+    builds the package at delivery.
+
+    Live proof -- the customer's LumiGreet job (8d350c8a), measured on
+    the deployed v2.2.302 build: the plan the COO made carried the
+    packaging piece with ``output_path: jobs/<task>/compose.yaml``, so
+    the ENTRY was owned by the shipper of the package again -- the one
+    piece in the job whose own brief says "do not rewrite another
+    piece's source file". v2.2.302 fixed the NEW plan; the REVISION
+    path carried the old path, and the revision is the path a job
+    takes when a piece fails.
+
+    So a replacement of a packaging piece owns the JOB FOLDER, and the
+    entry -- which nobody owns -- is OWED (v2.2.224), and the kernel
+    plans a piece that writes it.
+    """
+    path = piece_output_path(spec, deliverable_path)
+    declared = _declared_files_of(tasks, task_id)
+    if not declared:
+        return path
+    try:
+        if not piece_is_a_packaging_piece(spec, declared):
+            return path
+    except Exception:  # noqa: BLE001
+        return path
+    job = str(task_id or "").strip()
+    return "jobs/%s/" % job if job else path
 
 
 #: v2.2.237. THE WARNING THAT GOES BEFORE THE NOTES.

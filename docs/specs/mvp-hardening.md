@@ -11608,6 +11608,55 @@ and reading the claim alone would find no file in it.
 -- **5 of 8 fail on the pre-fix tree**, on the assertion and not on an
 import.
 
+### 10.207 A REVISION OF A PACKAGING PIECE DOES NOT OWN THE ENTRY (v2.2.303)
+
+**Problem.** v2.2.302 fixed the **NEW** plan: a packaging piece created
+by a plan is given the JOB FOLDER instead of the job's entry.
+
+But a **REPLACEMENT** carries the failed piece's own file -- "a
+replacement that writes a different file is a different job" -- and that
+path was not changed. So when the packaging piece failed and the COO
+re-planned it, the revision came back with the ENTRY.
+
+Live proof -- the customer's LumiGreet job (`8d350c8a`), measured on the
+deployed v2.2.302 build. The plan the COO made carried:
+
+```
+"Rebuild and prove the customer package (deliverable.zip +
+ regenerated manifest)"
+output_path: jobs/8d350c8a-.../compose.yaml
+```
+
+So the entry was owned by the shipper of the package again -- the one
+piece in the job whose own brief says *"do not rewrite another piece's
+source file"* -- and the job could not ship. v2.2.302 fixed the plan;
+the revision is the path a job takes when a piece FAILS, and that path
+still carried the old answer.
+
+**The fix.** `paths._replacement_output_path` is the one reader of "the
+file a replacement owns". It carries the failed piece's file, and for a
+**packaging** piece it carries the **JOB FOLDER** instead. The entry,
+which nobody owns, is **OWED** (v2.2.224), so the kernel plans a piece
+that writes it.
+
+The declared list comes from `paths._declared_files_of` -- the job's
+own contract, read through `brief.contract_for` -- because a piece
+cannot know whether it is the shipper of a package without knowing what
+the job asked for.
+
+**The old cases still hold.**
+
+* A replacement of an ordinary piece **still** carries its own file.
+* A job that declared **nothing** keeps the old behaviour exactly: with
+  no declared list there is no package, and every replacement carries
+  the file it always carried.
+
+**Measured.**
+
+`agentkernel/tests/test_v2303_a_revision_of_a_packaging_piece_does_not_own_the_entry.py`
+-- **1 of 3 fail on the pre-fix tree**, on the assertion and not on an
+import.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -12226,7 +12275,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.302** build -- the
+The final run is six briefs on the deployed **v2.2.303** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -12467,6 +12516,7 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.297**: 1 briefs, 0 passed, mean 0.950, spread 0.000.
 * **v2.2.301**: not taken yet.
 * **v2.2.302**: not taken yet.
+* **v2.2.303**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is
