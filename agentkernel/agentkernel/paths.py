@@ -597,6 +597,75 @@ def _resolve_dots(path: str) -> str:
     return "/%s" % joined
 
 
+def _provider_path_list(value: Any) -> list[str]:
+    """The paths in whatever the provider wrote for a file field.
+
+    v2.2.307. A piece can own SEVERAL files, and the provider writes
+    them as a LIST. Two shapes arrive:
+
+    * a real list -- ``["jobs/<id>/a.ts", "jobs/<id>/b.ts"]``;
+    * the provider's own list encoding -- ``{"item": [...]}`` -- which is
+      what MiniMax writes inside a structured tool call (see
+      ``model_client._provider_lists``).
+
+    Both are read here, so a reader of a piece's files does not have to
+    know which channel the plan arrived on.
+    """
+    out: list[str] = []
+    if isinstance(value, dict):
+        if list(value.keys()) == ["item"]:
+            return _provider_path_list(value["item"])
+        return out
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            out.extend(_provider_path_list(item))
+        return out
+    text = str(value or "").strip()
+    if text:
+        out.append(text)
+    return out
+
+
+def piece_output_paths(spec: Any, deliverable_path: str = "") -> list[str]:
+    """The FILES a piece owns. ONE reader.
+
+    v2.2.307. ``piece_output_path`` is the reader of ONE file, and the
+    kernel is built around one file per piece -- the worker is told one
+    path, the QC rules on one file, the hand-over gates one file. So the
+    PLANNER has to give the kernel one file per piece, and this reader
+    is how it learns that a plan item named SEVERAL.
+
+    Live proof -- the customer's LumiGreet job (76197000), measured on
+    the deployed v2.2.306 build. The COO's plan arrived with::
+
+        spec.output_path = {"item": ["jobs/76197000-.../backend/src/domain.ts",
+                                     "jobs/76197000-.../backend/src/config.ts",
+                                     "jobs/76197000-.../backend/src/db.ts"]}
+
+    The old reader did ``str(spec.get("output_path") or "")`` and got
+    the dict's REPR -- ``{'item': [...]}`` -- as the name of a file. So
+    the worker was told to write a file called
+    ``jobs/76197000-.../{'item': [...]}`` (which cannot exist), the
+    piece could never finish, and the batch that carried the REST of
+    the plan was refused as a duplicate because the plan lock could not
+    see that those files were still owed. The job reached eight of its
+    twenty-eight files.
+
+    So the reader reads the LIST, and the planner splits the item into
+    one piece per file. The list is the provider's truth; the kernel
+    reads it.
+    """
+    if isinstance(spec, dict):
+        requirements = spec.get("requirements")
+        raw = spec.get("output_path")
+        if not raw and isinstance(requirements, dict):
+            raw = requirements.get("output_path")
+        paths = _provider_path_list(raw)
+        if paths:
+            return paths
+    return _provider_path_list(deliverable_path)
+
+
 def piece_output_path(spec: Any, deliverable_path: str = "") -> str:
     """The FILE a piece owns. ONE reader.
 
@@ -638,17 +707,16 @@ def piece_output_path(spec: Any, deliverable_path: str = "") -> str:
     ``bus`` and ``bus`` needs this answer: the two modules cannot
     import each other, and a contract that two modules need cannot
     live in one of them.
+
+    v2.2.307. It is the FIRST of ``piece_output_paths`` -- the reader of
+    ALL the files a piece owns. A piece that names several files is
+    split by the planner into one piece per file, so the kernel's
+    one-file-per-piece contract holds; but a piece that survived with a
+    list (a plan made before the fix) must still be seen as owning
+    EVERY file it names, and that is what the plural reader is for.
     """
-    if isinstance(spec, dict):
-        path = str(spec.get("output_path") or "").strip()
-        if path:
-            return path
-        requirements = spec.get("requirements")
-        if isinstance(requirements, dict):
-            path = str(requirements.get("output_path") or "").strip()
-            if path:
-                return path
-    return str(deliverable_path or "").strip()
+    paths = piece_output_paths(spec, deliverable_path)
+    return paths[0] if paths else ""
 
 
 def failed_piece_replacements(tasks: Any, task_id: str,
@@ -1447,16 +1515,19 @@ def live_piece_files(tasks: Any, task_id: str) -> dict[str, str]:
         if str(state) != "running":
             continue
         spec = getattr(s, "spec", None) or {}
-        path = piece_output_path(
+        # v2.2.307. A piece may OWN SEVERAL files -- the plan can name
+        # them as a list -- and it owns every one of them.
+        paths = piece_output_paths(
             spec, str(getattr(s, "deliverable_path", "") or ""))
-        if not path:
+        if not paths:
             continue
-        # v2.2.242. The key is the PATH inside the job folder, so a
-        # piece writing "frontend/index.html" does not look like the
-        # owner of "backend/index.html".
-        name = job_relative_name(path, task_id).lower()
-        if name and name not in out:
-            out[name] = str(getattr(s, "id", "") or "")
+        for path in paths:
+            # v2.2.242. The key is the PATH inside the job folder, so a
+            # piece writing "frontend/index.html" does not look like the
+            # owner of "backend/index.html".
+            name = job_relative_name(path, task_id).lower()
+            if name and name not in out:
+                out[name] = str(getattr(s, "id", "") or "")
     return out
 
 
@@ -1516,27 +1587,34 @@ def owed_declared_files(tasks: Any, task_id: str,
         # could not ship.
         if piece_is_a_packaging_piece(spec, names):
             continue
-        path = piece_output_path(
+        # v2.2.307. A piece may OWN SEVERAL files -- the plan can name
+        # them as a list -- and every one of them is owned by it. Reading
+        # only the FIRST is how a piece that owned three files had two of
+        # them reported as OWED, which sent the rescue planner to plan a
+        # SECOND piece for a file the first piece was already writing.
+        paths = piece_output_paths(
             spec, str(getattr(s, "deliverable_path", "") or ""))
-        if not path:
+        if not paths:
             continue
-        # v2.2.242. The key is the PATH inside the job folder. A
-        # basename comparison said "frontend/src/App.tsx" was not the
-        # file "App.tsx", so every declared file whose piece had failed
-        # was ALSO reported as owed -- and the rescue plan named it
-        # twice.
-        name = job_relative_name(path, task_id)
-        if not name:
-            continue
-        key = name.lower()
-        if str(state) != "superseded":
-            owned.add(key)
-        # The MOST RECENT piece that named the file is the one whose role
-        # the replacement copies and whose id the replacement revises.
-        prev = last_piece.get(key)
-        if prev is None or float(getattr(s, "updated_at", 0) or 0) >= float(
-                getattr(prev, "updated_at", 0) or 0):
-            last_piece[key] = s
+        for path in paths:
+            # v2.2.242. The key is the PATH inside the job folder. A
+            # basename comparison said "frontend/src/App.tsx" was not the
+            # file "App.tsx", so every declared file whose piece had
+            # failed was ALSO reported as owed -- and the rescue plan
+            # named it twice.
+            name = job_relative_name(path, task_id)
+            if not name:
+                continue
+            key = name.lower()
+            if str(state) != "superseded":
+                owned.add(key)
+            # The MOST RECENT piece that named the file is the one whose
+            # role the replacement copies and whose id the replacement
+            # revises.
+            prev = last_piece.get(key)
+            if prev is None or float(getattr(s, "updated_at", 0) or 0) >= float(
+                    getattr(prev, "updated_at", 0) or 0):
+                last_piece[key] = s
     for name in names:
         key = job_relative_name(name, task_id).lower()
         if not key or key in owned:

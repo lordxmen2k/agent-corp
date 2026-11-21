@@ -11953,6 +11953,120 @@ piece, **all** final flags booleans, dependencies as lists of names, and
 together with the v2.2.305 file, **20 of 25 fail on the pre-fix tree**,
 every one of them on the assertion and not on an import.
 
+### 10.211 ONE FILE, ONE OWNER -- WHATEVER THE PROVIDER SAID (v2.2.307)
+
+**Problem. THE LIST WAS NEVER READ. IT WAS READ AS A DICT'S REPR.**
+
+The customer's LumiGreet job was re-dispatched on the deployed v2.2.306
+build (job `76197000-5c07-4d63-8ce8-116d2c08e1a6`, company
+`b0882d0f5ac3`). The v2.2.306 fixes worked, and they are visible in the
+company's own log:
+
+```
+21:20:14 v2.2.305: CEO answered OWNER in prose; the kernel delivered it (90 chars)
+21:20:53 turn complete: Sales sent response to Ceo; ending turn.
+21:20:54 turn complete: CFO sent response to Ceo; ending turn.
+21:23:13 turn ended after stop reason: idempotent return from submit_plan (already_submitted)
+```
+
+The Sales role **sent** its verdict instead of writing it into the void
+(v2.2.305), and the COO's plan was **read** -- the job went from zero
+pieces to **four**, with three roles staffed and one shippable piece
+(v2.2.306). The job still died at **three files of twenty-eight**.
+
+**Why.** The provider writes a piece that owns SEVERAL files as ONE plan
+item whose `output_path` is a LIST:
+
+```
+{"title": "foundation-db: domain.ts pure rules + config.ts env parsing
+            + db.ts pool/transaction/migration runner",
+ "spec": {"output_path": {"item": [
+     "jobs/76197000-.../backend/src/domain.ts",
+     "jobs/76197000-.../backend/src/config.ts",
+     "jobs/76197000-.../backend/src/db.ts"]}, ...},
+ "assigned_to": "Programmer"}
+```
+
+`{"item": [...]}` is how MiniMax writes a LIST inside a **structured**
+tool call -- the same `item` convention it uses in the XML it writes into
+the text. The v2.2.306 inline reader reads that XML into a PLAIN list, so
+the SAME content arrived in two shapes and the kernel read only one of
+them.
+
+The reader that existed did `str(spec.get("output_path") or "")` and got
+the dict's **REPR** -- `{'item': [...]}` -- as the name of a file. Three
+things followed, and each one is fatal on its own:
+
+1. **The worker was told to write a file that cannot exist.** The kernel's
+   own note read *"Your piece is ONE FILE and it is NOT on disk yet:
+   jobs/76197000-.../{'item': [...]}"*, and it asked for
+   `write_file(path="jobs/76197000-.../{'item': [...]}")`. The Programmer
+   called `run_python` instead, and the kernel refused it -- correctly --
+   so the piece could never finish.
+2. **The plan lock could not see the owed files.** The batch check reads
+   the piece's file to decide whether the brief still owes it. Reading a
+   dict's repr, it saw a file that is not owed, so it answered "this is
+   the plan you already submitted" and **refused the batch that carried
+   the REST of the plan**. Eight files were planned; twenty were never
+   planned at all.
+3. **The extra files of a piece were reported as OWED.** A piece that
+   owns three files was seen as owning one, so the rescue planner planned
+   a SECOND piece for each of the other two -- and then another. The live
+   job reached **35 pieces, 28 of them running, 6 of 28 files on disk**,
+   and `compose.yaml` was never written. This is the treadmill
+   (v2.2.202), and it is what a list that nobody read looks like.
+
+**The fix, in four parts.**
+
+1. **A DICT WHOSE ONLY KEY IS `item` IS A LIST.** The provider's own
+   encoding, read in **one** place (`model_client._provider_lists`), so
+   the structured channel and the inline channel cannot disagree about
+   what a call carries. It is read recursively, because the provider
+   nests that marker when the XML it wrote was nested.
+2. **THE TOOL'S OWN SCHEMA SAYS WHAT A FIELD IS -- ON EVERY CHANNEL.**
+   The v2.2.306 coercion was wired into the inline reader only, so
+   `final: "false"` was a boolean on one channel and the truthy STRING
+   `"false"` on the other. Both channels now go through one reader
+   (`model_client._tool_call_from`).
+3. **ONE FILE, ONE OWNER -- WHATEVER THE PROVIDER SAID.** The kernel is
+   built around one file per piece: the worker is told one path, the QC
+   rules on one file, the hand-over gates one file, and the plan's own
+   ownership rule (v2.2.196) gives every file ONE owner. So a plan item
+   that names several files is **split by the kernel** into one piece per
+   file -- each child keeping the assignment, the requirements, the
+   risks, the inputs, the brief, the shared brief and the dependencies of
+   its parent. The kernel does the split, so the model is not asked to
+   make a second round trip to fix a shape the kernel can read.
+4. **EVERY FILE THE PLAN NAMES GETS ITS OWN PIECE.** Including a file
+   the brief did not declare: the live plan asked for `infra/Caddyfile`,
+   which the brief does not declare (the brief declares
+   `infra/compose.production.yaml`), and that file is still work the
+   plan asked for. It is simply not part of the deliverable, so it
+   cannot make a batch invalid -- the brief's business is the files it
+   declares, and nothing else.
+
+**And the accounting is plural.** `owed_declared_files` and
+`piece_files_owned_by_running_pieces` read **every** file a piece owns,
+so a piece that owns three files owns three files -- and the rescue
+planner does not go and plan a second piece for the other two.
+
+**The old cases still hold.**
+
+* A plan item that names **one** file is left exactly as it was.
+* A job that declares **no** files is locked after one call, and a second
+  call is still refused as a duplicate.
+* A failed piece still gets its named replacement (v2.2.159).
+* A plan that covers the brief in one call still locks the plan.
+* A piece that carries its **own** brief keeps it.
+* The raw text the provider sent is still kept (v2.2.304).
+
+**Measured.**
+
+`agentkernel/tests/test_v2307_one_file_one_owner.py` -- **17 of 26 fail
+on the pre-fix tree**, every one of them on the assertion and not on an
+import: the readers are looked up with `getattr` on purpose, so the file
+fails with a statement of what is MISSING rather than with a traceback.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit

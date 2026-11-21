@@ -3172,6 +3172,70 @@ field. Before the fix it was prose.
 together with the v2.2.305 file, **20 of 25 fail on the pre-fix tree**,
 every one of them on the assertion and not on an import.
 
+## v2.2.307 -- 2026-11-21
+
+**ONE FILE, ONE OWNER -- WHATEVER THE PROVIDER SAID.**
+
+- The story, the rule and the measurement: [10.211].
+
+**THE LIST WAS NEVER READ. IT WAS READ AS A DICT'S REPR.**
+
+The customer's LumiGreet job was re-dispatched on the deployed v2.2.306
+build (job `76197000-5c07-4d63-8ce8-116d2c08e1a6`). The v2.2.305 and
+v2.2.306 fixes are visible in the company's own log -- the Sales role
+**sent** its verdict instead of writing it into the void, and the COO's
+plan was **read** -- and the job still died at three files of twenty-eight.
+
+**Why.** The provider writes a piece that owns SEVERAL files as ONE plan
+item whose `output_path` is a LIST -- `{"item": [...]}` in a structured
+tool call, the same `item` convention it uses in the XML it writes into
+the text. The kernel read the dict's **repr** (`{'item': [...]}`) as the
+name of a file, and three things followed:
+
+- the worker was asked to write a file called `jobs/76197000-.../{'item':
+  [...]}`, which cannot exist;
+- the plan lock could not see that the brief still owed those files, so
+  it refused the batch that carried the **rest** of the plan;
+- and the extra files of a piece were reported as **owed**, so the rescue
+  planner planned a second piece for each -- and then another. The live
+  job reached **35 pieces, 28 of them running, 6 of 28 files on disk**,
+  and `compose.yaml` was never written.
+
+**The fix, in four parts.**
+
+- **A DICT WHOSE ONLY KEY IS `item` IS A LIST.** The provider's own
+  encoding, read in one place, so the structured channel and the inline
+  channel cannot disagree about what a call carries.
+- **THE TOOL'S OWN SCHEMA SAYS WHAT A FIELD IS -- ON EVERY CHANNEL.** The
+  v2.2.306 coercion was wired into the inline reader only, so
+  `final: "false"` was a boolean on one channel and the truthy string
+  `"false"` on the other.
+- **A PLAN ITEM THAT NAMES SEVERAL FILES IS SPLIT BY THE KERNEL**, into
+  one piece per file. Each child keeps the assignment, requirements,
+  risks, inputs, brief, shared brief and dependencies of its parent. The
+  kernel does the split, so the model is not asked for a second round
+  trip to fix a shape the kernel can read.
+- **EVERY FILE THE PLAN NAMES GETS ITS OWN PIECE.** Including a file
+  the brief did not declare: the live plan asked for `infra/Caddyfile`,
+  which the brief does not declare, and that file is still work the plan
+  asked for. It is simply not part of the deliverable, so it cannot make
+  a batch invalid.
+
+**And the accounting is plural.** A piece that owns three files owns
+three files, so the rescue planner does not go and plan a second piece
+for the other two.
+
+**The old cases still hold.** A plan item that names one file is left
+exactly as it was; a job that declares no files is locked after one call;
+a failed piece still gets its named replacement; a piece that carries its
+own brief keeps it; and the raw text the provider sent is still kept.
+
+**Measured.**
+`agentkernel/tests/test_v2307_one_file_one_owner.py` -- **17 of 26 fail
+on the pre-fix tree**, every one of them on the assertion and not on an
+import: the new readers are looked up with `getattr` on purpose, so the
+file fails with a statement of what is MISSING rather than a traceback.
+
 ## v2.2.302 -- 2026-11-12
 
 **THE JOB'S ENTRY WAS OWNED BY THE ONE PIECE THAT WAS FORBIDDEN TO

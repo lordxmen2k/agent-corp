@@ -400,6 +400,67 @@ def _tool_name(raw: Any) -> str:
     return name
 
 
+#: v2.2.307. THE PROVIDER'S OWN NAME FOR A LIST.
+#:
+#: MiniMax writes a list inside a structured tool call as ``{"item": [...]}``
+#: -- the same ``item`` convention it uses in the XML it writes into the
+#: text. The v2.2.306 inline reader reads that XML into a PLAIN list, so
+#: the SAME content arrived in two shapes: a list from the text, and a
+#: dict from the structured channel.
+#:
+#: Live proof -- the customer's LumiGreet job (76197000), measured on the
+#: deployed v2.2.306 build. The COO's plan arrived on the STRUCTURED
+#: channel and every piece that owned more than one file carried::
+#:
+#:     spec.output_path = {"item": ["jobs/76197000-.../backend/src/domain.ts",
+#:                             "jobs/76197000-.../backend/src/config.ts",
+#:                             "jobs/76197000-.../backend/src/db.ts"]}
+#:
+#: and the piece that owned ONE file carried a list of prose instead::
+#:
+#:     spec.requirements = {"item": ["package.json AND package-lock.json ..."]}
+#:
+#: The kernel read ``str(spec.get("output_path"))`` and got the dict's
+#: REPR -- ``{'item': [...]}`` -- as the name of a file. So the worker was
+#: told to write a file called ``jobs/76197000-.../{'item': [...]}``, and
+#: the batch that carried the REST of the plan was refused as a duplicate
+#: (the plan lock could not see that its files were still owed), so the
+#: job never got past eight of its twenty-eight files.
+#:
+#: A dict whose ONLY key is ``item`` IS a list. That is the rule, and it
+#: is read in ONE place so both channels agree.
+_PROVIDER_LIST_KEY = "item"
+
+
+def _provider_lists(value: Any) -> Any:
+    """The provider's list encoding, read. ONE reader.
+
+    v2.2.307. A dict whose only key is ``item`` is a LIST -- unwrapped
+    here, and unwrapped AGAIN when its value is another ``{"item": ...}``,
+    because the provider nests that marker when the XML it wrote was
+    nested, and the reader must not care.
+
+    A list whose only element is a LIST is one list written twice, so it
+    is flattened.
+
+    The trade-off, stated plainly: a tool argument that is EXACTLY
+    ``{"item": ...}`` and nothing else is read as a list rather than as a
+    dict. That is the provider's convention, and the kernel reads the
+    provider, not the model.
+    """
+    if isinstance(value, dict):
+        keys = list(value.keys())
+        if keys == [_PROVIDER_LIST_KEY]:
+            return _provider_lists(value[_PROVIDER_LIST_KEY])
+        return {k: _provider_lists(v) for k, v in value.items()}
+    if isinstance(value, list):
+        out = [_provider_lists(v) for v in value]
+        if len(out) == 1 and isinstance(out[0], list):
+            return out[0]
+        return out
+    return value
+
+
 def _parse_tool_arguments(raw: Any) -> tuple[dict[str, Any], str]:
     """The arguments of a tool call, AND the raw text they arrived as.
 
@@ -414,6 +475,11 @@ def _parse_tool_arguments(raw: Any) -> tuple[dict[str, Any], str]:
 
     So the parse never throws the text away. A caller that wants to know
     what actually arrived asks for the raw text.
+
+    v2.2.307. The parsed arguments are also READ: the provider's own
+    list encoding (``{"item": [...]}``) is a list, and the kernel reads
+    one shape on both channels. The RAW text is still the provider's --
+    the reader never rewrites what it keeps.
     """
     if raw is None:
         return {}, ""
@@ -428,7 +494,7 @@ def _parse_tool_arguments(raw: Any) -> tuple[dict[str, Any], str]:
         # A JSON document that is not an object is not a set of
         # arguments. Keep the text so the refusal can show it.
         return {}, text
-    return parsed, text
+    return _provider_lists(parsed), text
 
 
 # ---------------------------------------------------------------------------
@@ -619,6 +685,47 @@ def _tool_parameter_schemas(tools: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _coerce_call_arguments(name: str, arguments: dict[str, Any],
+                            tools: Any) -> dict[str, Any]:
+    """The tool's OWN schema says what a field is -- on EVERY channel.
+
+    v2.2.307. The coercion (v2.2.306) was wired into the INLINE reader
+    only, so the same tool read its arguments two ways: a provider that
+    answered on the structured channel got no coercion at all, and one
+    that answered in the text did. ``final: "false"`` is a boolean on
+    one channel and the STRING ``"false"`` on the other -- and the string
+    is truthy, so the kernel read a piece that was NOT shippable as the
+    one that was.
+
+    One reader, every channel.
+    """
+    if not isinstance(arguments, dict) or not arguments:
+        return arguments
+    schemas = _tool_parameter_schemas(tools)
+    if not schemas:
+        return arguments
+    return _coerce_to_schema(arguments, schemas.get(name) or {})
+
+
+def _tool_call_from(name: str, raw_arguments: Any,
+                    tools: Any) -> "ToolCall":
+    """A tool call, with its arguments READ. ONE reader.
+
+    v2.2.307. The arguments arrive as TEXT -- the provider's JSON -- and
+    the kernel reads them in one place: the provider's list encoding
+    (``{"item": [...]}``) is a list, and the tool's own schema says what
+    a field is. Both channels go through HERE, so they cannot disagree
+    about what a call carries.
+    """
+    arguments, raw = _parse_tool_arguments(raw_arguments)
+    name = _tool_name(name)
+    return ToolCall(
+        name=name,
+        arguments=_coerce_call_arguments(name, arguments, tools),
+        raw_arguments=raw,
+    )
+
+
 def _inline_tool_call(text: str, tools: Any) -> tuple["ToolCall | None", str]:
     """Read a tool call the provider wrote INTO THE TEXT.
 
@@ -649,6 +756,10 @@ def _inline_tool_call(text: str, tools: Any) -> tuple["ToolCall | None", str]:
         if not tag:
             continue
         args[tag] = _inline_element_to_json(child)
+    # v2.2.307. The provider's own list encoding is read FIRST, so the
+    # schema's coercion sees a real list on this channel exactly as it
+    # does on the structured one.
+    args = _provider_lists(args)
     args = _coerce_to_schema(args, schemas.get(name) or {})
     tail = close_at + len("</invoke>") if end >= 0 else close_at
     prose = (clean[:open_m.start()] + clean[tail:]).strip()
@@ -3150,10 +3261,8 @@ class RealModelClient:
         tool_calls: list[ToolCall] = []
         for index in sorted(calls):
             slot = calls[index]
-            arguments, raw = _parse_tool_arguments(slot["arguments"])
-            tool_calls.append(ToolCall(name=_tool_name(slot["name"]),
-                                       arguments=arguments,
-                                       raw_arguments=raw))
+            tool_calls.append(_tool_call_from(
+                slot["name"], slot["arguments"], kwargs.get("tools")))
         if not tool_calls:
             # v2.2.306. THE PROVIDER WROTE THE CALL INTO THE TEXT.
             #
@@ -3263,11 +3372,10 @@ class RealModelClient:
             tool_calls: list[ToolCall] = []
             if getattr(choice.message, "tool_calls", None):
                 for tc in choice.message.tool_calls:
-                    args, raw = _parse_tool_arguments(
-                        getattr(tc.function, "arguments", None))
-                    tool_calls.append(ToolCall(name=_tool_name(tc.function.name),
-                                               arguments=args,
-                                               raw_arguments=raw))
+                    tool_calls.append(_tool_call_from(
+                        tc.function.name,
+                        getattr(tc.function, "arguments", None),
+                        kwargs.get("tools")))
             if not tool_calls:
                 # v2.2.306. The one-shot shape carries the call in the
                 # text too, when the provider writes it there.

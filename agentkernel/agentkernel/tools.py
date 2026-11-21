@@ -24,8 +24,8 @@ from .budgets import (EXT_LIMIT, EXT_MAX, HARD_CAP, MAX_REVIEW_EVENT_CHARS,
 from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
 from .paths import (failed_piece_replacements, job_relative_name,
-                    piece_claimed_files, piece_output_path, piece_spec,
-                    replacement_plan_payload)
+                    piece_claimed_files, piece_output_path, piece_output_paths,
+                    piece_spec, replacement_plan_payload)
 from .task import SubtaskState, Task, TaskState
 from . import brief as brief_contract
 from . import drafts
@@ -4998,20 +4998,49 @@ def _batch_items_for_a_job(ctx: Any, task_id: str,
                                     str(task_id or "")).lower()
                   for o in (owed or [])}
     owed_names.discard("")
+    # v2.2.307. The files the BRIEF declares. A file the plan names that
+    # the brief does not declare is extra work, not a second owner of
+    # something -- so it cannot make a batch invalid.
+    declared_names = {job_relative_name(str(d or ""),
+                                        str(task_id or "")).lower()
+                      for d in declared}
+    declared_names.discard("")
     covered: set[str] = set()
     finals = 0
     for it in items:
         spec = it.get("spec") if isinstance(it.get("spec"), dict) else {}
-        out = piece_output_path(spec, str(it.get("output_path") or ""))
-        name = job_relative_name(out, str(task_id or "")).lower()
         if bool(it.get("final")):
             finals += 1
             continue
-        if not name or name not in owed_names:
-            # The piece writes a file the brief does not still owe, so it
-            # would give one file two owners.
-            return None
-        covered.add(name)
+        # v2.2.307. EVERY file the item names must be owed.
+        #
+        # An item may name SEVERAL files -- the provider writes a piece
+        # that owns three as one item with three paths -- and the plan
+        # lock has to see ALL of them. Reading only the first is how the
+        # customer's LumiGreet job (76197000) had its SECOND batch
+        # refused as a duplicate: the batch's files were still owed, but
+        # the check could not see them, so it answered "this is the plan
+        # you already submitted" and the job never got past eight of its
+        # twenty-eight files.
+        names: list[str] = []
+        for out in piece_output_paths(spec, str(it.get("output_path") or "")):
+            name = job_relative_name(out, str(task_id or "")).lower()
+            if not name:
+                # The path is not inside this job's folder, so it is not
+                # this job's file.
+                return None
+            if name not in declared_names:
+                # Extra work the plan asked for, and not part of the
+                # deliverable: it is not the brief's business, so it
+                # cannot make this batch invalid.
+                continue
+            names.append(name)
+        for name in names:
+            if name not in owed_names:
+                # The piece writes a file the brief does not still owe, so
+                # it would give one file two owners.
+                return None
+        covered.update(names)
     if finals > 1:
         return None
     if finals and (owed_names - covered):
@@ -5134,6 +5163,124 @@ def _empty_plan_refusal(task_id: str, ctx: ToolContext,
                ", ".join(r["subtask_id"] for r in replacements))
         ) + " " + way_out,
     }
+
+
+def _declared_files_of_a_job(ctx: Any, task_id: str) -> list[str]:
+    """The files this job must deliver, as the brief declares them."""
+    out: list[str] = []
+    try:
+        task = ctx.tasks.get(task_id) if task_id else None
+        spec = (getattr(task, "spec", None) or {})
+        raw = (spec.get("deliverable_spec") or {}).get("required_files") or []
+    except Exception:  # noqa: BLE001
+        return out
+    for item in raw:
+        name = str(item or "").strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def _job_relative(raw: Any, task_id: str) -> str:
+    """The name of a path INSIDE this job's folder.
+
+    v2.2.307. A plan writes its paths as ``jobs/<job>/<name>``, but a
+    provider may also write the bare name. Either way the piece's file
+    is the name INSIDE the job folder, because that is the key every
+    other reader uses (v2.2.242).
+    """
+    rel = job_relative_name(str(raw or ""), task_id)
+    if rel:
+        return str(rel).strip().strip("/")
+    text = str(raw or "").replace("\\", "/").strip()
+    if text.startswith("jobs/"):
+        parts = text.split("/", 2)
+        if len(parts) >= 3:
+            return parts[2].strip().strip("/")
+    return text.strip("/")
+
+
+def _split_multi_file_items(ctx: Any, task_id: str,
+                            items: list[Any]) -> list[Any]:
+    """A plan item that names SEVERAL files becomes one item per file.
+
+    v2.2.307. ONE FILE, ONE OWNER -- WHATEVER THE PROVIDER SAID.
+
+    The kernel is built around one file per piece: the worker is told
+    one path, the QC rules on one file, the hand-over gates one file,
+    and the plan's own ownership rule (v2.2.196) gives every file ONE
+    owner. A plan item that names three files breaks all four.
+
+    Live proof -- the customer's LumiGreet job (76197000), measured on
+    the deployed v2.2.306 build. The COO wrote a piece whose
+    ``output_path`` named three files, and the kernel read the provider's
+    list encoding as the dict's REPR -- ``{'item': [...]}`` -- and used
+    that as the name of a file. So the worker was told to write a file
+    called ``jobs/76197000-.../{'item': [...]}``, the piece could never
+    finish, and the batch that carried the REST of the plan was refused
+    as a duplicate -- because the plan lock could not see that those
+    files were still owed. The job reached eight of its twenty-eight
+    files.
+
+    So the item is SPLIT -- here, by the kernel, and not by a second
+    round trip to the model. Each child keeps the assignment, the
+    requirements, the risks, the inputs, the brief, the shared brief
+    and the dependencies of its parent, and names ONE file.
+
+    The title of a child is the file it owns, because the ownership
+    reader (v2.2.196) reads the TITLE: a child whose title still
+    carried its parent's prose would be handed a file by that prose
+    instead of the one it was split for.
+
+    EVERY file the item names gets its own piece -- including a file the
+    brief did not declare. The live plan asked for ``infra/Caddyfile``,
+    which the brief does not declare (the brief declares
+    ``infra/compose.production.yaml``), and that file is still work the
+    plan asked for: the kernel writes it. It is simply not part of the
+    deliverable, so it cannot make a batch invalid (see
+    ``_batch_items_for_a_job``).
+
+    An item that names ONE file is left exactly as it was -- this
+    changes nothing for a plan that already obeys the contract.
+    """
+    out: list[Any] = []
+    for item in (items or []):
+        if not isinstance(item, dict):
+            out.append(item)
+            continue
+        spec = item.get("spec")
+        spec = spec if isinstance(spec, dict) else {}
+        paths = piece_output_paths(spec, str(item.get("output_path") or ""))
+        if len(paths) < 2:
+            out.append(item)
+            continue
+        # Every file this item names, in the order it named them.
+        names: list[str] = []
+        for raw in paths:
+            rel = _job_relative(raw, task_id)
+            if rel and rel not in names:
+                names.append(rel)
+        if len(names) < 2:
+            out.append(item)
+            continue
+        final = bool(item.get("final"))
+        for idx, rel in enumerate(names):
+            child = dict(item)
+            child_spec = dict(spec)
+            child_spec["output_path"] = "jobs/%s/%s" % (task_id, rel)
+            child["spec"] = child_spec
+            child["title"] = rel
+            # ONE shippable piece. The shipper of a set is the piece that
+            # delivers it, so only the LAST child of a split shipper
+            # carries the flag.
+            child["final"] = bool(final and idx == len(names) - 1)
+            out.append(child)
+        log.info(
+            "submit_plan: split one piece of %s that named %d files into "
+            "%d pieces, one per file: %s",
+            str(task_id)[:8], len(names), len(names), ", ".join(names),
+        )
+    return out
 
 
 def _assign_the_files_the_pieces_claim(ctx: Any, task_id: str,
@@ -5389,6 +5536,13 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 "current_task_id": ctx.current_task_id,
                 "submitted_task_id": task_id,
             }
+    # v2.2.307. ONE FILE, ONE OWNER -- WHATEVER THE PROVIDER SAID.
+    #
+    # A plan item that names SEVERAL files is split HERE -- before
+    # anything is validated, created or dispatched -- because the kernel
+    # is built around one file per piece and the provider writes a piece
+    # that owns three as ONE item with three paths.
+    plan_items = _split_multi_file_items(ctx, task_id, plan_items)
     # v3.8: same parent_id fix as _create_subtask — coerce subtask-id
     # to top-level task-id.
     if (ctx.tasks.get(task_id) is None
