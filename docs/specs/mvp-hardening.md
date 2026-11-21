@@ -12067,6 +12067,128 @@ on the pre-fix tree**, every one of them on the assertion and not on an
 import: the readers are looked up with `getattr` on purpose, so the file
 fails with a statement of what is MISSING rather than with a traceback.
 
+### 10.212 THE KERNEL DOES NOT FABRICATE A DELIVERABLE IT CANNOT PRODUCE (v2.2.308)
+
+**Problem. THE JOB'S ENTRY WAS A MARKDOWN DRAFT.**
+
+The customer's LumiGreet job (thread `027ce8afc2bc`, job
+`44c4247c-b201-4c5f-aa68-6a773cb85135`) on the deployed v2.2.307 build.
+The v2.2.307 fix worked: the COO's plan was read, split into one piece
+per file, and the job reached twenty-one pieces with **real** files on
+disk -- `config.ts` at 27,948 bytes, `domain.ts` at 20,123, `db.ts` at
+22,841, `001_initial.sql` at 22,106 -- and the QC ruling with real
+verdicts ("Two requirement gaps to fix in backend/src/db.ts ...").
+
+And `compose.yaml` -- the job's **entry** -- was this:
+
+```
+> **Kernel note:** the Integrator iterated without producing a
+> deliverable, so the orchestrator's force-progress gate composed this
+> structured draft from the brief. ...
+
+# LumiGreet: build the working web app
+
+## Brief (verbatim from dispatch)
+LumiGreet: build the working web app
+
+## Draft
+<Draft the integrator deliverable here. Expand the brief above into the
+requested artifact.>
+
+## Open questions
+- Confirm tone, audience, length.
+- Confirm required sections / fields.
+```
+
+A file whose **name promises YAML** and whose content is markdown with a
+placeholder in it. The company's own log says it plainly:
+
+```
+22:16:23 force-progress: Integrator on task 44c4247c iterated 0 times with
+          no real work — taking over on the agent's behalf
+```
+
+**Why.** Two house rules collided, and the collision was not covered by
+either.
+
+1. **v2.2.70 said the kernel does NOT fabricate code** -- and it said
+   why: *"a kernel-written 'app.js' is a fake deliverable, and a fake
+   deliverable is worse than no deliverable, because it ships."* But the
+   rule was keyed on the **ROLE** (`Programmer`, `Engineer`) and not on
+   the **ARTIFACT**. The Integrator is not a code worker, so the rule did
+   not apply to it -- and the Integrator was writing a **compose file**.
+2. **v2.2.125 said the fallback writes "the file the PIECE was given --
+   which, for the piece that delivers the job, is the file the job
+   DECLARED"**, and **v2.2.302 said the opposite**: the shipper of a
+   packaged job owns the PACKAGE, and the **entry belongs to the piece
+   that WRITES it**. The Integrator's piece had no file of its own, so
+   the fallback reached for the job's declared entry -- and wrote the
+   draft into it. The later rule (v2.2.302) is the right one, and it was
+   not applied here.
+
+**And then the two rules turned out to be about DIFFERENT JOBS.** The
+collision was not "one rule is right and the other is wrong" -- it was
+that the owner of a file depends on the **SHAPE of the job**:
+
+* A job that declares **ONE file** and no entry point has no set and no
+  other owner. That file IS the piece that delivers the job, so the
+  fallback may write it. **v2.2.125 stands.**
+* A job that declares a **SET** has an entry, and the entry belongs to
+  the piece that WRITES it. **v2.2.302 stands.**
+
+So the reader is the shape of the contract, and it is ONE reader:
+`tools.job_declares_a_package(spec)` -- a job declares a package when it
+declares an entry point, or more than one file. The customer's job
+declares **28 files with `entry: compose.yaml`**, so it is a package, and
+the kernel may not write its entry.
+
+**The fix, in four parts.**
+
+1. **THE ARTIFACT DECIDES, NOT THE ROLE.** The kernel composes
+   MARKDOWN, so it may write markdown into a **prose** deliverable
+   (`.md`, `.txt`) and into nothing else. A `.yaml`, `.ts`, `.html`,
+   `.sql`, `.json` or `.svg` gets no draft -- and neither does a path
+   with no extension (a `Makefile` is not prose) or a folder.
+2. **THE ENTRY IS NOT THE KERNEL'S TO WRITE.** The fallback writes the
+   **piece's own** file. It falls back to the job's declared file only
+   for a job that declares **ONE** deliverable (v2.2.125); for a
+   **package** it writes nothing at all (v2.2.302). A file with two
+   owners is a file that ships twice, or a file that is written over.
+3. **THE KERNEL DOES THE TWO THINGS IT CAN DO HONESTLY.** The work is
+   on disk -> hand it to the reviewer; the work is NOT on disk -> say so
+   plainly, with the exact path, and let the worker's next turn do the
+   work (the v2.2.70 path, now reached by every non-prose deliverable
+   instead of by two role names). When the piece owns **no** file at all
+   the kernel says that too -- it does not invent a path to name.
+4. **A PROSE DELIVERABLE STILL GETS ITS SPECULATIVE DRAFT.** The old
+   rescue stays exactly as it was.
+
+**The old cases still hold.**
+
+* A prose deliverable still gets the kernel's draft.
+* A deliverable that is already on disk is still handed to the reviewer
+  and never written over.
+* **A job that declares ONE file still gets the kernel's rescue** --
+  the `kestrel-scope-proposal.md` case from v2.2.125, which is in the
+  suite and must keep passing.
+* The deterministic checks and the QC are untouched.
+
+**Measured.**
+
+`agentkernel/tests/test_v2308_the_kernel_does_not_fabricate.py` -- **8 of
+11 fail on the pre-fix tree**, every one of them on the assertion and not
+on an import: the readers are looked up with `getattr` on purpose, so the
+file fails with a statement of what is MISSING rather than a traceback.
+
+The RED output reproduces the live failure verbatim:
+
+```
+E  AssertionError: True is not false : the kernel wrote the job's ENTRY:
+   "> **Kernel note:** the Integrator iterated without producing a
+   deliverable, so the orchestrator's force-progress gate composed this
+   structured draft from the brief. ..."
+```
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit

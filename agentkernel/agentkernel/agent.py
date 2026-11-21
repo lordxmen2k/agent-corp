@@ -41,7 +41,8 @@ from .task_store import TaskStore
 from .task import TaskState
 from .tools import (
     BUILTIN_TOOLS, Tool, ToolContext, capability_tools_for,
-    declared_output_path, piece_output_path, to_openai_tool_schema,
+    declared_output_path, job_declares_a_package, piece_output_path,
+    to_openai_tool_schema,
     # v2.2.279: the hand-over gate's constants and its readers live in
     # tools.py, because that is where the hand-over is. They are imported
     # under their old names here so the two hand-over paths -- this file's
@@ -119,6 +120,55 @@ _INLINE_READ_GUIDANCE_MAX = 2
 # idempotent per task id (``already_submitted``). Letting the recording
 # tool run cannot produce a double verdict or a double plan.
 _RECORDING_TOOLS = frozenset({"qc_verdict", "submit_plan"})
+
+#: v2.2.308. THE FORMATS THE KERNEL'S OWN DRAFT MAY BE WRITTEN TO.
+#:
+#: When a worker stalls, the kernel can compose a SPECULATIVE deliverable
+#: from the brief. What it composes is MARKDOWN -- so markdown is an
+#: honest deliverable for PROSE and a lie for everything else.
+#:
+#: Live proof -- the customer's LumiGreet job (44c4247c), measured on
+#: the deployed v2.2.307 build. The Integrator stalled, the force-progress
+#: gate took over, and the kernel wrote this into ``compose.yaml``::
+#:
+#:     > **Kernel note:** the Integrator iterated without producing a
+#:     > deliverable, so the orchestrator's force-progress gate composed
+#:     > this structured draft from the brief. ...
+#:     ## Draft
+#:     <Draft the integrator deliverable here. ...>
+#:
+#: A file whose NAME promises a format it does not have. The job's entry
+#: was a markdown draft, the brief's own acceptance criteria were never
+#: met, and nothing in the set checked the bytes.
+#:
+#: So the fallback writes prose, and only prose.
+_PROSE_DELIVERABLE_EXTENSIONS = frozenset({"md", "markdown", "txt", "text"})
+
+
+def _may_fabricate_a_deliverable(path: Any) -> bool:
+    """True when the kernel's markdown draft is an HONEST deliverable here.
+
+    v2.2.308. The kernel composes MARKDOWN. It may write that into a
+    PROSE deliverable (``.md``, ``.txt``) and into nothing else: a
+    markdown draft written into ``compose.yaml``, ``server.ts``,
+    ``index.html`` or ``001_initial.sql`` is a file whose name promises
+    a format it does not have, and a fake deliverable is worse than no
+    deliverable, because it ships (v2.2.70).
+
+    A path with NO extension is not prose either -- it may be a
+    ``Makefile`` or a ``Dockerfile`` -- and a FOLDER is not a deliverable
+    file at all.
+    """
+    text = str(path or "").strip()
+    if not text:
+        return False
+    if text.endswith("/"):
+        return False
+    name = text.replace("\\", "/").rsplit("/", 1)[-1]
+    if "." not in name:
+        return False
+    return name.rsplit(".", 1)[-1].lower() in _PROSE_DELIVERABLE_EXTENSIONS
+
 
 # v2.2.133: how many times, in ONE turn, the kernel may tell a worker
 # that its piece is not done because the model answered with prose.
@@ -3950,9 +4000,101 @@ class Agent:
                                 piece_spec,
                                 str(getattr(piece, "deliverable_path", "") or ""))
                 declared = declared_output_path(spec_dict, self.current_task_id)
-                fallback_path = (output_path or piece_path or declared
-                                 or f"jobs/{self.current_task_id}/deliverable.md")
-                if await self._deliverable_already_on_disk(fallback_path):
+                # v2.2.308. THE ENTRY IS NOT THE KERNEL'S TO WRITE, AND THE
+                # KERNEL DOES NOT FABRICATE A DELIVERABLE IT CANNOT PRODUCE
+                # IN THE RIGHT FORMAT.
+                #
+                # v2.2.125 said the fallback writes "the file the PIECE was
+                # given -- which, for the piece that delivers the job, is
+                # the file the job DECLARED". v2.2.302 said the opposite
+                # and was right: the shipper of a packaged job owns the
+                # PACKAGE, and the ENTRY belongs to the piece that WRITES
+                # it.
+                #
+                # BOTH ARE RIGHT, AND THEY ARE ABOUT DIFFERENT JOBS. The
+                # owner of a file depends on the SHAPE of the job:
+                #
+                #   * a job that declares ONE file and no entry point has
+                #     no set and no other owner, so that file IS the piece
+                #     that delivers the job (v2.2.125);
+                #   * a job that declares a SET has an entry, and the
+                #     entry belongs to the piece that WRITES it
+                #     (v2.2.302). No other piece may write it, and the
+                #     kernel's fallback IS another piece.
+                #
+                # So the fallback writes the PIECE's own file, and falls
+                # back to the job's declared file only for a job that
+                # declares ONE deliverable.
+                #
+                # Live proof -- the customer's LumiGreet job (44c4247c):
+                # 28 files, entry ``compose.yaml``. The Integrator piece
+                # owned no file, so the fallback reached for the job's
+                # declared file -- the ENTRY -- and wrote a markdown
+                # draft into ``compose.yaml``.
+                own_path = piece_path
+                if not own_path and not job_declares_a_package(spec_dict):
+                    own_path = output_path or declared
+                fallback_path = own_path or ""
+                if not own_path or not _may_fabricate_a_deliverable(own_path):
+                    # v2.2.308. The kernel composes MARKDOWN, so it may
+                    # write it into a PROSE deliverable and into nothing
+                    # else. Live, on the customer's LumiGreet job
+                    # (44c4247c): the Integrator stalled and the kernel
+                    # wrote a markdown draft into ``compose.yaml`` -- the
+                    # job's ENTRY -- which is a file whose name promises a
+                    # format it does not have.
+                    #
+                    # So the kernel does the two things it CAN do
+                    # honestly: the work is on disk -> hand it to the
+                    # reviewer; the work is NOT on disk -> say so plainly,
+                    # with the exact path, and let the worker's next turn
+                    # do the work.
+                    hand_off = await self._hand_off_code_deliverable(event)
+                    if hand_off:
+                        task_complete = True
+                        self._set_state(
+                            "waiting",
+                            "force-progress: deliverable handed to QC")
+                    else:
+                        if own_path:
+                            ask = (
+                                "You have not written the deliverable. The "
+                                "kernel will not write it for you: it can "
+                                "only check it. Write it now -- "
+                                f"{own_path} -- "
+                                "and then hand it to the QC. Do not spend "
+                                "another turn inspecting the files; the "
+                                "kernel tells you what is wrong with them.")
+                        else:
+                            # v2.2.308. This piece owns NO file, so there is
+                            # no path to name. The job's deliverable belongs
+                            # to the piece that WRITES it (v2.2.302), and the
+                            # kernel will not take that file over.
+                            ask = (
+                                "You have not written anything, and this "
+                                "piece owns no file of its own: the job's "
+                                "deliverable belongs to the piece that "
+                                "writes it, and the kernel will not write "
+                                "it for you -- it can only check it. Do the "
+                                "work your brief asks for, or hand this "
+                                "piece to the QC.")
+                        new_messages.append(Message.new(
+                            from_role="HARNESS",
+                            to_role=role,
+                            kind=MessageKind.REQUEST,
+                            body={"text": ask,
+                                "task_id": self.current_task_id,
+                                "subtask_id": self.current_subtask_id or "",
+                                "redispatch": True},
+                            task_id=self.current_task_id,
+                            company_id=self.config.company_id,
+                        ))
+                        task_complete = False
+                        self._set_state(
+                            "waiting",
+                            "force-progress: the kernel will not fabricate "
+                            "this deliverable, asked the worker to write it")
+                elif await self._deliverable_already_on_disk(fallback_path):
                     log.warning(
                         "force-progress: %s on task %s has not written this "
                         "turn, but the deliverable IS on disk -- handing it "
@@ -3970,7 +4112,7 @@ class Agent:
                     task_complete = True
                     self._set_state("waiting", "force-progress: existing deliverable handed to QC")
                 else:
-                    fallback_content = self._build_fallback_deliverable(role, brief, output_path)
+                    fallback_content = self._build_fallback_deliverable(role, brief, own_path)
                     out = await self._execute_tool(
                         ToolCall(name="write_file",
                                  arguments={"path": fallback_path, "content": fallback_content}),

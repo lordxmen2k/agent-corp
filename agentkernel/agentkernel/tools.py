@@ -386,6 +386,74 @@ def declared_output_path(spec: Any, task_id: str) -> str:
     return f"jobs/{task}/{base}"
 
 
+def declared_deliverable_files(spec: Any) -> list[str]:
+    """The FILE NAMES the job declared. THE reader of the SET.
+
+    v2.2.308. A job's contract is either ONE deliverable or a PACKAGE
+    of files with an entry point, and the two have DIFFERENT OWNERS:
+
+      * a PACKAGE's entry belongs to the piece that WRITES it
+        (v2.2.302), so no other piece may write it -- and the kernel's
+        force-progress fallback is "another piece";
+      * a job that declares ONE file has no set and no other owner, so
+        that file is the piece that delivers the job (v2.2.125).
+
+    The reader is ``brief.contract_for`` -- the same reader the plan,
+    the owed-files accounting and the reviewer use -- so "what the job
+    declared" has ONE answer and not one answer per reader.
+
+    Live proof -- the customer's LumiGreet job (44c4247c): it declares
+    28 files with ``entry: compose.yaml``. The Integrator piece owned
+    no file, so the fallback reached for the job's declared file -- the
+    ENTRY -- and wrote a markdown draft into ``compose.yaml``.
+    """
+    if not isinstance(spec, dict):
+        return []
+    contract = brief_contract.contract_for(spec) or {}
+    names: list[str] = []
+
+    def _add(raw: Any) -> None:
+        if not isinstance(raw, str):
+            return
+        base = raw.replace("\\", "/").strip().split("/")[-1].strip()
+        if not base or base in (".", ".."):
+            return
+        if base not in names:
+            names.append(base)
+
+    required = contract.get("required_files")
+    if isinstance(required, str):
+        required = [required]
+    if isinstance(required, (list, tuple)):
+        for item in required:
+            _add(item)
+    if not names:
+        _add(spec.get("deliverable_filename"))
+    _add(contract.get("entry"))
+    return names
+
+
+def job_declares_a_package(spec: Any) -> bool:
+    """True when the job declared a SET of files rather than ONE deliverable.
+
+    v2.2.308. THE OWNER OF A FILE DEPENDS ON THE SHAPE OF THE JOB.
+
+    A job that declares ONE file and no entry point is a single
+    deliverable: there is no set and no other owner, so that file is
+    the piece that delivers the job, and the kernel's fallback may
+    write it (v2.2.125).
+
+    A job that declares an ENTRY, or more than one file, is a PACKAGE:
+    the entry belongs to the piece that WRITES it (v2.2.302), so the
+    kernel's fallback must not write it -- and a file with two owners
+    is a file that ships twice, or a file that is written over.
+    """
+    contract = brief_contract.contract_for(spec) or {}
+    if str(contract.get("entry") or "").strip():
+        return True
+    return len(declared_deliverable_files(spec)) > 1
+
+
 def _pin_deliverable_filename(spec: dict[str, Any], parent_task: Any,
                               parent_id: str, final: bool) -> dict[str, Any]:
     """Pin the task's declared deliverable file name onto a final subtask.

@@ -3236,6 +3236,68 @@ on the pre-fix tree**, every one of them on the assertion and not on an
 import: the new readers are looked up with `getattr` on purpose, so the
 file fails with a statement of what is MISSING rather than a traceback.
 
+## v2.2.308 -- 2026-11-21
+
+**THE KERNEL DOES NOT FABRICATE A DELIVERABLE IT CANNOT PRODUCE.**
+
+- The story, the rule and the measurement: [10.212].
+
+**THE JOB'S ENTRY WAS A MARKDOWN DRAFT.**
+
+The customer's LumiGreet job (thread `027ce8afc2bc`, job `44c4247c`) on
+the deployed v2.2.307 build. The v2.2.307 fix worked -- the plan was
+read, split into one piece per file, and the job reached twenty-one
+pieces with real files on disk (`config.ts` 27,948 bytes, `db.ts` 22,841)
+and real QC verdicts.
+
+And `compose.yaml`, the job's **entry**, was a markdown draft with
+`<Draft the integrator deliverable here>` in it -- a file whose name
+promises YAML and whose content is markdown.
+
+**Why.** Two house rules collided -- and then it turned out they were
+about **DIFFERENT JOBS**.
+
+- **v2.2.70** said the kernel does NOT fabricate code -- "a fake
+  deliverable is worse than no deliverable, because it ships" -- but it
+  was keyed on the **ROLE** (`Programmer`, `Engineer`) and not on the
+  **ARTIFACT**. The Integrator was writing a **compose file**.
+- **v2.2.125** said the fallback writes "the file the job DECLARED" for
+  the piece that delivers the job, and **v2.2.302** said the opposite:
+  the shipper owns the PACKAGE and the **entry belongs to the piece that
+  WRITES it**. The Integrator's piece had no file of its own, so the
+  fallback reached for the job's declared entry. The later rule is the
+  right one, and it was not applied here.
+
+The owner of a file depends on the **SHAPE of the job**: a job that
+declares **ONE** file has no set and no other owner, so that file is the
+piece that delivers the job (v2.2.125 stands); a job that declares a
+**SET** has an entry, and the entry belongs to the piece that WRITES it
+(v2.2.302 stands). One reader decides which:
+`tools.job_declares_a_package(spec)`.
+
+**The fix, in four parts.**
+
+- **THE ARTIFACT DECIDES, NOT THE ROLE.** The kernel composes MARKDOWN,
+  so it writes prose and nothing else: a `.yaml`, `.ts`, `.html`, `.sql`,
+  `.json` or `.svg` gets no draft -- and neither does a path with no
+  extension or a folder.
+- **THE ENTRY IS NOT THE KERNEL'S TO WRITE.** The fallback writes the
+  piece's OWN file, and falls back to the job's declared file only for a
+  job that declares **ONE** deliverable. For a **package** it writes
+  nothing at all.
+- **THE KERNEL DOES THE TWO THINGS IT CAN DO HONESTLY.** The work is on
+  disk -> hand it to the reviewer; it is not -> say so plainly, with the
+  exact path, and let the worker's next turn do the work.
+- **A PROSE DELIVERABLE STILL GETS ITS SPECULATIVE DRAFT.** The old
+  rescue stays exactly as it was -- and so does the v2.2.125 rescue of a
+  job that declares one file.
+
+**Measured.**
+`agentkernel/tests/test_v2308_the_kernel_does_not_fabricate.py` -- **8 of
+11 fail on the pre-fix tree**, every one of them on the assertion and not
+on an import: the readers are looked up with `getattr` on purpose, so the
+file fails with a statement of what is MISSING rather than a traceback.
+
 ## v2.2.302 -- 2026-11-12
 
 **THE JOB'S ENTRY WAS OWNED BY THE ONE PIECE THAT WAS FORBIDDEN TO
