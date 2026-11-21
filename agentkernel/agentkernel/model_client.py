@@ -30,6 +30,23 @@ log = logging.getLogger("agentkernel.model_client")
 class ToolCall:
     name: str
     arguments: dict[str, Any]
+    # v2.2.304. THE ARGUMENTS AS THEY ARRIVED.
+    #
+    # Every parser in this file used to read the provider's arguments
+    # string with ``json.loads`` inside a bare ``except: arguments = {}``.
+    # A call whose arguments did not survive as JSON -- a truncated plan,
+    # a payload too large to arrive whole -- therefore became an EMPTY
+    # DICT: indistinguishable from a call that never carried anything,
+    # and the raw text was thrown away, so nothing downstream could say
+    # what had actually arrived.
+    #
+    # Live, on the deployed v2.2.303 build: the customer's LumiGreet job
+    # (3f32a037). The COO was told to plan twenty-eight files in ONE tool
+    # call, each carrying the whole brief -- about 240 KB of JSON. The
+    # call came back with no arguments at all, the kernel could not say
+    # so, and the refusal told the COO "there is nothing to plan". The
+    # job never started.
+    raw_arguments: str = ""
 
 
 @dataclass
@@ -290,6 +307,25 @@ def _is_truncated_response(resp: "ModelResponse") -> bool:
     return reason in _TRUNCATED_FINISH_REASONS
 
 
+def _arguments_carry_something(raw: Any) -> bool:
+    """True when the raw arguments text carries SOMETHING.
+
+    v2.2.304. The text of a tool call's arguments is kept, so the kernel
+    can tell "the call carried nothing" apart from "the call carried
+    something the kernel could not read".
+
+    But an empty JSON object carries nothing: ``"{}"`` is a call with no
+    arguments, exactly like an empty string. So it must NOT count as an
+    action -- v2.2.155 says a call whose arguments never arrived is not
+    an action, and a cut-off answer that produced one must make the
+    chain move on rather than be accepted as an answer.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return False
+    return text not in ("{}", "null", "[]", '""', "''")
+
+
 def _has_usable_action(resp: "ModelResponse") -> bool:
     """True when the response carries an action the kernel can act on.
 
@@ -299,6 +335,13 @@ def _has_usable_action(resp: "ModelResponse") -> bool:
     """
     for tc in getattr(resp, "tool_calls", None) or []:
         if getattr(tc, "arguments", None):
+            return True
+        # v2.2.304. Arguments that ARRIVED but did not parse are still an
+        # ACTION: the model tried to act and the payload did not survive.
+        # Treating it as a cut-off answer hides the very fact the refusal
+        # needs to name. An empty object still carries nothing, so it does
+        # not count.
+        if _arguments_carry_something(getattr(tc, "raw_arguments", "")):
             return True
     return False
 
@@ -355,6 +398,37 @@ def _tool_name(raw: Any) -> str:
             name = name[len(prefix):].strip()
             break
     return name
+
+
+def _parse_tool_arguments(raw: Any) -> tuple[dict[str, Any], str]:
+    """The arguments of a tool call, AND the raw text they arrived as.
+
+    v2.2.304. The raw text is KEPT.
+
+    The old parsers read the provider's arguments string with
+    ``json.loads`` inside a bare ``except: arguments = {}``. Two very
+    different facts became the same empty dict: "the call carried
+    nothing" and "the call carried something the kernel could not read".
+    The second one is the one that matters -- it means the model TRIED
+    to act and the plan did not fit -- and it was invisible.
+
+    So the parse never throws the text away. A caller that wants to know
+    what actually arrived asks for the raw text.
+    """
+    if raw is None:
+        return {}, ""
+    text = raw if isinstance(raw, str) else str(raw)
+    if not text.strip():
+        return {}, ""
+    try:
+        parsed = json.loads(text)
+    except Exception:  # noqa: BLE001 -- malformed JSON is not a crash
+        return {}, text
+    if not isinstance(parsed, dict):
+        # A JSON document that is not an object is not a set of
+        # arguments. Keep the text so the refusal can show it.
+        return {}, text
+    return parsed, text
 
 
 # ---------- v2.2.141: the kernel owns the retry policy ----------
@@ -2475,12 +2549,11 @@ class RealModelClient:
         tool_calls: list[ToolCall] = []
         if getattr(choice.message, "tool_calls", None):
             for tc in choice.message.tool_calls:
-                try:
-                    args = json.loads(tc.function.arguments or "{}")
-                except Exception:
-                    args = {}
+                args, raw = _parse_tool_arguments(
+                    getattr(tc.function, "arguments", None))
                 tool_calls.append(ToolCall(name=_tool_name(tc.function.name),
-                                      arguments=args))
+                                           arguments=args,
+                                           raw_arguments=raw))
         return ModelResponse(
             text=choice.message.content or "",
             tool_calls=tool_calls,
@@ -2520,8 +2593,14 @@ class RealModelClient:
             if block.type == "text":
                 text_parts.append(block.text)
             elif block.type == "tool_use":
+                _args = block.input if isinstance(block.input, dict) else {}
+                try:
+                    _raw = json.dumps(block.input, default=str)
+                except Exception:  # noqa: BLE001
+                    _raw = ""
                 tool_calls.append(ToolCall(name=_tool_name(block.name),
-                                      arguments=block.input or {}))
+                                           arguments=_args,
+                                           raw_arguments=_raw))
         return ModelResponse(
             text="\n".join(text_parts),
             tool_calls=tool_calls,
@@ -2810,14 +2889,10 @@ class RealModelClient:
         tool_calls: list[ToolCall] = []
         for index in sorted(calls):
             slot = calls[index]
-            try:
-                arguments = json.loads(slot["arguments"] or "{}")
-            except Exception:  # noqa: BLE001
-                arguments = {}
-            if not isinstance(arguments, dict):
-                arguments = {}
+            arguments, raw = _parse_tool_arguments(slot["arguments"])
             tool_calls.append(ToolCall(name=_tool_name(slot["name"]),
-                                       arguments=arguments))
+                                       arguments=arguments,
+                                       raw_arguments=raw))
         extra: dict[str, Any] = {}
         if reasoning:
             extra["reasoning_details"] = [reasoning[k] for k in sorted(reasoning)]
@@ -2916,12 +2991,11 @@ class RealModelClient:
             tool_calls: list[ToolCall] = []
             if getattr(choice.message, "tool_calls", None):
                 for tc in choice.message.tool_calls:
-                    try:
-                        args = json.loads(tc.function.arguments or "{}")
-                    except Exception:
-                        args = {}
+                    args, raw = _parse_tool_arguments(
+                        getattr(tc.function, "arguments", None))
                     tool_calls.append(ToolCall(name=_tool_name(tc.function.name),
-                                      arguments=args))
+                                               arguments=args,
+                                               raw_arguments=raw))
             return ModelResponse(
                 text=text,
                 tool_calls=tool_calls,
@@ -2990,13 +3064,12 @@ class RealModelClient:
                 break
         tool_calls = []
         for tc in msg.get("tool_calls") or []:
-            try:
-                args = json.loads(tc.get("function", {}).get("arguments") or "{}")
-            except Exception:
-                args = {}
+            args, raw = _parse_tool_arguments(
+                (tc.get("function") or {}).get("arguments"))
             tool_calls.append(ToolCall(
                 name=_tool_name(tc.get("function", {}).get("name", "")),
                 arguments=args,
+                raw_arguments=raw,
             ))
         usage = raw.get("usage") or {}
         return ModelResponse(
@@ -3028,12 +3101,11 @@ class RealModelClient:
         tool_calls: list[ToolCall] = []
         if getattr(choice.message, "tool_calls", None):
             for tc in choice.message.tool_calls:
-                try:
-                    args = json.loads(tc.function.arguments or "{}")
-                except Exception:
-                    args = {}
+                args, raw = _parse_tool_arguments(
+                    getattr(tc.function, "arguments", None))
                 tool_calls.append(ToolCall(name=_tool_name(tc.function.name),
-                                      arguments=args))
+                                           arguments=args,
+                                           raw_arguments=raw))
         return ModelResponse(
             text=choice.message.content or "",
             tool_calls=tool_calls,

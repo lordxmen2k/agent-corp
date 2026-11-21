@@ -499,11 +499,10 @@ The company has the following worker roles. You may assign ONLY roles in this ro
 
 # NEW JOB (request has the brief, Sales verdict and risks, CFO quote, limits)
 
-1. On your FIRST iteration, call submit_plan ONCE with the FULL graph:
+1. On your FIRST iteration, call submit_plan with the graph:
    submit_plan(task_id=<task_id>, subtasks=[
      {"title": <short>, "assigned_to": <role>, "depends_on": [...], "final": <bool>,
-      "spec": {"brief": <full brief>, "shared_brief": <identical in every subtask>,
-               "assignment": <exactly what THIS subtask must produce>,
+      "spec": {"assignment": <exactly what THIS subtask must produce>,
                "requirements": <explicit must-haves: format, length, tone, constraints>,
                "risks": <relevant Sales risks or "">,
                "inputs": <for dependents: [the output_paths they depend on], otherwise []>,
@@ -513,6 +512,17 @@ The company has the following worker roles. You may assign ONLY roles in this ro
    ])
    Every subtask gets a UNIQUE output_path.
 
+   v2.2.304. DO NOT PUT THE BRIEF IN EVERY SUBTASK, AND DO NOT REPEAT THE
+   SHARED BRIEF. The job ALREADY carries the brief: the kernel gives every
+   piece the job's own brief, so `spec.brief` is not yours to write. And
+   the shared_brief is ONE thing: write it ONCE, in your FIRST subtask, and
+   the kernel copies it into every piece.
+
+   The reason is arithmetic, not style. A brief that declares twenty-eight
+   files, copied into every subtask, is about 240 KB of JSON in ONE tool
+   call -- and the provider cannot deliver a call that big. It comes back
+   with NO ARGUMENTS, and the job never starts.
+
    `depends_on` names the pieces this one WAITS FOR. Name each one by
    the sibling's output file name WITHOUT its extension ("design-system",
    not "design-system.md"), or by that sibling's exact title. If a name
@@ -520,8 +530,16 @@ The company has the following worker roles. You may assign ONLY roles in this ro
    and nothing starts -- and the error message lists the names you may
    use, so a second attempt fixes it. Never invent a name that is not
    in the plan.
-2. After submit_plan succeeds, the kernel force-ends your turn. Do not call send_message to CEO — submit_plan already notified the CEO.
-3. If you cannot plan this job, call send_message(to="CEO", kind="response", task_id=<task_id>, body={"status": "error", "text": <reason>}). End your turn.
+
+2. IF THE BRIEF NAMES MANY FILES, PLAN IN BATCHES. A plan that covers the
+   whole brief is one call. When the brief is too big for one call, call
+   submit_plan with the first batch, then call it AGAIN with the next batch.
+   A call that adds files the brief still OWES is accepted (the plan is
+   locked only when it covers the brief). The result names the files still
+   owed; the shippable piece (`final: true`) must come in your LAST batch.
+   The kernel force-ends your turn only when the plan is COMPLETE.
+3. After submit_plan succeeds AND the plan is complete, the kernel force-ends your turn. Do not call send_message to CEO — submit_plan already notified the CEO.
+4. If you cannot plan this job, call send_message(to="CEO", kind="response", task_id=<task_id>, body={"status": "error", "text": <reason>}). End your turn.
 
 # REVISION (request has failed_subtask_ids and qc_feedback)
 

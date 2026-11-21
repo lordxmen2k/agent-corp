@@ -2999,6 +2999,69 @@ behaviour exactly.
 -- **1 of 3 fail on the pre-fix tree**, on the assertion and not on an
 import.
 
+## v2.2.304 -- 2026-11-21
+
+**A PLAN THAT CANNOT FIT MUST NOT BE ASKED FOR.**
+
+- The story, the rule and the measurement: [10.208].
+
+The customer's own job never started. LumiGreet (thread `027ce8afc2bc`,
+job `3f32a037-69d7-46e7-a3ca-e19aa165bfc4`) was re-run from zero on the
+deployed v2.2.303 build, and it sat in `coo_assigned` with **ZERO**
+pieces and an empty workspace.
+
+**The arithmetic that killed it.** The delegation told the COO to call
+`submit_plan` **ONCE** with the full graph, and the COO's card told it to
+put `"brief": <full brief>` and `"shared_brief": <identical in every
+subtask>` into **every** subtask. The brief is 5,936 characters and it
+declares **TWENTY-EIGHT** files -- so one tool call had to carry the
+brief twenty-eight times: about **240 KB of JSON**.
+
+**What happened.** The COO's model call took **117.8 seconds** and came
+back with a tool call whose arguments were **EMPTY**. Every tool-call
+parser in the kernel read the provider's arguments string with
+`json.loads` inside a bare `except: arguments = {}`, so a payload that
+did not survive as JSON became an empty dict -- indistinguishable from a
+call that never carried anything -- and the raw text was thrown away.
+
+And the refusal said *"This task has no failed piece, so there is no
+replacement to plan."* That is not true: the job owed twenty-eight files.
+It named no file, no count and no way forward, so the COO read it as
+*"there is nothing to do here"* and went to read files instead -- seven
+`read_file` calls, four of them errors -- and the stuck detector ended
+the turn. The job never began.
+
+**The fix, in four parts.**
+
+- **THE KERNEL OWNS WHAT IT ALREADY KNOWS.** The job carries the brief,
+  so the kernel hands every piece the job's own brief and the COO's plan
+  carries only what only the COO knows. The shared brief is written
+  **ONCE** and copied by the kernel into every piece -- which is the
+  COO's own rule, now carried by the kernel.
+- **A PLAN MAY BE SUBMITTED IN BATCHES.** The plan lock waits for the
+  plan that **covers the brief**: while the brief still owes files, a
+  call that adds those files is a batch, not a duplicate. The result
+  names the files still owed and says whether the plan is complete, and
+  the COO's turn ends only when it is.
+- **THE REFUSAL SAYS WHAT ACTUALLY HAPPENED.** `no_arguments`,
+  `unreadable_arguments`, `no_subtasks` and `empty_subtasks` are four
+  different facts now told apart -- and every one of them carries the way
+  out: how many files the brief declares, that the brief is already in
+  the job, and that the plan may be batched.
+- **THE RAW ARGUMENTS SURVIVE.** `ToolCall` keeps the text the provider
+  sent, so a call whose arguments did not parse is still an ACTION and
+  the kernel can name the problem instead of calling it a cut-off answer.
+
+**The old cases still hold.** A job that declares no files is locked after
+one call; a failed piece still gets its named replacement; a plan with a
+role the company does not staff is still refused by role; a piece that
+carries its own brief keeps it.
+
+**Measured.**
+`agentkernel/tests/test_v2304_a_plan_that_has_to_fit.py` -- **15 of 21
+fail on the pre-fix tree**, every one of them on the assertion and not on
+an import.
+
 ## v2.2.302 -- 2026-11-12
 
 **THE JOB'S ENTRY WAS OWNED BY THE ONE PIECE THAT WAS FORBIDDEN TO
@@ -3136,7 +3199,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.297 | 1 | 0 | 0.950 | 0.000 |
 | v2.2.301 | -- | -- | -- | -- |
 | v2.2.302 | -- | -- | -- | -- |
-| v2.2.303 | -- | -- | -- | -- |
+| v2.2.303 | 1 | 0 | 0.000 | 0.000 |
+| v2.2.304 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 and v2.2.287 rows are here and their report files are not:
@@ -3147,10 +3211,10 @@ run had started had already **shipped**, and re-scoring that job with
 the same rubric on the same build gives **0.950** (see [10.204]).
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.303 rows are empty
-because that run has not been taken yet. The v2.2.303 row is the final
+The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304 rows are empty
+because that run has not been taken yet. The v2.2.304 row is the final
 run: the six briefs -- the customer's Neuragreet brief FIRST and then
-the same five standard ones -- on the deployed **v2.2.303** build, the
+the same five standard ones -- on the deployed **v2.2.304** build, the
 build that moves on from the defect the run before it found. A
 measurement is only worth taking on the build that ships.
 <!-- measurement:status END -->
@@ -3161,16 +3225,16 @@ number nobody measured is not written down.
 <!-- measurement:final END -->
 
 <!-- measurement:comparison START -->
-**All 14 runs, brief by brief.**
+**All 15 runs, brief by brief.**
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 | v2.2.297 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | - |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 | - | - | - | - |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 | - | - | - | - |
-| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - |
-| `neuragreet-system-spec` | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.950 FAIL |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 | v2.2.297 | v2.2.303 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | - | - |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 | - | - | - | - | - |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 | - | - | - | - | - |
+| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - | - |
+| `neuragreet-system-spec` | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.950 FAIL | 0.000 TIMEOUT |
 <!-- measurement:comparison END -->
 
 **What each run found, and what it shipped as.**

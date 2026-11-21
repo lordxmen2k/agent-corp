@@ -563,6 +563,13 @@ class ToolContext:
     # provider) and hands it down through the context, so the MESSAGE
     # path and the AUTO hand-off path read the SAME fact.
     turn_provider_refused: bool = False
+    # v2.2.304. THE ARGUMENTS OF THE CALL IN FLIGHT, AS THEY ARRIVED.
+    #
+    # The Agent sets this before every tool call. It is the raw text the
+    # provider sent, and it is what lets a refusal say "your call carried
+    # nothing" apart from "your call carried something the kernel could
+    # not read" -- two facts that used to be the same empty dict.
+    raw_tool_arguments: str = ""
 
 
 # ---- ONE company root ------------------------------------------------------
@@ -4816,7 +4823,210 @@ def _plan_target_task(ctx: ToolContext, task_id: str) -> str:
     return target
 
 
-def _empty_plan_refusal(task_id: str, ctx: ToolContext) -> dict[str, Any]:
+def _plan_way_out(task_id: str, ctx: ToolContext) -> str:
+    """THE WAY OUT of an empty plan, in the words the COO needs.
+
+    v2.2.304. THE KERNEL OWNS WHAT IT ALREADY KNOWS.
+
+    Live, on the deployed v2.2.303 build: the customer's LumiGreet job
+    (``3f32a037``). The COO was told to plan TWENTY-EIGHT files in ONE
+    tool call, and the COO's card said to put ``"brief": <full brief>`` in
+    EVERY subtask. The brief is 5,936 characters, so that one call
+    carried the brief twenty-eight times -- about 240 KB of JSON. The
+    provider could not deliver it: the call came back with no arguments
+    at all, and the refusal the COO got said "This task has no failed
+    piece, so there is no replacement to plan" -- which is not true. The
+    job owed twenty-eight files.
+
+    So the way out says three things the COO cannot guess:
+
+    * HOW MANY files the brief declares;
+    * that the brief is ALREADY in the job, so the COO must not copy it
+      into every piece -- the kernel hands each piece the job's brief;
+    * that the plan may be submitted in BATCHES, and the plan is locked
+      only when it covers the brief.
+    """
+    declared: list[str] = []
+    try:
+        from . import brief as brief_contract
+        parent = ctx.tasks.get(str(task_id or ""))
+        contract = brief_contract.contract_for(
+            getattr(parent, "spec", None) or {})
+        declared = [str(x) for x in (contract.get("required_files") or [])]
+    except Exception:  # noqa: BLE001 -- the refusal must never crash
+        log.exception("could not read the declared files of %s",
+                      str(task_id)[:8])
+    if not declared:
+        return ("Call submit_plan again with the pieces the brief needs -- "
+                "one piece per file, each with its own output_path. The "
+                "brief is already in the job, so do NOT copy it into every "
+                "piece: each piece's spec needs only assignment, "
+                "requirements, risks, inputs, output_path and the "
+                "shared_brief (write the shared_brief ONCE, in your first "
+                "piece -- the kernel copies it into every piece).")
+    return (
+        "This job's brief declares %d file(s) and they are still owed: one "
+        "piece per file, each with its own output_path. The brief is "
+        "ALREADY in the job, so do NOT copy it into every piece -- the "
+        "kernel gives each piece the job's brief. Each piece's spec needs "
+        "only: assignment, requirements, risks, inputs, output_path, and "
+        "the shared_brief (write the shared_brief ONCE, in your first "
+        "piece -- the kernel copies it into every piece). You may submit "
+        "the plan in BATCHES: call submit_plan with the first batch, then "
+        "call it again with the next batch while files are still owed. The "
+        "plan is locked only when it covers the brief."
+        % len(declared)
+    )
+
+
+def _refuse_locked_plan(task_id: str, ctx: ToolContext,
+                        existing: list[dict[str, Any]]) -> dict[str, Any]:
+    """The answer to a SECOND plan for a job whose plan is already locked.
+
+    v2.2.24 / v2.2.153 / v2.2.163. The refusal names the FILE the
+    replacement must target (read by the ONE reader, because the plan's
+    path may live in ``spec.requirements.output_path``) and says that a
+    corrected plan is welcome. The agent's turn-stop rule honours the
+    ``correctable`` flag; the stall rule still ends a turn that repeats
+    the SAME answer.
+
+    v2.2.304. The message also says what a BATCH is, because the plan
+    lock now waits for the plan that covers the brief: a call that adds
+    files the brief still owes is a batch and is accepted, and the model
+    has to know that to use it.
+    """
+    # v2.2.24: if this task has a failed subtask, the model is
+    # probably trying to plan a REVISION and simply forgot
+    # spec.revision_of. Say so, instead of the bare "already
+    # submitted" note that leaves the model with nothing to do.
+    try:
+        failed_here = [s.id for s in ctx.tasks.all_subtasks(parent_id=task_id)
+                       if s.state == "failed"]
+    except Exception:  # noqa: BLE001
+        failed_here = []
+    note = (f"plan already locked for task {task_id}: "
+            f"{len(existing)} subtasks. Do NOT call submit_plan again with "
+            "the same pieces.")
+    correctable = False
+    if failed_here:
+        targets: list[str] = []
+        try:
+            for s in ctx.tasks.all_subtasks(parent_id=task_id):
+                if s.id not in failed_here:
+                    continue
+                path = piece_output_path(
+                    getattr(s, "spec", None) or {},
+                    str(getattr(s, "deliverable_path", "") or ""))
+                if path and path not in targets:
+                    targets.append(path)
+        except Exception:  # noqa: BLE001
+            log.exception("could not name the file of the failed piece")
+        note += (
+            " This task has a failed subtask "
+            f"({', '.join(i[:8] for i in failed_here)}). If you are "
+            "planning a REVISION, each replacement subtask MUST set "
+            "spec.revision_of to the failed subtask id and "
+            "spec.qc_feedback to the QC notes, and MUST reuse that "
+            "subtask's output_path."
+        )
+        if targets:
+            note += (" That output_path is: " + ", ".join(targets) + ".")
+        correctable = True
+    else:
+        # v2.2.304. The plan may still be INCOMPLETE -- the brief may
+        # still owe files this plan does not name. Say so, so the model
+        # can add them in a BATCH instead of giving up on the job.
+        note += (" " + _plan_way_out(task_id, ctx))
+    return {
+        "task_id": task_id,
+        "already_submitted": True,
+        "correctable": correctable,
+        "subtask_ids": [p.get("subtask_id") for p in existing],
+        "subtasks": existing,
+        "note": note,
+    }
+
+
+def _batch_items_for_a_job(ctx: Any, task_id: str,
+                            plan_items: Any) -> list[dict[str, Any]] | None:
+    """The items of a call that ADDS to a plan the job already has.
+
+    v2.2.304. THE PLAN LOCK WAITS FOR THE PLAN THAT COVERS THE BRIEF.
+
+    Live, on the deployed v2.2.303 build: the customer's LumiGreet job
+    (``3f32a037``) declares TWENTY-EIGHT files, and the COO was told to
+    plan them in ONE tool call -- one call carrying the brief twenty-eight
+    times, about 240 KB of JSON. The provider could not deliver it, and
+    the job never started.
+
+    So a plan may be submitted in BATCHES. But a batch is narrow on
+    purpose:
+
+    * the job must DECLARE files and some of them must still be OWED --
+      a job that declares nothing is locked after one call, exactly as
+      before (``test_submit_plan_idempotent``, ``test_turn_stop``);
+    * every item must write a file the brief still OWES, so a batch can
+      never give one file two owners;
+    * the shippable piece (``final``) may only come in the LAST batch,
+      because it delivers the package of the whole set.
+
+    Returns the items when the call IS a batch, and None when it is not.
+    """
+    items = [it for it in (plan_items or []) if isinstance(it, dict)]
+    if not items:
+        return None
+    try:
+        from . import brief as brief_contract
+        from .paths import job_relative_name, owed_declared_files
+        parent = ctx.tasks.get(str(task_id or ""))
+        contract = brief_contract.contract_for(
+            getattr(parent, "spec", None) or {})
+        declared = [str(x) for x in (contract.get("required_files") or [])]
+    except Exception:  # noqa: BLE001 -- a batch check must never crash
+        log.exception("could not read the declared files of %s",
+                      str(task_id)[:8])
+        return None
+    if not declared:
+        return None
+    try:
+        owed = owed_declared_files(ctx.tasks, str(task_id or ""), declared)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the owed files of %s",
+                      str(task_id)[:8])
+        return None
+    owed_names = {job_relative_name(str(o.get("file") or ""),
+                                    str(task_id or "")).lower()
+                  for o in (owed or [])}
+    owed_names.discard("")
+    covered: set[str] = set()
+    finals = 0
+    for it in items:
+        spec = it.get("spec") if isinstance(it.get("spec"), dict) else {}
+        out = piece_output_path(spec, str(it.get("output_path") or ""))
+        name = job_relative_name(out, str(task_id or "")).lower()
+        if bool(it.get("final")):
+            finals += 1
+            continue
+        if not name or name not in owed_names:
+            # The piece writes a file the brief does not still owe, so it
+            # would give one file two owners.
+            return None
+        covered.add(name)
+    if finals > 1:
+        return None
+    if finals and (owed_names - covered):
+        # The shippable piece delivers the package of the WHOLE set, so
+        # it may only come in the last batch -- and it may come in a
+        # batch of its OWN once every file is owned, because it owns no
+        # file of the set.
+        return None
+    if not covered and not finals:
+        return None
+    return items
+
+
+def _empty_plan_refusal(task_id: str, ctx: ToolContext,
+                         raw_args: Any = None) -> dict[str, Any]:
     """An empty plan is a CORRECTION, not a dead end.
 
     v2.2.159. The live Tico Coffee brew calculator (job ``db281b55``)
@@ -4841,22 +5051,72 @@ def _empty_plan_refusal(task_id: str, ctx: ToolContext) -> dict[str, Any]:
 
     This is the v2.2.153 rule applied to the refusal that had been
     left behind: a refusal that says HOW TO FIX IT is a CORRECTION.
+
+    v2.2.304. AND THE REFUSAL MUST SAY WHAT ACTUALLY HAPPENED.
+
+    Live, on the deployed v2.2.303 build: the customer's LumiGreet job
+    (``3f32a037``). The COO's call arrived with NO ARGUMENTS and the
+    answer was::
+
+        submit_plan requires a non-empty 'subtasks' list
+        This task has no failed piece, so there is no replacement to plan.
+
+    which is not true -- the job owed TWENTY-EIGHT files -- and it names
+    no file, no count and no way forward. The COO read it as "there is
+    nothing to do here" and went to read files instead: seven read_file
+    calls, four of them errors, and the stuck detector ended the turn.
+    The job never started.
+
+    So the refusal now names WHICH of four things happened -- nothing at
+    all, something unreadable, no 'subtasks' key, or an empty list -- and
+    every one of them carries the way out.
     """
+    raw = raw_args if isinstance(raw_args, dict) else {}
+    extra = ""
+    raw_text = str(getattr(ctx, "raw_tool_arguments", "") or "")
+    if not raw:
+        if raw_text.strip() and raw_text.strip() not in ("{}", "null", "[]"):
+            refused = "unreadable_arguments"
+            error = ("submit_plan was called with arguments the kernel "
+                     "could not read: they did not arrive as JSON.")
+            extra = (" What did arrive was %d character(s), starting: %r"
+                     % (len(raw_text), raw_text[:200]))
+        else:
+            refused = "no_arguments"
+            error = ("submit_plan was called with NO ARGUMENTS -- your tool "
+                     "call carried nothing at all.")
+    elif "subtasks" not in raw:
+        refused = "no_subtasks"
+        error = ("submit_plan was called without a 'subtasks' list -- your "
+                 "call carried arguments, but not the pieces.")
+    else:
+        refused = "empty_subtasks"
+        error = ("submit_plan requires a non-empty 'subtasks' list -- the "
+                 "list you sent was empty.")
+
+    way_out = _plan_way_out(task_id, ctx)
     replacements = failed_piece_replacements(
         ctx.tasks, _plan_target_task(ctx, task_id),
         hash_reader=_ctx_hash_reader(ctx))
     if not replacements:
-        # Nothing has failed, so there is no revision to plan and the
-        # bare error is the whole truth. Do not invent a way out.
+        # Nothing has failed, so there is no revision to plan -- but the
+        # JOB still owes files, and the way out names them.
+        #
+        # The ``refused`` marker is what keeps this answer from counting
+        # against the model: the stuck-on-errors guard reads it as "the
+        # kernel refused, and the refusal says what to do" (v2.2.161).
+        # That is the difference between the COO reading this and
+        # planning, and the COO reading it and reading files instead --
+        # which is what killed the customer's job.
         return {
-            "error": "submit_plan requires a non-empty 'subtasks' list",
-            "note": ("This task has no failed piece, so there is no "
-                     "replacement to plan. Call submit_plan with the "
-                     "pieces the brief needs."),
+            "error": error + extra,
+            "refused": refused,
+            "note": way_out,
         }
     payload = replacement_plan_payload(replacements)
     return {
-        "error": "submit_plan requires a non-empty 'subtasks' list",
+        "error": error + extra,
+        "refused": refused,
         "correctable": True,
         "failed_subtask_ids": [r["subtask_id"] for r in replacements],
         "replacements": replacements,
@@ -4869,10 +5129,10 @@ def _empty_plan_refusal(task_id: str, ctx: ToolContext) -> dict[str, Any]:
             "spec.revision_of (the piece it replaces) and "
             "spec.qc_feedback (the notes that failed it, verbatim). "
             "A plan that carries spec.revision_of is a REVISION and is "
-            "accepted even though this task's plan is already locked."
+            "accepted even though this task's plan is already locked. "
             % (len(replacements),
                ", ".join(r["subtask_id"] for r in replacements))
-        ),
+        ) + " " + way_out,
     }
 
 
@@ -5049,7 +5309,19 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
 
     Idempotent: second call for the same task_id returns
     already_submitted=True with the existing plan.
+
+    v2.2.304. AND A PLAN MAY BE SUBMITTED IN BATCHES.
+
+    The plan lock waits for the plan that COVERS the brief: while the
+    brief still owes files, a call that adds those files is a batch, not
+    a duplicate. A job that declares nothing is locked after one call,
+    exactly as before.
     """
+    # v2.2.304. THE ARGUMENTS AS THEY ARRIVED. The refusal has to be able
+    # to say "your call carried nothing" apart from "your call carried
+    # something the kernel could not read", and that difference is only
+    # here -- before the kernel fills anything in.
+    raw_args: dict[str, Any] = dict(args) if isinstance(args, dict) else {}
     task_id = args.get("task_id")
     plan_items = args.get("subtasks") or []
     task_id_filled_in = False
@@ -5094,7 +5366,7 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             "planning for (%s).", task_id[:8],
         )
     if not plan_items or not isinstance(plan_items, list):
-        return _empty_plan_refusal(task_id, ctx)
+        return _empty_plan_refusal(task_id, ctx, raw_args=raw_args)
     # v0.8.18.2: reject if the COO's submit_plan targets a different
     # task than the one it's currently planning for. Without this,
     # the model can hallucinate a task_id from earlier context and
@@ -5276,68 +5548,25 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # Idempotency: if a plan is already locked for this task, return
     # the existing plan ids. A revision plan is exempt: it is a
     # deliberate re-plan, not a duplicate.
+    #
+    # v2.2.304. AND A BATCH IS EXEMPT TOO. The plan lock waits for the
+    # plan that COVERS the brief: while the brief still owes files, a
+    # call that adds those files is a batch, not a duplicate. The
+    # customer's LumiGreet job (3f32a037) declares twenty-eight files,
+    # and one tool call could not carry them all.
+    existing_plan: list[dict[str, Any]] = []
+    is_batch = False
     if ctx.bus.is_plan_locked(task_id) and not is_revision:
         existing = ctx.bus.get_existing_plan(task_id) or []
-        # v2.2.24: if this task has a failed subtask, the model is
-        # probably trying to plan a REVISION and simply forgot
-        # spec.revision_of. Say so, instead of the bare "already
-        # submitted" note that leaves the model with nothing to do.
-        try:
-            failed_here = [s.id for s in ctx.tasks.all_subtasks(parent_id=task_id)
-                           if s.state == "failed"]
-        except Exception:  # noqa: BLE001
-            failed_here = []
-        note = (f"plan already locked for task {task_id}: "
-                f"{len(existing)} subtasks. Do NOT call submit_plan again.")
-        # v2.2.153. A refusal that says HOW TO FIX IT is a CORRECTION,
-        # not a dead end.
-        #
-        # Live: task cfc2db7b. The CEO asked the COO for a replacement
-        # piece, the COO called submit_plan, and the kernel answered
-        # "already_submitted" -- and the agent then ENDED THE TURN on
-        # the same tool call that had just told the model exactly what
-        # was missing from its plan. The model never got to act on the
-        # correction, the job had no replacement piece, and it died at
-        # the re-ask cap with a complete deliverable on disk.
-        #
-        # So the refusal names the FILE the replacement must target (read
-        # by the ONE reader, because the plan's path may live in
-        # spec.requirements.output_path) and says that a corrected plan
-        # is welcome. The agent's turn-stop rule honours that flag; the
-        # stall rule still ends a turn that repeats the SAME answer.
-        correctable = False
-        if failed_here:
-            targets: list[str] = []
-            try:
-                for s in ctx.tasks.all_subtasks(parent_id=task_id):
-                    if s.id not in failed_here:
-                        continue
-                    path = piece_output_path(
-                        getattr(s, "spec", None) or {},
-                        str(getattr(s, "deliverable_path", "") or ""))
-                    if path and path not in targets:
-                        targets.append(path)
-            except Exception:  # noqa: BLE001
-                log.exception("could not name the file of the failed piece")
-            note += (
-                " This task has a failed subtask "
-                f"({', '.join(i[:8] for i in failed_here)}). If you are "
-                "planning a REVISION, each replacement subtask MUST set "
-                "spec.revision_of to the failed subtask id and "
-                "spec.qc_feedback to the QC notes, and MUST reuse that "
-                "subtask's output_path."
-            )
-            if targets:
-                note += (" That output_path is: " + ", ".join(targets) + ".")
-            correctable = True
-        return {
-            "task_id": task_id,
-            "already_submitted": True,
-            "correctable": correctable,
-            "subtask_ids": [p.get("subtask_id") for p in existing],
-            "subtasks": existing,
-            "note": note,
-        }
+        if _batch_items_for_a_job(ctx, task_id, plan_items):
+            is_batch = True
+            existing_plan = list(existing)
+            log.info(
+                "submit_plan: task %s is adding a BATCH to a plan of %d "
+                "piece(s) -- the brief still owes files",
+                str(task_id)[:8], len(existing))
+        else:
+            return _refuse_locked_plan(task_id, ctx, existing)
 
     # Clear planning_active so the CEO can re-delegate if the plan
     # is later rejected.
@@ -5597,6 +5826,49 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             }
         seen_titles[t] = idx
 
+    # v2.2.304. THE PLAN DOES NOT REPEAT THE BRIEF.
+    #
+    # Live, on the deployed v2.2.303 build: the customer's LumiGreet job
+    # (3f32a037) declares TWENTY-EIGHT files, and the COO's card said to
+    # put `"brief": <full brief>` in EVERY subtask. The brief is 5,936
+    # characters, so one tool call had to carry it twenty-eight times --
+    # about 240 KB of JSON. The provider could not deliver it: the call
+    # came back with no arguments, and the job never started.
+    #
+    # The job ALREADY carries the brief, and the kernel already knows it.
+    # So the kernel hands each piece the job's brief, and the COO's plan
+    # carries only what only the COO knows: the assignment, the
+    # requirements, the risks, the inputs, the output_path, and the
+    # shared brief.
+    #
+    # The shared brief is ONE thing, written once. The COO's own rule
+    # says "write a shared_brief once and put it identically in every
+    # subtask spec" -- so the kernel does the putting.
+    try:
+        from . import brief as brief_contract
+        _parent = ctx.tasks.get(str(task_id or ""))
+        _job_brief = brief_contract.brief_text(
+            getattr(_parent, "spec", None) or {})
+    except Exception:  # noqa: BLE001 -- the plan must never crash
+        log.exception("could not read the brief of %s", str(task_id)[:8])
+        _job_brief = ""
+    _shared_brief = ""
+    for _it in valid_items:
+        _sp = _it.get("spec") if isinstance(_it.get("spec"), dict) else {}
+        _sb = _sp.get("shared_brief")
+        if isinstance(_sb, str) and _sb.strip():
+            _shared_brief = _sb
+            break
+    if (_job_brief or _shared_brief) and not is_revision:
+        for _it in valid_items:
+            _sp = _it.get("spec")
+            if not isinstance(_sp, dict):
+                continue
+            if _job_brief and not str(_sp.get("brief") or "").strip():
+                _sp["brief"] = _job_brief
+            if _shared_brief and not str(_sp.get("shared_brief") or "").strip():
+                _sp["shared_brief"] = _shared_brief
+
     # Phase 2: create all subtasks (in memory, not yet dispatched).
     # We translate `depends_on_titles` (human-readable) to
     # `depends_on` (id-based) after all subtasks exist.
@@ -5791,6 +6063,21 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         (s.id, s.title or "", piece_spec(s).get("output_path", "") or "")
         for s, _item in created
     ]
+    if is_batch:
+        # v2.2.304. A BATCH MAY DEPEND ON AN EARLIER BATCH. The shipper
+        # of the package comes in the last batch and waits for the pieces
+        # the earlier batches made, and a dependency it names is a title
+        # from a batch that is already locked.
+        try:
+            _made = {s.id for s, _ in created}
+            for s in ctx.tasks.all_subtasks(parent_id=task_id):
+                if s.id in _made:
+                    continue
+                candidates.append((s.id, s.title or "",
+                                   piece_spec(s).get("output_path", "") or ""))
+        except Exception:  # noqa: BLE001
+            log.exception("submit_plan: could not read the earlier pieces "
+                          "of %s", str(task_id)[:8])
     for sub, item in created:
         siblings = [c for c in candidates if c[0] != sub.id]
         wanted: list[str] = []
@@ -6072,6 +6359,12 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         })
 
     # Phase 5: lock the plan
+    #
+    # v2.2.304. A BATCH ADDS TO THE PLAN. The record the job keeps is
+    # the WHOLE plan, so the reconcile below does not supersede the
+    # pieces the earlier batches created.
+    if is_batch and existing_plan:
+        plan_record = list(existing_plan) + plan_record
     ctx.bus.lock_plan(task_id, plan_record)
 
     # v2.2.57: a re-plan drops the pieces of the plan it replaces.
@@ -6117,6 +6410,27 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     refused_ids = {str(r.get("subtask_id")) for r in refused}
     deferred = [s.id for s, _ in created
                 if s.id not in dispatched and s.id not in refused_ids]
+    # v2.2.304. WHAT THE BRIEF STILL OWES.
+    #
+    # The plan is only COMPLETE when every file the brief declares has an
+    # owner. Until then the COO's turn must go on, because a plan that
+    # stops short leaves the customer a deliverable with holes in it.
+    owed_files: list[str] = []
+    try:
+        from . import brief as brief_contract
+        from .paths import owed_declared_files
+        _parent = ctx.tasks.get(str(task_id or ""))
+        _contract = brief_contract.contract_for(
+            getattr(_parent, "spec", None) or {})
+        _declared = [str(x) for x in (_contract.get("required_files") or [])]
+        if _declared:
+            owed_files = [str(o.get("file") or "")
+                          for o in owed_declared_files(ctx.tasks, str(task_id),
+                                                       _declared)]
+    except Exception:  # noqa: BLE001 -- the answer must never crash
+        log.exception("submit_plan: could not read the owed files of %s",
+                      str(task_id)[:8])
+    plan_complete = not owed_files
     result = {
         "task_id": task_id,
         "submitted": True,
@@ -6129,12 +6443,23 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         # dispatch.
         "refused": refused,
         "plan_locked": True,
+        # v2.2.304. The plan is complete only when the brief is covered.
+        "plan_complete": plan_complete,
+        "owed_files": owed_files,
         "note": (
             f"plan submitted: {len(created)} subtasks, "
             f"{len(dispatched)} dispatched, {len(deferred)} deferred, "
             f"{len(refused)} refused."
         ),
     }
+    if not plan_complete:
+        result["note"] += (
+            " The brief still owes %d file(s): %s. Call submit_plan again "
+            "with a piece for each of them (a BATCH is accepted while "
+            "files are still owed). The shippable piece (final: true) "
+            "must come in your LAST batch."
+            % (len(owed_files), ", ".join(owed_files))
+        )
     # v2.2.162: when the task id was FILLED IN from the job the role is
     # planning for, the answer says so. A plan that lands on a job the
     # model did not name must not look like a plan the model chose.

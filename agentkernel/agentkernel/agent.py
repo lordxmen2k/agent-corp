@@ -3140,7 +3140,16 @@ class Agent:
                             )
                     # v3.6: after submit_plan succeeds, the turn must
                     # end. The model may not call more tools.
-                    if tc.name == "submit_plan" and isinstance(out, dict) and out.get("submitted"):
+                    #
+                    # v2.2.304. UNLESS THE PLAN IS NOT FINISHED. A plan
+                    # that leaves files the brief still owes is a BATCH,
+                    # and the COO has to come back for the rest: the
+                    # customer's LumiGreet job (3f32a037) declares
+                    # twenty-eight files, and one tool call could not
+                    # carry them all.
+                    if (tc.name == "submit_plan" and isinstance(out, dict)
+                            and out.get("submitted")
+                            and out.get("plan_complete", True)):
                         self.bus.crutch_counters["turn_stopped_forced"] += 1
                         self._turn_stopped = True
                         self._turn_stop_reason = "submit_plan succeeded"
@@ -6479,6 +6488,10 @@ class Agent:
             # the provider kept it from writing.
             turn_provider_refused=bool(getattr(
                 self, "_turn_provider_refused", False)),
+            # v2.2.304: the arguments of THIS call, as they arrived. A
+            # refusal must be able to say "your call carried nothing" apart
+            # from "your call carried something the kernel could not read".
+            raw_tool_arguments=str(getattr(tc, "raw_arguments", "") or ""),
         )
         available = self._available_tools()
         available_names = {t.name for t in available}

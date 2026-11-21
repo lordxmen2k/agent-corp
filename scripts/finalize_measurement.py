@@ -106,29 +106,19 @@ RUNS: list[tuple[str, str | None]] = [
     # while its first brief (the customer's Neuragreet brief) was still
     # going. Its report was never flushed, so the row is a GAP.
     ("v2.2.302", None),
-    # v2.2.303: the FINAL run, on the build that ships: the recovered
-    # v2.2.174-v2.2.274 batch, the job's own conversation (v2.2.275), the
-    # quality bar (v2.2.276), the kernel's own files (v2.2.277), the job's
-    # transcript (v2.2.278), the hand-over gate (v2.2.279), a pass that
-    # carries a reason (v2.2.280), the state that follows the job
-    # (v2.2.281), a job that follows its company (v2.2.282), a late
-    # answer that is an answer (v2.2.283), one job with one home
-    # (v2.2.284), a revived piece that never crashes the revive
-    # (v2.2.285), only a role that can write owns a piece (v2.2.286), a
-    # throttle rather than a hammer (v2.2.287), one key for the same
-    # file (v2.2.289), a kernel that asks the COO to re-plan (v2.2.290),
-    # the file that is the path inside the job folder (v2.2.291), an
-    # ask that is capped and says what is wrong (v2.2.292, v2.2.293),
-    # one shipper (v2.2.294), a production bar that names the file
-    # (v2.2.295), a render that is never written over a declared file
-    # (v2.2.296), a declared-file check that reads the bytes (v2.2.297),
-    # a reader that does not crash on a file that is not text
-    # (v2.2.298), a revived job that gets a fresh set of asks
-    # (v2.2.299), a reader that does not tell the model to ruin a good
-    # file (v2.2.301), a packaging piece that does not own the job's
-    # entry (v2.2.302), and a REVISION of a packaging piece that does not
-    # own it either (v2.2.303).
+    # v2.2.303: the run on the build that carried the packaging fixes.
+    # It DID flush its report, and the report holds ONE brief -- the
+    # customer's Neuragreet brief -- with a 0.000: the job TIMED OUT at
+    # 2400 s because two jobs were fighting over one company. That is a
+    # real number on a real run, so it is a row with its report, not a
+    # gap. The fix batch (v2.2.304) replaced that build, so the FINAL
+    # run is the next one.
     ("v2.2.303", "evals/live-report-stress-v2303.json"),
+    # v2.2.304: the FINAL run, on the build that ships: everything above,
+    # and a plan that has to FIT (the brief is not repeated in every
+    # piece, a plan may be submitted in batches, and a call that arrives
+    # with no arguments is refused by saying so).
+    ("v2.2.304", "evals/live-report-stress-v2304.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -152,11 +142,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.303"
-FINAL_REPORT = "evals/live-report-stress-v2303.json"
+FINAL_LABEL = "v2.2.304"
+FINAL_REPORT = "evals/live-report-stress-v2304.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.303"
+FINAL_BUILD = "v2.2.304"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
