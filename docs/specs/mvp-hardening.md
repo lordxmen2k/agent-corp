@@ -12375,6 +12375,85 @@ E  AssertionError: 'in_progress' != '' : the recorded state did not
    survive the store: ''
 ```
 
+### 10.215 THE KERNEL DOES NOT OVERWRITE THE CUSTOMER'S README (v2.2.311)
+
+**Problem. THE DELIVERY STEP WAS ONE COMMAND AWAY FROM THE WRONG README.**
+
+The customer's LumiGreet job (`44c4247c`), measured on the deployed
+v2.2.308 build, 2026-11-21. The brief declares **28** files, and
+`README.md` is one of them. The worker wrote it: 36,825 bytes, the
+project's own README.
+
+```
+# LumiGreet
+
+**A private, invite-only social web app for small trusted circles.**
+```
+
+The kernel writes a README of its own at delivery (v2.2.167) so the
+archive carries a guide to what is in it — and it writes it to
+`README.md`, **the same name**, with `path.write_text(...)`. So at the
+moment the job shipped, the customer's README would have been replaced
+by:
+
+```
+# LumiGreet: build the working web app
+
+This file was written by the kernel when the job shipped. It describes
+what was asked, what was done, and how to use what you downloaded.
+```
+
+The customer asked for a web app. They would have got a web app with
+the wrong README.
+
+**Why it matters.**
+
+1. **THE CONTRACT DECIDES.** The brief named `README.md`. That file is
+   the deliverable's own README, and the kernel is not allowed to
+   replace what the customer asked for with something the customer did
+   not ask for.
+2. **THE KERNEL'S GUIDE WAS WRITTEN FOR A DIFFERENT JOB.** v2.2.167's
+   README is for a job that ships one file and needs a reader to know
+   what it is. It was written at DELIVERY rather than at hand-off on
+   purpose — the QC rules on the package as it was handed over, and a
+   file the customer did not ask for must not appear while a rule is
+   judging it. That reason survives this fix; only the overwrite does
+   not.
+3. **THE OVERWRITE WAS SILENT.** The delivery step does not report what
+   it replaced, so the loss would only be visible when the customer
+   opened the file.
+
+**The fix.**
+
+`readme.write_job_readme` asks the ONE reader of the contract
+(`brief.contract_for`) whether the job declares a `README.md`. If it
+does, and the file is there, the kernel **leaves it exactly as the
+worker wrote it** and says so by returning its path. If the job
+declares no README — or declares one it has not written yet — the
+kernel's own guide is written, exactly as before.
+
+**The old cases still hold.**
+
+* A job that declares **no** README still gets the kernel's guide.
+* A job that declares a README it has **not written yet** still gets the
+  kernel's guide: there is nothing of the customer's to protect, and the
+  archive must not ship without a README.
+
+**Measured.**
+
+`agentkernel/tests/test_v2311_the_customers_readme_is_the_customers.py` --
+**1 of 3 fail on the pre-fix tree** (`a8c4378`), on the assertion and
+not on an import. The 2 that pass are the old-case guards, and they
+pass on both trees. The RED output is the defect itself:
+
+```
+E       ## What was done
+E
+E       No piece breakdown was recorded for this job.
+E
+E       ## What is in this package
+```
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit

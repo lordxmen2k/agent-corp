@@ -22,6 +22,10 @@ Three rules this module keeps:
 * **It is regenerated, never appended.** A second delivery of the same
   job rewrites the file, so the README describes the package the
   customer is downloading NOW and not the one from the first attempt.
+* **v2.2.311. IT NEVER OVERWRITES WHAT THE CUSTOMER ASKED FOR.** When the
+  customer's own brief DECLARES a README, that file is the deliverable's
+  own -- a project's README, with the project's setup in it -- and the
+  kernel leaves it exactly as the worker wrote it.
 """
 from __future__ import annotations
 
@@ -287,6 +291,27 @@ def write_job_readme(ctx: Any, task_id: str) -> str:
                     getattr(piece, "spec", None) or {})
                 if contract:
                     break
+        # v2.2.311. THE CUSTOMER'S README IS THE CUSTOMER'S.
+        #
+        # The kernel writes a README at delivery so the archive carries a
+        # guide to what is in it. When the customer's own brief DECLARES a
+        # README, that file is the deliverable's own -- a project's README,
+        # with the project's setup in it -- and the kernel must not replace
+        # it with a package inventory.
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c),
+        # 2026-11-21: the brief declares 28 files and "README.md" is one
+        # of them. The worker wrote a 36,825-byte LumiGreet README ("A
+        # private, invite-only social web app for small trusted circles")
+        # and the delivery step was one command away from overwriting it
+        # with "DELIVERABLE MANIFEST ... What is in this package".
+        _contract = contract if isinstance(contract, dict) else {}
+        _declared = {str(n).strip()
+                     for n in (_contract.get("required_files") or [])}
+        if README_NAME in _declared:
+            _mine = folder / README_NAME
+            if _mine.exists():
+                return str(_mine)
         files = _pkg.collect_files(folder)
         bar = None
         try:

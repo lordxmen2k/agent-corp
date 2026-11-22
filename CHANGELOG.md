@@ -3417,6 +3417,35 @@ and they pass on both trees.
 -- **4 of 4 fail on the pre-fix tree**, every one of them on the
 assertion.
 
+## v2.2.311 -- 2026-11-21
+
+**THE KERNEL DOES NOT OVERWRITE THE CUSTOMER'S README.**
+
+- The story, the rule and the measurement: [10.215].
+
+The customer's LumiGreet job (`44c4247c`), measured on the deployed
+v2.2.308 build: the brief declares **28** files and `README.md` is one
+of them. The worker wrote a 36,825-byte project README ("A private,
+invite-only social web app for small trusted circles"). The kernel
+writes a README of its own at delivery -- to `README.md`, the same name,
+with `path.write_text(...)` -- so the customer's README was one command
+away from being replaced by a package inventory.
+
+**The fix.** `readme.write_job_readme` asks the ONE reader of the
+contract whether the job declares a `README.md`. If it does, and the
+file is there, the kernel leaves it exactly as the worker wrote it.
+
+**The old cases still hold.** A job that declares no README still gets
+the kernel's guide, and a job that declares a README it has not written
+yet still gets it: there is nothing of the customer's to protect, and
+the archive must not ship without a README.
+
+**Measured.**
+`agentkernel/tests/test_v2311_the_customers_readme_is_the_customers.py`
+-- **1 of 3 fail on the pre-fix tree**, on the assertion and not on an
+import. The 2 that pass are the old-case guards, and they pass on both
+trees.
+
 ## v2.2.302 -- 2026-11-12
 
 **THE JOB'S ENTRY WAS OWNED BY THE ONE PIECE THAT WAS FORBIDDEN TO
