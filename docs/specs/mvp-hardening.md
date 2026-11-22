@@ -12572,6 +12572,78 @@ exactly the reviewer who is asked, and it is asked with the brief.
 the assertion and not on an import. The 6 that pass are the old-case
 guards, and they pass on both trees.
 
+### 10.217 A PLAN MAY NOT TAKE A FILE AWAY FROM A PIECE THAT IS WORKING ON IT (v2.2.313)
+
+**Problem. THE RE-PLAN THREW AWAY THE WORK IN FLIGHT.**
+
+The customer's LumiGreet job (`44c4247c`), resumed in place on the
+v2.2.312 build, 2026-11-22. Twenty pieces went to work on the files the
+job still owed. At 01:51:38 the delivery gate asked the COO to re-plan
+the job (ask 3 of 3), and at 01:52:12 the plan that came back
+superseded **twenty pieces**:
+
+```
+submit_plan: superseded subtask 14805134 (replaced by a revision)
+... twenty of them, one per running piece ...
+```
+
+and a minute later every one of those workers was told:
+
+```
+turn complete: Programmer's subtask 087ba30b is superseded; ending turn.
+turn ended after stop reason: your subtask is superseded; there is
+nothing left to do on it (Programmer)
+```
+
+So the plan threw away twenty files' worth of work in flight. The job's
+file count did not move for fifteen minutes, and the round repeated: a
+piece failed, the gate asked again, the plan took the work away again.
+
+**Why it matters.**
+
+1. **THE GATE ASKED WHILE THE JOB WAS STILL WORKING.** A job with one
+   failed piece and twenty pieces in flight is not a job that needs a
+   new plan -- it is a job that needs its workers to finish. The ask is
+   not harmless: the plan the COO writes REPLACES the pieces it names.
+2. **TWO PATHS DISAGREED ABOUT ONE CONTRACT.** v2.2.202 already said
+   "a file a running piece owns is not owed work", and the KERNEL'S OWN
+   rescue plan obeys it (`the replacement plan drops the piece %s: it is
+   already being worked on by the live piece %s`). The MODEL's plan did
+   not. Two paths, two answers, and the job lost its work to the
+   difference.
+
+**The fix.**
+
+* **The ASK waits for the job to be quiet.** The rule lives in the one
+  method that asks (`_request_a_replan_for_failed_pieces`): a job with a
+  piece in `running` or `in_qc` is not asked, and the reason is logged.
+  The failed piece is still owed and the job still cannot ship -- but the
+  plan is asked for when there is nothing in flight to throw away.
+* **A PLAN MAY NOT PLAN A FILE THAT A WORKING PIECE OWNS.** The plan is
+  applied to the job's pieces BEFORE anything is created: an item whose
+  file is owned by a piece that is `running` or `in_qc` is dropped, and
+  the working piece keeps its file. The piece the dropped item named is
+  removed from the plan's revision set too -- a piece that is still
+  working must not be superseded by a plan that no longer has an item
+  for it. An item that DEPENDS on a dropped item (by title) goes with
+  it, because a plan that depends on a piece that does not exist is a
+  plan that cannot be resolved.
+
+**The old cases still hold.**
+
+* A job with a failed piece and **nothing in flight** is still asked to
+  re-plan.
+* The work a **failed** piece owes is still planned, and still replaces
+  the failed piece.
+* A file nobody was working on is still planned.
+
+**Measured.**
+
+`agentkernel/tests/test_v2313_a_plan_may_not_take_a_file_from_a_working_piece.py`
+-- **3 of 7 fail on the pre-fix tree** (`9c4ccac`), every one of them on
+the assertion and not on an import. The 4 that pass are the old-case
+guards, and they pass on both trees.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit

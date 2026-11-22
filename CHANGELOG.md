@@ -3446,6 +3446,37 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.313 -- 2026-11-22
+
+**A PLAN MAY NOT TAKE A FILE AWAY FROM A PIECE THAT IS WORKING ON IT.**
+
+- The story, the rule and the measurement: [10.217].
+
+The customer's LumiGreet job (`44c4247c`), resumed in place on the
+v2.2.312 build: twenty pieces went to work on the files the job still
+owed. At 01:51:38 the delivery gate asked the COO to re-plan the job, and
+at 01:52:12 the plan superseded **twenty running pieces** -- and every
+one of those workers was told "your subtask is superseded; there is
+nothing left to do on it". The job's file count did not move for fifteen
+minutes, and the round repeated.
+
+**The fix.** The re-plan ask waits for the job to be **quiet**: a job with
+a piece in `running` or `in_qc` is not asked, because the plan the COO
+writes REPLACES the pieces it names. And a plan may not plan a file that
+a working piece owns -- the item is dropped and the working piece keeps
+its file, which is what v2.2.202 already said and what the kernel's own
+rescue plan already did.
+
+**The old cases still hold.** A job with a failed piece and nothing in
+flight is still asked to re-plan, the work a failed piece owes is still
+planned, and a file nobody was working on is still planned.
+
+**Measured.**
+`agentkernel/tests/test_v2313_a_plan_may_not_take_a_file_from_a_working_piece.py`
+-- **3 of 7 fail on the pre-fix tree**, on the assertion and not on an
+import. The 4 that pass are the old-case guards, and they pass on both
+trees.
+
 ## v2.2.312 -- 2026-11-22
 
 **A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT.**

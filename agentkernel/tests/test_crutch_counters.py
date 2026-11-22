@@ -205,6 +205,9 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.312: the CAP on asking the reviewer again was reached
             # and the piece failed with the truth.
             "fail_without_a_defect_capped",
+            # v2.2.313: a plan that tried to take a file a worker was
+            # writing had that item dropped.
+            "plan_dropped_for_live_work",
             # v2.2.290: the kernel asked the COO to re-plan a job whose
             # piece had failed. The ask is counted so the cap survives a
             # restart -- a cap that resets on a restart is not a cap.

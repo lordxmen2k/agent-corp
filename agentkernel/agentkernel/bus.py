@@ -1435,6 +1435,13 @@ class MessageBus:
                         # (8d350c8a), measured on the v2.2.289 build: the
                         # gate logged this line NINETY-ONE times and the
                         # COO was never asked. Not once, in nine hours.
+                        #
+                        # v2.2.313. The ASK itself decides whether the
+                        # job is ready to be re-planned -- see
+                        # ``_request_a_replan_for_failed_pieces``: a job
+                        # that is still WORKING is not asked, because the
+                        # plan would take the files away from the
+                        # workers who are writing them.
                         try:
                             await self._request_a_replan_for_failed_pieces(
                                 str(t.get("id") or ""))
@@ -3228,6 +3235,40 @@ class MessageBus:
         now = time.time()
         if last and (now - last) < backoff:
             return False
+        # v2.2.313. A JOB THAT IS STILL WORKING IS NOT ASKED TO RE-PLAN.
+        #
+        # The ask is not harmless. The plan the COO writes REPLACES the
+        # pieces it names, so an ask fired while twenty workers were
+        # writing files ended those twenty turns and threw the work
+        # away. A job with one failed piece and twenty pieces in flight
+        # is not a job that needs a new plan -- it is a job that needs
+        # its workers to finish.
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c), measured
+        # on the v2.2.312 build, 2026-11-22: the gate asked at 01:51:38,
+        # the plan superseded twenty RUNNING pieces at 01:52:12, and
+        # every one of those workers was told "your subtask is
+        # superseded; there is nothing left to do on it". The job's file
+        # count did not move for fifteen minutes.
+        #
+        # So the ask waits for the job to be QUIET. The failed piece is
+        # still owed and the job still cannot ship -- but the plan is
+        # asked for when there is nothing in flight to throw away.
+        try:
+            _working = [
+                s for s in (self._task_store.all_subtasks(parent_id=task_id)
+                            if self._task_store is not None else [])
+                if str(getattr(getattr(s, "state", None), "value",
+                              getattr(s, "state", "")) or "")
+                in ("running", "in_qc")]
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the pieces of %s", str(task_id)[:8])
+            _working = []
+        if _working:
+            log.info(
+                "auto-deliver: task %s has %d piece(s) still working; the "
+                "re-plan ask waits for them", str(task_id)[:8], len(_working))
+            return False
         published = False
         try:
             published = await self._publish_a_revision_request(task_id)
@@ -4598,6 +4639,12 @@ class MessageBus:
             # the same reason: an unregistered counter is dropped by the
             # loader and its count resets on every restart.
             "fail_without_a_defect_capped": 0,
+            # v2.2.313: a plan that tried to take a file that a worker
+            # was writing had that item DROPPED, and the working piece
+            # kept its file. REGISTERED here: an unregistered counter is
+            # dropped by the loader and its count resets on every
+            # restart.
+            "plan_dropped_for_live_work": 0,
             # v2.2.133: a worker answered with prose and produced no
             # file. The kernel corrected it in-turn ("piece_correction_
             # given"), re-dispatched the piece ("piece_redispatched"),

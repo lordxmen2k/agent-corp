@@ -2465,6 +2465,126 @@ def _ctx_hash_reader(ctx: Any) -> Any:
     return _reader
 
 
+def _plan_items_for_files_a_working_piece_owns(
+        items: list[dict[str, Any]], ctx: Any, task_id: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The plan items whose file a WORKING piece owns, removed from the plan.
+
+    Returns ``(items, dropped_revision_targets)``. The dropped targets are
+    the pieces the dropped items named as the pieces they REPLACE: they
+    are removed from the plan's revision set too, because a piece that is
+    still working must not be superseded by a plan that no longer has an
+    item for it.
+
+    v2.2.313. A PLAN MAY NOT PLAN A FILE THAT A WORKING PIECE OWNS.
+
+    v2.2.202 already said this -- "a file a running piece owns is not owed
+    work" -- and the KERNEL'S OWN rescue plan obeys it. The MODEL's plan
+    did not, and two paths that disagree about one contract is how a job
+    loses its work.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    the v2.2.312 build, 2026-11-22. The gate asked the COO to re-plan
+    (ask 3 of 3) at 01:51:38, and at 01:52:12 the plan superseded
+    twenty pieces:
+
+        submit_plan: superseded subtask 14805134 (replaced by a revision)
+        ... twenty of them ...
+
+    Every one of those twenty was RUNNING, and a minute later every
+    worker was told:
+
+        turn complete: Programmer's subtask 087ba30b is superseded;
+        ending turn.
+
+    So the plan threw away twenty files' worth of work in flight, the
+    job's file count did not move for fifteen minutes, and the round
+    repeated. The plan named each running piece as the piece it
+    REPLACES, and the supersession path replaced it.
+
+    So the rule is applied to the plan itself: an item whose file is
+    owned by a piece that is RUNNING or IN_QC is dropped from the plan,
+    and the working piece keeps its file. An item that DEPENDS on a
+    dropped item (by title) is dropped with it -- a plan that depends on
+    a piece that does not exist is a plan that cannot be resolved, and
+    an unresolvable plan is refused whole.
+
+    The counter is REGISTERED, so the operator can see how often a plan
+    tried to take a file that was being worked on.
+    """
+    try:
+        subs = list(ctx.tasks.all_subtasks(parent_id=task_id))
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the pieces of %s", str(task_id)[:8])
+        return list(items or [])
+    prefix = "jobs/%s/" % str(task_id or "")
+
+    def _key(path: str) -> str:
+        path = str(path or "")
+        if prefix and path.startswith(prefix):
+            path = path[len(prefix):]
+        return path.strip().lower()
+
+    working: dict[str, str] = {}
+    for s in subs:
+        state = getattr(s, "state", None)
+        state = str(getattr(state, "value", state) or "")
+        if state not in ("running", "in_qc"):
+            continue
+        spec = s.spec if isinstance(getattr(s, "spec", None), dict) else {}
+        path = str(spec.get("output_path")
+                   or getattr(s, "deliverable_path", "") or "")
+        key = _key(path)
+        if key:
+            working.setdefault(key, str(getattr(s, "id", "") or ""))
+    if not working:
+        return list(items or []), []
+
+    kept: list[dict[str, Any]] = []
+    dropped_titles: set[str] = set()
+    dropped_targets: list[str] = []
+    for item in items or []:
+        ispec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+        path = str(piece_output_path(
+            ispec, str(item.get("output_path") or "")) or "")
+        owner = working.get(_key(path)) if path else None
+        if owner:
+            title = str(item.get("title") or "")
+            dropped_titles.add(title.strip().lower())
+            rev = str(ispec.get("revision_of") or "").strip()
+            if rev and rev not in dropped_targets:
+                dropped_targets.append(rev)
+            try:
+                ctx.bus.crutch_counters["plan_dropped_for_live_work"] = (
+                    ctx.bus.crutch_counters.get(
+                        "plan_dropped_for_live_work", 0) + 1)
+            except Exception:  # noqa: BLE001
+                pass
+            log.info(
+                "submit_plan: the plan drops %s -- the file %s is being "
+                "worked on by the live piece %s", title[:48], path,
+                owner[:8])
+            continue
+        kept.append(item)
+
+    # The items that DEPEND on a dropped item go with it.
+    changed = True
+    while changed and kept:
+        changed = False
+        rest: list[dict[str, Any]] = []
+        for item in kept:
+            titles = {str(t or "").strip().lower()
+                      for t in (item.get("depends_on_titles") or [])}
+            if titles & dropped_titles:
+                dropped_titles.add(
+                    str(item.get("title") or "").strip().lower())
+                changed = True
+                continue
+            rest.append(item)
+        kept = rest
+    return kept, dropped_targets
+
+
 def _same_declared_file(left: str, right: str) -> bool:
     """Do two paths name the SAME file of the deliverable?
 
@@ -6394,6 +6514,30 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 _sp["brief"] = _job_brief
             if _shared_brief and not str(_sp.get("shared_brief") or "").strip():
                 _sp["shared_brief"] = _shared_brief
+
+    # v2.2.313. A PLAN MAY NOT PLAN A FILE THAT A WORKING PIECE OWNS.
+    #
+    # The plan is applied to the job's pieces BEFORE anything is created,
+    # so a plan that names a file a worker is writing does not take that
+    # file away from it. The kernel's OWN rescue plan already obeyed
+    # this (v2.2.202); the model's plan did not, and the two paths
+    # disagreed about one contract.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    # the v2.2.312 build, 2026-11-22: a re-plan superseded twenty
+    # RUNNING pieces and every worker was told "your subtask is
+    # superseded; there is nothing left to do on it". The job's file
+    # count did not move for fifteen minutes.
+    try:
+        valid_items, _dropped_targets = _plan_items_for_files_a_working_piece_owns(
+            valid_items, ctx, task_id)
+        # The pieces a dropped item named are NOT superseded: the plan no
+        # longer has an item for them, and a piece that is still working
+        # keeps its file.
+        revision_targets -= set(_dropped_targets)
+    except Exception:  # noqa: BLE001
+        log.exception("submit_plan: could not keep the live work's files "
+                      "out of the plan for %s", str(task_id)[:8])
 
     # Phase 2: create all subtasks (in memory, not yet dispatched).
     # We translate `depends_on_titles` (human-readable) to
