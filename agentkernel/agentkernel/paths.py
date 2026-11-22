@@ -153,7 +153,33 @@ JOBS_DIR = "jobs"
 #: All three causes are fixed in v2.2.330, so the debt they produced is
 #: history under v2.2.330 -- and the files are worked on again. The cap
 #: is NOT lost: it re-arms under the current rule.
-REVISION_REFUSAL_RULE = "v2.2.330"
+#:
+#: v2.2.331. The rule moves again, and the v2.2.330 refusals become
+#: history -- for the same reason, and for the same file.
+#:
+#: Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+#: deployed v2.2.330 build, 2026-11-22. v2.2.330 fixed the read
+#: contradiction and the fix WORKED: the worker read the file the kernel
+#: told it to read, and wrote a new version of it. And then the
+#: keep-the-best rule refused the new version, because it was SHORTER
+#: than the draft on disk -- and the draft on disk was the version the
+#: QC REFUSED:
+#:
+#:     kept the best draft for jobs/44c4247c-.../README.md: the
+#:         candidate was worse (it is shorter than the draft already on
+#:         disk (2155 words < 5614 words))
+#:     hand-off on disk REFUSED and CAPPED for 44c4247c: the worker did
+#:         not redo the work the QC asked for after 3 refusals -- failing
+#:         the piece and ENDING this file's rework: it is not planned
+#:         again
+#:
+#: So the refusal was caused by a rule about DRAFTS keeping the bytes
+#: the reviewer had refused. v2.2.331 removes that link, so the debt the
+#: v2.2.330 rule produced is history under v2.2.331 -- and the file is
+#: worked on again. The cap is NOT lost: it re-arms under the current
+#: rule, so a hand-over that is genuinely refused -- the bytes really
+#: did not change -- still ends the file's rework in a state.
+REVISION_REFUSAL_RULE = "v2.2.331"
 
 
 # ---- where things live -----------------------------------------------------

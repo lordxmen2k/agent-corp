@@ -14415,6 +14415,70 @@ own file is still refused (and the refusal still names `run_python`),
 a real finding still names a defect, and the cap still ends the file's
 rework under the CURRENT rule.
 
+### 10.238 A FILE THE QC REJECTED IS NOT A DRAFT WORTH KEEPING (v2.2.331)
+
+**Problem. THE FIX WORKED, AND THEN THE NEXT RULE ATE IT.**
+
+The customer's LumiGreet job (`44c4247c`), measured on the deployed
+v2.2.330 build on 2026-11-22. v2.2.330 removed the read contradiction
+(the kernel said "Read the file FIRST" and then refused the read), and
+**the fix WORKED**: the worker read the file it was told to read, and
+wrote a new version of it.
+
+And then the keep-the-best rule refused the new version:
+
+```
+kept the best draft for jobs/44c4247c-.../README.md: the candidate was
+    worse (it is shorter than the draft already on disk
+    (2155 words < 5614 words))
+hand-off on disk REFUSED for 44c4247c: the file at
+    jobs/.../README.md is the version the QC REJECTED
+    (content hash fbf5a4f1d8ef8be70eb2ef8d5d09a689)
+hand-off on disk REFUSED and CAPPED for 44c4247c: the worker did not redo
+    the work the QC asked for after 3 refusals -- failing the piece and
+    ENDING this file's rework: it is not planned again
+```
+
+**Why.** The keep-the-best rule keeps what is on disk when the candidate
+is STRICTLY WORSE -- and with no deterministic checks to compare, the
+only signal is SIZE, so a shorter candidate is "worse".
+
+But the file on disk was the version the QC **REFUSED**. The reviewer
+had said what was wrong with it, and the worker's rewrite was the
+attempt to fix it. Keeping those bytes means the bytes NEVER change --
+so the hand-over is refused for an UNCHANGED content hash, the refusal
+cap is spent, and the file's rework ends **with the rejected content on
+disk**.
+
+"Shorter than the version the reviewer rejected" is not a bar worth
+keeping. The job does not want those bytes.
+
+This is the same shape as v2.2.329's rule, and it follows from the same
+sentence: **a file the job does not want is not a draft worth keeping.**
+v2.2.329 said it of a file that does not parse; v2.2.331 says it of a
+file the reviewer has refused.
+
+**The rule.**
+
+1. **A file that is the version the QC rejected is not a draft worth
+   keeping.** The worker's rewrite of it lands, whatever its size. The
+   reader is `rejected_bytes_on_disk` -- the SAME reader the hand-over
+   gate asks, so the rule and the gate cannot disagree about which bytes
+   are the rejected ones.
+2. **The refusal rule moves to v2.2.331**, so the debt the v2.2.330 rule
+   produced is history -- exactly as the v2.2.329 debt became history
+   in v2.2.330, and the v2.2.325 debt in v2.2.328. The cap is NOT lost:
+   it re-arms under the current rule, so a hand-over that is genuinely
+   refused -- the bytes really did not change -- still ends the file's
+   rework in a state.
+
+**Measured.**
+`agentkernel/tests/test_v2331_the_rejected_file_is_not_a_draft_worth_keeping.py`
+-- **1 of the 3 fails on the pre-fix tree** (`a9a382b`), an
+`AssertionError` and not an import. The 2 that pass on both trees are
+the old-case guards -- a file nobody rejected is still kept over a
+shorter rewrite.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -15033,7 +15097,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.330** build -- the
+The final run is six briefs on the deployed **v2.2.331** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -15316,7 +15380,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.327**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.328**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.329**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.330**: not taken yet.
+* **v2.2.330**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.331**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

@@ -7808,6 +7808,51 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             # files are broken.
             if _the_file_is_not_a_whole_file(ctx, current_task, path):
                 existing_score = None
+            elif _the_file_on_disk_is_the_rejected_version(
+                    ctx, current_task, path):
+                # v2.2.331. A FILE THE QC REJECTED IS NOT A DRAFT WORTH
+                # KEEPING.
+                #
+                # The keep-the-best rule keeps what is on disk when the
+                # candidate is STRICTLY WORSE -- and with no
+                # deterministic checks to compare, the only signal is
+                # SIZE, so a shorter candidate is "worse".
+                #
+                # But the file on disk is the version the QC REFUSED.
+                # The job does not want those bytes: the reviewer said
+                # what was wrong with them, and the worker's rewrite is
+                # the attempt to fix it. Keeping them means the bytes
+                # NEVER change -- so the hand-over is refused for an
+                # UNCHANGED content hash, the refusal cap is spent, and
+                # the file's rework ends with the REJECTED content on
+                # disk.
+                #
+                # Live proof -- the customer's LumiGreet job (44c4247c),
+                # the deployed v2.2.330 build, 2026-11-22. The v2.2.330
+                # read fix WORKED: the worker read the file the kernel
+                # told it to read, and wrote a new version of it. And
+                # then:
+                #
+                #     kept the best draft for jobs/44c4247c-.../README.md:
+                #         the candidate was worse (it is shorter than the
+                #         draft already on disk (2155 words < 5614 words))
+                #     hand-off on disk REFUSED for 44c4247c: the file at
+                #         jobs/.../README.md is the version the QC REJECTED
+                #         (content hash fbf5a4f1d8ef8be70eb2ef8d5d09a689)
+                #     hand-off on disk REFUSED and CAPPED for 44c4247c:
+                #         the worker did not redo the work the QC asked
+                #         for after 3 refusals -- failing the piece and
+                #         ENDING this file's rework: it is not planned
+                #         again
+                #
+                # So the rule kept the bytes the QC had refused, because
+                # the fix was SHORTER. "Shorter than the version the
+                # reviewer rejected" is not a bar worth keeping.
+                #
+                # The reader is ``rejected_bytes_on_disk`` -- the SAME
+                # reader the hand-over gate asks, so the rule and the
+                # gate cannot disagree about which bytes are rejected.
+                existing_score = None
             else:
                 existing_score = drafts.score_content(
                     existing_content, checks, path=path)
@@ -8238,6 +8283,44 @@ def _the_file_is_not_a_whole_file(ctx: Any, task_id: str,
         return False
 
 
+
+
+def _the_file_on_disk_is_the_rejected_version(ctx: Any, task_id: str,
+                                              rel_path: str) -> bool:
+    """True when the file on disk is byte for byte the version the QC
+    REJECTED (v2.2.331).
+
+    The ONE reader of that question is ``rejected_bytes_on_disk`` -- the
+    same reader the hand-over gate asks, so the keep-the-best rule and
+    the gate cannot disagree about which bytes are the rejected ones.
+
+    The chain it walks: a revision piece's ``spec.revision_of`` names the
+    piece it replaces; that piece carries the hash of the ONE file the
+    QC judged; so "did the worker redo the work?" is answered by
+    comparing the CURRENT hash with the hash the QC recorded.
+
+    A file that is not a revision, or a piece the QC never judged, or a
+    file that cannot be read all answer False: do not guess.
+    """
+    target = str(rel_path or "").strip()
+    if not target:
+        return False
+    sub_id = str(getattr(ctx, "current_subtask_id", "") or "")
+    if not sub_id:
+        return False
+    try:
+        sub = ctx.tasks.get_subtask(sub_id)
+    except Exception:  # noqa: BLE001
+        return False
+    if sub is None:
+        return False
+    try:
+        return bool(rejected_bytes_on_disk(
+            ctx.tasks, str(getattr(ctx, "company_id", "") or ""),
+            str(task_id or ""), sub, target))
+    except Exception:  # noqa: BLE001 -- a missing volume is not a crash
+        log.exception("could not read the rejected hash of %s", target[:60])
+        return False
 
 
 async def _ask_the_ceo(ctx: Any, task_id: str, reason: str, detail: str,

@@ -3609,6 +3609,50 @@ REFUSED twice:
 an `AssertionError` and not an import. The 5 that pass on both trees are
 the old-case guards.
 
+## v2.2.331 -- 2026-11-22
+
+**A FILE THE QC REJECTED IS NOT A DRAFT WORTH KEEPING.**
+
+- The story, the rule and the measurement: [10.238].
+
+v2.2.330 removed the read contradiction -- the kernel told the worker to
+READ THE FILE and then refused the read -- and **the fix WORKED**: the
+worker read the file it was told to read, and wrote a new version of it.
+
+And then the keep-the-best rule refused the new version:
+
+- **"kept the best draft ... the candidate was worse (it is shorter than
+  the draft already on disk (2155 words < 5614 words))"** -- and the
+  draft on disk was the version the QC **REFUSED**. The reviewer had
+  said what was wrong with it, and the worker's rewrite was the attempt
+  to fix it.
+- **"hand-off on disk REFUSED ... is the version the QC REJECTED"** --
+  because the bytes never changed.
+- **"hand-off on disk REFUSED and CAPPED ... ENDING this file's rework:
+  it is not planned again"** -- so the job kept the rejected content on
+  disk for ever.
+
+"Shorter than the version the reviewer rejected" is not a bar worth
+keeping. The job does not want those bytes. This is the same shape as
+v2.2.329's rule, and it follows from the same sentence: **a file the job
+does not want is not a draft worth keeping.**
+
+**The fix, in two rules.**
+
+1. **A file that is the version the QC rejected is not a draft worth
+   keeping.** The worker's rewrite of it lands, whatever its size. The
+   reader is `rejected_bytes_on_disk` -- the SAME reader the hand-over
+   gate asks.
+2. **The refusal rule moves to v2.2.331**, so the debt the v2.2.330 rule
+   produced is history. The cap is NOT lost: it re-arms under the
+   current rule.
+
+**Measured.**
+`agentkernel/tests/test_v2331_the_rejected_file_is_not_a_draft_worth_keeping.py`
+-- **1 of the 3 fails on the pre-fix tree** (`a9a382b`), an
+`AssertionError` and not an import. The 2 that pass on both trees are the
+old-case guards.
+
 ## v2.2.330 -- 2026-11-22
 
 **THE KERNEL MUST NOT CONTRADICT ITS OWN INSTRUCTION.**
@@ -4655,7 +4699,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.327 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.328 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.329 | 0 | 0 | 0.000 | 0.000 |
-| v2.2.330 | -- | -- | -- | -- |
+| v2.2.330 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.331 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
@@ -4672,10 +4717,10 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.330 rows are empty because that run has not
-been taken yet. The v2.2.330 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.331 rows are empty because that run has not
+been taken yet. The v2.2.331 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.330** build, the build that moves on from the
+-- on the deployed **v2.2.331** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->
