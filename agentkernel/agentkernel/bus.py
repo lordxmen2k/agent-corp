@@ -23,7 +23,8 @@ from typing import Any, AsyncIterator
 
 from .message import Message, MessageKind, OWNER
 from .package import EXCLUDED_NAMES as _KERNEL_OWN_FILE_NAMES
-from .paths import (REJECTION_STILL_OWES, failed_piece_replacements,
+from .paths import (REJECTION_STILL_OWES, exhausted_files_for_a_job,
+                    failed_piece_replacements,
                     piece_output_path, piece_spec, reviewer_notes_only,
                     replacement_plan_payload)
 from .budgets import max_stall_reasks as _max_stall_reasks
@@ -2910,6 +2911,18 @@ class MessageBus:
                 "after %d re-asks (limit %d): %s"
                 % (names, tries, _max_stall_reasks(), notes)
             )
+        # v2.2.325. THE FILES THAT ARE FINISHED ARE NAMED.
+        #
+        # A file whose refusal cap was spent is not planned again (the
+        # replacement planner skips it), so it is not in the list above --
+        # and the customer would read a reason that does not mention the
+        # file that is missing. The reason is the report the customer
+        # gets, so it has to name the file.
+        exhausted = exhausted_files_for_a_job(store, task_id)
+        if exhausted:
+            reason = (reason + "; the file(s) %s spent their refusal cap "
+                      "and are not being worked on again"
+                      % ", ".join(exhausted[:12]))
         # v2.2.290. The caller knows WHY it is giving up, and the customer
         # reads this reason -- so the caller's reason wins over the
         # default one. There is ONE place that ends a job, and the
@@ -4669,6 +4682,11 @@ class MessageBus:
             # dropped by the loader and its count resets on every
             # restart.
             "plan_dropped_for_live_work": 0,
+            # v2.2.325: a plan that tried to REVIVE a file whose refusal cap
+            # was spent had that item DROPPED. REGISTERED here for the same
+            # reason: an unregistered counter is dropped by the loader and
+            # its count resets on every restart.
+            "plan_dropped_for_exhausted_file": 0,
             # v2.2.314: a QC verdict that failed a piece while the rest of
             # the job was still WORKING did not ask for a re-plan -- the
             # ask waits for the job to be quiet, or it throws the work in

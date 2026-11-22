@@ -1062,9 +1062,21 @@ def _how_to_write_the_file(rel: str) -> str:
             "closure, with the registry's integrity hashes). You cannot "
             "type this file: a hand-written lockfile does not install."
         )
+    # v2.2.325. THE TEXT FILE IS WRITTEN IN PARTS WHEN IT IS LONGER THAN
+    # ONE MESSAGE.
+    #
+    # This sentence used to say "in ONE call", and it is the sentence the
+    # worker reads at the moment the kernel refuses its read -- the one
+    # moment the worker has to decide what to do. A 96 KB file does not
+    # fit in one call: the worker wrote it, the provider cut the answer
+    # off, the kernel refused the cut-off write, the worker tried again,
+    # and the piece died. So this sentence now says what the tool can
+    # actually do, and it is the ONE builder (paths.write_it_in_parts),
+    # so it cannot disagree with the redo notes or the briefs.
     return (
-        f" Write the file NOW, in ONE call: write_file(path=\"{target}\", "
+        f" Write the file NOW: write_file(path=\"{target}\", "
         f"content=...) with the finished file."
+        + job_paths.write_it_in_parts(target)
     )
 
 
@@ -1213,7 +1225,18 @@ def _owed_file_plan_items(tasks: Any, task_id: str,
                 f"set -- and write it to that exact path with write_file. "
                 f"The file may not exist yet: that is why you are writing "
                 f"it, so do not read it first. A file that is missing is a "
-                f"deliverable that failed." + _binary_file_note(name) + _lockfile_note(name)
+                f"deliverable that failed."
+                # v2.2.325. THE THIRD BUILDER THAT DID NOT SAY IT.
+                #
+                # v2.2.324 gave ONE builder to the two redo notes and the
+                # two briefs in the rescue plan. This is the OWED-file
+                # brief -- the one the customer LumiGreet job's two
+                # unwriteable files were given, over and over, for
+                # eighteen hours -- and it said nothing about a file that
+                # does not fit in one message. A 35 KB spec and a 72 KB
+                # component are exactly that.
+                + job_paths.write_it_in_parts(path)
+                + _binary_file_note(name) + _lockfile_note(name)
             ),
         }
         if entry.get("subtask_id"):
@@ -5380,6 +5403,13 @@ class Agent:
                 "run. " + note +
                 " Read what you need in ONE call, then write the file. If you "
                 "need to run something afterwards, write the file first."
+                # v2.2.325. THE REFUSAL NAMES THE TOOL THAT CAN PRODUCE
+                # THE FILE. The read refusal says it; the script refusal
+                # used to end with "write the file" and never said WHICH
+                # tool, so a worker that had been refused a script had to
+                # guess -- and on the customer's LumiGreet job it guessed
+                # wrong for eighteen hours.
+                + _how_to_write_the_file(rel)
             )
         self._piece_explore_refusals += 1
         try:

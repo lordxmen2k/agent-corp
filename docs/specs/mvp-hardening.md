@@ -13852,6 +13852,85 @@ one message can carry, which is a property of the DELIVERABLE and not of
 the kernel's behaviour: the measurement's briefs deliver real files, so a
 brief whose deliverable holds a file of that size is affected.
 
+### 10.232 THE CAP ENDS THE FILE'S REWORK, AND THE WORKER IS TOLD HOW (v2.2.325)
+
+The customer's LumiGreet job (`44c4247c`) had **859 pieces, 823 of them
+SUPERSEDED**, after eighteen hours -- and it was not going to finish. Its
+company log holds **203** lines of this:
+
+```
+hand-off on disk REFUSED and CAPPED for 44c4247c: the worker did not
+redo the work the QC asked for after 3 refusals (the file on disk is
+still the version the QC rejected) -- failing the piece so the COO can
+re-plan it
+```
+
+Measured with `job_file_refusal_count`, **every file of the job sat at the
+cap**: README.md 3, compose.yaml 3, `backend/src/routes.ts` 3,
+`frontend/src/App.tsx` 3, `tests/e2e/flows.spec.ts` 3, the icons 6.
+
+**Why the job could not converge.** The cap is read across the whole job
+for the same file (v2.2.286) -- and the piece the COO re-plans is **born
+at the cap**. So every new piece died on its FIRST refusal, the COO was
+asked to re-plan the same file, and the round repeated.
+`tests/e2e/flows.spec.ts` was re-planned **thirty-three times** in
+eighteen hours; `frontend/src/App.tsx` eight times.
+
+So v2.2.286 did not end the loop. It made it faster: a piece that used to
+die on its third refusal now dies on its first, and the round that used
+to take three minutes takes one.
+
+**And the refusals were the kernel's own.** A revision piece whose file
+has not moved is told to WRITE it, and every other tool is refused first
+(v2.2.247). The sentence that says what to do said:
+
+> Write the file NOW, in ONE call: `write_file(path="...", content=...)`
+> with the finished file.
+
+A 35 KB spec and a 72 KB component do not fit in one message. The worker
+wrote it, the provider cut the answer off, the kernel refused the cut-off
+write (v2.2.319), and the piece died. **Three refusals of an impossible
+instruction are not three refusals of the worker**, and counting them
+against it is the same mistake v2.2.286 made when it moved the count
+from the piece to the job.
+
+**The rule, in three parts.**
+
+1. **Every message that tells a worker to write a file says how to write a
+   file that does not fit in one message.** v2.2.324 gave the redo notes
+   and the rescue briefs ONE builder (`paths.write_it_in_parts`) -- and
+   missed three more places that say the same thing: the sentence the
+   worker reads when it is refused a read (which said "in ONE call", and
+   so CONTRADICTED the parts sentence), the refusal of a **script** (which
+   ended with "write the file" and never said WHICH tool), and the
+   **OWED-file brief** -- the one these two files were given, over and
+   over, for eighteen hours.
+2. **A refusal is counted under the rule that produced it.** Every refusal
+   carries the rule it was made under, and the count only counts refusals
+   made under the CURRENT rule. A refusal recorded under an older rule is
+   history, not debt.
+3. **The cap ends the FILE's rework, not only the piece.** A piece whose
+   file spent its cap is marked **EXHAUSTED**; the replacement planner --
+   the ONE reader every planner goes through -- does not plan that file
+   again; the plan may not revive it; and the job's failure reason names
+   it. The cap ends in a STATE. It does not end in "the COO can re-plan
+   it", because that is where the loop lives.
+
+**Measured.**
+`agentkernel/tests/test_v2325_the_cap_ends_the_file_and_the_worker_is_told_how.py`
+-- **12 of the 14 fail on the pre-fix tree** (`7b7a0b4`), every one of
+them an `AssertionError`: the readers are looked up at RUN TIME and
+reported as missing, never as an import error. The 2 that pass on both
+trees are the old-case guards -- a failed piece that has NOT spent its cap
+is still replaced, and the owed-file brief still names the path, names the
+action, and says the file is OWED.
+
+**What it does to the measurement.** Rules 1 and 2 change what a worker
+is TOLD, so they change the behaviour of every brief that delivers a file
+bigger than one message. Rule 3 changes what happens to a job that
+cannot deliver: the job ends, with the file named, instead of spending
+the customer's money on a loop that cannot converge.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -14470,7 +14549,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.324** build -- the
+The final run is six briefs on the deployed **v2.2.325** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -14748,7 +14827,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.321**: not taken yet.
 * **v2.2.322**: not taken yet.
 * **v2.2.323**: not taken yet.
-* **v2.2.324**: not taken yet.
+* **v2.2.324**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.325**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

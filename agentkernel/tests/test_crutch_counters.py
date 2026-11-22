@@ -208,6 +208,9 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.313: a plan that tried to take a file a worker was
             # writing had that item dropped.
             "plan_dropped_for_live_work",
+            # v2.2.325: a plan that tried to REVIVE a file whose refusal
+            # cap was spent had that item dropped.
+            "plan_dropped_for_exhausted_file",
             # v2.2.314: a QC verdict that failed a piece while the rest of
             # the job was still WORKING did not ask for a re-plan -- the
             # ask waits for the job to be quiet.

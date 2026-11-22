@@ -58,6 +58,7 @@ import unittest
 from pathlib import Path
 
 from agentkernel.bus import MessageBus
+from agentkernel.paths import REVISION_REFUSAL_RULE
 from agentkernel.task import Subtask, SubtaskState, Task
 from agentkernel.task_store import TaskStore
 from agentkernel.tools import ToolContext
@@ -216,10 +217,17 @@ class TestTheHandoffGateRunsWhereverAHandoffHappens(unittest.TestCase):
         piece = self._piece()
         # Three refusals already counted -- and counted as THREE, so they
         # are far enough apart (v2.2.226: a burst is one refusal).
+        #
+        # v2.2.325: a refusal carries the rule it was made under, and the
+        # count only counts refusals made under the CURRENT rule. These
+        # are recorded under the current rule, the way the kernel does.
         piece.notes = [
-            {"kind": "revision_handoff_refused", "at": now - 300.0, "by": "Writer"},
-            {"kind": "revision_handoff_refused", "at": now - 200.0, "by": "Writer"},
-            {"kind": "revision_handoff_refused", "at": now - 100.0, "by": "Writer"},
+            {"kind": "revision_handoff_refused", "at": now - 300.0,
+             "by": "Writer", "rule": REVISION_REFUSAL_RULE},
+            {"kind": "revision_handoff_refused", "at": now - 200.0,
+             "by": "Writer", "rule": REVISION_REFUSAL_RULE},
+            {"kind": "revision_handoff_refused", "at": now - 100.0,
+             "by": "Writer", "rule": REVISION_REFUSAL_RULE},
         ]
         self.store.save_subtask(piece)
         self._handover()

@@ -33,6 +33,7 @@ sys.path.insert(0, str(REPO))
 
 from agentkernel.agent import Agent, AgentConfig, _REVISION_REFUSAL_WINDOW  # noqa: E402
 from agentkernel.bus import MessageBus  # noqa: E402
+from agentkernel.paths import REVISION_REFUSAL_RULE  # noqa: E402
 from agentkernel.task import Subtask, SubtaskState, Task  # noqa: E402
 from agentkernel.task_store import TaskStore  # noqa: E402
 
@@ -86,7 +87,12 @@ class TestTheBurst(unittest.TestCase):
     def _refuse(self, at: float) -> None:
         piece = self.store.get_subtask(self.piece.id)
         notes = getattr(piece, "notes", None) or []
-        notes.append({"kind": "revision_handoff_refused", "at": at})
+        # v2.2.325: a refusal carries the rule it was made under, and the
+        # count only counts refusals made under the CURRENT rule. This
+        # test is about the BURST, not about which rule -- so it records
+        # its refusals under the current rule, the way the kernel does.
+        notes.append({"kind": "revision_handoff_refused", "at": at,
+                      "rule": REVISION_REFUSAL_RULE})
         piece.notes = notes
         self.store.save_subtask(piece)
 

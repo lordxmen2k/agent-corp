@@ -59,6 +59,22 @@ LEGACY_DATA_ROOT = "/tmp/agent-corp-data"
 #: The folder a job's deliverable lives in, relative to the workspace.
 JOBS_DIR = "jobs"
 
+#: v2.2.325. THE RULE THE REFUSAL COUNT IS MEASURED UNDER.
+#:
+#: A refusal is a count of what the WORKER did not do, and what the worker
+#: does depends on what the kernel TOLD it to do. v2.2.324 told a worker
+#: that a 96 KB file is written "in ONE call" (it is not: ``write_file``
+#: has an ``append`` flag), and the owed-file brief never said the file
+#: was written in parts at all. Every refusal the old guidance produced
+#: was a refusal of an impossible instruction, and counting it against
+#: the worker is the same mistake v2.2.286 made when it moved the count
+#: from the piece to the job.
+#:
+#: So every refusal carries the rule that produced it, and the count only
+#: counts refusals made under the CURRENT rule. A refusal recorded under
+#: an older rule is history, not debt.
+REVISION_REFUSAL_RULE = "v2.2.325"
+
 
 # ---- where things live -----------------------------------------------------
 
@@ -765,6 +781,79 @@ def piece_output_path(spec: Any, deliverable_path: str = "") -> str:
     return paths[0] if paths else ""
 
 
+def piece_is_exhausted(sub: Any) -> bool:
+    """Has this piece's file had its chances? (v2.2.325) ONE reader.
+
+    v2.2.325. THE CAP ENDS THE FILE'S REWORK, NOT ONLY THE PIECE.
+
+    Live proof -- the customer's LumiGreet job (``44c4247c``), measured
+    on the deployed v2.2.324 build, 2026-11-22. The job had 859 pieces,
+    823 of them SUPERSEDED, and 203 lines in the company's own log read::
+
+        hand-off on disk REFUSED and CAPPED for 44c4247c: the worker did
+        not redo the work the QC asked for after 3 refusals ... -- failing
+        the piece so the COO can re-plan it
+
+    Every file of the job sat at the cap: the count is read across the
+    whole job for the same file, and the piece the COO re-plans is BORN
+    at the cap -- so it dies on its FIRST refusal, the COO re-plans it
+    again, and the round repeats. ``tests/e2e/flows.spec.ts`` had been
+    re-planned thirty-three times in eighteen hours.
+
+    So the cap now ends in a STATE. When a file has had its chances the
+    piece is marked EXHAUSTED, the replacement planner does not plan that
+    file again, and the job ends with the file named -- instead of
+    spending the customer's money on a loop that cannot converge.
+
+    The mark lives on the PIECE, because a piece is APPENDED to and a
+    job's spec is rewritten: a note on the piece cannot be lost by a
+    concurrent write of the job.
+    """
+    notes = getattr(sub, "notes", None)
+    if not isinstance(notes, list):
+        return False
+    for n in notes:
+        if isinstance(n, dict) and n.get("kind") == "revision_exhausted":
+            return True
+    return False
+
+
+def exhausted_files_for_a_job(tasks: Any, task_id: str) -> list[str]:
+    """The files of a job that have had their chances. (v2.2.325) ONE reader.
+
+    The customer reads the job's failure reason, so the file that could
+    not be produced has to be NAMED in it. This is the one place that
+    answers "which files of this job are finished being worked on?".
+    """
+    out: list[str] = []
+    if tasks is None:
+        return out
+    try:
+        subs = tasks.all_subtasks(parent_id=str(task_id or ""))
+    except Exception:  # noqa: BLE001
+        return out
+    seen: set[str] = set()
+    for s in subs:
+        if not piece_is_exhausted(s):
+            continue
+        spec = piece_spec(s)
+        path = piece_output_path(
+            spec, str(getattr(s, "deliverable_path", "") or ""))
+        if not path:
+            continue
+        try:
+            name = job_relative_name(path, str(task_id or ""))
+        except Exception:  # noqa: BLE001
+            name = ""
+        if not name:
+            name = path.rstrip("/").rsplit("/", 1)[-1]
+        key = name.strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(name.strip())
+    return out
+
+
 def failed_piece_replacements(tasks: Any, task_id: str,
                               hash_reader: Any = None) -> list[dict[str, Any]]:
     """The replacement pieces the FAILED pieces of a job owe.
@@ -820,6 +909,16 @@ def failed_piece_replacements(tasks: Any, task_id: str,
         state = getattr(s, "state", None)
         state = getattr(state, "value", state)
         if str(state) != "failed":
+            continue
+        # v2.2.325. A FILE THAT HAS HAD ITS CHANCES IS NOT PLANNED AGAIN.
+        #
+        # The replacement planner is the loop generator: the piece fails,
+        # the COO is asked to re-plan it, the new piece is born at the
+        # refusal cap and dies on its first refusal, and the round
+        # repeats. So a piece whose file has had its chances is not in
+        # this list -- and because this is the ONE reader every planner
+        # goes through, the loop stops everywhere at once.
+        if piece_is_exhausted(s):
             continue
         # v2.2.251. A FAILED PIECE ASSIGNED TO A REVIEWER IS NOT A
         # REPLACEMENT.

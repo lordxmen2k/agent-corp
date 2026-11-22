@@ -3446,6 +3446,62 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.325 -- 2026-11-22
+
+**THE CAP ENDS THE FILE'S REWORK, AND THE WORKER IS TOLD HOW.**
+
+- The story, the rule and the measurement: [10.232].
+
+The customer's LumiGreet job (`44c4247c`) had **859 pieces, 823 of them
+superseded**, after eighteen hours, and it was not going to finish. Its
+company log holds **203** lines of this:
+
+```
+hand-off on disk REFUSED and CAPPED for 44c4247c: the worker did not
+redo the work the QC asked for after 3 refusals (the file on disk is
+still the version the QC rejected) -- failing the piece so the COO can
+re-plan it
+```
+
+Measured with `job_file_refusal_count`, **every file of the job sat at the
+cap** -- README.md 3, compose.yaml 3, `backend/src/routes.ts` 3,
+`frontend/src/App.tsx` 3, `tests/e2e/flows.spec.ts` 3, the icons 6.
+
+**The cap did not end the loop.** It is read across the whole job for the
+same file, and the piece the COO re-plans is **born at the cap** -- so it
+dies on its FIRST refusal, the COO is asked to re-plan the same file, and
+the round repeats. `tests/e2e/flows.spec.ts` was re-planned **thirty-three
+times** in eighteen hours.
+
+**And the refusals were the kernel's own.** The sentence that tells a
+worker how to write its file said "**in ONE call**" -- and a 35 KB spec
+does not fit in one message. The worker wrote it, the provider cut the
+answer off, and the piece died. Three refusals of an impossible
+instruction are not three refusals of the worker.
+
+**The fix, in three rules.**
+
+1. **Every message that tells a worker to write a file says how to write a
+   file that does not fit in one message.** v2.2.324 missed three places:
+   the sentence the worker reads when it is refused a read (which said "in
+   ONE call", contradicting the parts sentence), the refusal of a **script**
+   (which ended with "write the file" and never said WHICH tool), and the
+   **OWED-file brief** -- the one these two files were given, over and
+   over. `paths.write_it_in_parts` is the ONE builder and every one of
+   them uses it.
+2. **A refusal is counted under the rule that produced it.** Every refusal
+   carries the rule it was made under, and the count only counts refusals
+   made under the CURRENT rule.
+3. **The cap ends the FILE's rework, not only the piece.** A piece whose
+   file spent its cap is marked **EXHAUSTED**; the replacement planner does
+   not plan that file again; the plan may not revive it; and the job's
+   failure reason names it. The cap ends in a STATE.
+
+**Measured.**
+`agentkernel/tests/test_v2325_the_cap_ends_the_file_and_the_worker_is_told_how.py`
+-- 12 of the 14 fail on the pre-fix tree (`7b7a0b4`), every one of them an
+`AssertionError`. The 2 that pass on both trees are the old-case guards.
+
 ## v2.2.324 -- 2026-11-22
 
 **A FILE LONGER THAN ONE MESSAGE IS WRITTEN IN PARTS.**
@@ -4318,23 +4374,28 @@ still does not work. This file is the measurement in one place.
 | v2.2.321 | -- | -- | -- | -- |
 | v2.2.322 | -- | -- | -- | -- |
 | v2.2.323 | -- | -- | -- | -- |
-| v2.2.324 | -- | -- | -- | -- |
+| v2.2.324 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.325 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
-The v2.2.154 and v2.2.287 rows are here and their report files are not:
-those runs were stopped before the runner wrote the report, and a number
-nobody measured is not invented to fill a cell. The v2.2.297 row used to
-be a third such row -- and it is not any more: the job that cancelled
-run had started had already **shipped**, and re-scoring that job with
-the same rubric on the same build gives **0.950** (see [10.204]).
+The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
+files are not: those runs were stopped before the runner wrote the report,
+and a number nobody measured is not invented to fill a cell. The v2.2.324
+run scored **no brief at all** -- it was stopped with its first brief
+still going, because the build it was measuring was about to change -- so
+its briefs column is **0**, which is not the same as a brief that scored
+zero. The v2.2.297 row used to be a third such row -- and it is not any
+more: the job that cancelled run had started had already **shipped**, and
+re-scoring that job with the same rubric on the same build gives **0.950**
+(see [10.204]).
 
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.324 rows are empty because that run has not
-been taken yet. The v2.2.324 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.325 rows are empty because that run has not
+been taken yet. The v2.2.325 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.324** build, the build that moves on from the
+-- on the deployed **v2.2.325** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

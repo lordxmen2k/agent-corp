@@ -23,9 +23,10 @@ from .budgets import (EXT_LIMIT, EXT_MAX, HARD_CAP, MAX_REVIEW_EVENT_CHARS,
                       MAX_REVIEW_FILE_CHARS, add_task_extra, role_budget)
 from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
-from .paths import (failed_piece_replacements, job_relative_name,
-                    piece_claimed_files, piece_output_path, piece_output_paths,
-                    piece_spec, replacement_plan_payload, reviewer_notes_only)
+from .paths import (REVISION_REFUSAL_RULE, failed_piece_replacements,
+                    job_relative_name, piece_claimed_files, piece_is_exhausted,
+                    piece_output_path, piece_output_paths, piece_spec,
+                    replacement_plan_payload, reviewer_notes_only)
 from .task import SubtaskState, Task, TaskState
 from . import brief as brief_contract
 from . import drafts
@@ -1791,6 +1792,9 @@ def revision_refusal_count(piece: Any) -> int:
         if not (isinstance(n, dict)
                 and n.get("kind") == "revision_handoff_refused"):
             continue
+        # v2.2.325. Only a refusal made under the CURRENT rule counts.
+        if str(n.get("rule") or "") != REVISION_REFUSAL_RULE:
+            continue
         try:
             ats.append(float(n.get("at") or 0.0))
         except (TypeError, ValueError):
@@ -1890,6 +1894,22 @@ def job_file_refusal_count(tasks: Any, task_id: str, sub: Any,
         for n in (getattr(other, "notes", None) or []):
             if not (isinstance(n, dict)
                     and n.get("kind") == "revision_handoff_refused"):
+                continue
+            # v2.2.325. ONLY A REFUSAL MADE UNDER THE CURRENT RULE COUNTS.
+            #
+            # A refusal counts what the worker did not do, and what the
+            # worker does depends on what the kernel told it to do. The
+            # refusals on the customer's LumiGreet job (44c4247c) were
+            # all made under guidance that told the worker to write a
+            # 96 KB file "in ONE call" -- an instruction no model can
+            # follow -- and every file of that job was left sitting at
+            # the cap, so every new piece was born capped and died on
+            # its first refusal.
+            #
+            # So a refusal carries the rule that produced it, and the
+            # count only counts refusals made under the CURRENT rule. A
+            # refusal recorded under an older rule is history, not debt.
+            if str(n.get("rule") or "") != REVISION_REFUSAL_RULE:
                 continue
             # v2.2.286. A refusal the PROVIDER caused is not the
             # worker's refusal. The worker never got a turn, so it
@@ -2058,11 +2078,54 @@ async def fail_unchanged_revision(bus: Any, tasks: Any, task_id: str,
 
     v2.2.279. ONE implementation, so the cap ends in the same STATE
     whichever hand-over path reached it.
+
+    v2.2.325. AND THE CAP ENDS THE FILE'S REWORK -- NOT ONLY THE PIECE.
+
+    Live proof -- the customer's LumiGreet job (``44c4247c``), measured
+    on the deployed v2.2.324 build, 2026-11-22. The company log holds
+    203 lines of::
+
+        hand-off on disk REFUSED and CAPPED for 44c4247c: the worker did
+        not redo the work the QC asked for after 3 refusals ... -- failing
+        the piece so the COO can re-plan it
+
+    and every file of the job sat at the cap. The count is read across
+    the whole job for the same file, and the piece the COO re-plans is
+    BORN at the cap -- so it dies on its FIRST refusal, the COO is asked
+    to re-plan it, and the round repeats.
+    ``tests/e2e/flows.spec.ts`` was re-planned thirty-three times in
+    eighteen hours and 859 pieces were made.
+
+    So the cap ends in a STATE. The piece is marked EXHAUSTED, the
+    replacement planner does not plan that file again, and the message
+    the COO gets says the file is finished instead of asking for another
+    plan. The job then ends with the file named.
     """
     from .task import SubtaskState
 
     if piece is None:
         return False
+    # v2.2.325. THE MARK, BEFORE THE TRANSITION.
+    #
+    # The mark lives on the piece, and the piece is APPENDED to, so a
+    # concurrent write of the job cannot lose it. It is written before
+    # the transition so that the transition's own note cannot overwrite
+    # the list it is added to.
+    try:
+        notes = getattr(piece, "notes", None)
+        if not isinstance(notes, list):
+            notes = []
+            piece.notes = notes
+        notes.append({
+            "kind": "revision_exhausted",
+            "at": time.time(),
+            "by": "harness",
+            "reason": reason,
+            "rule": REVISION_REFUSAL_RULE,
+        })
+    except Exception:  # noqa: BLE001
+        log.exception("could not mark the piece %s as exhausted",
+                      str(getattr(piece, "id", ""))[:8])
     try:
         piece.transition(SubtaskState.FAILED, by="harness", note=reason)
         tasks.save_subtask(piece)
@@ -2078,7 +2141,7 @@ async def fail_unchanged_revision(bus: Any, tasks: Any, task_id: str,
         pass
     log.warning(
         "hand-off on disk REFUSED and CAPPED for %s: %s -- failing the "
-        "piece so the COO can re-plan it",
+        "piece and ENDING this file's rework: it is not planned again",
         str(task_id or "")[:8], reason,
     )
     try:
@@ -2088,15 +2151,17 @@ async def fail_unchanged_revision(bus: Any, tasks: Any, task_id: str,
             kind=MessageKind.REQUEST,
             body={
                 "text": (
-                    f"PIECE FAILED -- a new plan is needed for task "
-                    f"{task_id}. The piece "
+                    f"PIECE FAILED -- and this file is now FINISHED being "
+                    f"worked on, for task {task_id}. The piece "
                     f"\"{getattr(piece, 'title', '')}\" was a revision "
                     f"of work the QC rejected, and the worker never "
-                    f"redid it: {reason}. Re-plan it (a fresh piece, or "
-                    f"a role that can serve it)."),
+                    f"redid it: {reason}. Do NOT plan it again: the "
+                    f"refusal cap is spent, and the job will be reported "
+                    f"with this file named if it cannot be produced."),
                 "task_id": task_id,
                 "subtask_id": str(getattr(piece, "id", "")),
                 "failed_piece": True,
+                "file_exhausted": True,
             },
             task_id=task_id,
             company_id=company_id,
@@ -2169,6 +2234,11 @@ async def refuse_rejected_handoff(bus: Any, tasks: Any, task_id: str,
             "by": role,
             "attempt": refusals + 1,
             "content_hash": rejected_hash,
+            # v2.2.325. THE RULE THIS REFUSAL WAS MADE UNDER. The count
+            # only counts refusals made under the CURRENT rule: a refusal
+            # is a count of what the worker did not do, and what the
+            # worker does depends on what the kernel told it to do.
+            "rule": REVISION_REFUSAL_RULE,
             # v2.2.286. THE PROVIDER REFUSED, NOT THE WORKER. The
             # refusal is kept (it happened) but it is marked, so the
             # count can skip it.
@@ -2447,6 +2517,16 @@ def _plan_items_for_files_a_working_piece_owns(
 
     working: dict[str, str] = {}
     working_ids: set[str] = set()
+    # v2.2.325. THE PIECES WHOSE FILES ARE FINISHED.
+    #
+    # A piece whose file spent its refusal cap is marked EXHAUSTED, and
+    # the plan may not replace it: a plan that revives it starts the
+    # round again, and the round is what spent eighteen hours and 859
+    # pieces on the customer's LumiGreet job.
+    exhausted_ids: set[str] = set()
+    for s in subs:
+        if piece_is_exhausted(s):
+            exhausted_ids.add(str(getattr(s, "id", "") or ""))
     for s in subs:
         state = getattr(s, "state", None)
         state = str(getattr(state, "value", state) or "")
@@ -2531,6 +2611,27 @@ def _plan_items_for_files_a_working_piece_owns(
             log.info(
                 "submit_plan: the plan drops %s -- the piece it replaces (%s) "
                 "is still working, so it keeps its file", title[:48], rev[:8])
+            continue
+        # v2.2.325. THE PLAN MAY NOT REVIVE A FILE THAT IS FINISHED.
+        #
+        # The piece this item replaces spent its refusal cap: the worker
+        # was told to redo the file, did not, and the file is marked
+        # EXHAUSTED. Planning it again starts the round the cap was
+        # supposed to end.
+        if rev and rev in exhausted_ids:
+            dropped_titles.add(title.strip().lower())
+            if rev not in dropped_targets:
+                dropped_targets.append(rev)
+            try:
+                ctx.bus.crutch_counters["plan_dropped_for_exhausted_file"] = (
+                    ctx.bus.crutch_counters.get(
+                        "plan_dropped_for_exhausted_file", 0) + 1)
+            except Exception:  # noqa: BLE001
+                pass
+            log.info(
+                "submit_plan: the plan drops %s -- the piece it replaces (%s) "
+                "spent its refusal cap, so that file is finished", title[:48],
+                rev[:8])
             continue
         kept.append(item)
 
