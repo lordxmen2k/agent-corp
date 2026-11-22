@@ -635,6 +635,7 @@ You do NOT have read_file. The deliverable is already in front of you as `delive
 Verdict rules:
 - "pass" if there are no must-fix problems. Do not fail for matters of taste. Notes: one line.
 - "fail" only for real problems: requirement missed, guardrail violated, off-topic, or incomplete. Notes must be specific and actionable: list each problem and exactly what to change, so the worker can fix it without guessing.
+- v2.2.312. A "fail" MUST name the DEFECT: the file, the requirement it breaks, and what to change. A fail that names no defect is NOT RECORDED -- the kernel refuses it, the piece is not sent back, and you are asked to rule again with the brief and the file attached. The same goes for a note about your own trouble ("my context was compacted", "I have not received the brief", "placeholder"): the deliverable is in front of you, so judge it, and if you cannot, say which part of it you could not judge.
 
 Always use the parent task_id (not the subtask id) when reporting.
 """,

@@ -2309,6 +2309,144 @@ def pass_has_no_reason(notes: str) -> bool:
     return not stripped.strip()
 
 
+# ---------------------------------------------------------------------------
+#
+# v2.2.312. A FAIL MUST NAME THE DEFECT IT FOUND.
+#
+# The mirror of v2.2.280. A PASS must say WHAT it checked; a FAIL must say
+# WHAT IS WRONG. A verdict that names no defect is not a verdict -- it is
+# a non-answer, and a non-answer cannot be sent to a worker, because the
+# worker cannot fix "I no longer hold the brief".
+#
+# Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+# v2.2.311 build, 2026-11-22. Seven FAIL verdicts, and THREE of them
+# named no defect at all:
+#
+#     "placeholder - not a real review"
+#     "Not ready to submit: my working context was compacted and I no
+#      longer hold the literal job brief or the verbatim README head
+#      text; I am re-requesting them from the assigning agents"
+#     "Not yet written -- I have not received the brief for job
+#      44c4247c-b201-4c5f-aa68-6a773cb85135."
+#
+# Each one produced a REVISION: a new piece, a new turn, a new write of
+# the same file. Seventeen of the twenty running revisions carried NO
+# feedback at all, and their briefs said "The reviewer rejected the last
+# version of this file" -- for a file no reviewer had ever ruled on. The
+# job walked in a circle until the kernel's own cap ended it: 217
+# superseded pieces, 18 of 28 files, FAILED.
+#
+# So a FAIL that names no defect is REFUSED: the piece is not failed,
+# the worker is not sent back, and the reviewer is asked again -- with
+# the brief and the deliverable attached, because the reason it had
+# nothing to say was that it LOST them.
+
+#: A FAIL whose notes are only these says nothing about the file.
+_FAIL_NOTES_THAT_NAME_NO_DEFECT = frozenset({
+    "", "-", "--", "...", "n/a", "na", "n.a.", "none", "nil", "nothing",
+    "placeholder", "todo", "tbd", "fixme", "xxx", "ok", "okay", "k",
+    "fine", "good", "yes", "y", "no", "n", "fail", "failed", "reject",
+    "rejected", "not ready", "no notes", "no comment", "no comments",
+    "nothing to add", "see above", "as above", "same as above", "done",
+    "changes requested", "needs work", "not good", "not good enough",
+    "no good", "nope", "incorrect", "wrong", "not sure", "unsure",
+    "cannot judge", "could not judge", "unable to judge",
+})
+
+#: A note that names the REVIEWER'S OWN trouble, not the deliverable's.
+#:
+#: These are the sentences a reviewer writes when it cannot review: its
+#: context was compacted, the brief never reached it, the file never
+#: arrived. A worker cannot fix any of them -- the worker did nothing
+#: wrong -- and a verdict built on one sends the job round for ever.
+#:
+#: The reviewer's OWN verdict about a real defect may well contain the
+#: word "placeholder" -- "contains banned phrase: 'placeholder'" -- so
+#: the marker list never contains a bare word that can also be a real
+#: finding.
+_NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE = (
+    "not a real review",
+    "my working context was compacted",
+    "my context was compacted",
+    "context was compacted",
+    "i no longer hold",
+    "i do not hold",
+    "i don't hold",
+    "i no longer have",
+    "i have not received",
+    "i have not been given",
+    "i was not given",
+    "i have not been sent",
+    "not received the brief",
+    "no brief",
+    "nothing to review",
+    "there is nothing to review",
+    "no deliverable_content",
+    "no deliverable content",
+    "i cannot review",
+    "i can't review",
+    "unable to review",
+    "cannot review",
+    "re-requesting them",
+)
+
+#: The words that mean the note SAYS WHAT IS WRONG with the file.
+#:
+#: Used only to keep a real finding from being refused: "the lockfile is
+#: hand-written and not installable" names a defect even though it opens
+#: with the word "FAIL".
+_WORDS_THAT_NAME_A_DEFECT = (
+    "contains", "missing", "must ", "should ", "banned", "expected",
+    "actual", "wrong", "error", "invalid", "broken", "typo",
+    "inconsistent", "violat", "exceed", "installable", "cannot",
+    "can't", "unable", "does not", "doesn't", "is not", "isn't",
+    "are not", "aren't", "there is no", "there are no", "add ",
+    "remove ", "replace ", "rename ", "rewrite", "regenerate",
+    "fix ", "correct ", "hand-written", "requirement", "file",
+)
+
+
+def fail_names_no_defect(notes: str) -> bool:
+    """True when a FAIL names NOTHING that is wrong with the deliverable.
+
+    v2.2.312. ONE reader, so the tool path and the message path agree.
+
+    The question is NOT "are the notes long enough". It is "do the notes
+    name something the WORKER can act on". A note that names the
+    reviewer's own trouble names nothing about the file, and the mirror
+    of the v2.2.280 pass rule applies to it: a verdict with nothing in
+    it cannot tell a finished piece from a rubber stamp.
+    """
+    text = str(notes or "").strip()
+    if not text:
+        return True
+    low = text.lower()
+    # (1) The note is about the REVIEWER, not about the file.
+    for marker in _NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE:
+        if marker in low:
+            return True
+    # (2) The note is a bare word with nothing in it.
+    flat = " ".join(low.split())
+    if flat in _FAIL_NOTES_THAT_NAME_NO_DEFECT:
+        return True
+    # (3) The note OPENS with a word that means nothing was checked, and
+    #     never says what is wrong with the file. A note that opens with
+    #     "FAIL" and then names the defect is a real finding.
+    first = flat.split(" ", 1)[0].strip(".,:;!-")
+    if first in ("placeholder", "todo", "tbd", "fixme", "none", "nil",
+                 "sorry", "hmm", "hm", "idk"):
+        for word in _WORDS_THAT_NAME_A_DEFECT:
+            if word in low:
+                return False
+        return True
+    return False
+
+
+#: How many times the kernel asks the reviewer again before the piece
+#: fails with the truth. v2.2.312.
+MAX_VERDICT_REFUSALS = 3
+
+
 def _ctx_hash_reader(ctx: Any) -> Any:
     """The reader that answers "are these the same bytes?" for a context.
 
@@ -2491,6 +2629,96 @@ def _qc_judged_file_hash(ctx: Any, sub: Any, path: str) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+async def _ask_the_reviewer_again(ctx: Any, sub: Any, notes: str) -> bool:
+    """Ask the reviewer to rule again -- with what it needs to rule.
+
+    v2.2.312. A verdict that named no defect is refused, and this is
+    what happens instead: the reviewer is asked again, ON THE SAME
+    DELIVERABLE, with the brief and the file attached.
+
+    The reason matters. The reviewer said it had LOST the brief ("my
+    working context was compacted and I no longer hold the literal job
+    brief") or had never received it ("Not yet written -- I have not
+    received the brief for job ..."). So the ask carries the brief
+    again, and the file's text, and the manifest -- the reviewer's view
+    is built by ``attach_review_input``, the ONE builder every other
+    review request uses, so this ask shows the reviewer exactly what
+    every other review request shows it.
+
+    The piece is NOT failed and the worker is NOT sent back: there is
+    nothing to fix, and a worker told "your file was rejected" with no
+    reason writes the same file again.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    the v2.2.311 build, 2026-11-22: three of seven FAIL verdicts named
+    no defect, seventeen of the twenty running revisions carried no
+    feedback at all, and the job ended FAILED with 18 of 28 files.
+    """
+    spec = getattr(sub, "spec", None)
+    if not isinstance(spec, dict):
+        spec = {}
+    parent_id = str(getattr(sub, "parent_id", "") or "")
+    path = str(getattr(sub, "deliverable_path", "") or "")
+    if not path:
+        path = str(spec.get("output_path") or "")
+    body: dict[str, Any] = {
+        "text": (
+            "Your verdict was NOT RECORDED: it named no defect in the "
+            "deliverable, so there was nothing to send back to the "
+            "worker and the job could not move. The deliverable is STILL "
+            "with you and it has NOT changed. Rule again on it. If it is "
+            "not right, say exactly WHAT is wrong -- the file, the "
+            "requirement it breaks and how to fix it -- because your "
+            "notes are the only thing the worker can act on. The brief "
+            "and the file are attached below."),
+        "deliverable_path": path,
+        "subtask_id": str(getattr(sub, "id", "") or ""),
+        "brief": (spec.get("brief") or spec.get("shared_brief")
+                  or spec.get("assignment") or ""),
+        "re_asked_after_an_empty_verdict": True,
+    }
+    if spec.get("requirements"):
+        body["requirements"] = spec["requirements"]
+    # The reviewer's view: the package, the manifest and the files'
+    # text -- built by the ONE builder, so this ask shows the reviewer
+    # what every other review request shows it.
+    try:
+        rctx = _ReviewCtx(
+            str(getattr(ctx, "company_id", "") or ""), parent_id,
+            str(getattr(sub, "id", "") or ""), ctx.bus,
+            getattr(ctx, "tasks", None))
+        body = attach_review_input(rctx, body, sub, parent_id)
+    except Exception:  # noqa: BLE001
+        log.exception("could not attach the deliverable for the re-ask of %s",
+                      str(getattr(sub, "id", ""))[:8])
+    if not body.get("deliverable_content"):
+        try:
+            rctx = _ReviewCtx(
+                str(getattr(ctx, "company_id", "") or ""), parent_id,
+                str(getattr(sub, "id", "") or ""), ctx.bus,
+                getattr(ctx, "tasks", None))
+            body = _attach_deliverable_content(body, rctx)
+        except Exception:  # noqa: BLE001
+            log.exception("could not attach the content for the re-ask of %s",
+                          str(getattr(sub, "id", ""))[:8])
+    try:
+        await ctx.bus.publish(Message.new(
+            from_role="HARNESS",
+            to_role="QC",
+            kind=MessageKind.REQUEST,
+            body=body,
+            task_id=parent_id,
+            company_id=str(getattr(ctx, "company_id", "") or ""),
+        ))
+    except Exception:  # noqa: BLE001
+        log.exception("could not ask the reviewer again about %s",
+                      str(getattr(sub, "id", ""))[:8])
+        return False
+    log.info("asked the reviewer again about %s (its verdict named no defect)",
+             str(getattr(sub, "id", ""))[:8])
+    return True
+
+
 async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
                               deliverable_path: str, ctx: Any) -> dict[str, Any]:
     """Record a QC verdict on a subtask and release the dependents.
@@ -2634,6 +2862,82 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
             "refused": "pass_without_a_reason",
             "note": _note,
         }
+
+    # v2.2.312. A FAIL MUST NAME THE DEFECT IT FOUND.
+    #
+    # The mirror of v2.2.280. v2.2.280 deliberately left a FAIL alone --
+    # "a rejection needs no reason to stand, and refusing one would
+    # strand the piece in in_qc with nobody able to move it". That was
+    # right for a PASS: refusing a PASS leaves the piece with the
+    # REVIEWER, who can rule again. It is WRONG for a FAIL, and the
+    # wrongness is what the customer's job proved.
+    #
+    # A FAIL is a CORRECTION: it is sent to the worker as the thing to
+    # fix. A fail that names no defect sends the worker NOTHING to fix.
+    # The worker rewrites the file, the reviewer cannot say what is
+    # wrong with it, and the job walks in a circle.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    # the v2.2.311 build, 2026-11-22: three of seven FAIL verdicts named
+    # no defect ("placeholder - not a real review", "Not ready to
+    # submit: my working context was compacted and I no longer hold the
+    # literal job brief", "Not yet written -- I have not received the
+    # brief"). Seventeen of the twenty running revisions carried NO
+    # feedback. The job ended FAILED with 18 of 28 files and 217
+    # superseded pieces.
+    #
+    # So the fail is REFUSED: the piece is not failed, the worker is not
+    # sent back, and the REVIEWER is asked again -- with the brief and
+    # the deliverable attached, because the reason it had nothing to say
+    # was that it had LOST them. After the cap, the piece fails with the
+    # truth: the reviewer refused to say what was wrong.
+    if verdict == "fail" and fail_names_no_defect(notes):
+        _refusals = int(getattr(sub, "verdict_refusals", 0) or 0) + 1
+        sub.verdict_refusals = _refusals
+        ctx.bus.crutch_counters["fail_without_a_defect_refused"] = (
+            ctx.bus.crutch_counters.get("fail_without_a_defect_refused", 0) + 1)
+        log.warning(
+            "qc fail REFUSED for %s: the notes name no defect in the "
+            "deliverable (%r).", str(getattr(sub, "id", ""))[:8], notes[:200],
+        )
+        if _refusals < MAX_VERDICT_REFUSALS:
+            _asked = await _ask_the_reviewer_again(ctx, sub, notes)
+            try:
+                ctx.tasks.save_subtask(sub)
+            except Exception:  # noqa: BLE001
+                log.exception("could not save the refusal count of %s",
+                              str(getattr(sub, "id", ""))[:8])
+            return {
+                "recorded": False,
+                "refused": "fail_without_a_defect",
+                "note": (
+                    "the verdict was REFUSED: a fail must name the DEFECT "
+                    "it found -- the file, the requirement it breaks and "
+                    "how to fix it -- because your notes are what the "
+                    "worker uses to repair the file. Your notes said "
+                    f"{notes!r}, which names nothing about the deliverable, "
+                    "so there is nothing to send back. The deliverable is "
+                    "still with you: rule again on it, and if it is not "
+                    "right, say exactly what is wrong and how to fix it."
+                ),
+                "refusals": _refusals,
+                "reviewer_re_asked": bool(_asked),
+            }
+        # The cap. The piece fails with the TRUTH, not with a rubber
+        # stamp: the reviewer refused to say what was wrong.
+        notes = (
+            f"the reviewer rejected this piece {MAX_VERDICT_REFUSALS} "
+            "times without naming a defect in the deliverable (the last "
+            f"time: {notes!r}). The piece is failed on that truth: nobody "
+            "was able to say what was wrong with the file."
+        )
+        ctx.bus.crutch_counters["fail_without_a_defect_capped"] = (
+            ctx.bus.crutch_counters.get("fail_without_a_defect_capped", 0) + 1)
+        log.warning(
+            "the verdict cap is reached for %s: the reviewer named no "
+            "defect %d times. Failing the piece with the truth.",
+            str(getattr(sub, "id", ""))[:8], _refusals,
+        )
 
     if verdict == "pass":
         sub.transition(SubtaskState.PASSED, by="QC", note=notes, force=True)

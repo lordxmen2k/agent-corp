@@ -4585,6 +4585,19 @@ class MessageBus:
             # job never shipped a rubber-stamped piece: the same shape
             # as "revision_handoff_refused".
             "pass_without_a_reason_refused": 0,
+            # v2.2.312: a FAIL whose notes named NO DEFECT in the
+            # deliverable was refused. The piece was not failed, the
+            # worker was not sent back with nothing to fix, and the
+            # reviewer was asked again with the brief and the file
+            # attached. REGISTERED here: an unregistered counter is
+            # dropped by the loader and its count resets on every
+            # restart.
+            "fail_without_a_defect_refused": 0,
+            # v2.2.312: the CAP on asking the reviewer again was reached,
+            # and the piece failed with the truth. REGISTERED here for
+            # the same reason: an unregistered counter is dropped by the
+            # loader and its count resets on every restart.
+            "fail_without_a_defect_capped": 0,
             # v2.2.133: a worker answered with prose and produced no
             # file. The kernel corrected it in-turn ("piece_correction_
             # given"), re-dispatched the piece ("piece_redispatched"),

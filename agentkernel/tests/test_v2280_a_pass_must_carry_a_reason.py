@@ -211,13 +211,39 @@ class TestAPassMustCarryAReason(unittest.TestCase):
                 told = True
         self.assertTrue(told, "the CEO must still be told about a real pass")
 
-    def test_a_fail_still_stands_without_a_reason(self):
-        """A rejection is the safe direction: it may not be refused, or the
-        piece would sit in in_qc with nobody able to move it."""
+    def test_a_fail_that_names_no_defect_is_refused_by_v2312(self):
+        """v2.2.312 REVERSED this test on purpose.
+
+        This test used to assert that a fail stands without a reason:
+        "a rejection needs no reason to stand, and refusing one would
+        strand the piece in in_qc with nobody able to move it."
+
+        That reasoning was right for a PASS -- refusing a pass leaves the
+        piece with the REVIEWER, who can rule again -- and wrong for a
+        FAIL. A fail is a CORRECTION: it is what the worker is given to
+        repair the file. A fail that names no defect sends the worker
+        NOTHING to repair.
+
+        Live proof -- the customer's LumiGreet job (44c4247c), measured
+        on the v2.2.311 build, 2026-11-22: three of seven FAIL verdicts
+        named no defect, seventeen of the twenty running revisions
+        carried no feedback, and the job ended FAILED with 18 of 28
+        files and 217 superseded pieces.
+
+        The piece is NOT stranded by the refusal, which is what the old
+        reasoning feared: the reviewer is asked again, on the same
+        deliverable, with the brief it lost. v2.2.312 owns that rule and
+        its tests; this test only records that the old assertion is gone.
+        """
         out = self._rule({"verdict": "fail", "notes": "",
                           "subtask_id": self.sub.id})
-        self.assertEqual("fail", out.get("verdict"), out)
-        self.assertEqual(SubtaskState.FAILED, self._piece().state)
+        self.assertEqual(
+            "fail_without_a_defect", out.get("refused"),
+            "a fail that names no defect is recorded again, and the worker "
+            "is sent back with nothing to fix")
+        self.assertNotEqual(
+            SubtaskState.FAILED, self._piece().state,
+            "the piece was FAILED on a verdict that named no defect")
 
 
 if __name__ == "__main__":

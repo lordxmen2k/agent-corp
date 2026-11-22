@@ -306,6 +306,27 @@ class Subtask:
     # v2.2.223 build: the piece refused a hand-over, the piece was
     # saved, and the count was gone.
     notes: list[dict[str, Any]] = field(default_factory=list)
+    # v2.2.312. HOW MANY TIMES THIS PIECE'S VERDICT NAMED NO DEFECT.
+    #
+    # A FAIL that says nothing about the deliverable is not a verdict:
+    # the worker is sent back with nothing to fix, so the file comes
+    # back the same and the job walks in a circle. The kernel refuses
+    # such a verdict and asks the reviewer again -- and this count is
+    # the CAP on the asking.
+    #
+    # It is a FIELD and not an attribute, for the reason the notes are
+    # a field: the store writes the piece with ``asdict``, so a
+    # dynamic attribute is never written and the count resets on the
+    # next save. A cap that resets is not a cap.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), measured
+    # on the v2.2.311 build: seven FAIL verdicts, three of them naming
+    # no defect at all ("placeholder - not a real review", "Not ready
+    # to submit: my working context was compacted and I no longer hold
+    # the literal job brief", "Not yet written -- I have not received
+    # the brief"), and seventeen of the twenty running revisions
+    # carrying NO feedback at all.
+    verdict_refusals: int = 0
 
     @staticmethod
     def new(parent_id: str, assigned_to: str, title: str, spec: dict[str, Any],

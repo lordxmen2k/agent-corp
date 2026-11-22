@@ -1306,18 +1306,45 @@ def _replacement_rescue_plan(tasks: Any, task_id: str,
         # paragraph, "There are no reviewer notes for this file". A worker
         # that reads both does not know which one to believe.
         _has_notes = bool(_notes)
-        ispec["brief"] = (
-            f"Redo {name} at {path}. The reviewer rejected the last version "
-            "of this file"
-            + (" and the notes below say why. Address EVERY point in the "
-               "QC feedback" if _has_notes else
-               ". There are no reviewer notes for it, so redo it from the "
-               "deliverable's own requirements")
-            + f", write the file again to that exact path with write_file, "
-            f"and only then hand it to the QC. {_close}"
-            + (f"\n\nTHE REVIEWER'S NOTES:\n{_notes}" if _has_notes else
-               "\n\nThere are no reviewer notes for this file. Redo it "
-               "from the deliverable's own requirements."))
+        if _has_notes:
+            ispec["brief"] = (
+                f"Redo {name} at {path}. The reviewer rejected the last "
+                "version of this file and the notes below say why. Address "
+                "EVERY point in the QC feedback"
+                f", write the file again to that exact path with write_file, "
+                f"and only then hand it to the QC. {_close}"
+                f"\n\nTHE REVIEWER'S NOTES:\n{_notes}")
+        else:
+            # v2.2.312. A BRIEF NEVER ASSERTS A REJECTION THAT DID NOT
+            # HAPPEN.
+            #
+            # The brief used to open with "Redo <file>. The reviewer
+            # rejected the last version of this file" and then admit, in
+            # the same paragraph, "There are no reviewer notes for it".
+            # Both sentences cannot be true: a file the reviewer never
+            # ruled on was not rejected.
+            #
+            # The worker that reads it is told to REPAIR a rejection that
+            # does not exist, with no notes to repair it with -- so it
+            # rewrites the file, the reviewer cannot say what is wrong
+            # with it, and the job walks in a circle.
+            #
+            # Live proof -- the customer's LumiGreet job (44c4247c),
+            # measured on the v2.2.311 build, 2026-11-22: seventeen of
+            # the twenty running revisions carried NO feedback, and every
+            # one of them opened with that lie. The job ended FAILED with
+            # 18 of 28 files and 217 superseded pieces.
+            #
+            # So the brief says what is TRUE: the file is OWED, no
+            # verdict names a defect, and the work is to write it from
+            # the deliverable's own requirements.
+            ispec["brief"] = (
+                f"Write {name} at {path}. This file is OWED by the job and "
+                "there is no reviewer's verdict on it that names a defect, "
+                "so there is nothing to answer and no notes to follow: "
+                "write it from the deliverable's own requirements"
+                f", write the file to that exact path with write_file, and "
+                f"only then hand it to the QC.")
         # v2.2.243. ONE FILE, ONE PIECE IN THE PLAN.
         #
         # The same file is failed by piece after piece -- a rescue piece

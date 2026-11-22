@@ -12454,6 +12454,124 @@ E
 E       ## What is in this package
 ```
 
+### 10.216 A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT (v2.2.312)
+
+**Problem. THE JOB WALKED IN A CIRCLE UNTIL THE CAP ENDED IT.**
+
+The customer's LumiGreet job (`44c4247c`), measured on the deployed
+v2.2.311 build, 2026-11-22. Seven FAIL verdicts were recorded in that
+job. **Three of them named no defect at all** -- verbatim from the job's
+own conversation log:
+
+```
+placeholder - not a real review
+
+Not ready to submit: my working context was compacted and I no longer
+hold the literal job brief or the verbatim README head text; I am
+re-requesting them from the assigning agents and will write
+jobs/44c4247c-b201-4c5f-aa68-6a773cb85135/README.md and resubmit once
+they arrive.
+
+Not yet written -- I have not received the brief for job
+44c4247c-b201-4c5f-aa68-6a773cb85135.
+```
+
+A FAIL is a **CORRECTION**. It is the thing the worker is given to
+repair the file, and the worker can only repair what is named. So each
+of those three produced a revision: a new piece, a new turn, a new
+write of the same file.
+
+The revision carried no feedback either. **Seventeen of the twenty
+running revisions had an empty `spec.qc_feedback`**, and every one of
+their briefs opened with a sentence that was not true:
+
+```
+Redo backend/src/scheduler.ts at jobs/44c4247c-.../backend/src/scheduler.ts.
+The reviewer rejected the last version of this file. There are no
+reviewer notes for it, so redo it from the deliverable's own requirements,
+write the file again to that exact path with write_file, and only then hand
+it to the QC. The file on disk is the version that was rejected.
+```
+
+No reviewer had rejected that file. The brief asserted a rejection that
+never happened, and admitted in the same paragraph that it had no notes.
+
+The job walked in a circle until the kernel's own cap ended it, at
+01:25:33: **217 superseded pieces, 18 of 28 files, FAILED.** The 18 files
+it held were real work; the ten it did not hold were the ones the circle
+ate.
+
+**Why it matters.**
+
+1. **A NON-ANSWER IS NOT A VERDICT.** v2.2.280 already said this about a
+   PASS: a pass whose notes name nothing that was checked is a rubber
+   stamp. The same is true of a FAIL, and it is true for a stronger
+   reason -- a pass with nothing in it ships a file nobody looked at, and
+   a fail with nothing in it sends the worker back with nothing to fix.
+2. **THE REASON THE REVIEWER HAD NOTHING TO SAY WAS THAT IT HAD LOST
+   THE BRIEF.** Two of the three live notes say exactly that: the
+   reviewer's own context was compacted, or the brief never reached it.
+   The kernel has the brief. It can hand it over again.
+3. **THE KERNEL WAS INVENTING THE REJECTION.** The brief's opening
+   sentence was the kernel's own words, not the reviewer's. A brief that
+   asserts a verdict the kernel does not have is a lie the worker acts
+   on.
+
+**The fix.**
+
+* **A FAIL that names no defect is REFUSED.** The piece is not failed,
+  the worker is not sent back, and the job is not told to re-plan -- so
+  the treadmill's fuel is not produced.
+* **The REVIEWER is asked again**, on the same deliverable, with the
+  brief, the requirements and the file attached, because the reason it
+  had nothing to say was that it had lost them. The reviewer's view is
+  built by `attach_review_input`, the ONE builder every other review
+  request uses, so the re-ask shows the reviewer what every other review
+  request shows it.
+* **After three asks the piece fails with the TRUTH**: the reviewer
+  refused to say what was wrong. The count is a FIELD on the piece
+  (`Subtask.verdict_refusals`), because a cap that resets on the next
+  save is not a cap.
+* **A revision brief never asserts a rejection it cannot show.** With no
+  reviewer's notes, the brief says what is true: the file is OWED, no
+  verdict names a defect, and the work is to write it from the
+  deliverable's own requirements.
+
+**One reader.** `tools.fail_names_no_defect` decides whether a fail
+names a defect, so the tool path and the message path cannot disagree
+about it. It refuses a note that names the REVIEWER's own trouble
+("my context was compacted", "I have not received the brief", "nothing
+to review", "not a real review") and a note that is a bare word with
+nothing in it. It does **not** refuse a real finding that happens to
+contain the word "placeholder" -- "contains banned phrase:
+'placeholder'" is a real defect, and the live job has one.
+
+**The old cases still hold.**
+
+* A fail that names a real defect is recorded, the piece fails, and the
+  job is told to re-plan -- exactly as before.
+* A fail that is a deterministic check ("contains banned phrase:
+  'placeholder'") is recorded.
+* A pass is judged by the v2.2.280 rule, unchanged.
+* A revision brief that DOES carry the reviewer's notes still says "The
+  reviewer rejected the last version of this file", and still carries
+  the notes.
+
+**v2.2.280's old rule, reversed on purpose.** v2.2.280 deliberately
+left a FAIL alone: *"a rejection needs no reason to stand, and refusing
+one would strand the piece in in_qc with nobody able to move it."* That
+reasoning was right for a PASS -- refusing a pass leaves the piece with
+the REVIEWER, who can rule again -- and wrong for a FAIL. The piece is
+not stranded by the refusal, because the reviewer is asked again; it is
+exactly the reviewer who is asked, and it is asked with the brief.
+
+**Measured.**
+
+`agentkernel/tests/test_v2312_a_verdict_that_names_no_defect_is_not_a_verdict.py`
+-- **12 of 18 fail on the pre-fix tree** (`a1f8eb5`), every one of them on
+the assertion and not on an import. The 6 that pass are the old-case
+guards, and they pass on both trees.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit

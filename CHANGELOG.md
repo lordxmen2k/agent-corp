@@ -3446,6 +3446,54 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.312 -- 2026-11-22
+
+**A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT.**
+
+- The story, the rule and the measurement: [10.216].
+
+The customer's LumiGreet job (`44c4247c`), measured on the deployed
+v2.2.311 build: seven FAIL verdicts, and **three of them named no defect
+at all** --
+
+```
+placeholder - not a real review
+
+Not ready to submit: my working context was compacted and I no longer hold
+the literal job brief or the verbatim README head text; I am re-requesting
+them from the assigning agents ...
+
+Not yet written -- I have not received the brief for job 44c4247c-...
+```
+
+A FAIL is a CORRECTION: it is what the worker is given to repair the
+file. Each of those three produced a revision, **seventeen of the twenty
+running revisions carried no feedback at all**, and every one of their
+briefs opened with "The reviewer rejected the last version of this file"
+-- for a file no reviewer had ever ruled on. The job walked in a circle
+until the kernel's cap ended it: **217 superseded pieces, 18 of 28 files,
+FAILED**.
+
+**The fix.** A FAIL that names no defect is REFUSED: the piece is not
+failed, the worker is not sent back, and the job is not told to re-plan.
+The **reviewer is asked again**, on the same deliverable, with the brief,
+the requirements and the file attached -- because the reason it had
+nothing to say was that it had lost them. After three asks the piece
+fails with the truth. And a revision brief with no reviewer's notes now
+says what is true: the file is OWED, no verdict names a defect, and the
+work is to write it from the deliverable's own requirements.
+
+**The old cases still hold.** A fail that names a real defect is recorded
+and the piece fails; a deterministic-check fail is recorded; a pass is
+judged by the v2.2.280 rule; and a revision brief that DOES carry the
+reviewer's notes still says the reviewer rejected the file.
+
+**Measured.**
+`agentkernel/tests/test_v2312_a_verdict_that_names_no_defect_is_not_a_verdict.py`
+-- **12 of 18 fail on the pre-fix tree**, on the assertion and not on an
+import. The 6 that pass are the old-case guards, and they pass on both
+trees.
+
 ## v2.2.302 -- 2026-11-12
 
 **THE JOB'S ENTRY WAS OWNED BY THE ONE PIECE THAT WAS FORBIDDEN TO
