@@ -204,17 +204,27 @@ RUNS: list[tuple[str, str | None]] = [
     # runner started, so there is no report and no number: the row is a
     # GAP.
     ("v2.2.319", None),
-    # v2.2.320: the FINAL run, on the build that ships: the six briefs --
+    # v2.2.320: the run that was NEVER STARTED. It was measuring the
+    # v2.2.320 build, and the customer's own job -- still running on that
+    # same build -- found a SIXTH defect: a script wrote a PNG at the
+    # CANONICAL path while running in the job folder, so the file landed at
+    # a path that named the job folder twice and the declared icon was not
+    # there at all. The fix batch (v2.2.321) replaced that build before
+    # the runner started, so there is no report and no number: the row is
+    # a GAP.
+    ("v2.2.320", None),
+    # v2.2.321: the FINAL run, on the build that ships: the six briefs --
     # the customer's Neuragreet brief FIRST and then the same five
     # standard ones -- on the build that carries the fixes this
     # measurement cycle found (the client sees a stream that ended without
     # a finish reason, a cut-off answer may not write the deliverable, a
-    # long file can be written in parts, and the contract is closed under
-    # the config files the deliverable points at).
+    # long file can be written in parts, the contract is closed under the
+    # config files the deliverable points at, and a script's path is
+    # relative to the job folder).
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.320", "evals/live-report-stress-v2320.json"),
+    ("v2.2.321", "evals/live-report-stress-v2321.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -238,11 +248,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.320"
-FINAL_REPORT = "evals/live-report-stress-v2320.json"
+FINAL_LABEL = "v2.2.321"
+FINAL_REPORT = "evals/live-report-stress-v2321.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.320"
+FINAL_BUILD = "v2.2.321"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -300,7 +310,9 @@ FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"may not WRITE the deliverable, and whose long file can be "
               f"written in parts, and whose contract is CLOSED UNDER THE "
               f"config files the deliverable POINTS AT, so a file the "
-              f"deliverable itself names is a file the job owes).")
+              f"deliverable itself names is a file the job owes, and whose "
+              f"script's path is RELATIVE TO THE JOB FOLDER, so a binary "
+              f"file lands where the deliverable says it does).")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.

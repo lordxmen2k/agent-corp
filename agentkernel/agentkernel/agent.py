@@ -994,6 +994,35 @@ def _is_a_lockfile(name: str) -> bool:
     return npmlock.is_a_lockfile(name)
 
 
+def _script_relative_path(path: str) -> str:
+    """The path a SCRIPT uses for a file -- relative to the job folder.
+
+    v2.2.321. A script runs with the JOB FOLDER as its working directory,
+    so the path inside it is the job-relative one. The canonical path the
+    kernel names everywhere else ("jobs/<id>/<rel>") is a path from the
+    COMPANY root, and a script that uses it writes the file into a nested
+    folder named "jobs".
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.320 build, 2026-11-22. The owed-file brief said "write the
+    real bytes to that exact path", and "that exact path" was
+    ``jobs/44c4247c-.../frontend/public/icons/icon-512.png``. The Programmer
+    put that string in its script, and the script ran with the job folder as
+    its CWD -- so the icon landed at::
+
+        <job folder>/jobs/44c4247c-.../frontend/public/icons/icon-512.png
+
+    A path that names the job folder twice. The customer got a package whose
+    icon was inside a nested ``jobs/`` tree, and the declared file was not
+    there at all.
+    """
+    text = str(path or "").replace("\\", "/").strip()
+    parts = text.split("/")
+    if len(parts) >= 3 and parts[0] == "jobs" and parts[1]:
+        return "/".join(parts[2:])
+    return text
+
+
 def _how_to_write_the_file(rel: str) -> str:
     """The one sentence that says HOW to write this file.
 
@@ -1018,10 +1047,12 @@ def _how_to_write_the_file(rel: str) -> str:
     target = str(rel or "")
     if _is_a_binary_file(target):
         return (
-            " Write the file NOW: write the real BYTES to that exact path "
-            "with run_python -- it runs in this job's own folder -- "
-            "because write_file writes TEXT and cannot produce a "
-            f"{target.rsplit('.', 1)[-1]} file."
+            " Write the file NOW: write the real BYTES with run_python -- it "
+            "runs in this job's own folder -- and INSIDE THE SCRIPT the path "
+            f"is {_script_relative_path(target)}, RELATIVE TO THAT FOLDER. "
+            "The jobs/... path would put the file in a nested folder named "
+            "jobs, and the customer would not receive it. write_file writes "
+            f"TEXT and cannot produce a {target.rsplit('.', 1)[-1]} file."
         )
     if _is_a_lockfile(target):
         return (
@@ -1056,10 +1087,13 @@ def _binary_file_note(name: str) -> str:
     return (
         " This file is BINARY: write_file writes text, so it cannot produce"
         " this file. Use run_python -- it runs in this job's own folder --"
-        " to write the real bytes to that exact path, and make them the"
-        " real thing the file claims to be (a real PNG, a real font, a"
-        " real archive). A file with the right NAME and the wrong bytes is"
-        " a broken deliverable."
+        " to write the real bytes, and make them the real thing the file"
+        " claims to be (a real PNG, a real font, a real archive). A file with"
+        " the right NAME and the wrong bytes is a broken deliverable."
+        f" INSIDE THE SCRIPT the path is {name}, RELATIVE TO THIS JOB'S OWN"
+        " FOLDER, because that is where run_python runs. Do NOT use the"
+        " jobs/... path the brief names: that would put the file in a nested"
+        " folder named jobs, and the customer would not receive it."
     )
 
 

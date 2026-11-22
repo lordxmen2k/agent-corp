@@ -427,8 +427,59 @@ def build_manifest(root: Path, fmt: str = DEFAULT_PACKAGE_FORMAT,
     )
 
 
+def _reroot_the_doubled_paths(members: list[tuple[Path, str]],
+                              job_id: str) -> list[tuple[Path, str]]:
+    """A PATH THAT NAMES THE JOB FOLDER TWICE IS THE SAME FILE.
+
+    v2.2.321. WHY THIS EXISTS
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.320 build, 2026-11-22. The worker wrote a PNG with a
+    script, and the script ran with the JOB FOLDER as its working
+    directory, so the path it used -- the canonical one, "jobs/<id>/<rel>" --
+    landed the file here::
+
+        <job folder>/jobs/44c4247c-.../frontend/public/icons/icon-512.png
+
+    A path that names the job folder twice. The customer received a package
+    whose icon sat inside a nested ``jobs/`` tree, the declared file was not
+    there at all, and the package check (v2.2.314) was right to fail it.
+
+    THE RULE
+
+    The package is the JOB'S OWN TREE. A member whose path starts with
+    ``jobs/`` is not part of that tree, and when its second segment is THIS
+    job's id it is a file the job owes, written at the path the worker was
+    given -- so it ships at the path the job owes.
+
+    When the declared path already has a file, that file wins: the doubled
+    copy is a copy, and the customer gets one file.
+    """
+    if not job_id:
+        return members
+    prefix = "jobs/%s/" % str(job_id)
+    taken = {rel for _path, rel in members}
+    out: list[tuple[Path, str]] = []
+    for path, rel in members:
+        parts = rel.split("/")
+        if not parts or parts[0] != "jobs":
+            out.append((path, rel))
+            continue
+        # A nested job path is not part of the job's own tree.
+        if not rel.startswith(prefix):
+            continue
+        alt = rel[len(prefix):]
+        if not alt or alt in taken:
+            continue
+        taken.add(alt)
+        out.append((path, alt))
+    out.sort(key=lambda p: p[1])
+    return out
+
+
 def _safe_members(root: Path, exclude: Iterable[str] = (),
-                  declared: Iterable[str] = ()) -> list[tuple[Path, str]]:
+                  declared: Iterable[str] = (),
+                  job_id: str = "") -> list[tuple[Path, str]]:
     """(absolute path, archive-relative name) for everything to pack.
 
     v2.2.271. A DECLARED file is packed even when its name is hidden.
@@ -451,6 +502,8 @@ def _safe_members(root: Path, exclude: Iterable[str] = (),
             continue
         out.append((path, rel))
     out.sort(key=lambda p: p[1])
+    # v2.2.321. A path that names the job folder twice is the same file.
+    out = _reroot_the_doubled_paths(out, str(job_id or ""))
     return out
 
 
@@ -458,7 +511,8 @@ def package_directory(root: Path, out_path: Path,
                       fmt: str = DEFAULT_PACKAGE_FORMAT,
                       exclude: Iterable[str] = (),
                       version: int = 1,
-                      contract: dict[str, Any] | None = None) -> Manifest:
+                      contract: dict[str, Any] | None = None,
+                      job_id: str = "") -> Manifest:
     """Pack a job folder into one archive and write its manifest.
 
     Writes ``out_path`` (the archive), ``<out_path>.manifest.json``
@@ -504,7 +558,8 @@ def package_directory(root: Path, out_path: Path,
             excluded.add(rel)
     # v2.2.271. The contract says what the customer asked for, and a
     # DECLARED file ships even when its name is hidden.
-    members = _safe_members(root, excluded, declared_names(contract))
+    members = _safe_members(root, excluded, declared_names(contract),
+                             job_id=str(job_id or ""))
     # The manifest must describe EXACTLY what is in the archive, so it is
     # built from the member list rather than from a second walk of the
     # folder. A manifest that lists files the archive does not contain

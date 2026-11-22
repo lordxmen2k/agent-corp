@@ -10195,7 +10195,10 @@ def _package_job(ctx: Any, sub: Any, parent_id: str,
             # v2.2.271. A DECLARED file ships, even when its name is
             # hidden: ".env.example" and ".github/workflows/ci.yml" are
             # in the contract and the customer is entitled to them.
-            contract=_job_contract(ctx, parent_id, spec))
+            contract=_job_contract(ctx, parent_id, spec),
+            # v2.2.321. A path that names the job folder twice is the same
+            # file, so the packer has to know which job this is.
+            job_id=str(parent_id or ""))
     except Exception as e:  # noqa: BLE001
         log.warning("could not package the deliverable for %s: %s",
                     parent_id[:8], e)
@@ -10378,7 +10381,10 @@ def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], l
         manifest = _pkg.package_directory(
             folder, archive, fmt,
             exclude=[archive.name, archive.name + ".manifest.json"],
-            version=version, contract=contract)
+            version=version, contract=contract,
+            # v2.2.321. A path that names the job folder twice is the same
+            # file, so the packer has to know which job this is.
+            job_id=str(task_id or ""))
     except Exception as e:  # noqa: BLE001
         log.warning("could not refresh the package for %s: %s",
                     task_id[:8], e)

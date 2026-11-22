@@ -13435,6 +13435,63 @@ pointer, so the rule fires only if a worker writes one. The rubric scores
 the files the brief NAMES and does not penalise an extra one, so the
 measurement's numbers are unaffected either way.
 
+### 10.227 A SCRIPT'S PATH IS RELATIVE TO THE JOB FOLDER (v2.2.321)
+
+**Problem. THE ICON LANDED IN A FOLDER NAMED `jobs`.**
+
+Found live on the customer's own job, measured on the deployed v2.2.320
+build, 2026-11-22. The job owes three PWA icons, and a PNG is binary:
+`write_file` writes text, so an icon is written by a SCRIPT (`run_python`),
+which runs with the JOB FOLDER as its working directory.
+
+The kernel's own brief said this:
+
+```
+This file is BINARY: write_file writes text, so it cannot produce this
+file. Use run_python -- it runs in this job's own folder -- to write the
+real bytes to that exact path ...
+```
+
+"that exact path" was the CANONICAL path,
+`jobs/44c4247c-.../frontend/public/icons/icon-512.png` -- a path from the
+COMPANY root. So the Programmer put that string in its script, and the
+script ran with the job folder as its CWD, and the file landed here:
+
+```
+<job folder>/jobs/44c4247c-.../frontend/public/icons/icon-512.png
+```
+
+A path that names the job folder TWICE. The other two icons landed
+correctly (the worker used the relative path for those). The customer
+would have received a package whose icon sat inside a nested `jobs/` tree
+while the DECLARED file was not there at all -- and the package check
+(v2.2.314) was right to fail it.
+
+**The rule, in two halves.**
+
+**A script's path is relative to the job folder.** The kernel names the
+canonical path because that is the path the TOOLS take. A script runs
+inside the job folder, so the path inside it is the job-relative one, and
+the guidance has to say which is which: the binary note now names the
+job-relative path and says it is RELATIVE to the job's own folder.
+
+**A path that names the job folder twice is the same file.** The package
+is the JOB'S OWN TREE: a member under `jobs/` is not part of it, and when
+its second segment is THIS job's id it is a file the job owes -- so it
+ships at the path the job owes. When the declared path already has a
+file, that file wins: the customer gets ONE file.
+
+**Measured.**
+`agentkernel/tests/test_v2321_a_scripts_path_is_relative_to_the_job_folder.py`
+-- **11 of 14 fail on the pre-fix tree** (`c410f12`), every one of them on
+the assertion and not on an import. The 3 that pass are the old-case
+guards -- a text file is still written with `write_file`, a lockfile is
+still resolved by the resolver, and a package with no doubled path is
+unchanged -- and they pass on both trees.
+
+**What it does to the measurement.** The rule only fires on a job folder
+that holds a nested `jobs/` path, which no eval brief's deliverable does.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -14053,7 +14110,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.320** build -- the
+The final run is six briefs on the deployed **v2.2.321** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -14089,7 +14146,9 @@ binary, and whose client SEES a stream that ended without a finish
 reason, and whose cut-off answer may not WRITE the deliverable, and
 whose long file can be written in parts, and whose contract is CLOSED
 UNDER THE config files the deliverable POINTS AT, so a file the
-deliverable itself names is a file the job owes).
+deliverable itself names is a file the job owes, and whose script's path
+is RELATIVE TO THE JOB FOLDER, so a binary file lands where the
+deliverable says it does).
 
 It has not been taken yet. The run before it was BLOCKED: MiniMax's
 Token Plan window closed at 02:54 UTC on 2026-11-22 and the four briefs
@@ -14326,6 +14385,7 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.318**: not taken yet.
 * **v2.2.319**: not taken yet.
 * **v2.2.320**: not taken yet.
+* **v2.2.321**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

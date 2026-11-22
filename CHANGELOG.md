@@ -3446,6 +3446,41 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.321 -- 2026-11-22
+
+**A SCRIPT'S PATH IS RELATIVE TO THE JOB FOLDER.**
+
+- The story, the rule and the measurement: [10.227].
+
+The customer's LumiGreet job (`44c4247c`), on the deployed v2.2.320 build.
+The job owes three PWA icons, and a PNG is binary, so an icon is written by
+a SCRIPT -- and a script runs with the JOB FOLDER as its working directory.
+
+The kernel's own brief said "write the real bytes to that exact path", and
+"that exact path" was the canonical one,
+`jobs/44c4247c-.../frontend/public/icons/icon-512.png`. The worker put that
+string in its script, and the file landed at
+
+```
+<job folder>/jobs/44c4247c-.../frontend/public/icons/icon-512.png
+```
+
+-- a path that names the job folder TWICE. The customer would have
+received a package whose icon sat inside a nested `jobs/` tree while the
+DECLARED file was not there at all.
+
+**The fix, in two halves.** The binary guidance now names the
+job-relative path and says it is RELATIVE to the job's own folder; and
+the packer treats a path that names the job folder twice as the same
+file, so it ships at the path the job owes (and a nested `jobs/` tree
+never ships).
+
+**Measured.**
+`agentkernel/tests/test_v2321_a_scripts_path_is_relative_to_the_job_folder.py`
+-- **11 of 14 fail on the pre-fix tree**, every one of them an
+`AssertionError`. The 3 that pass are the old-case guards, and they pass
+on both trees.
+
 ## v2.2.320 -- 2026-11-22
 
 **A FILE THE DELIVERABLE POINTS AT IS A FILE THE JOB OWES.**
@@ -4131,6 +4166,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.318 | -- | -- | -- | -- |
 | v2.2.319 | -- | -- | -- | -- |
 | v2.2.320 | -- | -- | -- | -- |
+| v2.2.321 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 and v2.2.287 rows are here and their report files are not:
@@ -4142,12 +4178,13 @@ the same rubric on the same build gives **0.950** (see [10.204]).
 
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
-v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320 rows are
-empty because that run has not been taken yet. The v2.2.320 row is the
-final run: the six briefs -- the customer's Neuragreet brief FIRST and
-then the same five standard ones -- on the deployed **v2.2.320** build,
-the build that moves on from the defect the run before it found. A
-measurement is only worth taking on the build that ships.
+v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321
+rows are empty because that run has not been taken yet. The v2.2.321 row
+is the final run: the six briefs -- the customer's Neuragreet brief
+FIRST and then the same five standard ones -- on the deployed
+**v2.2.321** build, the build that moves on from the defect the run
+before it found. A measurement is only worth taking on the build that
+ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->
