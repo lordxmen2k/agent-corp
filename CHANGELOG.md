@@ -3609,6 +3609,64 @@ REFUSED twice:
 an `AssertionError` and not an import. The 5 that pass on both trees are
 the old-case guards.
 
+## v2.2.330 -- 2026-11-22
+
+**THE KERNEL MUST NOT CONTRADICT ITS OWN INSTRUCTION.**
+
+- The story, the rule and the measurement: [10.237].
+
+v2.2.329 put the customer's LumiGreet job (`44c4247c`) back on its feet:
+the exhausted list was empty, the one broken file was owed again, and
+the package verified (`ok=True`). Then the job re-planned, and the
+re-plan produced **twenty-one pieces -- every one of them a Programmer,
+every one of them re-working a file that was already whole**. All
+twenty-one were stuck on the same thing.
+
+- **The kernel tells the worker to READ THE FILE, and then refuses the
+  read.** The note says "Read the file FIRST", and the refusal says
+  "a read cannot produce it". The worker read the file it was told to
+  read, was refused, tried a script, was refused, and the turn ended
+  with the file unchanged -- so the hand-over was refused for an
+  unchanged content hash, the cap was spent, and the piece failed.
+  Twenty-one times.
+- **A BINARY FILE IS NOT SCANNED FOR TEMPLATE SLOTS.** The customer's own
+  PWA icons -- REAL 512x512 PNGs -- were failed for ever: "contains
+  unfilled template slot(s): [WR]". Those are the PNG's bytes, not a
+  template.
+- **A VERDICT THAT SAYS THE REQUEST CARRIED NO FILE IS NOT A VERDICT.**
+  Three new wordings: "there is no file to certify", "NO FILE IN THE
+  REQUEST ... it did not arrive", and a reviewer complaining that *it*
+  has no `write_file` when it was asked to JUDGE.
+
+**The fix, in four rules.**
+
+1. **A worker may read the file its own piece owes.** The look budget
+   still holds for every OTHER file, and the own-file read has its own
+   small cap. A BINARY deliverable's own file is still refused -- a
+   PNG's bytes teach the worker nothing, and the refusal is what names
+   the script that can produce it.
+2. **A binary file is not scanned for template slots.** The list of
+   binary suffixes MOVES to `drafts` and `agent` imports it -- one list
+   for "which files are binary".
+3. **A verdict that says the reviewer was shown nothing is refused**, in
+   every wording the reviewer used.
+4. **The refusal rule moves to v2.2.330, so the debt the v2.2.329 rule
+   produced is history.** All three files that spent their cap under
+   v2.2.329 spent it on a refusal the kernel caused -- the read refusal,
+   the template-slot check, and a review request with no file in it --
+   and all three causes are fixed here. The cap is NOT lost: it re-arms
+   under the current rule.
+
+**Measured.**
+`agentkernel/tests/test_v2330_the_kernel_must_not_contradict_its_own_instruction.py`
+-- **9 of the 14 fail on the pre-fix tree** (`8ce9184`), every one of them
+an `AssertionError` and not an import. The 5 that pass on both trees are
+the old-case guards -- the look budget still holds for the PROJECT, a
+TEXT file is still scanned for template slots, a BINARY deliverable's
+own file is still refused (and the refusal still names `run_python`),
+a real finding still names a defect, and the cap still ends the file's
+rework under the CURRENT rule.
+
 ## v2.2.326 -- 2026-11-22
 
 **THE PACKER AND THE VERIFIER MUST READ THE SAME TREE.**
@@ -4596,7 +4654,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.325 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.327 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.328 | 0 | 0 | 0.000 | 0.000 |
-| v2.2.329 | -- | -- | -- | -- |
+| v2.2.329 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.330 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
@@ -4613,10 +4672,10 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.329 rows are empty because that run has not
-been taken yet. The v2.2.329 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.330 rows are empty because that run has not
+been taken yet. The v2.2.330 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.329** build, the build that moves on from the
+-- on the deployed **v2.2.330** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

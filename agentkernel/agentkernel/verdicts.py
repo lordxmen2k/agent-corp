@@ -125,6 +125,28 @@ NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE = (
 #: The markers are the reviewer's own words about its own SIGHT of the
 #: deliverable. A finding about the deliverable ("the picker cannot see
 #: the file") does not match one of them.
+#:
+#: v2.2.330. Three more, and every one of them is a phrase a reviewer
+#: used on the customer's LumiGreet job (44c4247c) on the deployed
+#: v2.2.329 build, 2026-11-22, when the request carried no file:
+#:
+#:   "FAIL -- there is no file to certify, and the summary describes a
+#:    different product than this repo."
+#:
+#:   "(1) NO FILE IN THE REQUEST. The handover carries a design summary
+#:    and says the file content 'follows in the next message'; it did not
+#:    arrive. The full text of the file at jobs/... must be pasted inline
+#:    in the review request, in full, unelided. A summary cannot be
+#:    certified."
+#:
+#:   "Blocked on file persistence, not on content. ... this worker's
+#:    toolset exposes only send_message/update_task/qc_verdict - no
+#:    write_file - so the file is not on disk."
+#:
+#: The first two are the v2.2.328 blindness in a new wording: the
+#: reviewer was shown NOTHING and said so. The third is the reviewer
+#: confusing its own lane for the worker's -- it is complaining that it
+#: cannot WRITE, when it was asked to JUDGE.
 NOTES_THAT_NAME_THE_REVIEWERS_OWN_BLINDNESS = (
     "no read access",
     "will not certify",
@@ -137,6 +159,12 @@ NOTES_THAT_NAME_THE_REVIEWERS_OWN_BLINDNESS = (
     "could not see the deliverable",
     "have not seen the file",
     "have not seen the deliverable",
+    # v2.2.330. The request carried no file and the reviewer said so.
+    "no file to certify",
+    "no file in the request",
+    "did not arrive",
+    "no write_file",
+    "no longer hold",
 )
 
 #: The words that mean the note SAYS WHAT IS WRONG with the file.

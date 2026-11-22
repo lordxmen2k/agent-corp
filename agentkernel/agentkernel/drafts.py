@@ -87,6 +87,31 @@ _MD_REFDEF = re.compile(r"^[ \t]*\[[^\]\n]+\]:[ \t]+\S+.*$", re.MULTILINE)
 
 _PROSE_SUFFIXES = (".md", ".markdown", ".txt", ".text", ".rst", ".adoc", ".org")
 
+#: The suffixes of the files whose bytes are NOT text.
+#:
+#: v2.2.330. This list MOVED here from ``agent.py`` and it is now the ONE
+#: list: "which files are binary" is a fact about a file, and the agent
+#: module and the content-check module both need it. Two lists is how a
+#: second definition quietly replaces the first.
+BINARY_FILE_SUFFIXES = (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".avif",
+    ".pdf", ".zip", ".gz", ".tar", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+    ".mp3", ".mp4", ".webm", ".wasm",
+)
+
+
+def is_binary_path(path: str) -> bool:
+    """True when the file's bytes are NOT text.
+
+    v2.2.330. ONE reader for "this file is binary", so the agent module
+    (which refuses to send a worker to a tool that cannot produce the
+    bytes) and the content checks (which must not read a PNG as prose)
+    cannot disagree.
+    """
+    text = str(path or "").strip().lower()
+    return text.endswith(BINARY_FILE_SUFFIXES)
+
+
 
 def is_prose_path(path: str) -> bool:
     """Is this deliverable PROSE, or is it code/data?
@@ -239,7 +264,30 @@ def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str
     checks = checks or {}
     is_csv = str(path or "").lower().endswith(".csv")
     is_prose = is_prose_path(path)
-    if not is_csv and not checks.get("allow_template_slots"):
+    # v2.2.330. A BINARY FILE IS NOT SCANNED FOR TEMPLATE SLOTS.
+    #
+    # The slot rule is a PROSE rule: it looks for a bracketed FIELD NAME
+    # ("[EMAIL]", "[FOUNDER ONE NAME]") that a template leaves behind.
+    # A PNG has no fields -- but its bytes, read as text, are full of
+    # bracketed runs of capitals by accident.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    # the deployed v2.2.329 build, 2026-11-22. The deterministic check
+    # failed the customer's own PWA icons:
+    #
+    #     deterministic check failed: frontend/public/icons/icon-192.png:
+    #         contains unfilled template slot(s): [WR]
+    #     deterministic check failed:
+    #         frontend/public/icons/icon-maskable-512.png: contains
+    #         unfilled template slot(s): [W:޾ŎbtdA֓S* 5`Q4>Ձw3o?1r٣]
+    #
+    # Those are the PNG's own bytes, not a template. The icon was a REAL
+    # 512x512 PNG, and the check failed it for ever -- so the piece could
+    # never pass, and the job could never ship the icons the customer
+    # named. A check that cannot be right must not be run (v2.2.58).
+    is_binary = is_binary_path(path)
+    if (not is_csv and not is_binary
+            and not checks.get("allow_template_slots")):
         slots = find_template_slots(content)
         if slots:
             shown = ", ".join(slots[:6])

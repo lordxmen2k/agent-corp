@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .bus import MessageBus
+from .drafts import BINARY_FILE_SUFFIXES, is_binary_path
 from .prompts import ROLE_TOOL_ALLOWLIST
 from .message import Message, MessageKind, OWNER
 from .meter import Meter, Usage
@@ -207,6 +208,14 @@ _PIECE_FILE_NAG_MAX = 3
 #: minutes the Programmer called read_file 65 times, run_python 21 times
 #: and write_file 4 times, and every piece it owned was still empty.
 _PIECE_FILE_LOOK_MAX = 4
+
+#: v2.2.330. How many times a worker may read THE FILE ITS OWN PIECE OWES.
+#:
+#: The look budget is for the PROJECT (v2.2.264: 65 reads and 4 writes).
+#: The piece's own file is not the project -- but a worker can still burn
+#: a turn on it, so the own-file read has its own small cap. Two is
+#: enough to read the file and to read it again after a write.
+_PIECE_FILE_OWN_READ_MAX = 2
 
 # v2.2.133: how many times the kernel may RE-DISPATCH one piece that a
 # worker keeps leaving unfinished.
@@ -962,11 +971,10 @@ def _role_for_an_owed_file(name: str, last_role: str) -> str:
 #: writes text, so a brief that says "write it with write_file" is a lie
 #: for one of these -- and a worker that believes it produces a file with
 #: the right NAME and the wrong bytes.
-BINARY_FILE_SUFFIXES = (
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".avif",
-    ".pdf", ".zip", ".gz", ".tar", ".woff", ".woff2", ".ttf", ".otf", ".eot",
-    ".mp3", ".mp4", ".webm", ".wasm",
-)
+#:
+#: v2.2.330. The list MOVED to ``drafts`` and this is an import, not a
+#: second copy: "which files are binary" is ONE fact, and the agent
+#: module and the content-check module both need it.
 
 
 def _is_a_binary_file(name: str) -> bool:
@@ -979,7 +987,7 @@ def _is_a_binary_file(name: str) -> bool:
     cannot see it -- the file IS there.
     """
     text = str(name or "").lower()
-    return text.endswith(BINARY_FILE_SUFFIXES)
+    return is_binary_path(text)
 
 
 def _is_a_lockfile(name: str) -> bool:
@@ -1863,6 +1871,9 @@ class Agent:
     _piece_file_nags: int = 0
     # v2.2.264. The reads this turn has spent.
     _piece_file_reads: int = 0
+    # v2.2.330. The reads of THE FILE THIS PIECE OWES -- the ones that
+    # are not exploring the project.
+    _piece_file_own_reads: int = 0
     # v2.2.247: the scripts the kernel REFUSED in this turn, because a
     # script cannot produce the file the piece owes.
     _piece_explore_refusals: int = 0
@@ -2424,6 +2435,8 @@ class Agent:
         self._piece_file_nags = 0
         # v2.2.264. The reads this turn has spent.
         self._piece_file_reads = 0
+        # v2.2.330. The reads of the file this piece owes.
+        self._piece_file_own_reads = 0
         try:
             _body = getattr(event, "body", None)
             if isinstance(_body, dict):
@@ -5313,6 +5326,28 @@ class Agent:
             "write that file. When it is on disk, hand it to the QC."
         )
 
+    def _is_reading_its_own_file(self, tc: Any) -> bool:
+        """Is this read_file asking for THE FILE THIS PIECE OWES?
+
+        v2.2.330. The piece's own file is named in the piece's own
+        ``output_path`` -- ``jobs/<job>/<path>`` -- and the worker asks
+        for it the same way. An absolute path that ENDS with the job
+        relative path is the same file, so it counts too.
+        """
+        rel = str(self._piece_file_rel or "").strip().replace("\\", "/")
+        if not rel:
+            return False
+        try:
+            args = getattr(tc, "arguments", None) or {}
+            asked = str(args.get("path") or "").strip().replace("\\", "/")
+        except Exception:  # noqa: BLE001
+            return False
+        if not asked:
+            return False
+        if asked == rel:
+            return True
+        return asked.endswith("/" + rel) or asked.endswith(rel)
+
     async def _piece_file_explore_refusal(self, tc: Any) -> dict[str, Any] | None:
         """Refuse a script that cannot produce the file this piece owes.
 
@@ -5350,6 +5385,60 @@ class Agent:
         # over the budget are refused with the one thing to do instead.
         if name == "read_file":
             self._piece_file_reads += 1
+        # v2.2.330. A WORKER MAY READ THE FILE ITS OWN PIECE OWES.
+        #
+        # The look budget exists for a reason: on the live run the
+        # Programmer called read_file 65 times, run_python 21 times and
+        # write_file 4 times, and every piece it owned was still empty.
+        # Reading the PROJECT is how a worker avoids writing its file.
+        #
+        # But reading THE FILE YOU ARE ABOUT TO REWRITE is not that. It
+        # is the most relevant read possible -- and the kernel itself
+        # asks for it. The note the worker gets when the file on disk has
+        # moved since the reviewer's notes were written says:
+        #
+        #     THE FILE ON DISK IS NOT THE VERSION THESE NOTES WERE
+        #     WRITTEN ABOUT -- it has been rewritten since the reviewer
+        #     wrote them, so some of the points below may already be
+        #     fixed. Read the file FIRST.
+        #
+        # And then the kernel REFUSED the read:
+        #
+        #     piece file not written: refusing read_file for Programmer
+        #         (piece a324482c) -- the file is jobs/.../README.md and
+        #         a read cannot produce it
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c), measured
+        # on the deployed v2.2.329 build, 2026-11-22. TWENTY-ONE pieces
+        # were re-working files that were already whole, all of them
+        # Programmer, all of them stuck on the same thing: the worker
+        # read the file it was told to read, was refused, tried a script,
+        # was refused, and the turn ended with the file unchanged. The
+        # hand-over was then refused for an UNCHANGED content hash, the
+        # cap was spent, and the piece failed -- twenty-one times.
+        #
+        # So the kernel must not contradict its own instruction. A read
+        # cannot PRODUCE the deliverable; it can HELP with it, and the
+        # one read that helps most is the read of the file the piece
+        # owes.
+        #
+        # The budget still holds: the look budget still applies to every
+        # OTHER file, and the own-file read has its own small cap, so a
+        # worker cannot spend the turn reading its own file either.
+        if name == "read_file" and self._is_reading_its_own_file(tc):
+            # v2.2.330. ... but NOT for a BINARY deliverable.
+            #
+            # A read of a TEXT file the piece owes tells the worker what
+            # it has to rewrite. A read of a PNG's bytes tells it
+            # nothing: ``write_file`` writes UTF-8 text, so the file
+            # cannot be re-emitted from what was read -- it has to be
+            # produced by a SCRIPT (v2.2.318). And the refusal for a
+            # binary deliverable names that script, which is the whole
+            # point of the refusal.
+            if not is_binary_path(str(self._piece_file_rel or "")):
+                self._piece_file_own_reads += 1
+                if self._piece_file_own_reads <= _PIECE_FILE_OWN_READ_MAX:
+                    return None
         if self._piece_file_nags < 1:
             # The kernel has not said anything yet: one free look.
             return None

@@ -354,7 +354,39 @@ RUNS: list[tuple[str, str | None]] = [
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.329", "evals/live-report-stress-v2329.json"),
+    # v2.2.329: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the DRAFT defect
+    # (v2.2.330): the kernel told a worker to READ THE FILE and then
+    # refused the read, so twenty-one rework pieces were stuck on the
+    # same contradiction, and the customer's own PWA icons were failed
+    # for ever by a prose check run against a PNG's bytes. So NO brief
+    # was scored: the briefs column is ZERO, which is not the same as a
+    # brief that scored zero.
+    ("v2.2.329", None),
+    # v2.2.330: the FINAL run, on the build that ships: the six briefs --
+    # the customer's Neuragreet brief FIRST and then the same five
+    # standard ones -- on the build that carries the fixes this
+    # measurement cycle found (the client sees a stream that ended
+    # without a finish reason, a cut-off answer may not write the
+    # deliverable, a long file can be written in parts, the contract is
+    # closed under the config files the deliverable points at, a script's
+    # path is relative to the job folder, a file that stops mid-line is
+    # not a deliverable, a nested job tree is not part of the job, a plan
+    # may not take work in flight, a file with no extension is still a
+    # file, every note that tells a worker to write a file says how to
+    # write one that does not fit in a single message, the refusal cap
+    # ends the FILE's rework instead of starting the round again, the
+    # packer and the verifier read ONE tree, the delivery gate reads the
+    # bytes it is delivering, the gate and the packer read the SAME tree,
+    # THE REVIEWER IS SHOWN THE FILE, a file that is not whole is not a
+    # draft, THE WORKER MAY READ THE FILE ITS OWN PIECE OWES, a BINARY
+    # FILE IS NOT SCANNED FOR TEMPLATE SLOTS, and a verdict that says the
+    # reviewer was shown nothing is not a verdict).
+    #
+    # The report does not exist yet: the run has not been taken. The row
+    # is a GAP and the documents say so.
+    ("v2.2.330", "evals/live-report-stress-v2330.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -408,14 +440,23 @@ UNREPORTED: dict[str, dict] = {
     # there is no report file and no number to read: NO brief was scored,
     # which is not the same as a brief that scored zero.
     "v2.2.328": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.329: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the CONTRADICTION defect
+    # (v2.2.330): the kernel told a worker to READ THE FILE and then
+    # refused the read, and a prose check was run against a PNG's bytes.
+    # The report was never written, so there is no report file and no
+    # number to read: NO brief was scored, which is not the same as a
+    # brief that scored zero.
+    "v2.2.329": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.329"
-FINAL_REPORT = "evals/live-report-stress-v2329.json"
+FINAL_LABEL = "v2.2.330"
+FINAL_REPORT = "evals/live-report-stress-v2330.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.329"
+FINAL_BUILD = "v2.2.330"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.

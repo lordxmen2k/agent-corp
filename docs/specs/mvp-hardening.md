@@ -14308,6 +14308,113 @@ when the file is WHOLE, a whole file is still kept over a shorter
 rewrite, a longer rewrite of a whole file still lands, and the cap still
 ends the file's rework under the CURRENT rule.
 
+### 10.237 THE KERNEL MUST NOT CONTRADICT ITS OWN INSTRUCTION (v2.2.330)
+
+**Problem. TWENTY-ONE PIECES, ALL STUCK ON THE SAME THING.**
+
+The customer's LumiGreet job (`44c4247c`), measured on the deployed
+v2.2.329 build on 2026-11-22. v2.2.329 put the job back on its feet:
+the exhausted list was empty, the one broken file was owed again, and
+the package verified (`ok=True`). Then the job re-planned, and the
+re-plan produced **twenty-one pieces -- every one of them a Programmer,
+every one of them re-working a file that was already whole**. All
+twenty-one were stuck on the same thing.
+
+**1. The kernel tells the worker to READ THE FILE, and then refuses the
+read.** The note the worker gets when the file on disk has moved since
+the reviewer's notes were written says:
+
+> THE FILE ON DISK IS NOT THE VERSION THESE NOTES WERE WRITTEN ABOUT
+> -- it has been rewritten since the reviewer wrote them, so some of the
+> points below may already be fixed. **Read the file FIRST.**
+
+And then:
+
+```
+piece file not written: refusing read_file for Programmer (piece
+    a324482c) -- the file is jobs/.../README.md and a read cannot
+    produce it
+```
+
+The worker read the file it was told to read, was refused, tried a
+script, was refused, and the turn ended with the file unchanged. The
+hand-over was then refused for an **UNCHANGED content hash**, the
+refusal cap was spent, and the piece failed. Twenty-one times.
+
+A read cannot **PRODUCE** the deliverable. It can **HELP** with it -- and
+the one read that helps most is the read of the file the piece owes.
+The kernel must not refuse the read it just asked for.
+
+**2. A BINARY FILE IS NOT SCANNED FOR TEMPLATE SLOTS.** The slot rule
+looks for a bracketed FIELD NAME -- "[EMAIL]", "[FOUNDER ONE NAME]" --
+that a template leaves behind. A PNG has no fields, but its bytes, read
+as text, are full of bracketed runs of capitals by accident:
+
+```
+deterministic check failed: frontend/public/icons/icon-192.png:
+    contains unfilled template slot(s): [WR]
+deterministic check failed: frontend/public/icons/icon-maskable-512.png:
+    contains unfilled template slot(s): [W:޾ŎbtdA֓S* 5`Q4>Ձw3o?1r٣]
+```
+
+Those were the customer's own PWA icons -- REAL 512x512 PNGs -- and the
+check failed them for ever, so the pieces could never pass and the job
+could never ship the icons the customer named. A check that cannot be
+right must not be run (v2.2.58).
+
+**3. A VERDICT THAT SAYS THE REQUEST CARRIED NO FILE IS NOT A
+VERDICT.** v2.2.328 refused the blindness in one wording. The live job
+used three more:
+
+> FAIL -- there is no file to certify, and the summary describes a
+> different product than this repo.
+
+> (1) NO FILE IN THE REQUEST. The handover carries a design summary and
+> says the file content "follows in the next message"; it did not
+> arrive. The full text of the file ... must be pasted inline in the
+> review request, in full, unelided. A summary cannot be certified.
+
+> Blocked on file persistence, not on content. ... this worker's toolset
+> exposes only send_message/update_task/qc_verdict - no write_file - so
+> the file is not on disk.
+
+The first two are the v2.2.328 blindness in a new wording. The third is
+the reviewer confusing its own lane for the worker's: it is complaining
+that it cannot WRITE, when it was asked to JUDGE.
+
+**The rule, in four parts.**
+
+1. **A worker may read the file its own piece owes.** The look budget
+   (v2.2.264: 65 reads, 21 scripts, 4 writes, and every piece still
+   empty) still holds for every OTHER file, and the own-file read has
+   its own small cap, so a worker cannot spend the turn on it either. A
+   BINARY deliverable's own file is still refused: a PNG's bytes teach
+   the worker nothing, and the refusal is what names the script that can
+   produce it (v2.2.318).
+2. **A binary file is not scanned for template slots.** The list of
+   binary suffixes MOVES to `drafts` and `agent` imports it: "which
+   files are binary" is ONE fact, and two lists is how a second
+   definition quietly replaces the first.
+3. **A verdict that says the reviewer was shown nothing is refused**, in
+   every wording the reviewer used.
+4. **The refusal rule moves to v2.2.330, so the debt the v2.2.329 rule
+   produced is history.** All three files that spent their cap under
+   v2.2.329 spent it on a refusal the kernel caused -- the read refusal,
+   the template-slot check, and a review request with no file in it --
+   and all three causes are fixed here. The cap is NOT lost: it re-arms
+   under the current rule, so a hand-over that is genuinely refused
+   still ends the file's rework in a state.
+
+**Measured.**
+`agentkernel/tests/test_v2330_the_kernel_must_not_contradict_its_own_instruction.py`
+-- **9 of the 14 fail on the pre-fix tree** (`8ce9184`), every one of them
+an `AssertionError` and not an import. The 5 that pass on both trees are
+the old-case guards -- the look budget still holds for the PROJECT, a
+TEXT file is still scanned for template slots, a BINARY deliverable's
+own file is still refused (and the refusal still names `run_python`),
+a real finding still names a defect, and the cap still ends the file's
+rework under the CURRENT rule.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -14926,7 +15033,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.329** build -- the
+The final run is six briefs on the deployed **v2.2.330** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -15208,7 +15315,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.325**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.327**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.328**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.329**: not taken yet.
+* **v2.2.329**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.330**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

@@ -127,7 +127,33 @@ JOBS_DIR = "jobs"
 #: the file is worked on again. The cap is NOT lost: it re-arms under the
 #: current rule, so a hand-over that is genuinely refused -- the bytes
 #: really did not change -- still ends the file's rework in a state.
-REVISION_REFUSAL_RULE = "v2.2.329"
+#:
+#: v2.2.330. The rule moves again, and the v2.2.329 refusals become
+#: history -- for the same reason, and for the same three files.
+#:
+#: Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+#: deployed v2.2.329 build, 2026-11-22. The job re-planned, and the
+#: re-plan produced TWENTY-ONE pieces -- every one of them a Programmer,
+#: every one of them re-working a file that was already whole. Three of
+#: them spent their cap, and every one of the three spent it on a
+#: refusal the KERNEL caused:
+#:
+#:   * README.md and .github/workflows/deploy.yml -- the worker's read of
+#:     the file it was told to read was REFUSED ("Read the file FIRST",
+#:     said the kernel; "a read cannot produce it", said the kernel), so
+#:     it tried a script, that was refused too, and the turn ended with
+#:     the file unchanged;
+#:   * frontend/public/icons/icon-maskable-512.png -- the deterministic
+#:     check failed the customer's REAL 512x512 PNG for "unfilled
+#:     template slot(s): [WR]", which are the PNG's own bytes;
+#:   * infra/compose.production.yaml -- the review request carried no
+#:     file at all, and the reviewer said so: "NO FILE IN THE REQUEST ...
+#:     it did not arrive".
+#:
+#: All three causes are fixed in v2.2.330, so the debt they produced is
+#: history under v2.2.330 -- and the files are worked on again. The cap
+#: is NOT lost: it re-arms under the current rule.
+REVISION_REFUSAL_RULE = "v2.2.330"
 
 
 # ---- where things live -----------------------------------------------------
