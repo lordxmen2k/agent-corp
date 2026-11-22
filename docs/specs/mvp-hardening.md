@@ -12743,6 +12743,72 @@ manifest means.
 the assertion and not on an import. The 5 that pass are the old-case
 guards, and they pass on both trees.
 
+### 10.219 A FILE THAT CONTAINS AN `<svg>` IS NOT AN SVG DOCUMENT (v2.2.315)
+
+**Problem. THE KERNEL SAID THE FILE WAS OWED, AND THE WORKER HAD ALREADY
+WRITTEN IT.**
+
+The customer's LumiGreet job (`44c4247c`), on the deployed v2.2.314
+build, 2026-11-22. The company's log repeated, every watchdog tick:
+
+```
+declared file frontend/src/main.tsx is on disk but its bytes are a SVG
+image: the name claims text and the contents are a picture, so the
+declared file is still owed
+```
+
+`frontend/src/main.tsx` is **21,019 bytes of TypeScript**. Its 7,442nd
+byte opens a JSX template literal:
+
+```
+      <style>{MARK_CSS}</style>
+      <svg
+        className="lg-mark__svg"
+```
+
+`imagecheck` decided what a file was by SEARCHING its bytes for
+`<svg`. So a file that *contained* an `<svg` tag anywhere was an SVG
+document -- and the declared-file check (v2.2.297: "a file whose NAME
+says code and whose BYTES say picture is OWED") then said the file was
+owed. The worker was told to write a file it had already written, the
+piece could never pass, and the job could not ship.
+
+**Why it matters.** v2.2.297 exists because the customer's entry point,
+`compose.yaml`, was once a 96 KB JPEG -- a real defect, caught. The rule
+it wrote is right; the READER it trusted was wrong in the other
+direction, and a rule that cries wolf on a correct file is as broken as
+one that misses a wrong file. Here it cost the job a declared file it
+had already earned.
+
+**The fix.** An SVG is an XML **document**. Its root element is `<svg`,
+and the only things that may come before it are an XML declaration
+(`<?xml ... ?>`), a comment (`<!-- ... -->`), a DOCTYPE and whitespace.
+Anything else -- a JavaScript comment, an `import`, a brace -- means the
+bytes are not an SVG document at all.
+
+`imagecheck._svg_document_start` is the ONE reader of that question, and
+both the format sniff (`_parse_bytes`) and the size reader
+(`_svg_root_tag`) go through it, so the two cannot disagree about what
+a file is.
+
+**The old cases still hold.**
+
+* A real SVG is still an SVG, and its size is still read from its
+  `width`/`height` or its `viewBox`.
+* An SVG with an XML declaration, with a leading comment, or with a
+  DOCTYPE is still an SVG.
+* A PNG is still a PNG.
+* A file whose name claims text and whose bytes really are a picture is
+  still OWED -- v2.2.297's rule keeps working, and keeps catching the
+  photograph delivered as the job's entry point.
+
+**Measured.**
+
+`agentkernel/tests/test_v2315_a_file_that_contains_an_svg_is_not_an_svg.py`
+-- **2 of 9 fail on the pre-fix tree** (`54750f3`), every one of them on
+the assertion and not on an import. The 7 that pass are the old-case
+guards, and they pass on both trees.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -13385,7 +13451,9 @@ and whose render is never written over a file the job declared, whose
 reader does not CRASH on a file that is not text, and does not tell the
 model to ruin a file that is right, and whose revived job gets a fresh
 set of asks, whose job that is still WORKING is not asked to re-plan
-(and whose package holds every file its manifest names).
+(and whose package holds every file its manifest names, and whose
+sniffer asks whether a file IS an SVG document rather than whether it
+contains one).
 
 It has not been taken yet. The run before it was BLOCKED: MiniMax's
 Token Plan window closed at 02:54 UTC on 2026-11-22 and the four briefs

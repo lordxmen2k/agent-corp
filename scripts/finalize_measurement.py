@@ -245,7 +245,8 @@ FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"that is right, and whose revived job gets a fresh set of "
               f"asks, whose job that is still WORKING is not asked to "
               f"re-plan (and whose package holds every file its manifest "
-              f"names).")
+              f"names, and whose sniffer asks whether a file IS an SVG "
+              f"document rather than whether it contains one).")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.

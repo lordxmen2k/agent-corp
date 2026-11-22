@@ -351,14 +351,107 @@ _SVG_VIEWBOX = re.compile(r"\bviewBox\s*=\s*[\"']([^\"']*)[\"']", re.IGNORECASE)
 _SVG_LENGTH = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*(?:px)?\s*$", re.IGNORECASE)
 
 
+def _skip_doctype(text: str, start: int) -> int:
+    """The offset just past a ``<!DOCTYPE ...>``, or -1 when it is broken.
+
+    A DOCTYPE may carry an internal subset in square brackets, and the
+    subset may itself contain a ``>``, so the bracket depth is counted.
+    """
+    i = start
+    depth = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+        elif ch == ">" and depth <= 0:
+            return i + 1
+        i += 1
+    return -1
+
+
+def _svg_document_start(text: str) -> int:
+    """The offset of the ROOT element of an SVG document, or -1.
+
+    v2.2.315. **A FILE THAT CONTAINS AN ``<svg>`` IS NOT AN SVG.**
+
+    The old rule was a search: if the bytes contained ``<svg`` anywhere,
+    they were an SVG. That is true of an SVG document and false of
+    almost everything else that can hold an ``<svg`` tag -- a React
+    component that renders a logo, a template, a document with an
+    illustration in it.
+
+    Live proof -- the customer's LumiGreet job, company ``b0882d0f5ac3``,
+    job ``44c4247c``, on the deployed v2.2.314 build, 2026-11-22: the
+    declared file ``frontend/src/main.tsx`` is 21,019 bytes of TypeScript
+    whose 7,442nd byte opens a JSX template literal::
+
+        <style>{MARK_CSS}</style>
+        <svg
+          className="lg-mark__svg"
+
+    The sniffer called the whole file an SVG, so the kernel's
+    declared-file check said the file was OWED -- the worker was told to
+    write a file it had already written, and the piece could never
+    pass. The job could not ship.
+
+    An SVG is an XML DOCUMENT. Its root element is ``<svg``, and the
+    only things that may come before it are an XML declaration, a
+    comment, a DOCTYPE and whitespace. Anything else -- a JavaScript
+    comment, an ``import``, a brace -- means these bytes are not an SVG
+    document at all.
+    """
+    i = 0
+    n = len(text)
+    if text.startswith("\ufeff"):
+        i = 1
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch != "<":
+            return -1
+        if text.startswith("<?", i):
+            end = text.find("?>", i)
+            if end < 0:
+                return -1
+            i = end + 2
+            continue
+        if text.startswith("<!--", i):
+            end = text.find("-->", i)
+            if end < 0:
+                return -1
+            i = end + 3
+            continue
+        if text[i:i + 9].upper() == "<!DOCTYPE":
+            end = _skip_doctype(text, i)
+            if end < 0:
+                return -1
+            i = end
+            continue
+        if _SVG_ROOT.match(text, i):
+            return i
+        return -1
+    return -1
+
+
 def _svg_root_tag(text: str) -> str:
     """Return the ``<svg ...>`` start tag, or "" when there is none.
 
     Only the START TAG is returned: an SVG's ``width`` attribute on some
     inner ``<rect>`` is not the canvas size, and the canvas size is what
     a deliverable is judged on.
+
+    v2.2.315: the tag has to be the document's ROOT element. A file that
+    merely contains an ``<svg`` tag is not an SVG document.
     """
-    match = _SVG_ROOT.search(text)
+    start = _svg_document_start(text)
+    if start < 0:
+        return ""
+    match = _SVG_ROOT.match(text, start)
     if not match:
         return ""
     quote = ""
@@ -441,8 +534,13 @@ def _parse_bytes(data: bytes) -> _Parsed:
     if len(data) >= 12 and data.startswith(RIFF) and data[8:12] == WEBP:
         return _parse_webp(data)
     # SVG is TEXT. Sniff it as XML and let the SVG parser have it.
+    #
+    # v2.2.315: the sniff is "is this an SVG DOCUMENT?", not "does this
+    # text contain an <svg tag?". A React component that renders a logo
+    # is not an image, and calling it one makes the kernel say the file
+    # is owed when the worker has already written it.
     text = data.decode("utf-8", errors="replace")
-    if _SVG_ROOT.search(text):
+    if _svg_document_start(text) >= 0:
         return _parse_svg(text)
     return _Parsed(problem="the bytes are not a recognised image")
 

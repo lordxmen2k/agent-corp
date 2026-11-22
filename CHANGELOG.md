@@ -3446,6 +3446,48 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.315 -- 2026-11-22
+
+**A FILE THAT CONTAINS AN `<svg>` IS NOT AN SVG DOCUMENT.**
+
+- The story, the rule and the measurement: [10.219].
+
+The customer's LumiGreet job (`44c4247c`), on the deployed v2.2.314
+build. The company's log repeated, every watchdog tick:
+
+```
+declared file frontend/src/main.tsx is on disk but its bytes are a SVG
+image: the name claims text and the contents are a picture, so the
+declared file is still owed
+```
+
+`frontend/src/main.tsx` is **21,019 bytes of TypeScript** whose 7,442nd
+byte opens a JSX template literal (`<svg className="lg-mark__svg" ...>`).
+`imagecheck` decided what a file was by SEARCHING its bytes for `<svg`,
+so a file that merely *contained* an `<svg` tag was an SVG document --
+and the declared-file check then said the file was owed. The worker was
+told to write a file it had already written, and the job could not ship.
+
+**The fix.** An SVG is an XML **document**: its root element is `<svg`,
+and the only things that may come before it are an XML declaration, a
+comment, a DOCTYPE and whitespace. Anything else -- a JavaScript
+comment, an `import`, a brace -- means the bytes are not an SVG
+document. `imagecheck._svg_document_start` is the one reader of that
+question, and both the format sniff and the size reader go through it.
+
+**The old cases still hold.** A real SVG is still an SVG and its size is
+still read; an SVG with an XML declaration, a leading comment or a
+DOCTYPE is still an SVG; a PNG is still a PNG; and a file whose name
+claims text and whose bytes really are a picture is still OWED -- the
+v2.2.297 rule keeps catching the photograph delivered as the job's
+`compose.yaml`.
+
+**Measured.**
+`agentkernel/tests/test_v2315_a_file_that_contains_an_svg_is_not_an_svg.py`
+-- **2 of 9 fail on the pre-fix tree**, on the assertion and not on an
+import. The 7 that pass are the old-case guards, and they pass on both
+trees.
+
 ## v2.2.314 -- 2026-11-22
 
 **A JOB THAT IS STILL WORKING IS NOT ASKED TO RE-PLAN, AND A MANIFEST MUST POINT AT FILES THE PACKAGE HOLDS.**
