@@ -35,6 +35,10 @@ class TestCrutchCounters(unittest.TestCase):
             "turn_stopped_forced",
             "revision_cap_escalation",
             "parent_id_normalized",
+            # v2.2.309: a piece whose job is not in the store was NOT
+            # dispatched -- it is an orphan, and no worker can finish work
+            # that can never ship.
+            "orphan_piece_not_dispatched",
             "auto_delivered_slow_ceo",
             "stall_detection_force_stop",
             "task_abandoned_barrier_cap",

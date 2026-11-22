@@ -6956,6 +6956,19 @@ class Agent:
             f"resets"
         )
         try:
+            # v2.2.310. THE PARK REMEMBERS WHERE IT INTERRUPTED THE JOB.
+            #
+            # The park is a PAUSE. The job comes back to the state it
+            # was in when the provider's window closed, so the work that
+            # was in flight continues instead of beginning again.
+            #
+            # The state is read BEFORE the transition, because the
+            # transition is what replaces it.
+            try:
+                task.parked_from_state = str(
+                    getattr(getattr(task, "state", None), "value", "") or "")
+            except Exception:  # noqa: BLE001
+                task.parked_from_state = ""
             task.transition(TaskState.PARKED, by="kernel", note=reason)
             # The marker rides on the JOB, so a company that restarts
             # mid-outage still knows which provider to wait for.

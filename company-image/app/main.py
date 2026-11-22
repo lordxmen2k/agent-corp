@@ -531,83 +531,149 @@ async def _start_agents() -> None:
     await _replay_pending_wakeups()
 
 
-async def _replay_pending_wakeups() -> None:
-    """Re-publish the wake-ups a restart swallowed.
+def _task_is_alive(s, task_id: str) -> bool:
+    """Is this job still open? A DEAD job needs no work.
 
-    Two cases:
+    v2.2.29: the boot replay used to re-dispatch EVERY running subtask
+    and re-notify the QC about EVERY in_qc subtask -- including the ones
+    belonging to tasks that were delivered, declined or retired long
+    ago. The worker's inbox filled with abandoned work: the Designer
+    had four stale assignments queued ahead of the live Tico logo
+    revision, each costing a full model turn, so the live job was
+    starved.
 
-    * a task still in ``submitted`` -- the CEO never started it, so it
-      gets the OWNER->CEO wake-up again and runs the normal Sales+CFO
-      fan-out / COO plan / worker pipeline.
+    So a dead task needs no work. Only a task that is still open gets
+    its subtasks replayed.
 
-    * a subtask in ``IN_QC`` -- "the file is on disk and QC has the
-      request". The QC's inbox is in memory, so a restart lost the
-      request and the subtask waited for a verdict that could never
-      arrive. The job then sat in ``qc_review`` forever while the
-      auto-deliver watchdog correctly refused to ship it ("has a
-      subtask QC has not ruled on yet; skipping").
+    v2.2.310. The reader FAILS CLOSED: a job that cannot be read is
+    not a job that needs work. The old nested copy failed OPEN -- an
+    exception in the store meant "every job is alive", and every stale
+    assignment of a dead job went back on a worker's inbox.
     """
-    s = _state()
-    # v2.1.9: re-publish OWNER->CEO wake-up events for any submitted
-    # tasks that survived the restart.
-    for t in s.tasks.all():
-        if t.state.value != "submitted":
-            continue
-        spec = t.spec if isinstance(t.spec, dict) else {"text": str(t.spec or "")}
-        wake = Message.new(
-            from_role="OWNER",
-            to_role="CEO",
-            kind=MessageKind.REQUEST,
-            body={
-                "title": t.title,
-                "spec": spec,
-                "task_id": t.id,
-                "title_short": t.title,
-                "deadline_at": t.deadline_at,
-                "replayed_wakeup": True,
-            },
-            task_id=t.id,
-            company_id=COMPANY_ID,
-        )
-        await s.bus.publish(wake)
-        log.info("replayed wake-up for submitted task %s", t.id)
-    # v2.2.29: only replay work whose task is still ALIVE.
-    #
-    # The boot replay used to re-dispatch EVERY running subtask and
-    # re-notify the QC about EVERY in_qc subtask -- including the ones
-    # belonging to tasks that were delivered, declined or retired long
-    # ago. The worker's inbox filled with abandoned work: the Designer
-    # had four stale assignments queued ahead of the live Tico logo
-    # revision, each costing a full model turn, so the live job was
-    # starved.
-    #
-    # A dead task needs no work. Only a task that is still open gets
-    # its subtasks replayed.
     try:
         from agentkernel.task import TaskState as _TS_ALIVE
         _DEAD = {_TS_ALIVE.DELIVERED, _TS_ALIVE.DECLINED,
                  _TS_ALIVE.RETIRED, _TS_ALIVE.FAILED}
-
-        def _task_alive(task_id: str) -> bool:
-            try:
-                t = s.tasks.get(task_id)
-            except Exception:  # noqa: BLE001
-                return False
-            if t is None:
-                return False
-            return t.state not in _DEAD
     except Exception:  # noqa: BLE001
-        def _task_alive(task_id: str) -> bool:
-            return True
+        # The kernel itself cannot be read. Nothing can be judged dead,
+        # and skipping every recovery would strand every job.
+        return True
+    try:
+        t = s.tasks.get(task_id)
+    except Exception:  # noqa: BLE001
+        return False
+    if t is None:
+        return False
+    return t.state not in _DEAD
 
+
+def _live_pieces_of(s, task_id: str) -> list[Any]:
+    """The pieces of a job that are still WORK IN FLIGHT.
+
+    v2.2.310. ONE reader for "is this job doing anything?".
+
+    A piece is work in flight while it is READY (planned, not yet
+    dispatched), RUNNING (a worker has it), IN_QC (the QC is judging
+    it) or BLOCKED (it waits on another piece). A piece that is PASSED,
+    FAILED or SUPERSEDED is not: nothing is going to happen to it
+    without somebody acting on it.
+    """
+    try:
+        from agentkernel.task import SubtaskState as _SS
+    except Exception:  # noqa: BLE001
+        return []
+    in_flight = {_SS.READY, _SS.RUNNING, _SS.IN_QC, _SS.BLOCKED}
+    out: list[Any] = []
+    try:
+        for sub in s.tasks.all_subtasks(parent_id=str(task_id)):
+            if getattr(sub, "state", None) in in_flight:
+                out.append(sub)
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
+def _state_to_resume_into(t: Any, live: list[Any]) -> TaskState:
+    """The state a resumed job comes back to.
+
+    v2.2.310. THE PARK IS A PAUSE, NOT A RESTART.
+
+    1. The state the park interrupted wins. The kernel records it when
+       it parks the job (``Task.parked_from_state``), so the job comes
+       back exactly where it stopped.
+    2. With no recorded state, the job's OWN PIECES decide: a job with
+       work in flight is IN PROGRESS.
+    3. A job with no work in flight is SUBMITTED -- it never started,
+       and the CEO is the one who starts it.
+    """
+    raw = str(getattr(t, "parked_from_state", "") or "")
+    if raw:
+        try:
+            state = TaskState(raw)
+        except ValueError:
+            state = None
+        if (state is not None and state != TaskState.PARKED
+                and state not in TaskState.terminal()):
+            return state
+    if live:
+        return TaskState.IN_PROGRESS
+    return TaskState.SUBMITTED
+
+
+def _pieces_of(s, task_id: str) -> list[Any]:
+    """Every piece of a job, whatever state it is in.
+
+    v2.2.310. The reader that answers "does this job HAVE a plan?".
+
+    A job with pieces has a plan; a job with none has never been
+    planned, and the CEO is the one who plans it.
+    """
+    try:
+        return list(s.tasks.all_subtasks(parent_id=str(task_id)))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+async def _replay_live_work(s, only_task_id: str = "") -> int:
+    """Re-notify the work that was in flight. Returns how many pieces.
+
+    v2.2.310. ONE function for ONE job of work.
+
+    Two kinds of work are in flight:
+
+    * a piece IN QC -- the file is on disk and the QC has to rule on
+      it. The QC's inbox is in memory, so a restart -- or a park that
+      took the workers down -- lost the request, and the piece waited
+      for a verdict that could never arrive.
+
+    * a piece RUNNING -- the worker never finished it and nothing else
+      will pick it up: the deliverable is not on disk, the piece is not
+      READY (so the harness does not dispatch it), and the QC has no
+      request.
+
+    Before v2.2.310 this code lived inside the boot replay only, so
+    the PARKED RESUME could not use it. Live proof -- the customer's
+    LumiGreet job (44c4247c), 2026-11-21: the provider's window closed
+    with twenty pieces running, the resume put the job back to
+    "submitted" and woke the CEO instead of the workers, and every
+    agent sat in "inbox timeout (qsize=0)" while the job held fifteen
+    of its twenty-eight files.
+
+    ``only_task_id`` narrows the replay to one job: a park-resume wakes
+    the work of the job it resumed, not the whole company.
+    """
+    from agentkernel.task import SubtaskState as _SS
+    count = 0
     # v2.2.14: re-notify QC about deliverables that were already handed
     # over when the process stopped.
     try:
-        from agentkernel.task import SubtaskState as _SS
         for sub in s.tasks.all_subtasks():
             if sub.state != _SS.IN_QC:
                 continue
-            if not _task_alive(sub.parent_id):
+            # v2.2.29: a subtask of a dead task needs no work.
+            if only_task_id and str(sub.parent_id) != str(only_task_id):
+                continue
+            if not _task_is_alive(s, sub.parent_id):
                 continue
             path = getattr(sub, "deliverable_path", "") or ""
             if not path:
@@ -642,20 +708,19 @@ async def _replay_pending_wakeups() -> None:
             ))
             log.info("replayed QC request for subtask %s (task %s)",
                      sub.id[:8], sub.parent_id[:8])
+            count += 1
     except Exception as _e:  # noqa: BLE001
         log.warning("could not replay QC requests: %s", _e)
     # v2.2.17: re-dispatch subtasks that were RUNNING when the process
-    # stopped. The worker never finished them and nothing else will
-    # pick them up: the deliverable is not on disk, the subtask is not
-    # READY (so the harness does not dispatch it), and the QC has no
-    # request. The job would sit in in_progress forever.
+    # stopped.
     try:
-        from agentkernel.task import SubtaskState as _SS2
         for sub in s.tasks.all_subtasks():
-            if sub.state != _SS2.RUNNING:
+            if sub.state != _SS.RUNNING:
+                continue
+            if only_task_id and str(sub.parent_id) != str(only_task_id):
                 continue
             # v2.2.29: a subtask of a dead task needs no work.
-            if not _task_alive(sub.parent_id):
+            if not _task_is_alive(s, sub.parent_id):
                 continue
             spec = sub.spec if isinstance(sub.spec, dict) else {}
             body = {
@@ -694,8 +759,113 @@ async def _replay_pending_wakeups() -> None:
             ))
             log.info("re-dispatched running subtask %s to %s",
                      sub.id[:8], sub.assigned_to)
+            count += 1
     except Exception as _e:  # noqa: BLE001
         log.warning("could not re-dispatch running subtasks: %s", _e)
+    return count
+
+
+async def _heal_a_job_with_work_in_flight(s) -> int:
+    """Put a job that has work in flight back where work in flight belongs.
+
+    v2.2.310. A JOB WITH WORK IN FLIGHT IS NOT A JOB THAT NEVER STARTED.
+
+    "submitted" is the state of a job whose brief has not been planned
+    yet: the delivery gate skips it for ever ("the plan has not been
+    submitted, so nothing in the job folder is a deliverable yet"), and
+    the CEO is the one who starts it.
+
+    A job that HAS pieces in flight is not that job. The state is the
+    label; the pieces are the truth. So the job is put back where work
+    in flight belongs -- IN PROGRESS -- and its pieces are replayed by
+    ``_replay_live_work``. It is NOT woken as a new job.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), 2026-11-21:
+    a park-resume on the old code left the job "submitted" with
+    twenty-two pieces running and eleven files still owed. Every boot
+    woke the CEO to plan a job that was already fifteen files deep --
+    and the CEO could not do it, because the plan was locked. So the
+    job was re-planned by accident, the old pieces were superseded, and
+    the work was done twice.
+
+    Returns the number of jobs healed.
+    """
+    healed = 0
+    for t in s.tasks.all():
+        if getattr(t, "state", None) is None:
+            continue
+        if t.state.value != "submitted":
+            continue
+        live = _live_pieces_of(s, t.id)
+        if not live:
+            continue
+        t.transition(TaskState.IN_PROGRESS, by="kernel", force=True,
+                     note="the job has work in flight: it is in progress, "
+                          "not waiting to start")
+        s.tasks.save(t)
+        log.warning(
+            "boot recovery: task %s was 'submitted' with %d piece(s) in "
+            "flight -- it is IN PROGRESS and its pieces are replayed",
+            str(t.id)[:8], len(live))
+        healed += 1
+    return healed
+
+
+async def _replay_pending_wakeups() -> None:
+    """Re-publish the wake-ups a restart swallowed.
+
+    Two cases:
+
+    * a task still in ``submitted`` -- the CEO never started it, so it
+      gets the OWNER->CEO wake-up again and runs the normal Sales+CFO
+      fan-out / COO plan / worker pipeline.
+
+    * a subtask in ``IN_QC`` -- "the file is on disk and QC has the
+      request". The QC's inbox is in memory, so a restart lost the
+      request and the subtask waited for a verdict that could never
+      arrive. The job then sat in ``qc_review`` forever while the
+      auto-deliver watchdog correctly refused to ship it ("has a
+      subtask QC has not ruled on yet; skipping").
+    """
+    s = _state()
+    # v2.2.310. A job that has work in flight is put back where work in
+    # flight belongs BEFORE anything is woken, so the wake-up below
+    # cannot start a second plan for a job that is already deep in its
+    # work.
+    await _heal_a_job_with_work_in_flight(s)
+    # v2.1.9: re-publish OWNER->CEO wake-up events for any submitted
+    # tasks that survived the restart.
+    for t in s.tasks.all():
+        if t.state.value != "submitted":
+            continue
+        spec = t.spec if isinstance(t.spec, dict) else {"text": str(t.spec or "")}
+        wake = Message.new(
+            from_role="OWNER",
+            to_role="CEO",
+            kind=MessageKind.REQUEST,
+            body={
+                "title": t.title,
+                "spec": spec,
+                "task_id": t.id,
+                "title_short": t.title,
+                "deadline_at": t.deadline_at,
+                "replayed_wakeup": True,
+            },
+            task_id=t.id,
+            company_id=COMPANY_ID,
+        )
+        await s.bus.publish(wake)
+        log.info("replayed wake-up for submitted task %s", t.id)
+    # v2.2.310. THE WORK THAT WAS IN FLIGHT IS RE-NOTIFIED BY THE ONE
+    # FUNCTION THAT KNOWS HOW TO DO IT.
+    #
+    # Before v2.2.310 this code lived here and nowhere else, so the
+    # PARKED RESUME could not use it: a job parked with twenty pieces
+    # running came back with none of them re-dispatched, and the job
+    # sat with its workers idle for ever. A boot and a resume are the
+    # same event -- the work that was in flight has to be picked up
+    # again -- so they use the same code.
+    await _replay_live_work(s)
     # v2.2.18: re-delegate a task the COO never planned.
     #
     # The COO's delegation is a message on the bus. If the COO's model
@@ -950,13 +1120,60 @@ async def _resume_parked_jobs(s, now: float) -> None:
                 continue
             # The provider is available again (or the job was parked
             # without a provider marker). Resume it.
-            spec = t.spec if isinstance(t.spec, dict) else {"text": str(t.spec or "")}
-            t.transition(TaskState.SUBMITTED, by="kernel", force=True,
+            #
+            # v2.2.310. THE JOB RESUMES WHERE IT STOPPED.
+            #
+            # The park is a PAUSE. The job comes back to the state the
+            # park interrupted, and the work that was in flight is
+            # re-notified -- the same re-notify a boot does.
+            #
+            # Before v2.2.310 the resume put the job back to
+            # "submitted" and woke the CEO with the brief. "submitted"
+            # is the state of a job that has NEVER STARTED: the
+            # delivery gate skips it for ever ("the plan has not been
+            # submitted, so nothing in the job folder is a deliverable
+            # yet"), while the pieces that were running were never
+            # re-dispatched. The job could neither ship nor finish.
+            #
+            # Live proof -- the customer's LumiGreet job (44c4247c),
+            # 2026-11-21: fifteen of twenty-eight files on disk, twenty
+            # pieces running, every agent in "inbox timeout (qsize=0)",
+            # and the job's own delivery gate skipping it every fifteen
+            # seconds for the rest of its life.
+            live = _live_pieces_of(s, t.id)
+            restore = _state_to_resume_into(t, live)
+            t.transition(restore, by="kernel", force=True,
                          note="the provider's limit reset; the job resumes")
             t.parked_provider = ""
             t.parked_reason = ""
             t.parked_at = 0.0
+            t.parked_from_state = ""
             s.tasks.save(t)
+            if live:
+                # The work that was in flight is re-notified: the
+                # workers get their assignments back and the QC gets
+                # its requests back. The CEO is NOT woken: the job has
+                # a plan, and waking the CEO starts a SECOND plan for a
+                # job that is already deep in its work.
+                replayed = await _replay_live_work(s, only_task_id=t.id)
+                log.warning(
+                    "parked-resume: task %s resumed as %s -- the provider "
+                    "answered again and %d piece(s) are back in flight",
+                    str(t.id)[:8], str(restore.value), replayed)
+                continue
+            if _pieces_of(s, t.id):
+                # The job HAS a plan. Its pieces are done, or waiting on
+                # somebody else. The CEO starts jobs that have NO plan,
+                # so it is not woken here: the delivery gate and the QC
+                # take it from here.
+                log.warning(
+                    "parked-resume: task %s resumed as %s -- the provider "
+                    "answered again; the job has a plan",
+                    str(t.id)[:8], str(restore.value))
+                continue
+            # No plan at all: the job never started, and the CEO is the
+            # one who starts it. (v2.2.145)
+            spec = t.spec if isinstance(t.spec, dict) else {"text": str(t.spec or "")}
             wake = Message.new(
                 from_role="OWNER",
                 to_role="CEO",

@@ -11370,6 +11370,22 @@ async def _release_ready_dependents(ctx, task_id: str) -> list[str]:
     candidate.
     """
     from .task import SubtaskState
+    # v2.2.309. THE PIECES OF A JOB THAT IS GONE ARE NOT RELEASED.
+    #
+    # ``all_subtasks(parent_id=...)`` answers "the pieces whose parent
+    # id IS this string" -- and a parent id that names no job (a
+    # placeholder, a slug, a path) still has pieces. Releasing them
+    # wakes workers for work that can never land, so the ONE reader
+    # answers first: is this a job that is still open?
+    try:
+        parent_live = bool(ctx.tasks.parent_job_is_live(task_id))
+    except Exception:  # noqa: BLE001
+        parent_live = False
+    if not parent_live:
+        log.warning(
+            "release: no piece of %s is released -- the job is not in the "
+            "store, so its pieces are orphans", str(task_id)[:12])
+        return []
     try:
         siblings = ctx.tasks.all_subtasks(parent_id=task_id)
     except Exception:  # noqa: BLE001
@@ -11407,9 +11423,40 @@ async def _dispatch(sub, ctx, from_role: str = "harness") -> None:
     Every dispatch of a worker goes through here, so the assignment a
     worker reads is the same one whether the piece was released by a
     dependency, created by a change request, or created by a plan.
+
+    v2.2.309. A PIECE WHOSE JOB IS GONE IS NOT DISPATCHED.
+
+    A piece is work FOR A JOB. If the job is not in the store -- never
+    existed, or was pruned -- the piece is an orphan: nothing can
+    review it, nothing can ship it, and waking a worker for it spends
+    the customer's money on work that can never land.
+
+    Live proof -- the customer's own company (b0882d0f5ac3), measured
+    on the deployed v2.2.308 build: eleven pieces were still
+    ``running`` or ``blocked`` with parent ids that were not job ids
+    at all (``PENDING``, ``neuragreet-web-app``, a path). They had
+    been alive for weeks.
     """
     from .task import SubtaskState
     from .message import Message, MessageKind
+    # v2.2.309. The ONE reader of "is this piece still the work".
+    try:
+        parent_live = bool(ctx.tasks.parent_job_is_live(sub.parent_id))
+    except Exception:  # noqa: BLE001
+        parent_live = False
+    if not parent_live:
+        log.warning(
+            "not dispatching piece %s: its job %s is not in the store, so "
+            "the piece is an orphan and no worker will ever be told to "
+            "do it", str(getattr(sub, "id", ""))[:8],
+            str(getattr(sub, "parent_id", "") or "")[:12])
+        try:
+            ctx.bus.crutch_counters["orphan_piece_not_dispatched"] = (
+                ctx.bus.crutch_counters.get(
+                    "orphan_piece_not_dispatched", 0) + 1)
+        except Exception:  # noqa: BLE001
+            pass
+        return
     body: dict[str, Any] = {
         # v2.2.13: ids first -- see the note in _submit_plan.
         "subtask_id": sub.id,

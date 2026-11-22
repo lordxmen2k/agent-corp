@@ -3298,6 +3298,125 @@ piece that delivers the job (v2.2.125 stands); a job that declares a
 on an import: the readers are looked up with `getattr` on purpose, so the
 file fails with a statement of what is MISSING rather than a traceback.
 
+## v2.2.309 -- 2026-11-21
+
+**A PIECE WHOSE JOB IS GONE IS NOT WORKED, AND IT IS RETIRED.**
+
+- The story, the rule and the measurement: [10.213].
+
+**ELEVEN LIVE PIECES WITH NO JOB.**
+
+Measured on the customer's own company, on the deployed v2.2.308 build:
+eleven pieces were still `running` or `blocked` whose **parent job was
+not in the task store at all**. Their parent ids were not job ids --
+`PENDING`, `neuragreet-web-app`,
+`jobs/8d350c8a-39b8-4680-9aeb-1727c11b4fe`, `ac61d3c1` -- a
+placeholder, a slug, a PATH and two ids whose job row is gone. They
+had been alive for weeks.
+
+**Why it matters.**
+
+- **A piece is work FOR A JOB.** If the job is gone, nothing can
+  review it, nothing can ship it, and no worker should ever be woken
+  for it.
+- **The store could not see them.** The reconcile that closes a piece
+  whose job *finished* walked the jobs it knew about, so a piece whose
+  parent was never there was never visited.
+- **The "which file is owed" ask could not stop.** Its cap is stored
+  **on the job**, so for an orphan it never bound and the ask repeated
+  for ever -- a model turn the customer pays for, for work that can
+  never land.
+- **A dead job's work keeps the company busy.** The company's workers
+  are a shared pool.
+
+**The fix, in three parts.**
+
+- **ONE READER: `TaskStore.parent_job_is_live`.** It answers "is this
+  piece still the work of a job that is still open?" and it **fails
+  CLOSED** -- an empty id, an unknown id and an exception all answer
+  *no*.
+- **THE ORPHANS ARE RETIRED when the store opens**, as `superseded`:
+  not rejected, but replaced by the end of a job that no longer exists.
+- **AN ORPHAN IS NEVER WORKED.** The kernel's ONE publisher refuses
+  it, the release path releases nothing for it, and the set ask
+  publishes nothing for it.
+
+**The grace period.** A piece can be written a moment BEFORE the job
+row it belongs to, so `ORPHAN_PIECE_GRACE_S` (one hour) gives a young
+piece time to find its job. A piece that has been looking for its job
+for an hour never will.
+
+**The old cases still hold.** A piece of a live job is still
+dispatched, released and asked for the file it owes; a piece of a
+finished job is still retired; a piece that has just been created is
+still left alone.
+
+**Measured.**
+`agentkernel/tests/test_v2309_an_orphan_piece_is_not_worked.py` -- **6 of
+11 fail on the pre-fix tree**, every one of them on the assertion and
+not on an import: the reader is looked up with `getattr` on purpose, so
+the file fails with a statement of what is MISSING rather than a
+traceback.
+
+## v2.2.310 -- 2026-11-21
+
+**A RESUMED JOB IS THE JOB THAT WAS PARKED, NOT A NEW JOB.**
+
+- The story, the rule and the measurement: [10.214].
+
+**THE PARK RESUMED THE JOB BY STARTING IT AGAIN.**
+
+The customer's LumiGreet job (`44c4247c`), measured on the deployed
+v2.2.308 build: the MiniMax Token Plan window closed while the job was
+IN PROGRESS with twenty pieces running, and the kernel parked it --
+which is right, because a window resets on its own. When the window
+reset, the resume put the job back to `submitted` -- the state of a job
+that has NEVER STARTED -- and woke the CEO instead of the workers.
+
+So the delivery gate skipped the job for the rest of its life ("the
+plan has not been submitted, so nothing in the job folder is a
+deliverable yet"), the twenty running pieces were never re-dispatched,
+and every agent sat in "inbox timeout (qsize=0)" while the job held
+fifteen of its twenty-eight files. The job could neither ship nor
+finish.
+
+**Why it matters.**
+
+- **A PARK IS A PAUSE, NOT A RESTART.** The provider's window closing
+  is not a reason to throw away the job's place.
+- **THE STATE LABEL AND THE PIECES DISAGREED.** The state said "never
+  started"; the pieces said "twenty files in flight". The state is the
+  label; the pieces are the truth.
+- **THE RESUME WOKE THE WRONG AGENT.** The CEO starts jobs that have no
+  plan. This job had one -- and waking the CEO could only ever start a
+  SECOND plan for it.
+
+**The fix, in three parts.**
+
+- **THE PARK REMEMBERS WHERE IT INTERRUPTED THE JOB.** The kernel writes
+  `Task.parked_from_state` and the store persists it on every save.
+- **THE RESUME CONTINUES THE JOB.** It restores the recorded state and
+  re-notifies the work that was in flight with the SAME function a boot
+  uses (`_replay_live_work`), so a boot and a resume cannot drift apart.
+- **THE CEO IS NOT WOKEN INTO A SECOND PLAN.** The CEO is woken only for
+  a job with no plan at all -- v2.2.145's case, unchanged. And at boot a
+  job whose state says `submitted` while its pieces are in flight is put
+  back to IN PROGRESS.
+
+**The old cases still hold.** A parked job with no plan still goes back
+to `submitted` and still wakes the CEO; a job whose provider is still
+blocked still waits and puts nothing on the wire; a parked job still
+ends when its deadline passes.
+
+**Measured.**
+`company-image/tests/test_v2310_a_resumed_job_is_the_job_that_was_parked.py`
+-- **6 of 8 fail on the pre-fix tree**, every one of them on the
+assertion and not on an import. The 2 that pass are the old-case guards,
+and they pass on both trees.
+`agentkernel/tests/test_v2310_the_park_remembers_where_it_interrupted.py`
+-- **4 of 4 fail on the pre-fix tree**, every one of them on the
+assertion.
+
 ## v2.2.302 -- 2026-11-12
 
 **THE JOB'S ENTRY WAS OWNED BY THE ONE PIECE THAT WAS FORBIDDEN TO

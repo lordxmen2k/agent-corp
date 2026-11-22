@@ -3402,6 +3402,30 @@ class MessageBus:
                 task = self._task_store.get(str(task_id or ""))
         except Exception:  # noqa: BLE001
             task = None
+        # v2.2.309. AN ORPHAN PIECE IS NEVER ASKED FOR A FILE.
+        #
+        # The ask's cap is stored ON THE JOB (``set_nudges.counts``), so
+        # for a piece whose job is not in the store the cap can never be
+        # written -- ``record()`` refuses to count a job it cannot find
+        # -- and the ask repeats for ever. The worker is woken again
+        # and again for work that can never land.
+        #
+        # So the ask asks the ONE reader first: is this piece still the
+        # work of a job that is still open? A guard that fails open is
+        # how a dead job's work keeps burning the customer's money.
+        try:
+            parent_live = bool(
+                self._task_store.parent_job_is_live(task_id)
+                if self._task_store is not None else False)
+        except Exception:  # noqa: BLE001
+            parent_live = False
+        if not parent_live:
+            log.warning(
+                "set ask: %s is not asked for %s -- its job %s is not in the "
+                "store, so the piece is an orphan",
+                str(sub_id)[:8], ", ".join(str(m) for m in (missing or [])[:3]),
+                str(task_id or "")[:12])
+            return False
         names: list[str] = []
         paths: list[str] = []
         for raw in missing:
@@ -4501,6 +4525,10 @@ class MessageBus:
             "turn_stopped_forced": 0,     # kernel forced _turn_stopped
             "revision_cap_escalation": 0, # subtask hit 2 failures, ping OWNER
             "parent_id_normalized": 0,    # COO used a subtask id as parent, coerced
+            # v2.2.309: a piece whose job is not in the store was NOT
+            # dispatched -- it is an orphan, and no worker can finish work
+            # that can never ship.
+            "orphan_piece_not_dispatched": 0,
             "auto_delivered_slow_ceo": 0, # CEO didn't update_task in 30s after all_final_passed
             "stall_detection_force_stop": 0, # model returned same idempotent result 2x; turn stopped
             "task_abandoned_barrier_cap": 0,  # task abandoned after N barrier timeouts

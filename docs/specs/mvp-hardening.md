@@ -12189,6 +12189,192 @@ E  AssertionError: True is not false : the kernel wrote the job's ENTRY:
    structured draft from the brief. ..."
 ```
 
+### 10.213 A PIECE WHOSE JOB IS GONE IS NOT WORKED, AND IT IS RETIRED (v2.2.309)
+
+**Problem. ELEVEN LIVE PIECES WITH NO JOB.**
+
+Measured on the customer's own company (`b0882d0f5ac3`), on the
+deployed v2.2.308 build: eleven pieces were still `running` or
+`blocked` whose **parent job was not in the task store at all**. The
+parent ids were not job ids:
+
+```
+'PENDING'
+'neuragreet-web-app'
+'jobs/8d350c8a-39b8-4680-9aeb-1727c11b4fe'
+'ac61d3c1'
+'962d3cea-ba1d-4391-967b-2b3f7f91b87d'
+```
+
+A placeholder, a slug, a **path**, and two ids whose job row is gone.
+They had been alive for weeks — created 2026-06-24 and 2026-07-27 —
+and one of them still had a worker asking for the old job's
+`compose.yaml`:
+
+```
+22:55:20 refusing to read compose.yaml from another job (8d350c8a):
+         the file is not in this job's folder.
+```
+
+**Why it matters.**
+
+1. **A piece is work FOR A JOB.** If the job is gone, nothing can
+   review it, nothing can ship it, and no worker should ever be woken
+   for it. The work is not "late" — it is *unreachable*.
+2. **The store could not see them.** The reconcile that closes a piece
+   whose job *finished* walked the **jobs it knew about** and never
+   visited a piece whose parent was never there.
+3. **The "which file is owed" ask could not stop.** Its cap is stored
+   **on the job** (`set_nudges.record()` refuses to count a job it
+   cannot find), so for an orphan the cap never bound and the ask
+   repeated for ever — each repeat a model turn the customer pays for.
+4. **A dead job's work keeps the company busy.** The company's
+   workers are a shared pool: a worker woken for an orphan is a worker
+   not working on the job the customer is waiting for.
+
+**The fix, in three parts.**
+
+1. **ONE READER: `TaskStore.parent_job_is_live(parent_id)`.** It
+   answers "is this piece still the work of a job that is still
+   open?" — and it **fails CLOSED**: an empty id, an unknown id and an
+   exception all answer *no*. A guard that fails open is how a dead
+   job's work gets woken up for ever.
+2. **THE ORPHANS ARE RETIRED when the store opens.** The reconcile
+   already closed the pieces of a job that finished; it now also
+   closes the pieces of a job that is **not in the store**, as
+   `superseded` — not rejected, but *replaced by the end of a job
+   that no longer exists*.
+3. **AN ORPHAN IS NEVER WORKED.** The kernel's ONE publisher
+   (`tools._dispatch`) refuses it, the release path
+   (`_release_ready_dependents`) releases nothing for it, and the
+   "which file is owed" ask publishes nothing for it.
+
+**The grace period.** A piece can be written a moment **before** the
+job row it belongs to, so the store cannot close an orphan the
+instant it sees one. `ORPHAN_PIECE_GRACE_S` (one hour) is the answer:
+a piece that young is given time to find its job; a piece that has
+been looking for its job for an hour never will.
+
+**The old cases still hold.**
+
+* A piece of a **live** job is still dispatched, still released, and
+  still asked for the file it owes.
+* A piece of a **finished** job is still retired when the store opens.
+* A piece that has just been created is still left alone.
+
+**Measured.**
+
+`agentkernel/tests/test_v2309_an_orphan_piece_is_not_worked.py` -- **6 of
+11 fail on the pre-fix tree**, every one of them on the assertion and
+not on an import: the reader is looked up with `getattr` on purpose, so
+the file fails with a statement of what is MISSING rather than a
+traceback.
+
+### 10.214 A RESUMED JOB IS THE JOB THAT WAS PARKED, NOT A NEW JOB (v2.2.310)
+
+**Problem. THE PARK RESUMED THE JOB BY STARTING IT AGAIN.**
+
+The customer's LumiGreet job (`44c4247c`), measured on the deployed
+v2.2.308 build, 2026-11-21. The MiniMax Token Plan window closed at
+23:19:38 UTC while the job was IN PROGRESS with twenty pieces running,
+and the kernel parked it — which is right: a window resets on its own,
+and a job that waits for it can still ship.
+
+Then the window reset, and the company's parked-resume watchdog did this:
+
+```
+2026-11-22 00:21:42 parked-resume: task 44c4247c resumed -- the provider
+             answered again
+```
+
+and the job's state became `submitted`.
+
+`submitted` is the state of a job that has **never started**. The
+delivery gate skips it for ever (`bus.py`, the auto-deliver watchdog):
+
+```
+2026-11-22 00:23:34 auto-deliver: task 44c4247c is still submitted -- the
+             plan has not been submitted, so nothing in the job folder is a
+             deliverable yet; skipping
+```
+
+...every fifteen seconds, for the rest of the job's life. And the twenty
+pieces that were running were **never re-dispatched**: the resume woke
+the CEO, not the workers. So every agent sat in
+
+```
+_wait[Programmer]: inbox timeout (qsize=0)
+```
+
+while the job held **fifteen of its twenty-eight files**. The job could
+neither ship nor finish. It was stranded, and nothing in the product
+said so.
+
+The worst part is what the CEO did with the wake-up. The submitted-job
+watchdog re-woke it every ninety seconds; each time, the CEO tried to
+plan the job again -- and could not, because the plan was locked. So
+the job burned a model turn every ninety seconds on work it could not
+start.
+
+**Why it matters.**
+
+1. **A PARK IS A PAUSE, NOT A RESTART.** The provider's window closing
+   is not a reason to throw away the job's place. The job was fifteen
+   files deep; it came back as a job that had never started.
+2. **THE STATE LABEL AND THE PIECES DISAGREED.** The job's state said
+   "never started" and its pieces said "twenty files in flight". The
+   state is the label; the pieces are the truth.
+3. **THE RESUME WOKE THE WRONG AGENT.** The CEO starts jobs that have
+   no plan. This job had a plan. Waking the CEO could only ever start a
+   SECOND plan for it.
+4. **THE WORK ALREADY ON DISK WAS STRANDED WITH IT.** Fifteen real
+   files, and a job that could neither ship them nor finish.
+
+**The fix, in three parts.**
+
+1. **THE PARK REMEMBERS WHERE IT INTERRUPTED THE JOB.** The kernel
+   writes `Task.parked_from_state` when it parks a job, and the store
+   persists it on every save -- so the state the job comes back to
+   survives a restart and a different process.
+2. **THE RESUME CONTINUES THE JOB.** It restores the recorded state
+   (falling back to the job's own pieces when the record is missing:
+   work in flight means IN PROGRESS), and it re-notifies the work that
+   was in flight with the **same** function a boot uses
+   (`_replay_live_work`) -- the workers get their assignments back and
+   the QC gets its requests back. The re-notify was extracted into that
+   one function precisely so a boot and a resume cannot drift apart.
+3. **THE CEO IS NOT WOKEN INTO A SECOND PLAN.** The CEO is woken only
+   for a job that has **no plan at all** — which is v2.2.145's case,
+   unchanged. A job with pieces already has one. And at boot, a job
+   whose state says `submitted` while its pieces are in flight is put
+   back to IN PROGRESS instead of being woken as a new job.
+
+**The old cases still hold.**
+
+* A parked job with **no plan** still goes back to `submitted` and the
+  CEO is still woken with the brief (v2.2.145).
+* A parked job whose provider is **still blocked** still waits, and
+  nothing goes on the wire.
+* A parked job still **ends** when its deadline passes.
+* A job that is not parked is still left alone.
+
+**Measured.**
+
+`company-image/tests/test_v2310_a_resumed_job_is_the_job_that_was_parked.py`
+-- **6 of 8 fail on the pre-fix tree** (`a8c4378`), every one of them on
+the assertion and not on an import. The 2 that pass are the old-case
+guards, and they pass on both trees: a job with no plan still wakes the
+CEO, and a job whose provider is still blocked still waits.
+
+`agentkernel/tests/test_v2310_the_park_remembers_where_it_interrupted.py`
+-- **4 of 4 fail on the pre-fix tree**, every one of them on the
+assertion:
+
+```
+E  AssertionError: 'in_progress' != '' : the recorded state did not
+   survive the store: ''
+```
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit

@@ -116,6 +116,25 @@ class Task:
     parked_provider: str = ""
     parked_reason: str = ""
     parked_at: float = 0.0
+    # v2.2.310: WHERE THE PARK INTERRUPTED THE JOB.
+    #
+    # The park is a PAUSE, not a restart. The state the job was in when
+    # the provider's window closed is the state it comes back to, so the
+    # work that was in flight continues instead of beginning again.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), 2026-11-21.
+    # The job was IN_PROGRESS with twenty pieces running when the
+    # provider answered HTTP 402. The resume put it back to "submitted",
+    # which is the state of a job that has never started: the delivery
+    # gate skipped it for ever ("the plan has not been submitted, so
+    # nothing in the job folder is a deliverable yet"), the twenty
+    # running pieces were never re-dispatched, and every agent sat in
+    # "inbox timeout (qsize=0)" while the job held fifteen of its
+    # twenty-eight files. The job could neither ship nor finish.
+    #
+    # So the park REMEMBERS where it interrupted the job, and the resume
+    # puts the job back THERE.
+    parked_from_state: str = ""
 
     @staticmethod
     def new(title: str, spec: dict[str, Any], created_by: str) -> "Task":

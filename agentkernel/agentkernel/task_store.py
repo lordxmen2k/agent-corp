@@ -2,10 +2,20 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
 from .task import Subtask, SubtaskState, Task, TaskState
+
+#: v2.2.309. How long a piece may look for its job before the store
+#: closes it as an orphan.
+#:
+#: A piece can be written a moment BEFORE the job row it belongs to,
+#: so the store cannot close an orphan the instant it sees one. An
+#: hour is long enough for the row to arrive and short enough that a
+#: piece whose job never existed does not stay open for ever.
+ORPHAN_PIECE_GRACE_S = 3600.0
 
 
 class TaskStore:
@@ -78,6 +88,42 @@ class TaskStore:
                 self._subtasks[known.id] = Subtask.from_dict(rec)
         self._stamp = stamp
 
+    def parent_job_is_live(self, parent_id: str | None) -> bool:
+        """Does this piece's JOB exist, and is it still open?
+
+        v2.2.309. THE ONE READER OF "IS THIS PIECE STILL THE WORK".
+
+        A piece is work FOR A JOB. If the job is gone -- never existed,
+        or was pruned -- the piece is an ORPHAN: nothing can review it,
+        nothing can ship it, and no worker should ever be asked to do
+        it. If the job is finished, the piece is over.
+
+        Live proof -- the customer's own company (b0882d0f5ac3),
+        measured on the deployed v2.2.308 build: ELEVEN pieces were
+        still ``running`` or ``blocked`` whose parent job was not in
+        the store at all. The parent ids were not job ids: ``PENDING``,
+        ``neuragreet-web-app``, ``jobs/8d350c8a-39b8-4680-9aeb-
+        1727c11b4fe`` -- a placeholder, a slug and a PATH, each one
+        pasted where a job id belongs. They had been alive for weeks.
+
+        The reader FAILS CLOSED: an exception, an empty id or an
+        unknown id all answer "no". A guard that fails OPEN is how a
+        dead job's work gets woken up for ever.
+        """
+        pid = str(parent_id or "").strip()
+        if not pid:
+            return False
+        try:
+            t = self.get(pid)
+        except Exception:  # noqa: BLE001
+            return False
+        if t is None:
+            return False
+        try:
+            return t.state not in TaskState.terminal()
+        except Exception:  # noqa: BLE001
+            return False
+
     def _reconcile_leaked_subtasks(self) -> None:
         """Close subtasks that were left open by an OLDER kernel.
 
@@ -87,6 +133,12 @@ class TaskStore:
         on a task that finished hours ago. The invariant is enforced on
         every save; this makes it true for the state that is ALREADY on
         disk, so the first boot after the upgrade cleans up the backlog.
+
+        v2.2.309. A PIECE WHOSE JOB IS GONE IS ALSO CLOSED. The old
+        reconcile could only see the pieces of a job it KNEW about, so
+        a piece whose parent was never in the store -- or whose parent
+        was pruned -- stayed open for ever, and every path that lists
+        pieces could hand it to a worker.
         """
         closed = 0
         for t in self._cache.values():
@@ -103,6 +155,33 @@ class TaskStore:
                           f"not be reviewed"),
                 )
                 closed += 1
+        # v2.2.309. The orphans: a piece whose job is NOT IN THE STORE.
+        #
+        # The grace period is the answer to the one way this can be
+        # wrong: a piece can be written a moment BEFORE the job row it
+        # belongs to (the kernel creates the pieces of a plan, and the
+        # job row is written by the caller). A piece that young is
+        # given time to find its job; a piece that has been looking for
+        # its job for an hour never will.
+        now = time.time()
+        for s in list(self._subtasks.values()):
+            if s.state in SubtaskState.terminal():
+                continue
+            pid = str(s.parent_id or "").strip()
+            if not pid or pid in self._cache:
+                continue
+            try:
+                created = float(s.created_at or 0.0)
+            except (TypeError, ValueError):
+                created = 0.0
+            if created and (now - created) < ORPHAN_PIECE_GRACE_S:
+                continue
+            s.transition(
+                SubtaskState.SUPERSEDED, by="kernel",
+                note=("its job is no longer in the store; this subtask will "
+                      "not be reviewed"),
+            )
+            closed += 1
         if closed:
             self._save_subtasks()
 
@@ -178,6 +257,12 @@ class TaskStore:
             parked_provider=data.get("parked_provider", ""),
             parked_reason=data.get("parked_reason", ""),
             parked_at=data.get("parked_at", 0.0),
+            # v2.2.310: where the park interrupted the job. A task
+            # written before this field existed carries none, and an
+            # empty string is the honest answer for a job that was
+            # never parked -- the resume falls back to the job's own
+            # pieces rather than to a guess.
+            parked_from_state=data.get("parked_from_state", ""),
         )
 
     def _load_subtasks(self) -> None:
@@ -227,6 +312,11 @@ class TaskStore:
             "parked_provider": getattr(t, "parked_provider", "") or "",
             "parked_reason": getattr(t, "parked_reason", "") or "",
             "parked_at": getattr(t, "parked_at", 0.0) or 0.0,
+            # v2.2.310: where the park interrupted the job. It is
+            # written on EVERY save, so the state the job comes back
+            # to survives the atomic temp-file + replace round trip and
+            # the next boot.
+            "parked_from_state": getattr(t, "parked_from_state", "") or "",
         }
 
     def get(self, task_id: str) -> Task | None:
