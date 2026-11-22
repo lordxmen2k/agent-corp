@@ -333,7 +333,28 @@ RUNS: list[tuple[str, str | None]] = [
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.328", "evals/live-report-stress-v2328.json"),
+    ("v2.2.328", None),
+    # v2.2.329: the FINAL run, on the build that ships: the six briefs --
+    # the customer's Neuragreet brief FIRST and then the same five
+    # standard ones -- on the build that carries the fixes this
+    # measurement cycle found (the client sees a stream that ended
+    # without a finish reason, a cut-off answer may not write the
+    # deliverable, a long file can be written in parts, the contract is
+    # closed under the config files the deliverable points at, a script's
+    # path is relative to the job folder, a file that stops mid-line is
+    # not a deliverable, a nested job tree is not part of the job, a plan
+    # may not take work in flight, a file with no extension is still a
+    # file, every note that tells a worker to write a file says how to
+    # write one that does not fit in a single message, the refusal cap
+    # ends the FILE's rework instead of starting the round again, the
+    # packer and the verifier read ONE tree, the delivery gate reads the
+    # bytes it is delivering, the gate and the packer read the SAME tree,
+    # THE REVIEWER IS SHOWN THE FILE, and a file that is not whole is
+    # not a draft and the worker is told how to finish it).
+    #
+    # The report does not exist yet: the run has not been taken. The row
+    # is a GAP and the documents say so.
+    ("v2.2.329", "evals/live-report-stress-v2329.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -379,14 +400,22 @@ UNREPORTED: dict[str, dict] = {
     # and no number to read: NO brief was scored, which is not the same
     # as a brief that scored zero.
     "v2.2.327": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.328: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the DRAFT defect
+    # (v2.2.329): a file that does not parse won every comparison and
+    # the worker could not repair it. The report was never written, so
+    # there is no report file and no number to read: NO brief was scored,
+    # which is not the same as a brief that scored zero.
+    "v2.2.328": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.328"
-FINAL_REPORT = "evals/live-report-stress-v2328.json"
+FINAL_LABEL = "v2.2.329"
+FINAL_REPORT = "evals/live-report-stress-v2329.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.328"
+FINAL_BUILD = "v2.2.329"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.

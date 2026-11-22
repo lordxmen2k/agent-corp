@@ -3543,6 +3543,72 @@ Three readers disagreed, and one of them was blind.
 an `AssertionError`: the new reader is looked up at RUN TIME and reported
 as missing. The 13 that pass on both trees are the old-case guards.
 
+## v2.2.329 -- 2026-11-22
+
+**A FILE THAT IS NOT WHOLE IS NOT A DRAFT, AND THE WORKER IS TOLD HOW TO
+FINISH IT.**
+
+- The story, the rule and the measurement: [10.236].
+
+The customer's LumiGreet job (`44c4247c`) was **one file away** from
+shipping on the deployed v2.2.328 build: twenty-nine of the thirty
+declared files were whole, and `tests/e2e/flows.spec.ts` was on disk at
+35,672 bytes with **eight unclosed brackets** -- a provider response cut
+off in the middle of an expression.
+
+The Programmer wrote it, and then tried to fix it, and the fix was
+REFUSED twice:
+
+- **"A worker writes its deliverable ONCE per turn"** refused the repair
+  as a re-draft -- but a file that does not PARSE is not a draft worth
+  protecting, and a worker that wrote one cannot fix it in the same
+  turn.
+- **The keep-the-best rule compared by SIZE** (with no deterministic
+  checks to compare), so the truncated file WON every comparison and the
+  worker's rewrite was refused as "worse than the draft already on
+  disk".
+- **The worker was never told.** The kernel had just written the bytes
+  and KNEW the file was cut off; the write result said nothing about it,
+  and the worker was told, at the hand-over, that the file was "the
+  version the QC REJECTED" -- true, and silent about the cut.
+
+**The fix, in four rules.**
+
+1. **A file that is not whole is not a draft worth keeping.** v2.2.322
+   already said it: "a file that was not a whole file was never
+   shipped".
+2. **A file that is not whole may be written again in the same turn.** A
+   repair is not a re-draft.
+3. **The write says when the file is not whole, and how to finish it** --
+   with the exact append call. An append is not a re-draft, and it is
+   the only way to finish a file that does not fit in one message.
+4. **The refusal rule moves, so the debt the old rule produced is
+   history.** The refusals counted under v2.2.328 were not the worker's
+   failure to do the work -- they were the kernel's. The chain, measured
+   live on the v2.2.328 build:
+
+   - the truncated file was on disk, and the keep-the-best rule refused
+     the rewrite because it compared by SIZE;
+   - so the bytes did not change, and the hand-over was refused because
+     the content hash was **UNCHANGED**;
+   - that refusal counted, the cap was spent, and the file was marked
+     exhausted -- so it stopped being **owed**, and the job could never
+     come back to it.
+
+   A rule about drafts kept a file that does not parse, and the file's
+   unchanged hash was then read as the worker having done nothing. So
+   `REVISION_REFUSAL_RULE` moves to `v2.2.329` and the v2.2.328 marks
+   become history -- exactly as the v2.2.325 marks became history in
+   v2.2.328. **The cap is not lost:** it re-arms under the current rule,
+   so a hand-over that is genuinely refused still ends the file's rework
+   in a state.
+
+**Measured.**
+`agentkernel/tests/test_v2329_a_broken_file_is_not_a_draft_worth_keeping.py`
+-- **6 of the 11 fail on the pre-fix tree** (`03ed862`), every one of them
+an `AssertionError` and not an import. The 5 that pass on both trees are
+the old-case guards.
+
 ## v2.2.326 -- 2026-11-22
 
 **THE PACKER AND THE VERIFIER MUST READ THE SAME TREE.**
@@ -4529,7 +4595,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.324 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.325 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.327 | 0 | 0 | 0.000 | 0.000 |
-| v2.2.328 | -- | -- | -- | -- |
+| v2.2.328 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.329 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
@@ -4546,10 +4613,10 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.328 rows are empty because that run has not
-been taken yet. The v2.2.328 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.329 rows are empty because that run has not
+been taken yet. The v2.2.329 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.328** build, the build that moves on from the
+-- on the deployed **v2.2.329** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

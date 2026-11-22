@@ -99,7 +99,35 @@ JOBS_DIR = "jobs"
 #: The rule string is the mechanism: every refusal and every exhaustion
 #: mark carries the rule that produced it, and only the CURRENT rule
 #: counts. Nothing is deleted, and the history stays on the piece.
-REVISION_REFUSAL_RULE = "v2.2.328"
+#:
+#: v2.2.329. The rule moves again, and the v2.2.328 refusals become
+#: history -- for the same reason the v2.2.325 refusals did.
+#:
+#: Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+#: deployed v2.2.328 build, 2026-11-22. The refusals counted under
+#: v2.2.328 were not the worker's failure to do the work. They were the
+#: kernel's:
+#:
+#:   * the file on disk was tests/e2e/flows.spec.ts, 35,672 bytes, cut off
+#:     in the middle of an expression -- eight unclosed brackets;
+#:   * the Programmer wrote it again, and the keep-the-best rule REFUSED
+#:     the rewrite ("the candidate was worse -- it was shorter than the
+#:     draft already on disk"), because with no deterministic checks the
+#:     only signal is SIZE and a truncated file is a big file;
+#:   * so the bytes on disk did not change, the hand-over was refused
+#:     because the content hash was UNCHANGED, and the refusal counted.
+#:
+#: That is the whole chain: a rule about DRAFTS kept a file that does not
+#: parse, and the file's UNCHANGED HASH was then read as the worker
+#: having done nothing. v2.2.329 removes the first link (a file that is
+#: not whole is not a draft worth keeping, and may be written again in
+#: the same turn), so the hash changes and the hand-over is not refused.
+#:
+#: So the debt the v2.2.328 rule produced is history under v2.2.329, and
+#: the file is worked on again. The cap is NOT lost: it re-arms under the
+#: current rule, so a hand-over that is genuinely refused -- the bytes
+#: really did not change -- still ends the file's rework in a state.
+REVISION_REFUSAL_RULE = "v2.2.329"
 
 
 # ---- where things live -----------------------------------------------------

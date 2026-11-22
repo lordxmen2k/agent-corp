@@ -14209,6 +14209,105 @@ asked again instead of a fail the worker cannot act on. Rule 4 changes
 what happens to a job whose files spent their cap under a rule that has
 been superseded: the files are worked on again instead of ending.
 
+### 10.236 A FILE THAT IS NOT WHOLE IS NOT A DRAFT, AND THE WORKER IS TOLD
+HOW TO FINISH IT (v2.2.329)
+
+**Problem. THE JOB WAS ONE FILE AWAY, AND THE FILE COULD NOT BE FIXED.**
+
+The customer's LumiGreet job (`44c4247c`), measured on the deployed
+v2.2.328 build on 2026-11-22. After v2.2.328 the job woke up by itself --
+twenty-four live pieces, the exhausted list empty, and the delivery gate
+reading the file that SHIPS -- and **twenty-nine of the thirty declared
+files were whole**. The thirtieth, `tests/e2e/flows.spec.ts`, was on disk
+at 35,672 bytes with **eight unclosed brackets**: a provider response cut
+off in the middle of an expression.
+
+The Programmer wrote it, and then tried to fix it, and the fix was
+REFUSED twice::
+
+    turn ended after stop reason: the same action was refused twice
+        (write_file jobs/44c4247c-.../tests/e2e/flows.spec.ts)
+    hand-off on disk REFUSED for 44c4247c: the file at
+        jobs/44c4247c-.../tests/e2e/flows.spec.ts is the version the QC
+        REJECTED (content hash b0c3c9380cc613eea5bec8b7e8de36da)
+
+**Four rules held it there, and all four were about the WORKER rather
+than about the file.**
+
+**1. "A worker writes its deliverable ONCE per turn."** The repair of a
+file that does not parse was refused as a re-draft -- "already written in
+this turn". The rule exists, and it is right: on the live run a model
+called `write_file` SIX times with six different drafts of a file that
+was already fine, and every rewrite is a full document generation. But a
+file that does not PARSE is not a draft worth protecting, and a worker
+that wrote one cannot fix it in the same turn.
+
+**2. The keep-the-best rule compared by SIZE.** With no deterministic
+checks to compare, the only signal is the size of the deliverable -- "a
+candidate shorter than the existing one is strictly worse". So the
+truncated file WON every comparison, and the worker's rewrite was
+refused as "worse than the draft already on disk". (On the live job the
+same rule refused a README rewrite: "it is shorter than the draft already
+on disk (2066 words < 5614 words)".)
+
+**3. The worker was never told.** The kernel had just written the bytes
+and KNEW the file was cut off, and the write result said nothing about
+it. The worker was told, at the hand-over, that the file was "the
+version the QC REJECTED" -- true, and silent about the cut. The kernel
+had a reader for exactly this fact (`complete.file_incomplete_reason`,
+v2.2.322) and used it at the hand-over and in the delivery gate, but not
+on the path where the worker could still act.
+
+**4. And the debt was then charged to the worker.** The refusals counted
+under v2.2.328 were not the worker failing to do the work -- they were
+the kernel's doing, and the chain is worth writing down because it is
+the whole defect:
+
+- the truncated file was on disk, and rule 2 refused the rewrite;
+- so the bytes did not change, and the hand-over was refused because the
+  content hash was **UNCHANGED** (`revision_handoff_refused`);
+- that refusal counted, the cap was spent, and the file was marked
+  `revision_exhausted`;
+- and an exhausted file stops being **owed** -- so the job stopped
+  planning it, and could never come back to it.
+
+A rule about drafts kept a file that does not parse, and the file's
+unchanged hash was then read as the worker having done nothing.
+
+**The rule, in four parts.**
+
+1. **A file that is not whole is not a draft worth keeping.** v2.2.322
+   already said it: "a file that was not a whole file was never
+   shipped".
+2. **A file that is not whole may be written again in the same turn.** A
+   repair is not a re-draft.
+3. **The write says when the file is not whole, and how to finish it.**
+   An APPEND is not a re-draft (v2.2.319), and it is the only way to
+   finish a file that does not fit in one message -- so the write result
+   names it, with the exact call.
+4. **The refusal rule moves, so the debt the old rule produced is
+   history.** `REVISION_REFUSAL_RULE` goes to `v2.2.329` and the
+   v2.2.328 marks become history -- exactly as the v2.2.325 marks became
+   history in v2.2.328, for exactly the same reason: "a refusal counts
+   what the worker did not do, and what the worker does depends on what
+   the kernel told it to do." The rule string is the mechanism; nothing
+   is deleted, and the history stays on the piece. **The cap is not
+   lost:** it re-arms under the current rule, so a hand-over that is
+   genuinely refused still ends the file's rework in a state.
+
+The reader is `complete.file_incomplete_reason` -- the SAME reader the
+delivery gate, the owed-file reader and the write gate ask, so the five
+cannot disagree about which files are broken.
+
+**Measured.**
+`agentkernel/tests/test_v2329_a_broken_file_is_not_a_draft_worth_keeping.py`
+-- **6 of the 11 fail on the pre-fix tree** (`03ed862`), every one of them an
+`AssertionError` and not an import. The 5 that pass on both trees are the
+old-case guards -- a worker still writes its deliverable ONCE per turn
+when the file is WHOLE, a whole file is still kept over a shorter
+rewrite, a longer rewrite of a whole file still lands, and the cap still
+ends the file's rework under the CURRENT rule.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -14827,7 +14926,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.328** build -- the
+The final run is six briefs on the deployed **v2.2.329** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -15108,7 +15207,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.324**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.325**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.327**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.328**: not taken yet.
+* **v2.2.328**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.329**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

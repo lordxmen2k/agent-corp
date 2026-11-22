@@ -7771,8 +7771,46 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             existing_content = None
         if existing_content is not None:
-            existing_score = drafts.score_content(
-                existing_content, checks, path=path)
+            # v2.2.329. A FILE THAT IS NOT A WHOLE FILE IS NOT A DRAFT
+            # WORTH KEEPING.
+            #
+            # The keep-the-best rule keeps the draft on disk when the
+            # candidate is STRICTLY WORSE -- and without deterministic
+            # checks the only signal is SIZE, so a candidate shorter than
+            # the existing one is worse.
+            #
+            # Live proof -- the customer's LumiGreet job (44c4247c), the
+            # deployed v2.2.328 build, 2026-11-22. ``tests/e2e/
+            # flows.spec.ts`` was on disk at 35,672 bytes with eight
+            # unclosed brackets -- a provider response that was cut off
+            # in the middle of an expression. The Programmer wrote it
+            # again and again, and every rewrite was REFUSED:
+            #
+            #     kept the best draft for jobs/44c4247c-.../tests/e2e/
+            #         flows.spec.ts: the candidate was worse (it was
+            #         shorter than the draft already on disk)
+            #     turn ended after stop reason: the same action was
+            #         refused twice (write_file jobs/44c4247c-.../tests/
+            #         e2e/flows.spec.ts)
+            #
+            # The truncated file won every comparison -- and the work it
+            # was supposed to replace was a file that does not parse.
+            #
+            # v2.2.322 already said the thing this rule follows from: "a
+            # file that was not a whole file was never shipped". So a
+            # file that is not whole is not a DRAFT worth keeping either:
+            # there is nothing to keep, and the worker's rewrite -- or the
+            # first PART of it -- lands.
+            #
+            # The reader is ``complete.file_incomplete_reason`` -- the SAME
+            # reader the delivery gate, the owed-file reader and the
+            # write gate ask, so the four cannot disagree about which
+            # files are broken.
+            if _the_file_is_not_a_whole_file(ctx, current_task, path):
+                existing_score = None
+            else:
+                existing_score = drafts.score_content(
+                    existing_content, checks, path=path)
     keep_existing = (
         existing_score is not None
         and drafts.compare(candidate, existing_score) < 0
@@ -7806,7 +7844,33 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     if _rejected is None:
         _rejected = set()
         ctx.turn_draft_rejected = _rejected
-    if path in _wrote and path not in _rejected:
+    # v2.2.329. A FILE THAT IS NOT WHOLE MAY BE WRITTEN AGAIN.
+    #
+    # The rule above is "a worker writes its deliverable ONCE per turn",
+    # and it exists because every rewrite is a full document generation:
+    # on the live run a model called write_file SIX times with six
+    # different drafts of a file that was already fine.
+    #
+    # But a file that does not PARSE is not a draft worth protecting, and
+    # a worker that wrote one cannot fix it in the same turn -- the rule
+    # refuses the repair with "already written in this turn", the model
+    # tries again, the same refusal comes back, and the turn ends with a
+    # broken file on disk.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), the deployed
+    # v2.2.328 build, 2026-11-22: ``tests/e2e/flows.spec.ts`` was on disk
+    # at 35,672 bytes with eight unclosed brackets, and the Programmer's
+    # repair was refused twice:
+    #
+    #     turn ended after stop reason: the same action was refused twice
+    #         (write_file jobs/44c4247c-.../tests/e2e/flows.spec.ts)
+    #
+    # So a REPAIR is allowed: a file that is not a whole file may be
+    # written again in the same turn. The reader is
+    # ``complete.file_incomplete_reason`` -- the SAME reader the delivery
+    # gate, the owed-file reader and the keep-the-best rule ask.
+    if (path in _wrote and path not in _rejected
+            and not _the_file_is_not_a_whole_file(ctx, current_task, path)):
         ctx.bus.crutch_counters["duplicate_write_blocked"] = (
             ctx.bus.crutch_counters.get("duplicate_write_blocked", 0) + 1
         )
@@ -8095,6 +8159,50 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
                 out["message"] = _note
     elif handed:
         out["qc_notified"] = True
+    # v2.2.329. THE WRITE SAYS WHEN THE FILE IS NOT WHOLE, AND HOW TO
+    # FINISH IT.
+    #
+    # The provider's answer can be cut off in the middle of a long file
+    # (v2.2.319), and a file that stops in the middle of an expression is
+    # not a deliverable (v2.2.322). The kernel knows: it just wrote the
+    # bytes. And the worker did NOT know -- so it wrote the file, and then
+    # it was told, at the hand-over, that the file was "the version the QC
+    # REJECTED", which is true and says nothing about the cut.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), the deployed
+    # v2.2.328 build, 2026-11-22: ``tests/e2e/flows.spec.ts`` was written
+    # at 35,672 bytes and stopped mid-expression, and the worker was
+    # never told that the file it had just written was cut off.
+    #
+    # So the write result says it, at the moment it matters, and says how
+    # to finish it: an APPEND is not a re-draft, and it is the only way
+    # to finish a file that does not fit in one message. The reader is
+    # ``complete.file_incomplete_reason`` -- the SAME reader the delivery
+    # gate, the owed-file reader and the write gate ask.
+    try:
+        from . import complete as _complete
+        _why = _complete.file_incomplete_reason(p)
+    except Exception:  # noqa: BLE001 -- a check must never crash
+        log.exception("could not read the completeness of %s",
+                      str(path)[:60])
+        _why = ""
+    if _why:
+        _part = (
+            f"{path} was written, but it is NOT A WHOLE FILE: {_why}. It "
+            f"was cut off. Write the rest of it with "
+            f"write_file(path=\"{path}\", content=..., append=true) -- an "
+            f"append is not a re-draft, and it is the only way to finish a "
+            f"file that does not fit in one message. Hand it to the QC "
+            f"when it IS whole."
+        )
+        out["not_whole"] = _why
+        if out.get("note"):
+            out["note"] = str(out["note"]) + " " + _part
+        else:
+            out["note"] = _part
+        out["message"] = out["note"]
+        log.warning("the file %s was written but is NOT a whole file: %s",
+                    str(path)[:80], _why[:140])
     return out
 
 
