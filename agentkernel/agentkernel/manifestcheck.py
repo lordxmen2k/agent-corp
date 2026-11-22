@@ -136,6 +136,37 @@ def local_references(content: str) -> list[str]:
     return out
 
 
+def _is_in_the_job_tree(rel: str) -> bool:
+    """True when the path is INSIDE the job's own tree.
+
+    v2.2.322. WHY THIS EXISTS
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.321 build, 2026-11-22. The worker wrote one of the three
+    PWA icons into a NESTED job folder::
+
+        <job folder>/jobs/44c4247c-.../frontend/public/icons/icon-512.png
+
+    The icon exists, and its name ends with "icons/icon-512.png" -- so the
+    suffix match below found it and said the package HOLDS the icon. It
+    does not: the declared file ``frontend/public/icons/icon-512.png`` was
+    not there at all, and the package would have shipped with the icon
+    buried in a ``jobs/`` tree nobody serves.
+
+    And the same suffix match is what tells the job WHERE the icon
+    belongs: it resolved the reference to the nested path, so the owed
+    file was owed at ``jobs/<job>/frontend/public/icons/icon-512.png``,
+    the piece wrote it there, and the job looped for ever on a path that
+    names the job folder twice.
+
+    So the rule is the packer's rule (v2.2.321): the package is the job's
+    OWN tree, and a member whose path starts with ``jobs/`` is not part
+    of it.
+    """
+    parts = str(rel or "").replace("\\", "/").split("/")
+    return bool(parts) and parts[0] != "jobs"
+
+
 def _exists_in(folder: Path, ref: str) -> bool:
     """True when the package holds the file the reference names."""
     rel = ref.lstrip("/")
@@ -151,7 +182,16 @@ def _exists_in(folder: Path, ref: str) -> bool:
         return False
     try:
         for path in folder.rglob("*"):
-            if path.is_file() and path.as_posix().endswith(tail):
+            if not path.is_file():
+                continue
+            try:
+                rel_path = path.relative_to(folder).as_posix()
+            except ValueError:  # pragma: no cover -- a broken symlink
+                continue
+            # v2.2.322. A nested job folder is not part of this tree.
+            if not _is_in_the_job_tree(rel_path):
+                continue
+            if rel_path.endswith(tail):
                 return True
     except Exception:  # noqa: BLE001
         return False
@@ -210,10 +250,21 @@ def _resolve_asset(folder: Path, base: str, tail: str) -> str:
             pass
     # The same suffix match the existence check uses: the file may sit
     # anywhere in the package under that name.
+    #
+    # v2.2.322. But NOT in a nested job folder: that is not the package,
+    # and a path that names the job folder is not a path inside it.
     try:
         for path in sorted(folder.rglob("*")):
-            if path.is_file() and path.as_posix().endswith(tail):
-                return path.relative_to(folder).as_posix()
+            if not path.is_file():
+                continue
+            try:
+                rel_path = path.relative_to(folder).as_posix()
+            except ValueError:  # pragma: no cover -- a broken symlink
+                continue
+            if not _is_in_the_job_tree(rel_path):
+                continue
+            if rel_path.endswith(tail):
+                return rel_path
     except Exception:  # noqa: BLE001 -- a broken mount is not a crash
         pass
     return candidates[0]

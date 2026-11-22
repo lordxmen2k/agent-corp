@@ -13492,6 +13492,182 @@ unchanged -- and they pass on both trees.
 **What it does to the measurement.** The rule only fires on a job folder
 that holds a nested `jobs/` path, which no eval brief's deliverable does.
 
+### 10.228 A FILE THAT STOPS IN THE MIDDLE OF A LINE IS NOT A DELIVERABLE (v2.2.322)
+
+**Problem. THE QC PASSED A TRUNCATED FILE, AND THE KERNEL AGREED WITH IT.**
+
+Found live on the customer's own job, measured on the deployed v2.2.321
+build, 2026-11-22. The provider cut two of the thirty files the customer
+named off in the middle of an expression. `frontend/src/App.tsx` ended at:
+
+```
+    value={token
+```
+
+and `tests/e2e/flows.spec.ts` ended at:
+
+```
+    const pwned = await page.evaluate(() => (window as unknown as Record<string,
+```
+
+The project's own typecheck reports six errors in the first and one in the
+second.
+
+The measurement that matters is in the piece's own record, and it is
+byte-for-byte:
+
+```
+ON DISK  bytes=32815  sha256=4a22ac3aaa8a60dc417ec174f6b5a3551c8c7e228b8fc8a4b1ef3064d4b6fa22
+passed   id=1c40e6ae  qc_file_hash=4a22ac3aaa8a60dc417ec174f6b5a3551c8c7e228b8fc8a4b1ef3064d4b6fa22
+```
+
+So the QC judged the TRUNCATED bytes and passed them, and the kernel
+recorded that verdict as final. The customer would have received a file
+that does not compile.
+
+**Why nothing caught it.** Because there is no check for it.
+`static_check` reads HTML and CSS, `drafts` reads prose and CSV,
+`imagecheck` reads pictures. A TypeScript file is read by NONE of them --
+the grep for `tsc`, `eslint`, `ast.parse` and `compile(` across the
+kernel returns nothing outside the test suite. The model reviewer cannot
+compile the file either, and a file that stops mid-expression reads like
+a file that ends a little early.
+
+**The rule.** **A file that stops in the middle of a line is not a
+deliverable.** A source file whose brackets do not balance does not parse,
+in any of the languages the kernel ships, and a file that does not parse
+is not something a customer can run.
+
+**Three places, one reader.** `agentkernel/agentkernel/complete.py` is the
+ONE reader of "is this a whole file?", and three places ask it:
+
+* the QC may not PASS a file that is not a whole file
+  (`tools._run_deterministic_checks` fails the piece before the reviewer
+  ever sees the file);
+* a file that is not a whole file is still OWED, even when a piece owns
+  it (`paths.owed_declared_files` takes the company id so it can look at
+  the BYTES, and reports the file with the id of the piece that owns it,
+  so the replacement piece revises that one);
+* a PASSED piece does not SETTLE a file that is not a whole file
+  (`tools._settled_deliverable_path`), so the replacement piece is allowed
+  to write it.
+
+**What the check does not claim.** It reads the file's OWN BYTES. It is a
+structural check, not a compiler, and it is deliberately one-sided: it says
+nothing when it cannot read the file with confidence, and it says nothing
+about a file cut off exactly at a token boundary. The project's own
+compiler remains the authority on whether the code is RIGHT; this check
+only answers whether the file is WHOLE.
+
+**The scanner is about the LANGUAGE, not about the text.** A reader that
+assumes one language's syntax reads another language's code as code, and
+that is how a reader invents defects. Measured on this repository's own
+532 source files, the first three versions of the scanner reported 10
+files as broken, and every report was the scanner's fault:
+
+* `//` is a LINE COMMENT in JavaScript and FLOOR DIVISION in Python.
+  Reading `len(words) // 2)` as a comment swallowed the closing bracket
+  and the file with it.
+* `#` is a COMMENT in Python, Ruby and the shell -- and a comment that
+  holds an apostrophe is how a reader loses a whole file.
+* a `/` after an `=` opens a REGEX LITERAL in JavaScript and is a division
+  everywhere else.
+* `<`, `>` and `}` are the JSX characters: `</p>` and `/>` put a `/`
+  exactly where a reader looking for a regex literal does not expect one.
+  Measured on the customer's own `frontend/src/App.tsx`: the reader lost
+  its way at the `</p>` on line 610 and again at the `/>` of the input on
+  line 777, and reported the file as WHOLE.
+
+So the comment syntaxes, the regex literal and the string rules are
+chosen by the file's SUFFIX, and the suffix is the only thing the reader
+looks at to decide.
+
+**Measured.**
+`agentkernel/tests/test_v2322_a_file_that_stops_mid_line_is_not_a_deliverable.py`
+-- **22 of 29 fail on the pre-fix tree** (`5444b33`), every one of them on
+the assertion and not on an import: the reader module is looked up at RUN
+TIME, and the one call that the old tree cannot make (`owed_declared_files`
+without the company id) is converted into an `AssertionError` inside the
+test. The 3 that pass are the old-case guards -- a whole file still passes
+the QC check, a passed piece still owns a whole file, and a file nobody
+owns is still owed -- and they pass on both trees.
+
+The corpus test is the evidence that the reader does not invent defects:
+it reads **every source file in this repository** and asserts that NONE of
+them is reported as broken. 532 files, 0 reported.
+
+**What it does to the measurement.** The rule fires on a job folder that
+holds a source file whose brackets do not balance. No eval brief's
+reference deliverable has one, so the score is unaffected; what the
+measurement gains is that a job which produces one is now told, instead of
+shipping it.
+
+### 10.229 A NESTED JOB TREE IS NOT PART OF THE JOB'S OWN TREE (v2.2.322)
+
+**Problem. THE JOB OWED AN ICON AT A PATH THAT NAMED THE JOB FOLDER TWICE.**
+
+Found live on the customer's own job, measured on the deployed v2.2.321
+build, 2026-11-22. The job owes three PWA icons and the web manifest
+names all three:
+
+```json
+"icons": [
+  {"src": "/icons/icon-192.png", "sizes": "192x192"},
+  {"src": "/icons/icon-512.png", "sizes": "512x512"},
+  {"src": "/icons/icon-maskable-512.png", "sizes": "512x512"}
+]
+```
+
+Two of them landed at the declared path. The third landed inside a nested
+job folder (v2.2.321 found how: the kernel's own brief named the canonical
+path to a script whose working directory IS the job folder).
+
+**The loop.** The manifest reader resolves an asset by looking for a file
+with that name ANYWHERE under the job folder. The doubled copy's name ends
+with `icons/icon-512.png`, so the reader found it -- and the reader is the
+ONE that says where the file belongs. So the closure said the job owed:
+
+```
+jobs/44c4247c-.../frontend/public/icons/icon-512.png
+```
+
+a path that names the job folder twice. The plan made a piece for it, the
+piece wrote it there, and the next reading found it there again. The job
+looped for ever on an icon, and the DECLARED file was never written at
+all.
+
+The measured proof is the closure of the customer's job, read out of the
+deployed build:
+
+```
+frontend/public/icons/icon-192.png
+jobs/44c4247c-.../frontend/public/icons/icon-512.png      <-- DOUBLED
+frontend/public/icons/icon-maskable-512.png
+frontend/vite.config.ts
+```
+
+Two icons clean, one doubled -- the one whose only copy is in the nested
+tree. The manifest itself is CORRECT: it says `/icons/icon-512.png`.
+
+**The rule.** **The package is the job's OWN tree.** A member whose path
+starts with `jobs/` is not part of it -- that is the packer's rule
+(v2.2.321) -- and a path that names the job folder is not a path inside
+the job folder. So `manifestcheck._resolve_asset` must not resolve an
+asset to a file in a nested tree, and `manifestcheck._exists_in` must not
+be satisfied by one. The reader answers with the place the file BELONGS
+inside the job folder, which is where the job owes it and where the
+replacement piece writes it.
+
+**Measured.**
+`agentkernel/tests/test_v2322_a_nested_job_tree_is_not_part_of_the_job.py`
+-- **7 of the 7 that touch the new rule fail on the pre-fix tree**
+(`5444b33`), every one of them on the assertion. The old-case guards --
+the copy that IS in the job's own tree is still found, and it still wins
+the resolution -- pass on both trees.
+
+**What it does to the measurement.** The rule fires on a job folder that
+holds a nested `jobs/` path, which no eval brief's deliverable does.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -14110,7 +14286,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.321** build -- the
+The final run is six briefs on the deployed **v2.2.322** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -14386,6 +14562,7 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.319**: not taken yet.
 * **v2.2.320**: not taken yet.
 * **v2.2.321**: not taken yet.
+* **v2.2.322**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

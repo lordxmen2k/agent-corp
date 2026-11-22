@@ -1175,7 +1175,10 @@ def _owed_file_plan_items(tasks: Any, task_id: str,
     if not declared:
         return []
     try:
-        owed = owed_declared_files(tasks, task_id, declared)
+        # v2.2.322. The company id: a declared file whose bytes on disk are
+        # not a whole file is still owed, and the reader has to be able to
+        # LOOK at the bytes to say so.
+        owed = owed_declared_files(tasks, task_id, declared, company_id)
     except Exception:  # noqa: BLE001
         log.exception("could not read the owed files of %s",
                       str(task_id or "")[:8])

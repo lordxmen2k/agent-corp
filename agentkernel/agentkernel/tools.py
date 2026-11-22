@@ -5419,7 +5419,10 @@ def _batch_items_for_a_job(ctx: Any, task_id: str,
     if not declared:
         return None
     try:
-        owed = owed_declared_files(ctx.tasks, str(task_id or ""), declared)
+        # v2.2.322. The company id: a file whose bytes on disk are not a
+        # whole file is still owed, even when a piece owns it.
+        owed = owed_declared_files(ctx.tasks, str(task_id or ""), declared,
+                                   str(getattr(ctx, "company_id", "") or ""))
     except Exception:  # noqa: BLE001
         log.exception("could not read the owed files of %s",
                       str(task_id)[:8])
@@ -7032,9 +7035,13 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             getattr(_parent, "spec", None) or {})
         _declared = [str(x) for x in (_contract.get("required_files") or [])]
         if _declared:
+            # v2.2.322. The company id: a declared file whose bytes on
+            # disk are not a whole file is still owed, so the plan is not
+            # complete while one of them is broken.
             owed_files = [str(o.get("file") or "")
-                          for o in owed_declared_files(ctx.tasks, str(task_id),
-                                                       _declared)]
+                          for o in owed_declared_files(
+                              ctx.tasks, str(task_id), _declared,
+                              str(getattr(ctx, "company_id", "") or ""))]
     except Exception:  # noqa: BLE001 -- the answer must never crash
         log.exception("submit_plan: could not read the owed files of %s",
                       str(task_id)[:8])
@@ -7849,6 +7856,33 @@ def _norm_rel(path: str) -> str:
     return str(path or "").replace("\\", "/").strip().lstrip("/")
 
 
+def _the_file_is_not_a_whole_file(ctx: Any, task_id: str,
+                                   rel_path: str) -> bool:
+    """True when the file on disk is not a whole file (v2.2.322).
+
+    The ONE reader of that question is ``complete.file_incomplete_reason``;
+    this only says WHERE the file is. A file that is not there, a file
+    that is not source code and a file that cannot be read all answer
+    False: the reader has nothing to say about them, and the kernel must
+    not treat a file it cannot read as broken.
+    """
+    target = str(rel_path or "").strip()
+    if not target:
+        return False
+    company_id = str(getattr(ctx, "company_id", "") or "")
+    if not company_id:
+        return False
+    try:
+        from . import complete as _complete
+        found = _resolve_workspace_file(company_id, target, str(task_id or ""))
+        if found is None:
+            return False
+        return bool(_complete.file_incomplete_reason(found))
+    except Exception:  # noqa: BLE001 -- a missing volume is not a crash
+        log.exception("could not read the completeness of %s", target[:60])
+        return False
+
+
 
 
 async def _ask_the_ceo(ctx: Any, task_id: str, reason: str, detail: str,
@@ -8071,6 +8105,22 @@ def _settled_deliverable_path(ctx: Any, task_id: str, path: str) -> str:
                 candidates.append(str(path_in_set))
         for cand in candidates:
             if cand and _norm_rel(cand) == target:
+                # v2.2.322. A PASSED PIECE DOES NOT SETTLE A FILE THAT IS
+                # NOT A WHOLE FILE.
+                #
+                # Live proof -- the customer's LumiGreet job (44c4247c),
+                # measured on the deployed v2.2.321 build, 2026-11-22. The
+                # QC passed a truncated ``frontend/src/App.tsx`` (the file
+                # on disk and the passed piece's ``qc_file_hash`` are the
+                # same sha256), so the piece SETTLED the file -- and the
+                # job was ready to ship a file that does not compile. The
+                # replacement piece the owed-file reader plans for it
+                # could not write it: this guard refused the write
+                # because the file had already shipped.
+                #
+                # A file that is not a whole file was never shipped.
+                if _the_file_is_not_a_whole_file(ctx, task_id, target):
+                    return ""
                 return target
     return ""
 
@@ -11858,6 +11908,32 @@ def _run_deterministic_checks(
     except Exception as e:
         failures.append(f"check error: {e}")
         return failures
+    # v2.2.322. A FILE THAT STOPS IN THE MIDDLE OF A LINE IS NOT A
+    # DELIVERABLE.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    # deployed v2.2.321 build, 2026-11-22. ``frontend/src/App.tsx`` was
+    # written by a provider response that was cut off in the middle of an
+    # expression, and the model QC PASSED those exact bytes -- the file on
+    # disk and the passed piece's ``qc_file_hash`` are the same sha256.
+    # The reviewer cannot compile a file, and nothing else in the kernel
+    # reads a TypeScript file at all.
+    #
+    # So the check runs HERE, before the reviewer ever sees the file, and
+    # it fails the piece: a file whose brackets do not balance does not
+    # parse, and a file that does not parse is not a deliverable. The
+    # reader is ``complete.file_incomplete_reason`` -- the same reader the
+    # owed-file reader asks, so the two cannot disagree.
+    try:
+        from . import complete as _complete
+        reason = _complete.file_incomplete_reason(file_found)
+    except Exception as e:  # noqa: BLE001 -- a check must never crash
+        log.exception("could not read the completeness of %s",
+                      str(deliverable_path)[:60])
+        reason = ""
+        del e
+    if reason:
+        failures.append(reason)
     # v2.2.32: the text-level rules live in ``agentkernel.drafts`` so the
     # keep-the-best scorer and the QC path can never disagree about what
     # "good" means. One implementation, two callers.

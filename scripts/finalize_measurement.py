@@ -225,6 +225,7 @@ RUNS: list[tuple[str, str | None]] = [
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
     ("v2.2.321", "evals/live-report-stress-v2321.json"),
+    ("v2.2.322", "evals/live-report-stress-v2322.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -248,11 +249,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.321"
-FINAL_REPORT = "evals/live-report-stress-v2321.json"
+FINAL_LABEL = "v2.2.322"
+FINAL_REPORT = "evals/live-report-stress-v2322.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.321"
+FINAL_BUILD = "v2.2.322"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.

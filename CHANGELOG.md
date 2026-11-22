@@ -3446,6 +3446,61 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.322 -- 2026-11-22
+
+**A FILE THAT STOPS IN THE MIDDLE OF A LINE IS NOT A DELIVERABLE.**
+
+- The story, the rule and the measurement: [10.228], [10.229].
+
+The customer's LumiGreet job (`44c4247c`), on the deployed v2.2.321 build.
+The provider cut two of the thirty files the customer named off in the
+middle of an expression -- `frontend/src/App.tsx` ended at `value={token`
+-- and the QC PASSED those exact bytes:
+
+```
+ON DISK  sha256=4a22ac3aaa8a60dc417ec174f6b5a3551c8c7e228b8fc8a4b1ef3064d4b6fa22
+passed  qc_file_hash=4a22ac3aaa8a60dc417ec174f6b5a3551c8c7e228b8fc8a4b1ef3064d4b6fa22
+```
+
+Nothing in the kernel reads a TypeScript file: `static_check` reads HTML
+and CSS, `drafts` reads prose and CSV, `imagecheck` reads pictures. The
+reviewer cannot compile it either, so a file that stops mid-expression
+reads like a file that ends a little early -- and the customer would have
+received a file that does not compile.
+
+**The fix.** `agentkernel/agentkernel/complete.py` is the ONE reader of
+"is this a whole file?", and three places ask it: the QC may not PASS a
+file that is not whole, a file that is not whole is still OWED (so a
+replacement piece is planned for it), and a PASSED piece does not SETTLE a
+file that is not whole (so the replacement piece may write it).
+
+The reader is about the LANGUAGE, not about the text. Measured on this
+repository's own 532 source files, the first three versions reported 10
+files as broken and every report was the scanner's fault: `//` is floor
+division in Python and a comment in JavaScript, `#` is a comment in
+Python, a `/` after an `=` opens a regex only in JavaScript, and `<`, `>`
+and `}` are the JSX characters -- `</p>` and `/>` put a `/` exactly where
+a reader looking for a regex literal does not expect one. The last of
+those was measured on the customer's own `App.tsx`.
+
+**The second defect.** The closure reader resolved an asset to a file
+inside the NESTED job tree, so the job owed `icon-512.png` at a path
+that named the job folder TWICE, wrote it there, found it there again,
+and looped for ever -- while the declared file was never written at all.
+The package is the job's OWN tree: a member under `jobs/` is not part of
+it, so the manifest reader may not resolve an asset to one and the
+existence check may not be satisfied by one.
+
+**Measured.**
+`agentkernel/tests/test_v2322_a_file_that_stops_mid_line_is_not_a_deliverable.py`
+and `agentkernel/tests/test_v2322_a_nested_job_tree_is_not_part_of_the_job.py`
+-- **26 of 29 fail on the pre-fix tree**, every one of them an
+`AssertionError` (the reader module is looked up at RUN TIME, and the one
+call the old tree cannot make is converted into an `AssertionError` inside
+the test). The 3 that pass are the old-case guards, and they pass on both
+trees. The corpus test reads **every source file in this repository** and
+asserts that none of them is reported as broken: 532 files, 0 reported.
+
 ## v2.2.321 -- 2026-11-22
 
 **A SCRIPT'S PATH IS RELATIVE TO THE JOB FOLDER.**
@@ -4167,6 +4222,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.319 | -- | -- | -- | -- |
 | v2.2.320 | -- | -- | -- | -- |
 | v2.2.321 | -- | -- | -- | -- |
+| v2.2.322 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 and v2.2.287 rows are here and their report files are not:
@@ -4178,13 +4234,13 @@ the same rubric on the same build gives **0.950** (see [10.204]).
 
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
-v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321
-rows are empty because that run has not been taken yet. The v2.2.321 row
-is the final run: the six briefs -- the customer's Neuragreet brief
-FIRST and then the same five standard ones -- on the deployed
-**v2.2.321** build, the build that moves on from the defect the run
-before it found. A measurement is only worth taking on the build that
-ships.
+v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
+v2.2.322 rows are empty because that run has not been taken yet. The
+v2.2.322 row is the final run: the six briefs -- the customer's
+Neuragreet brief FIRST and then the same five standard ones -- on the
+deployed **v2.2.322** build, the build that moves on from the defect the
+run before it found. A measurement is only worth taking on the build
+that ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->

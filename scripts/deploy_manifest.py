@@ -89,6 +89,13 @@ PAIRS: list[tuple[str, str]] = [
     # owes. A module the kernel imports at run time and the image does not
     # carry is a feature that exists only on the developer's machine.
     ("agentkernel/agentkernel/configcheck.py", f"{KERNEL}/configcheck.py"),
+    # v2.2.322: A FILE THAT STOPS IN THE MIDDLE OF A LINE IS NOT A
+    # DELIVERABLE. The one reader of "is this text a whole file?" -- the QC
+    # path, the owed-file reader and the write gate all go through it, so
+    # they cannot disagree about which files are broken. A module the
+    # kernel imports at run time and the image does not carry is a feature
+    # that exists only on the developer's machine.
+    ("agentkernel/agentkernel/complete.py", f"{KERNEL}/complete.py"),
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),

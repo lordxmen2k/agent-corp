@@ -1639,8 +1639,8 @@ def closure_owed_files(company_id: str, task_id: str,
     return out
 
 
-def owed_declared_files(tasks: Any, task_id: str,
-                        declared: Any) -> list[dict[str, Any]]:
+def owed_declared_files(tasks: Any, task_id: str, declared: Any,
+                        company_id: str = "") -> list[dict[str, Any]]:
     """The DECLARED files that no live piece owns. ONE reader.
 
     v2.2.224. WHY THIS EXISTS.
@@ -1665,6 +1665,24 @@ def owed_declared_files(tasks: Any, task_id: str,
     replacement goes to the same kind of worker -- and with that piece's
     id, so the replacement can carry ``spec.revision_of`` and the plan lock
     knows the plan is a revision and not a duplicate.
+
+    v2.2.322. A PIECE THAT OWNS A BROKEN FILE OWNS NO DELIVERABLE.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.321 build, 2026-11-22. ``frontend/src/App.tsx`` was
+    written by a provider response that was cut off in the middle of an
+    expression, and the QC PASSED those exact bytes::
+
+        ON DISK  sha256=4a22ac3aaa8a60dc417ec174f6b5a3551c8c7e228b8fc8a4b1ef3064d4b6fa22
+        passed   qc_file_hash=4a22ac3aaa8a60dc417ec174f6b5a3551c8c7e228b8fc8a4b1ef3064d4b6fa22
+
+    A PASSED piece owns its file, so the file was not owed, so no piece
+    was planned for it, so the job was ready to ship a file that does not
+    compile. The reader that answers "what does this job still owe?" has
+    to look at the BYTES, not only at the piece's state.
+
+    So: a declared file whose bytes on disk are not a whole file is still
+    OWED, and the piece that owns it is the one the replacement revises.
     """
     out: list[dict[str, Any]] = []
     if tasks is None:
@@ -1725,15 +1743,41 @@ def owed_declared_files(tasks: Any, task_id: str,
                 last_piece[key] = s
     for name in names:
         key = job_relative_name(name, task_id).lower()
-        if not key or key in owned:
+        if not key:
             continue
         piece = last_piece.get(key)
+        if key in owned and not _the_file_is_not_a_whole_file(
+                company_id, task_id, name, task_id):
+            continue
         out.append({
             "file": name.strip(),
             "role": str(getattr(piece, "assigned_to", "") or "") if piece else "",
             "subtask_id": str(getattr(piece, "id", "") or "") if piece else "",
         })
     return out
+
+
+def _the_file_is_not_a_whole_file(company_id: str, task_id: str, name: str,
+                                   parent_id: str = "") -> bool:
+    """True when the file on disk is not a whole file (v2.2.322).
+
+    The ONE reader of that question is ``complete.file_incomplete_reason``;
+    this only says WHERE the file is. An unreadable file, a file that is
+    not there and a file that is not source code all answer False: the
+    reader has nothing to say about them, and the job must not be told
+    that a file it cannot read is broken.
+    """
+    if not company_id or not task_id:
+        return False
+    try:
+        from .complete import file_incomplete_reason
+        rel = job_relative_name(name, parent_id or task_id)
+        if not rel:
+            return False
+        return bool(file_incomplete_reason(job_abs_path(company_id, task_id,
+                                                         rel)))
+    except Exception:  # noqa: BLE001 -- a missing volume is not a crash
+        return False
 
 
 def replacement_plan_payload(replacements: list[dict[str, Any]]) -> list[dict[str, Any]]:
