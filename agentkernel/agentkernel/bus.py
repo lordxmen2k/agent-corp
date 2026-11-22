@@ -27,6 +27,10 @@ from .paths import (REJECTION_STILL_OWES, failed_piece_replacements,
                     piece_output_path, piece_spec, reviewer_notes_only,
                     replacement_plan_payload)
 from .budgets import max_stall_reasks as _max_stall_reasks
+# v2.2.316. THE READER OF "DO THESE NOTES NAME A DEFECT". A verdict that
+# names none is not wrapped around the kernel's own sentence: a hollow
+# verdict must not come back wearing the kernel's clothes.
+from .verdicts import actionable_notes
 from . import brief as brief_contract
 from . import set_nudges
 from . import task_flow
@@ -2586,8 +2590,23 @@ class MessageBus:
             # notes for backend/src/routes.ts read "the reviewer rejected
             # this file and the file on disk is still the version that
             # was rejected" twice, and then the real verdict.
-            notes = reviewer_notes_only(
-                str(getattr(sub, "last_notes", "") or ""))
+            # v2.2.316. A VERDICT THAT NAMES NO DEFECT IS NOT WRAPPED.
+            #
+            # The note a piece carries is the kernel's own fact about the
+            # FILE with the reviewer's notes under it. When the reviewer's
+            # notes name no defect -- a hollow review, or a note about
+            # the REVIEWER's own trouble -- there is nothing to put
+            # under it, so the note is the kernel's fact ALONE. The next
+            # round then reads "no reviewer's notes" instead of reading
+            # a verdict nobody made.
+            #
+            # Live proof -- the customer's LumiGreet job (44c4247c),
+            # measured on the deployed v2.2.315 build, 2026-11-22: three
+            # pieces carried "placeholder - not a real review" under the
+            # kernel's sentence, and each was told to redo its file with
+            # those points in hand.
+            notes = actionable_notes(reviewer_notes_only(
+                str(getattr(sub, "last_notes", "") or "")))
             note = why
             if notes and notes not in why:
                 note = "%s\n\nThe reviewer's notes on the last version:\n%s" % (

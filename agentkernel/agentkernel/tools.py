@@ -25,12 +25,16 @@ from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
 from .paths import (failed_piece_replacements, job_relative_name,
                     piece_claimed_files, piece_output_path, piece_output_paths,
-                    piece_spec, replacement_plan_payload)
+                    piece_spec, replacement_plan_payload, reviewer_notes_only)
 from .task import SubtaskState, Task, TaskState
 from . import brief as brief_contract
 from . import drafts
 from . import roster as role_roster
 from . import task_flow
+# v2.2.316. THE READER OF "DO THESE NOTES NAME A DEFECT". It lives in
+# ``verdicts`` so that the tool path, the plan path and the message path
+# cannot disagree about whether a verdict is worth handing to a worker.
+from .verdicts import actionable_notes, fail_names_no_defect
 
 log = logging.getLogger("agentkernel")
 
@@ -2341,105 +2345,21 @@ def pass_has_no_reason(notes: str) -> bool:
 # the brief and the deliverable attached, because the reason it had
 # nothing to say was that it LOST them.
 
-#: A FAIL whose notes are only these says nothing about the file.
-_FAIL_NOTES_THAT_NAME_NO_DEFECT = frozenset({
-    "", "-", "--", "...", "n/a", "na", "n.a.", "none", "nil", "nothing",
-    "placeholder", "todo", "tbd", "fixme", "xxx", "ok", "okay", "k",
-    "fine", "good", "yes", "y", "no", "n", "fail", "failed", "reject",
-    "rejected", "not ready", "no notes", "no comment", "no comments",
-    "nothing to add", "see above", "as above", "same as above", "done",
-    "changes requested", "needs work", "not good", "not good enough",
-    "no good", "nope", "incorrect", "wrong", "not sure", "unsure",
-    "cannot judge", "could not judge", "unable to judge",
-})
-
-#: A note that names the REVIEWER'S OWN trouble, not the deliverable's.
-#:
-#: These are the sentences a reviewer writes when it cannot review: its
-#: context was compacted, the brief never reached it, the file never
-#: arrived. A worker cannot fix any of them -- the worker did nothing
-#: wrong -- and a verdict built on one sends the job round for ever.
-#:
-#: The reviewer's OWN verdict about a real defect may well contain the
-#: word "placeholder" -- "contains banned phrase: 'placeholder'" -- so
-#: the marker list never contains a bare word that can also be a real
-#: finding.
-_NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE = (
-    "not a real review",
-    "my working context was compacted",
-    "my context was compacted",
-    "context was compacted",
-    "i no longer hold",
-    "i do not hold",
-    "i don't hold",
-    "i no longer have",
-    "i have not received",
-    "i have not been given",
-    "i was not given",
-    "i have not been sent",
-    "not received the brief",
-    "no brief",
-    "nothing to review",
-    "there is nothing to review",
-    "no deliverable_content",
-    "no deliverable content",
-    "i cannot review",
-    "i can't review",
-    "unable to review",
-    "cannot review",
-    "re-requesting them",
-)
-
-#: The words that mean the note SAYS WHAT IS WRONG with the file.
-#:
-#: Used only to keep a real finding from being refused: "the lockfile is
-#: hand-written and not installable" names a defect even though it opens
-#: with the word "FAIL".
-_WORDS_THAT_NAME_A_DEFECT = (
-    "contains", "missing", "must ", "should ", "banned", "expected",
-    "actual", "wrong", "error", "invalid", "broken", "typo",
-    "inconsistent", "violat", "exceed", "installable", "cannot",
-    "can't", "unable", "does not", "doesn't", "is not", "isn't",
-    "are not", "aren't", "there is no", "there are no", "add ",
-    "remove ", "replace ", "rename ", "rewrite", "regenerate",
-    "fix ", "correct ", "hand-written", "requirement", "file",
-)
+# v2.2.316. THE READER MOVED TO ``verdicts``.
+#
+# The lists -- the bare words, the reviewer's own trouble, the words that
+# name a defect -- and the reader that uses them live in
+# ``agentkernel.verdicts`` now, and they are imported at the top of this
+# module. ONE list per concept, ONE reader per contract: the tool path,
+# the plan path and the message path all ask the same question of the
+# same notes and must get the same answer.
+#
+# ``tools.fail_names_no_defect`` is still this module's name for the
+# reader, because that is where the v2.2.312 test finds it.
 
 
-def fail_names_no_defect(notes: str) -> bool:
-    """True when a FAIL names NOTHING that is wrong with the deliverable.
+#: How many times the kernel asks the reviewer again before the piece
 
-    v2.2.312. ONE reader, so the tool path and the message path agree.
-
-    The question is NOT "are the notes long enough". It is "do the notes
-    name something the WORKER can act on". A note that names the
-    reviewer's own trouble names nothing about the file, and the mirror
-    of the v2.2.280 pass rule applies to it: a verdict with nothing in
-    it cannot tell a finished piece from a rubber stamp.
-    """
-    text = str(notes or "").strip()
-    if not text:
-        return True
-    low = text.lower()
-    # (1) The note is about the REVIEWER, not about the file.
-    for marker in _NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE:
-        if marker in low:
-            return True
-    # (2) The note is a bare word with nothing in it.
-    flat = " ".join(low.split())
-    if flat in _FAIL_NOTES_THAT_NAME_NO_DEFECT:
-        return True
-    # (3) The note OPENS with a word that means nothing was checked, and
-    #     never says what is wrong with the file. A note that opens with
-    #     "FAIL" and then names the defect is a real finding.
-    first = flat.split(" ", 1)[0].strip(".,:;!-")
-    if first in ("placeholder", "todo", "tbd", "fixme", "none", "nil",
-                 "sorry", "hmm", "hm", "idk"):
-        for word in _WORDS_THAT_NAME_A_DEFECT:
-            if word in low:
-                return False
-        return True
-    return False
 
 
 #: How many times the kernel asks the reviewer again before the piece
@@ -12180,6 +12100,54 @@ async def _dispatch(sub, ctx, from_role: str = "harness") -> None:
     task_flow.on_worker_dispatch(ctx.tasks, sub.parent_id, by="harness")
 
 
+def _qc_feedback_map(pieces: list[Any]) -> dict[str, str]:
+    """The QC notes a worker is HANDED, per piece -- and only the ones
+    that name a defect.
+
+    v2.2.316. THE NOTES HANDED OVER MUST NAME A DEFECT.
+
+    v2.2.312 refused a hollow FAIL when it was RECORDED. That was the
+    right place and it was not the whole truth: the notes the COO and
+    the CEO were given came from the piece's ``last_notes``, which is
+    the kernel's own sentence wrapped around the reviewer's notes -- and
+    the reviewer's notes inside it could be a verdict that had already
+    been refused, or that named the REVIEWER's own trouble.
+
+    So the hollow verdict came BACK, wrapped, and the COO was told::
+
+        spec.qc_feedback=<QC notes verbatim>
+
+    with "verbatim" meaning "the kernel's sentence plus a placeholder".
+    The plan carried it, the brief said "the notes below say why", and
+    the notes below were "placeholder - not a real review".
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    the deployed v2.2.315 build, 2026-11-22. Three of the seven failed
+    pieces were handed feedback that named no defect at all::
+
+        placeholder - not a real review
+        Not a deliverable review -- placeholder pending file write.
+        Not yet written -- I have not received the brief for job 44c4247c-...
+
+    The worker rewrote the file, the kernel saw the same bytes, refused
+    the hand-off ("the worker wrote nothing this turn"), and the piece
+    failed. Three failures for one file, and no reviewer had ever ruled
+    on it.
+
+    So the notes that go out are the REVIEWER's own notes, and they are
+    the notes that name a defect. When there are none, the answer is
+    "" -- the honest one, and the one that makes the revision brief say
+    the file is OWED rather than invent a rejection.
+    """
+    out: dict[str, str] = {}
+    for piece in pieces or []:
+        pid = str(getattr(piece, "id", "") or "")
+        notes = actionable_notes(reviewer_notes_only(
+            str(getattr(piece, "last_notes", "") or "")))
+        out[pid] = notes[:4000]
+    return out
+
+
 async def _emit_qc_failed(task_id: str, ctx) -> None:
     """Push a `qc_fail` wake-up event onto the CEO's queue.
 
@@ -12265,12 +12233,15 @@ async def _emit_qc_failed(task_id: str, ctx) -> None:
         "deliverable_path": s.deliverable_path,
     } for s in subs]
 
+    # v2.2.316. THE NOTES THAT GO OUT NAME A DEFECT, OR THEY ARE "".
+    qc_feedback = _qc_feedback_map(failed)
+
     event = {
         "event": "qc_fail",
         "task_id": task_id,
         "task_status": "",
         "failed_subtask_ids": [s.id for s in failed],
-        "qc_feedback": {s.id: (s.last_notes or "")[:4000] for s in failed},
+        "qc_feedback": qc_feedback,
         "subtasks": payload_subs,
     }
     try:
@@ -12297,7 +12268,7 @@ async def _emit_qc_failed(task_id: str, ctx) -> None:
             "task_id": task_id,
             "title": getattr(task, "title", ""),
             "failed_subtask_ids": [s.id for s in failed],
-            "qc_feedback": {s.id: (s.last_notes or "")[:4000] for s in failed},
+            "qc_feedback": qc_feedback,
             "brief": brief_contract.brief_text(spec),
             "shared_brief": spec.get("shared_brief", ""),
             "limits": spec.get("limits", {}),

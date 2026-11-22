@@ -462,6 +462,75 @@ def declared_contract(text: str) -> dict[str, Any]:
     return out
 
 
+def _merge_file_lists(parsed: Any, structured: Any) -> list[str]:
+    """The contract's file list: what the customer named, PLUS what the
+    structured contract adds.
+
+    v2.2.317. A FILE THE CUSTOMER NAMED IS A FILE THE JOB OWES.
+
+    WHY THIS EXISTS
+
+    The customer's brief carries the contract, in the block the kernel's
+    own parser reads::
+
+        Deliverable contract:
+          files: package.json, ..., infra/Caddyfile, Dockerfile, ...
+          entry: compose.yaml
+          package: zip
+
+    And the spec ALSO carried a structured ``deliverable_spec`` -- a
+    copy of that list, made somewhere else. ``contract_for`` let the
+    structured copy OVERWRITE the parsed one, because "the structured
+    form is explicit and the parsed form is a guess".
+
+    But the structured form was not explicit. It was the SAME list,
+    parsed by an OLDER parser that did not know ``Dockerfile`` and
+    ``Caddyfile`` were file names (v2.2.257 put them on the closed
+    list). So the structured copy was a stale GUESS, and it won.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    the deployed v2.2.315 build, 2026-11-22::
+
+        PARSED from the customer's text : 30
+        STRUCTURED on the spec          : 28
+        contract_for(spec) -- THE ONE   : 28
+
+        LOST BY THE STRUCTURED SPEC: infra/Caddyfile
+        LOST BY THE STRUCTURED SPEC: Dockerfile
+
+    And the reviewer, who reads the customer's BRIEF, failed every
+    package for exactly that::
+
+        (B) PACKAGE -- six contract files are still missing from
+        deliverable.zip.manifest.json and from disk: infra/Caddyfile, ...
+
+    The reviewer was right and the kernel was wrong, and the job could
+    not ship: the contract the kernel enforced was not the contract the
+    customer wrote.
+
+    THE RULE
+
+    The structured contract may ADD to what the customer wrote. It may
+    not silently DROP what they wrote.
+
+    The asymmetry is the point. Delivering a file the customer named is
+    what they asked for. NOT delivering one is a job that cannot ship:
+    the reviewer reads the brief, sees the file missing, and fails the
+    package for ever.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for name in list(parsed or []) + list(structured or []):
+        if not isinstance(name, str):
+            continue
+        key = name.strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    return out
+
+
 def contract_for(spec: Any) -> dict[str, Any]:
     """The deliverable contract for a spec. THE reader.
 
@@ -469,6 +538,11 @@ def contract_for(spec: Any) -> dict[str, Any]:
     parsed out of the brief text, because the structured form is
     explicit and the parsed form is a guess. Both are merged, so a
     brief can add to a structured contract without erasing it.
+
+    v2.2.317. EXCEPT FOR THE FILE LIST. A file the customer named is a
+    file the job owes, so the list is the UNION of the two: the
+    structured contract may add a file, and it may not drop one the
+    customer's own words name.
     """
     if not isinstance(spec, dict):
         return {}
@@ -485,6 +559,10 @@ def contract_for(spec: Any) -> dict[str, Any]:
     if isinstance(structured, dict):
         for key, value in structured.items():
             if value in (None, "", [], {}):
+                continue
+            if str(key) == "required_files":
+                out["required_files"] = _merge_file_lists(
+                    out.get("required_files") or [], value)
                 continue
             out[str(key)] = value
     return out

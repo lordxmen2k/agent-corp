@@ -1,0 +1,184 @@
+"""WHAT A WORKER IS TOLD TO FIX, AND WHETHER IT IS ANYTHING.
+
+v2.2.316. This module is the ONE reader of "do these notes name a defect
+that the worker can repair?".
+
+WHY IT LIVES HERE
+-----------------
+
+v2.2.312 put the reader in ``tools`` and applied it where a QC verdict
+is RECORDED. That was right, and it was not enough: the notes a worker
+is finally handed are not the notes the reviewer wrote. They are the
+kernel's own sentence ABOUT the file, with the reviewer's notes under
+it::
+
+    the reviewer rejected this file and the file on disk is still the
+    version that was rejected
+
+    The reviewer's notes on the last version:
+    placeholder - not a real review
+
+and the reviewer's verdict had already been refused -- on a build that
+still had the old rule, or through a path that does not go through the
+verdict handler. The hollow verdict came BACK, wrapped, and the worker
+was told "Redo <file>. The reviewer rejected the last version of this
+file and the notes below say why. Address EVERY point in the QC
+feedback."
+
+There were no points. The worker rewrote the file, the kernel saw the
+same bytes (the content hash did not move), refused the hand-off, and
+after three refusals the piece failed. The job walked in a circle
+against a verdict nobody had ever made.
+
+Live proof -- the customer's LumiGreet job (company ``b0882d0f5ac3``,
+job ``44c4247c-b201-4c5f-aa68-6a773cb85135``), on the deployed v2.2.315
+build, 2026-11-22. Seven pieces failed with NO notes of their own, and
+three of them were told to redo a file against feedback that named no
+defect at all::
+
+    placeholder - not a real review
+    Not a deliverable review -- placeholder pending file write.
+    Not yet written -- I have not received the brief for job 44c4247c-...
+
+THE RULE
+--------
+
+A note that names the REVIEWER's own trouble names nothing about the
+file, and a worker cannot fix any of it. So:
+
+* ``fail_names_no_defect(notes)`` -- True when the notes name NOTHING
+  the worker can act on. The mirror of the v2.2.280 pass rule.
+* ``actionable_notes(notes)`` -- the notes a worker can act on, or ""
+  when there are none. "" is the honest answer, and it is what makes
+  the revision brief say what is true: the file is OWED and there is no
+  verdict on it that names a defect.
+"""
+
+from __future__ import annotations
+
+#: A FAIL whose notes are only these says nothing about the file.
+FAIL_NOTES_THAT_NAME_NO_DEFECT = frozenset({
+    "", "-", "--", "...", "n/a", "na", "n.a.", "none", "nil", "nothing",
+    "placeholder", "todo", "tbd", "fixme", "xxx", "ok", "okay", "k",
+    "fine", "good", "yes", "y", "no", "n", "fail", "failed", "reject",
+    "rejected", "not ready", "no notes", "no comment", "no comments",
+    "nothing to add", "see above", "as above", "same as above", "done",
+    "changes requested", "needs work", "not good", "not good enough",
+    "no good", "nope", "incorrect", "wrong", "not sure", "unsure",
+    "cannot judge", "could not judge", "unable to judge",
+})
+
+#: A note that names the REVIEWER'S OWN trouble, not the deliverable's.
+#:
+#: These are the sentences a reviewer writes when it cannot review: its
+#: context was compacted, the brief never reached it, the file never
+#: arrived. A worker cannot fix any of them -- the worker did nothing
+#: wrong -- and a verdict built on one sends the job round for ever.
+#:
+#: The reviewer's OWN verdict about a real defect may well contain the
+#: word "placeholder" -- "contains banned phrase: 'placeholder'" -- so
+#: the marker list never contains a bare word that can also be a real
+#: finding.
+NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE = (
+    "not a real review",
+    # v2.2.316. The same sentence with a different noun. A reviewer that
+    # says it is not a DELIVERABLE review has not reviewed the
+    # deliverable either.
+    "not a deliverable review",
+    "my working context was compacted",
+    "my context was compacted",
+    "context was compacted",
+    "i no longer hold",
+    "i do not hold",
+    "i don't hold",
+    "i no longer have",
+    "i have not received",
+    "i have not been given",
+    "i was not given",
+    "i have not been sent",
+    "not received the brief",
+    "no brief",
+    "nothing to review",
+    "there is nothing to review",
+    "no deliverable_content",
+    "no deliverable content",
+    "i cannot review",
+    "i can't review",
+    "unable to review",
+    "cannot review",
+    "re-requesting them",
+)
+
+#: The words that mean the note SAYS WHAT IS WRONG with the file.
+#:
+#: Used only to keep a real finding from being refused: "the lockfile is
+#: hand-written and not installable" names a defect even though it opens
+#: with the word "FAIL".
+WORDS_THAT_NAME_A_DEFECT = (
+    "contains", "missing", "must ", "should ", "banned", "expected",
+    "actual", "wrong", "error", "invalid", "broken", "typo",
+    "inconsistent", "violat", "exceed", "installable", "cannot",
+    "can't", "unable", "does not", "doesn't", "is not", "isn't",
+    "are not", "aren't", "there is no", "there are no", "add ",
+    "remove ", "replace ", "rename ", "rewrite", "regenerate",
+    "fix ", "correct ", "hand-written", "requirement", "file",
+)
+
+
+def fail_names_no_defect(notes: str) -> bool:
+    """True when a FAIL names NOTHING that is wrong with the deliverable.
+
+    v2.2.312. ONE reader, so the tool path and the message path agree.
+
+    The question is NOT "are the notes long enough". It is "do the notes
+    name something the WORKER can act on". A note that names the
+    reviewer's own trouble names nothing about the file, and the mirror
+    of the v2.2.280 pass rule applies to it: a verdict with nothing in
+    it cannot tell a finished piece from a rubber stamp.
+
+    v2.2.316: the reader is applied to the notes the WORKER is handed,
+    which are the kernel's own sentence about the file with the
+    reviewer's notes under it. The markers are looked for ANYWHERE in
+    the text, so a hollow verdict cannot come back wrapped and be
+    mistaken for feedback.
+    """
+    text = str(notes or "").strip()
+    if not text:
+        return True
+    low = text.lower()
+    # (1) The note is about the REVIEWER, not about the file.
+    for marker in NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE:
+        if marker in low:
+            return True
+    # (2) The note is a bare word with nothing in it.
+    flat = " ".join(low.split())
+    if flat in FAIL_NOTES_THAT_NAME_NO_DEFECT:
+        return True
+    # (3) The note OPENS with a word that means nothing was checked, and
+    #     never says what is wrong with the file. A note that opens with
+    #     "FAIL" and then names the defect is a real finding.
+    first = flat.split(" ", 1)[0].strip(".,:;!-")
+    if first in ("placeholder", "todo", "tbd", "fixme", "none", "nil",
+                 "sorry", "hmm", "hm", "idk"):
+        for word in WORDS_THAT_NAME_A_DEFECT:
+            if word in low:
+                return False
+        return True
+    return False
+
+
+def actionable_notes(notes: str) -> str:
+    """The notes a worker can act on, or "" when there are none.
+
+    v2.2.316. "" is not a gap and it is not a failure: it is the honest
+    answer, and it is what makes the revision brief say what is true
+    ("this file is OWED and there is no reviewer's verdict on it that
+    names a defect") instead of inventing a rejection the worker cannot
+    act on.
+    """
+    text = str(notes or "").strip()
+    if not text:
+        return ""
+    if fail_names_no_defect(text):
+        return ""
+    return text

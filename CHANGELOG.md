@@ -3446,6 +3446,105 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.317 -- 2026-11-22
+
+**A FILE THE CUSTOMER NAMED IS A FILE THE JOB OWES.**
+
+- The story, the rule and the measurement: [10.221].
+
+The customer's LumiGreet job (`44c4247c`), on the deployed v2.2.315
+build. The brief carries the customer's own contract -- **THIRTY**
+files, including `infra/Caddyfile` and `Dockerfile` -- and the kernel's
+parser reads all thirty. But the spec also carried a STRUCTURED
+`deliverable_spec` with **TWENTY-EIGHT**, and `contract_for` let it
+overwrite the parsed one:
+
+```
+PARSED from the customer's text : 30
+STRUCTURED on the spec          : 28
+contract_for(spec) -- THE ONE   : 28
+```
+
+The structured copy was not explicit: it was the same list, parsed by an
+older parser that did not know `Dockerfile` and `Caddyfile` were file
+names (v2.2.257 put them on the closed list). A stale guess won. And
+the reviewer, who reads the customer's BRIEF, failed every package for
+exactly that -- "(B) PACKAGE -- six contract files are still missing
+from deliverable.zip.manifest.json and from disk: infra/Caddyfile,
+...". The reviewer was right, the kernel was wrong, and the job could
+not ship.
+
+**The fix.** `brief.contract_for` -- the ONE reader -- takes the
+**union** of the two lists for `required_files`: the structured
+contract may ADD a file, and it may not DROP one the customer's own
+words name. Delivering a file the customer named is what they asked
+for; not delivering one is a job that cannot ship.
+
+**The old cases still hold.** A job with only a structured contract, a
+job with only a text contract, and a brief that declares no contract
+are all unchanged; a scoped contract (a piece's own file list) is not
+widened; and the `entry` and `package_format` still come from the
+structured contract.
+
+**No measurement changed.** The eval corpus carries no structured
+`deliverable_spec` on any of its 38 briefs, and the `lumigreet-web-app`
+brief already parsed to 30 -- the live job's 28 was the outlier.
+
+**Measured.**
+`agentkernel/tests/test_v2317_a_file_the_customer_named_is_a_file_the_job_owes.py`
+-- **2 of 10 fail on the pre-fix tree**, on the assertion and not on an
+import. The 8 that pass are the old-case guards, and they pass on both
+trees.
+
+## v2.2.316 -- 2026-11-22
+
+**A HOLLOW VERDICT CANNOT COME BACK WRAPPED.**
+
+- The story, the rule and the measurement: [10.220].
+
+The customer's LumiGreet job (`44c4247c`), on the deployed v2.2.315
+build. **25 of 28 files on disk** and the job could not ship: seven
+pieces had failed, and three of them had been handed feedback that
+named **no defect at all** -- `placeholder - not a real review`,
+`Not a deliverable review - placeholder pending file write.`, `Not yet
+written - I have not received the brief for job 44c4247c-...`. Two more
+were handed the same hollow verdict **wrapped** in the kernel's own
+sentence. The brief said "the notes below say why" and the notes below
+were a placeholder, so the worker rewrote the file, the kernel saw the
+same bytes, refused the hand-off, and the piece failed.
+
+**Why it came back.** v2.2.312 refused a hollow FAIL where it is
+*recorded*, but the notes a worker is finally handed are not the notes
+the reviewer wrote -- they are the kernel's own sentence with the
+reviewer's notes under it, and the refused verdict came back wrapped.
+
+**And the unwrapping that should have exposed it was dead code.** The
+recovered batch `ed436f0` ("v2.2.174 to v2.2.276") re-inserted an older
+copy of five module-level readers into `paths.py`. Python keeps the
+LAST definition, so the copy that ran was the one *without* the v2.2.258
+unwrapping and the v2.2.258 fix never executed.
+
+**The fix.** One module, `agentkernel/verdicts.py`, holds the ONE reader
+of "do these notes name a defect the worker can repair?" --
+`fail_names_no_defect` and `actionable_notes`. It is applied to the note
+the **worker** gets: the plan payload, the brief, the `qc_fail` event
+and the COO's revision request. A verdict that names no defect is not
+wrapped around the kernel's sentence either, so the next round reads
+"no reviewer's notes" instead of reading a verdict nobody made. `""` is
+the honest answer, and it is what makes the brief say the file is OWED.
+And `paths.py` now has ONE copy of each reader.
+
+**The old cases still hold.** A real defect reaches the worker intact
+in the plan payload, in the brief and in the `qc_fail` event; the
+reviewer's notes are still the reviewer's notes and not the kernel's
+wrapper; and a hollow verdict is still refused where it is recorded.
+
+**Measured.**
+`agentkernel/tests/test_v2316_a_hollow_verdict_cannot_come_back_wrapped.py`
+-- **13 of 15 fail on the pre-fix tree** (`d823ace`), on the assertion
+and not on an import. The 2 that pass are the old-case guards, and they
+pass on both trees.
+
 ## v2.2.315 -- 2026-11-22
 
 **A FILE THAT CONTAINS AN `<svg>` IS NOT AN SVG DOCUMENT.**

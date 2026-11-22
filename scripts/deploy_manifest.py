@@ -72,6 +72,12 @@ PAIRS: list[tuple[str, str]] = [
     # CONTAIN. The one reader of what a web manifest means -- the QC path
     # and the package path both go through it, so they cannot disagree.
     ("agentkernel/agentkernel/manifestcheck.py", f"{KERNEL}/manifestcheck.py"),
+    # v2.2.316: WHAT A WORKER IS TOLD TO FIX, AND WHETHER IT IS ANYTHING.
+    # The one reader of "do these notes name a defect the worker can
+    # repair?" -- the brief, the plan payload and the qc_fail event all go
+    # through it, so a hollow verdict cannot come back wrapped and be
+    # mistaken for feedback.
+    ("agentkernel/agentkernel/verdicts.py", f"{KERNEL}/verdicts.py"),
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),

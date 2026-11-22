@@ -1270,9 +1270,40 @@ def _replacement_rescue_plan(tasks: Any, task_id: str,
         # the brief said "the notes below say why" and then showed the
         # kernel talking to itself.
         from .paths import reviewer_notes_only as _reviewer_notes_only
-        _notes = _reviewer_notes_only(str(
+        from .verdicts import actionable_notes as _actionable_notes
+        # v2.2.316. THE BRIEF NEVER ASSERTS A REJECTION THAT DID NOT
+        # HAPPEN.
+        #
+        # The notes that arrive here are whatever the plan carried:
+        # ``spec.qc_feedback`` from the kernel's own replacement payload,
+        # or the notes the COO copied VERBATIM out of the qc_fail event.
+        # Either way they can be a verdict that names no defect -- a
+        # hollow review ("placeholder - not a real review", "Not a
+        # deliverable review -- placeholder pending file write.").
+        #
+        # The v2.2.312 reader refuses such a verdict where it is
+        # RECORDED, but the notes a worker is finally handed are not the
+        # notes the reviewer wrote: they are the kernel's own sentence
+        # with the reviewer's notes under it, and the hollow verdict came
+        # BACK, wrapped.
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c), measured
+        # on the deployed v2.2.315 build, 2026-11-22: three of the seven
+        # failed pieces were told to redo a file against feedback that
+        # named no defect. The worker rewrote the file, the kernel saw
+        # the same bytes, refused the hand-off ("the worker wrote nothing
+        # this turn"), and the piece failed. Three failures for a file
+        # no reviewer had ever ruled on.
+        #
+        # So the reader is applied HERE, to the note the WORKER gets,
+        # and not only to the raw verdict. When there is no defect named
+        # the answer is "" -- and the brief below takes the branch that
+        # says what is TRUE: the file is OWED, there is no verdict on it
+        # that names a defect, and the work is to write it from the
+        # deliverable's own requirements.
+        _notes = _actionable_notes(_reviewer_notes_only(str(
             (ispec.get("qc_feedback") if isinstance(ispec, dict) else "")
-            or item.get("qc_feedback") or ""))
+            or item.get("qc_feedback") or "")))
         # v2.2.239. THE BRIEF MUST NOT SAY SOMETHING THAT IS NOT TRUE.
         #
         # The brief used to end with "The file on disk is the version that

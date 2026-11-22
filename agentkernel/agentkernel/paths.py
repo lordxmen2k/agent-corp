@@ -44,6 +44,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+# v2.2.316. THE READER OF "DO THESE NOTES NAME A DEFECT". It lives in
+# ``verdicts`` so that the plan payload, the brief and the qc_fail event
+# all ask the same question of the same notes.
+from .verdicts import actionable_notes
+
 #: Where the data lives when the environment says nothing.
 DEFAULT_DATA_ROOT = "/tmp/agent-corp-data/control-plane"
 
@@ -1103,128 +1108,31 @@ def _reviewer_verdict_for_a_file(pieces: list[Any],
 def _notes_about_the_file_on_disk(pieces: list[Any], piece: Any,
                                    by_id: dict[str, Any],
                                    hash_reader: Any = None) -> str:
-    """The notes for a piece's FILE, and the warning when they are old."""
-    file_name = _piece_file_name_of(piece)
-    notes = ""
-    judged = ""
-    if file_name:
-        notes, judged = _reviewer_verdict_for_a_file(pieces, file_name)
-    if not notes:
-        # No reviewer has ruled on this file since: fall back to the chain,
-        # which is the v2.2.204 rule and still the best thing the kernel
-        # has.
-        return _notes_down_the_chain(piece, by_id)
-    if hash_reader is not None and judged:
-        path = _piece_path_of(piece)
-        try:
-            current = str(hash_reader(path) or "") if path else ""
-        except Exception:  # noqa: BLE001
-            current = ""
-        if current and current != judged:
-            notes = _STALE_NOTES_WARNING + notes
-    return notes
+    """The notes for a piece's FILE, and the warning when they are old.
 
+    v2.2.316. THE NOTES THAT GO OUT NAME A DEFECT, OR THEY ARE "".
 
-#: v2.2.237. THE WARNING THAT GOES BEFORE THE NOTES.
-#:
-#: The reviewer's notes are about a VERSION of the file. When the file on
-#: disk has been rewritten since, the notes are still the best thing the
-#: kernel has -- but they are not the whole truth, and a worker that reads
-#: them as the whole truth will either re-fix what is already fixed or
-#: (worse) conclude that the file on disk is not the file it was asked
-#: about, and go looking for the truth instead of writing.
+    This is the reader the plan payload is built from: its answer
+    becomes ``spec.qc_feedback`` on the replacement piece, and the COO
+    is told to copy it VERBATIM. So whatever comes out of here is what
+    a worker is told to repair.
 
-def _piece_file_name_of(piece: Any) -> str:
-    """The FILE a piece owns, by name. ONE reader for a piece."""
-    if isinstance(piece, dict):
-        spec = piece.get("spec") or {}
-        path = str(piece.get("deliverable_path") or "")
-    else:
-        spec = getattr(piece, "spec", None) or {}
-        path = str(getattr(piece, "deliverable_path", "") or "")
-    if not path and isinstance(spec, dict):
-        path = str(spec.get("output_path") or "")
-    name = path.rsplit("/", 1)[-1].strip() if path else ""
-    return name
+    The reader used to hand over whatever was in the notes -- including
+    a verdict that named no defect at all ("placeholder - not a real
+    review", "Not a deliverable review -- placeholder pending file
+    write."). The worker was then told "the notes below say why" and
+    the notes below said nothing, so it rewrote the file, the kernel
+    saw the same bytes, refused the hand-off, and the piece failed.
 
+    "" is the honest answer. It is what makes the revision brief say
+    the file is OWED and that there is no verdict naming a defect,
+    which is the truth.
 
-def _piece_field(piece: Any, name: str, default: Any = "") -> Any:
-    """One field of a piece, in either shape."""
-    if isinstance(piece, dict):
-        return piece.get(name, default)
-    return getattr(piece, name, default)
-
-
-def _piece_path_of(piece: Any) -> str:
-    """The workspace-relative path of the file a piece owns."""
-    if isinstance(piece, dict):
-        spec = piece.get("spec") or {}
-        path = str(piece.get("deliverable_path") or "")
-    else:
-        spec = getattr(piece, "spec", None) or {}
-        path = str(getattr(piece, "deliverable_path", "") or "")
-    if not path and isinstance(spec, dict):
-        path = str(spec.get("output_path") or "")
-    return path
-
-
-def _reviewer_verdict_for_a_file(pieces: list[Any],
-                                  file_name: str) -> tuple[str, str]:
-    """The reviewer's OWN last verdict on a file, and the bytes it judged.
-
-    v2.2.237. THE REVIEWER'S VERDICT IS ABOUT THE REVIEWER'S BYTES.
-
-    A piece's ``spec.qc_feedback`` is INHERITED: it is the verdict on the
-    version that piece REVISES. So a chain of revisions carries one
-    verdict down every generation -- and it describes a version of the
-    file that stopped existing generations ago.
-
-    Live proof -- the Neuragreet web-app job (13f6a6c9), measured on the
-    v2.2.236 build. The Programmer was asked to redo ``app.js`` with the
-    reviewer's notes "1) app.js IS MISSING FROM THE JOB FOLDER" -- while
-    app.js sat on disk with seventeen thousand bytes, and the notes came
-    from a review of a set that had no app.js in it at all. The worker
-    could not reconcile the notes with the disk, so it spent a whole turn
-    LOOKING for the truth (fourteen reads: the verdict file, the brief
-    extract, the package manifest, the stylesheet twice, the script in
-    three slices, the conversation log) and wrote nothing. The job could
-    neither ship nor fail.
-
-    So the notes for a file are the reviewer's OWN last verdict on that
-    file -- the newest piece the reviewer actually rejected, read from
-    its ``last_notes`` -- and not a verdict inherited down a chain of
-    revisions.
-
-    Returns ``(notes, judged_hash)``. The hash is the bytes the reviewer
-    judged, so the caller can say whether the file on disk is still those
-    bytes.
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    the deployed v2.2.315 build, 2026-11-22: seven pieces failed with
+    feedback that named no defect, and three of them were handed a
+    wrapped hollow verdict and told to redo the file.
     """
-    best_notes = ""
-    best_hash = ""
-    best_at = -1.0
-    for piece in pieces or []:
-        if _piece_file_name_of(piece) != file_name:
-            continue
-        if str(_piece_field(piece, "last_verdict", "") or "") != "fail":
-            continue
-        notes = str(_piece_field(piece, "last_notes", "") or "").strip()
-        if not notes:
-            continue
-        try:
-            at = float(_piece_field(piece, "created_at", 0) or 0)
-        except (TypeError, ValueError):
-            at = 0.0
-        if at >= best_at:
-            best_at = at
-            best_notes = notes
-            best_hash = str(_piece_field(piece, "qc_file_hash", "") or "")
-    return best_notes, best_hash
-
-
-def _notes_about_the_file_on_disk(pieces: list[Any], piece: Any,
-                                   by_id: dict[str, Any],
-                                   hash_reader: Any = None) -> str:
-    """The notes for a piece's FILE, and the warning when they are old."""
     file_name = _piece_file_name_of(piece)
     notes = ""
     judged = ""
@@ -1234,7 +1142,10 @@ def _notes_about_the_file_on_disk(pieces: list[Any], piece: Any,
         # No reviewer has ruled on this file since: fall back to the chain,
         # which is the v2.2.204 rule and still the best thing the kernel
         # has.
-        return _notes_down_the_chain(piece, by_id)
+        notes = _notes_down_the_chain(piece, by_id)
+    notes = actionable_notes(notes)
+    if not notes:
+        return ""
     if hash_reader is not None and judged:
         path = _piece_path_of(piece)
         try:
