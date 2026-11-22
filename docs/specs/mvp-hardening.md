@@ -13769,6 +13769,89 @@ fire on a nested `jobs/` tree and on a file whose name has no extension --
 `Dockerfile` and `Caddyfile` are common in the briefs' deliverables, so the
 second rule matters there, and it makes the job's plan able to fix them.
 
+### 10.231 A FILE LONGER THAN ONE MESSAGE IS WRITTEN IN PARTS (v2.2.324)
+
+**Problem. THE THREE BIGGEST FILES OF THE THIRTY NEVER ARRIVED.**
+
+Found live on the customer's own job (company `b0882d0f5ac3`, job
+`44c4247c-b201-4c5f-aa68-6a773cb85135`), measured on the deployed v2.2.322
+build, 2026-11-22. The customer named thirty files. Three of them are big:
+
+```
+backend/src/routes.ts       96,478 bytes
+backend/src/worker.ts       47,021 bytes
+tests/e2e/flows.spec.ts     35,672 bytes
+```
+
+and every one of them failed with the same words:
+
+```
+hand-off on disk REFUSED for 44c4247c: the piece 7451d7d0 is a revision
+and the worker wrote nothing this turn, so the file at
+jobs/44c4247c-.../backend/src/routes.ts is the old one. Telling the worker
+to redo the work.
+
+hand-off on disk REFUSED and CAPPED for 44c4247c: the worker did not redo
+the work the QC asked for after 3 refusals ... failing the piece so the
+COO can re-plan it
+```
+
+**Why the worker wrote nothing.** The kernel tells a worker that has not
+moved its file exactly what to do, and it refuses every other tool first:
+
+```
+piece file not written: refusing read_file for Copywriter (piece
+8b601ae2) -- the file is jobs/.../frontend/src/App.tsx and a read cannot
+produce it
+
+piece file not written: refusing run_python for Programmer (piece
+0da25e44) -- the file is .../tests/integration/api.test.ts and a script
+cannot produce it
+```
+
+So the only way to satisfy the kernel is `write_file` with the WHOLE file.
+And the note that says so says exactly that, in one call:
+
+```
+Write it now: write_file(path="jobs/.../backend/src/routes.ts",
+content=...) with the finished file
+```
+
+A 96 KB file does not fit in one message. The worker wrote it, the
+provider cut the answer off, the kernel refused the cut-off write
+(v2.2.319), the worker tried again, and the piece died after three
+refusals -- and the file was owed again, and again, for nine hours.
+
+**The mechanism was already there.** `write_file` takes an `append` flag,
+and its OWN description says:
+
+> To write a file that is longer than one message can carry, write the
+> first part with this tool and every part after it with `append=true`.
+
+The note the kernel sends when the provider CUTS THE ANSWER OFF says it
+too (v2.2.319). The note that asks the worker to REDO the reviewer's
+rejected work -- the one the worker reads when it is about to write the
+file -- did not say it, and neither did the piece's brief.
+
+**The rule.** **Every message that tells a worker to write a file says how
+to write a file that does not fit in one message.** One sentence, one
+builder, in every variant: the redo note with the reviewer's notes, the
+redo note without them, the brief that opens with "Redo <file>", and the
+brief that opens with "Write <file>", because that file is OWED.
+
+**Measured.**
+`agentkernel/tests/test_v2324_a_long_file_is_written_in_parts.py` -- **5 of
+the 6 fail on the pre-fix tree** (`e440612`), every one of them on the
+assertion: the builder is looked up at RUN TIME and reported as an
+`AssertionError`, never as an import error. The 1 that passes on both
+trees is the old-case guard -- the brief still names the path, still names
+the action, and still says what is TRUE.
+
+**What it does to the measurement.** The rule fires on a file bigger than
+one message can carry, which is a property of the DELIVERABLE and not of
+the kernel's behaviour: the measurement's briefs deliver real files, so a
+brief whose deliverable holds a file of that size is affected.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -14387,7 +14470,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.323** build -- the
+The final run is six briefs on the deployed **v2.2.324** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -14665,6 +14748,7 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.321**: not taken yet.
 * **v2.2.322**: not taken yet.
 * **v2.2.323**: not taken yet.
+* **v2.2.324**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

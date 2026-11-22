@@ -1589,7 +1589,11 @@ def _replacement_rescue_plan(tasks: Any, task_id: str,
                 "EVERY point in the QC feedback"
                 f", write the file again to that exact path with write_file, "
                 f"and only then hand it to the QC. {_close}"
-                f"\n\nTHE REVIEWER'S NOTES:\n{_notes}")
+                # v2.2.324. A FILE LONGER THAN ONE MESSAGE IS WRITTEN IN
+                # PARTS -- and the brief is the FIRST thing the worker
+                # reads, so it is the first place it has to be said.
+                + job_paths.write_it_in_parts(path)
+                + f"\n\nTHE REVIEWER'S NOTES:\n{_notes}")
         else:
             # v2.2.312. A BRIEF NEVER ASSERTS A REJECTION THAT DID NOT
             # HAPPEN.
@@ -1620,7 +1624,11 @@ def _replacement_rescue_plan(tasks: Any, task_id: str,
                 "so there is nothing to answer and no notes to follow: "
                 "write it from the deliverable's own requirements"
                 f", write the file to that exact path with write_file, and "
-                f"only then hand it to the QC.")
+                f"only then hand it to the QC."
+                # v2.2.324. A FILE LONGER THAN ONE MESSAGE IS WRITTEN IN
+                # PARTS -- and the brief is the FIRST thing the worker
+                # reads, so it is the first place it has to be said.
+                + job_paths.write_it_in_parts(path))
         # v2.2.243. ONE FILE, ONE PIECE IN THE PLAN.
         #
         # The same file is failed by piece after piece -- a rescue piece

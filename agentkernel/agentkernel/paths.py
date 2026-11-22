@@ -1346,6 +1346,69 @@ def piece_redo_notes(tasks: Any, task_id: str, subtask_id: str,
     return notes_for_piece(subs, str(subtask_id), current_hash)
 
 
+def write_it_in_parts(path: str = "") -> str:
+    """The sentence that tells a worker HOW to write a file that is longer
+    than one message can carry.
+
+    v2.2.324. ONE BUILDER, SO THE TWO NOTES CANNOT DISAGREE.
+
+    ``write_file`` takes an ``append`` flag, and its OWN description says:
+
+        To write a file that is longer than one message can carry, write
+        the first part with this tool and every part after it with
+        append=true.
+
+    And the note the kernel sends when the provider CUTS THE ANSWER OFF
+    says it too (v2.2.319). The note that asks the worker to REDO the
+    reviewer's rejected work -- the one the worker reads when it is about
+    to write the file -- did not say it, and neither did the piece's
+    brief.
+
+    Live proof -- the customer's LumiGreet job (``44c4247c``), measured on
+    the deployed v2.2.322 build, 2026-11-22. The three biggest files the
+    customer named --
+
+        backend/src/routes.ts       96,478 bytes
+        backend/src/worker.ts       47,021 bytes
+        tests/e2e/flows.spec.ts     35,672 bytes
+
+    -- all failed with the same words: "the worker wrote nothing this
+    turn, so the file at ... is the old one", and then "the worker did not
+    redo the work the QC asked for after 3 refusals".
+
+    And the kernel is why the worker wrote nothing. A revision piece whose
+    file has not moved is told to WRITE it, and every other tool is
+    refused first:
+
+        piece file not written: refusing read_file for Copywriter (piece
+        8b601ae2) -- the file is jobs/.../frontend/src/App.tsx and a read
+        cannot produce it
+
+        piece file not written: refusing run_python for Programmer (piece
+        0da25e44) -- the file is .../tests/integration/api.test.ts and a
+        script cannot produce it
+
+    So the only way to satisfy the kernel is ``write_file`` with the whole
+    file -- and the note said exactly that, in one call:
+
+        Write it now: write_file(path="jobs/.../backend/src/routes.ts",
+        content=...) with the finished file
+
+    A 96 KB file does not fit in one message. The worker wrote it, the
+    provider cut the answer off, the kernel refused the cut-off write
+    (v2.2.319), the worker tried again, and the piece died. The mechanism
+    that would have carried the file was one sentence away.
+    """
+    raw = str(path or "").strip()
+    where = '"%s"' % raw if raw else '"<the path in your assignment>"'
+    return (
+        " If the file is longer than one message can carry, write it in "
+        "parts: the first part with write_file(path=%s, content=...) and "
+        "every part after it with write_file(path=%s, content=..., "
+        "append=true)." % (where, where)
+    )
+
+
 def revision_redo_note(notes: str, wrote_nothing: bool = False,
                         path: str = "") -> str:
     """THE MESSAGE THAT ASKS FOR THE REDO -- with the notes in it.
@@ -1407,7 +1470,9 @@ def revision_redo_note(notes: str, wrote_nothing: bool = False,
             + (f'"{where}"' if where else '"<the path in your assignment>"')
             + ", content=...) with the finished file, and only then hand "
             "it to the QC. Do not hand over the file that is already "
-            "there: it is the old one.")
+            "there: it is the old one."
+            # v2.2.324. A FILE LONGER THAN ONE MESSAGE IS WRITTEN IN PARTS.
+            + write_it_in_parts(where))
         notes = str(notes or "").strip()
         if notes:
             text += ("\n\nTHE REVIEWER'S NOTES ON THE VERSION YOU MUST "
@@ -1425,7 +1490,9 @@ def revision_redo_note(notes: str, wrote_nothing: bool = False,
         + (f'"{where}"' if where else '"<the path in your assignment>"')
         + ", content=...) with the finished file, and only then send it to "
         "the QC. Do not hand over the file that is already there; it is "
-        "the one that was rejected.")
+        "the one that was rejected."
+        # v2.2.324. A FILE LONGER THAN ONE MESSAGE IS WRITTEN IN PARTS.
+        + write_it_in_parts(where))
     notes = str(notes or "").strip()
     if notes:
         text += ("\n\nTHE REVIEWER'S NOTES ON THE VERSION YOU MUST REPLACE:\n"

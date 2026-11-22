@@ -250,6 +250,22 @@ RUNS: list[tuple[str, str | None]] = [
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
     ("v2.2.323", "evals/live-report-stress-v2323.json"),
+    # v2.2.324: the FINAL run, on the build that ships: the six briefs --
+    # the customer's Neuragreet brief FIRST and then the same five
+    # standard ones -- on the build that carries the fixes this
+    # measurement cycle found (the client sees a stream that ended without
+    # a finish reason, a cut-off answer may not write the deliverable, a
+    # long file can be written in parts, the contract is closed under the
+    # config files the deliverable points at, a script's path is relative
+    # to the job folder, a file that stops mid-line is not a deliverable,
+    # a nested job tree is not part of the job, a plan may not take work
+    # in flight, a file with no extension is still a file, and every note
+    # that tells a worker to write a file says how to write one that does
+    # not fit in a single message).
+    #
+    # The report does not exist yet: the run has not been taken. The row
+    # is a GAP and the documents say so.
+    ("v2.2.324", "evals/live-report-stress-v2324.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -273,11 +289,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.323"
-FINAL_REPORT = "evals/live-report-stress-v2323.json"
+FINAL_LABEL = "v2.2.324"
+FINAL_REPORT = "evals/live-report-stress-v2324.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.323"
+FINAL_BUILD = "v2.2.324"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.

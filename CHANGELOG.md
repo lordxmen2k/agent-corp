@@ -3446,6 +3446,50 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.324 -- 2026-11-22
+
+**A FILE LONGER THAN ONE MESSAGE IS WRITTEN IN PARTS.**
+
+- The story, the rule and the measurement: [10.231].
+
+The customer's LumiGreet job (`44c4247c`) named thirty files, and the
+three biggest of them -- `backend/src/routes.ts` (96,478 bytes),
+`backend/src/worker.ts` (47,021 bytes) and `tests/e2e/flows.spec.ts`
+(35,672 bytes) -- all failed with the same words: "the worker wrote
+nothing this turn".
+
+The kernel is why. A revision piece whose file has not moved is told to
+WRITE it, and every other tool is refused first:
+
+```
+piece file not written: refusing read_file for Copywriter (piece
+8b601ae2) -- the file is jobs/.../frontend/src/App.tsx and a read cannot
+produce it
+```
+
+So the only way to satisfy the kernel is `write_file` with the whole file
+-- and the note said exactly that, in one call. A 96 KB file does not fit
+in one message: the worker wrote it, the provider cut the answer off, the
+kernel refused the cut-off write, the worker tried again, and the piece
+died.
+
+**The mechanism was already there.** `write_file` takes an `append` flag
+and its own description says "to write a file that is longer than one
+message can carry, write the first part with this tool and every part
+after it with `append=true`". The note the kernel sends when the provider
+CUTS THE ANSWER OFF says it too. The note that asks the worker to REDO
+the reviewer's rejected work -- the one the worker reads when it is about
+to write the file -- did not, and neither did the piece's brief.
+
+**The fix.** `paths.write_it_in_parts` is the ONE builder of the sentence,
+and every message that tells a worker to write a file says it: both
+variants of the redo note and both variants of the piece's brief.
+
+**Measured.**
+`agentkernel/tests/test_v2324_a_long_file_is_written_in_parts.py` -- 5 of
+the 6 fail on the pre-fix tree (`e440612`), every one of them an
+`AssertionError`. The 1 that passes on both trees is the old-case guard.
+
 ## v2.2.323 -- 2026-11-22
 
 **A PLAN MAY NOT TAKE WORK IN FLIGHT.**
@@ -4274,6 +4318,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.321 | -- | -- | -- | -- |
 | v2.2.322 | -- | -- | -- | -- |
 | v2.2.323 | -- | -- | -- | -- |
+| v2.2.324 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 and v2.2.287 rows are here and their report files are not:
@@ -4286,12 +4331,12 @@ the same rubric on the same build gives **0.950** (see [10.204]).
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323 rows are empty because that run has not been taken
-yet. The v2.2.323 row is the final run: the six briefs -- the customer's
-Neuragreet brief FIRST and then the same five standard ones -- on the
-deployed **v2.2.323** build, the build that moves on from the defect the
-run before it found. A measurement is only worth taking on the build
-that ships.
+v2.2.322, v2.2.323, v2.2.324 rows are empty because that run has not
+been taken yet. The v2.2.324 row is the final run: the six briefs -- the
+customer's Neuragreet brief FIRST and then the same five standard ones
+-- on the deployed **v2.2.324** build, the build that moves on from the
+defect the run before it found. A measurement is only worth taking on
+the build that ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->
