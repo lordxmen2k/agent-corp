@@ -13668,6 +13668,107 @@ the resolution -- pass on both trees.
 **What it does to the measurement.** The rule fires on a job folder that
 holds a nested `jobs/` path, which no eval brief's deliverable does.
 
+### 10.230 A PLAN MAY NOT TAKE WORK IN FLIGHT (v2.2.323)
+
+**Problem. THE PLAN THREW THE JOB'S WORK AWAY, ONCE A ROUND, FOR NINE HOURS.**
+
+Found live on the customer's own job (company `b0882d0f5ac3`, job
+`44c4247c-b201-4c5f-aa68-6a773cb85135`), measured on the deployed v2.2.322
+build, 2026-11-22. The job had 734 pieces: **696 superseded**, 26 failed, 3
+ready. Its owed list had grown from TWO files to SEVEN, and it could not
+ship.
+
+The company's own log shows the round, at 15:23:10:
+
+```
+submit_plan: superseded subtask c8b1d9cf (replaced by a revision)
+submit_plan: superseded subtask e858c669 (replaced by a revision)
+submit_plan: superseded subtask af4dc971 (replaced by a revision)
+```
+
+and, twelve seconds later, the workers that had just picked those pieces up:
+
+```
+turn complete: Programmer's subtask af4dc971 is superseded; ending turn.
+
+hand-off on disk REFUSED for 44c4247c: the piece e858c669 is a revision and
+the worker wrote nothing this turn, so the file at
+jobs/44c4247c-.../tests/e2e/flows.spec.ts is the old one. Telling the
+worker to redo the work.
+
+hand-off on disk REFUSED and CAPPED for 44c4247c: the worker did not redo
+the work the QC asked for after 3 refusals ... failing the piece so the COO
+can re-plan it
+```
+
+So the file was never written, the piece failed, the file was owed again,
+the gate asked for a new plan, and the new plan took the next piece's work
+away too.
+
+**Why the plan could do it.** v2.2.202 already said the rule -- "a file a
+RUNNING piece owns is IN FLIGHT: the job does not owe that file again" --
+and v2.2.313 applied it to the MODEL's plan. But the filter counted only
+`running` and `in_qc`. A piece that is **READY** -- planned, waiting for a
+worker -- is not over either, and the supersede path did not look at the
+piece's state at all.
+
+And the v2.2.263 path -- "a new piece takes the file from the piece that
+owns it" -- already refused to supersede a piece that was still working:
+
+> Only a piece that is OVER is superseded this way. A piece that is still
+> working owns the file until it is done (v2.2.202).
+
+So the two paths disagreed about ONE contract, and the disagreeing one is
+the one that threw the work away. A rule that lives in two places is
+eventually two rules.
+
+**The rules.**
+
+1. **A piece that is not over owns its file.** `READY`, `RUNNING`, `IN_QC`
+   and `BLOCKED` pieces are not over. A plan may not replace one, and the
+   supersede path may not take one.
+2. **A file with no extension is still a file.** The "no worker can write"
+   rule (v2.2.181) tested "the last segment of the path has no dot in it"
+   -- a proxy for "this is a folder". It caught the job folder, and it
+   caught `Dockerfile` and `infra/Caddyfile`, two of the thirty files the
+   customer's brief names. Every replacement plan dropped those two pieces,
+   so a defect in either file could never be fixed:
+
+   ```
+   the replacement plan drops the piece infra/Caddyfile -- owed by the job
+   (no owner): it owns jobs/44c4247c-.../infra/Caddyfile, which no worker
+   can write
+
+   the replacement plan drops the piece Dockerfile -- owed by the job (no
+   owner): it owns jobs/44c4247c-.../Dockerfile, which no worker can write
+   ```
+
+   The test is now the TRUTH: a path is a folder when it ends with a
+   separator, when it IS the job folder, or when it names a directory that
+   is on disk.
+3. **The nested job tree is not part of the job.** v2.2.322 stopped the
+   packer from resolving an asset into it; the path reader still returned
+   the doubled name for it, so a piece that owned the doubled path owned a
+   "file" whose key no other reader could match. `job_relative_name` now
+   reads a nested tree as NOTHING -- which is what lets the job plan the
+   REAL file again -- and the rule lives in `paths`, the one module that
+   answers questions about paths, with `manifestcheck` asking it.
+
+**Measured.**
+`agentkernel/tests/test_v2323_a_plan_may_not_take_work_in_flight.py` --
+**9 of the 14 fail on the pre-fix tree** (`7a989a2`), every one of them on
+the assertion: a missing rule is looked up at RUN TIME and reported as an
+`AssertionError`, never as an import error. The 5 that pass on both trees
+are the old-case guards -- a running piece is still protected, a failed
+piece is still replaced, a file nobody works on is still planned, the
+clean path is still the file, and the job folder is still a folder.
+
+**What it does to the measurement.** The rule fires on a job whose pieces
+are in flight, which no eval brief's deliverable has. The two path rules
+fire on a nested `jobs/` tree and on a file whose name has no extension --
+`Dockerfile` and `Caddyfile` are common in the briefs' deliverables, so the
+second rule matters there, and it makes the job's plan able to fix them.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -14286,7 +14387,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.322** build -- the
+The final run is six briefs on the deployed **v2.2.323** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -14563,6 +14664,7 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.320**: not taken yet.
 * **v2.2.321**: not taken yet.
 * **v2.2.322**: not taken yet.
+* **v2.2.323**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

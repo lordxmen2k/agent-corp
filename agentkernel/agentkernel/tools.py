@@ -2446,18 +2446,39 @@ def _plan_items_for_files_a_working_piece_owns(
         return path.strip().lower()
 
     working: dict[str, str] = {}
+    working_ids: set[str] = set()
     for s in subs:
         state = getattr(s, "state", None)
         state = str(getattr(state, "value", state) or "")
-        if state not in ("running", "in_qc"):
+        # v2.2.323. A PIECE THAT IS NOT OVER IS STILL WORKING.
+        #
+        # v2.2.313 counted only "running" and "in_qc". A piece that is READY
+        # -- planned, waiting for a worker -- is not over either, and
+        # superseding it is what threw the live job's work away.
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c), measured on
+        # the deployed v2.2.322 build, 2026-11-22. The COO's plan named
+        # seven pieces to replace; three of them were READY. The plan
+        # superseded them, a worker picked one up a second later, and the
+        # kernel ended its turn:
+        #
+        #     turn complete: Programmer's subtask af4dc971 is superseded;
+        #     ending turn.
+        #
+        # The file was never written, the hand-over was refused ("the worker
+        # wrote nothing this turn"), the piece failed, the file was owed
+        # again -- and the round repeated. 696 pieces had been superseded by
+        # then, and the job's owed list had grown from TWO files to SEVEN.
+        if state not in ("ready", "running", "in_qc", "blocked"):
             continue
         spec = s.spec if isinstance(getattr(s, "spec", None), dict) else {}
         path = str(spec.get("output_path")
                    or getattr(s, "deliverable_path", "") or "")
+        working_ids.add(str(getattr(s, "id", "") or ""))
         key = _key(path)
         if key:
             working.setdefault(key, str(getattr(s, "id", "") or ""))
-    if not working:
+    if not working and not working_ids:
         return list(items or []), []
 
     kept: list[dict[str, Any]] = []
@@ -2465,13 +2486,13 @@ def _plan_items_for_files_a_working_piece_owns(
     dropped_targets: list[str] = []
     for item in items or []:
         ispec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+        rev = str(ispec.get("revision_of") or "").strip()
+        title = str(item.get("title") or "")
         path = str(piece_output_path(
             ispec, str(item.get("output_path") or "")) or "")
         owner = working.get(_key(path)) if path else None
         if owner:
-            title = str(item.get("title") or "")
             dropped_titles.add(title.strip().lower())
-            rev = str(ispec.get("revision_of") or "").strip()
             if rev and rev not in dropped_targets:
                 dropped_targets.append(rev)
             try:
@@ -2484,6 +2505,32 @@ def _plan_items_for_files_a_working_piece_owns(
                 "submit_plan: the plan drops %s -- the file %s is being "
                 "worked on by the live piece %s", title[:48], path,
                 owner[:8])
+            continue
+        # v2.2.323. THE PLAN MAY NOT REPLACE A PIECE THAT IS NOT OVER.
+        #
+        # The file check above matches on the FILE. The plan also says which
+        # piece it replaces, and a piece that is READY, RUNNING, IN_QC or
+        # BLOCKED is not over -- it still owns its file. Superseding it ends
+        # a live worker's turn before it writes, and the file is owed again.
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c), measured on
+        # the deployed v2.2.322 build, 2026-11-22: the plan superseded
+        # af4dc971 (a READY piece) and the worker's turn ended with
+        # "your subtask is superseded; there is nothing left to do on it",
+        # having written nothing.
+        if rev and rev in working_ids:
+            dropped_titles.add(title.strip().lower())
+            if rev not in dropped_targets:
+                dropped_targets.append(rev)
+            try:
+                ctx.bus.crutch_counters["plan_dropped_for_live_work"] = (
+                    ctx.bus.crutch_counters.get(
+                        "plan_dropped_for_live_work", 0) + 1)
+            except Exception:  # noqa: BLE001
+                pass
+            log.info(
+                "submit_plan: the plan drops %s -- the piece it replaces (%s) "
+                "is still working, so it keeps its file", title[:48], rev[:8])
             continue
         kept.append(item)
 
@@ -6740,6 +6787,31 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             if old.id not in revision_targets:
                 continue
             if old.state == _SS.SUPERSEDED:
+                continue
+            # v2.2.323. A PIECE THAT IS NOT OVER OWNS ITS FILE.
+            #
+            # The v2.2.263 path below already says this -- "Only a piece
+            # that is OVER is superseded this way. A piece that is still
+            # working owns the file until it is done (v2.2.202)" -- and this
+            # path did not, so the two paths disagreed about one contract
+            # and the disagreeing one ended live workers' turns.
+            #
+            # Live proof -- the customer's LumiGreet job (44c4247c), measured
+            # on the deployed v2.2.322 build, 2026-11-22: three READY pieces
+            # were superseded, a worker picked one up a second later, and
+            # the kernel ended its turn --
+            #
+            #     turn complete: Programmer's subtask af4dc971 is superseded;
+            #     ending turn.
+            #
+            # The file was never written, the hand-over was refused, the
+            # piece failed, the file was owed again, and the round repeated.
+            # 696 pieces had been superseded by then.
+            if old.state in (_SS.READY, _SS.RUNNING, _SS.IN_QC,
+                             _SS.BLOCKED):
+                log.info(
+                    "submit_plan: the piece %s is still working -- it keeps "
+                    "its file and is not superseded", old.id[:8])
                 continue
             was = old.state.value
             old.state = _SS.SUPERSEDED

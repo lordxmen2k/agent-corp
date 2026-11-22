@@ -3446,6 +3446,56 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.323 -- 2026-11-22
+
+**A PLAN MAY NOT TAKE WORK IN FLIGHT.**
+
+- The story, the rule and the measurement: [10.230].
+
+The customer's LumiGreet job (`44c4247c`) had 734 pieces -- **696 of them
+superseded**, 26 failed -- after nine hours, and its owed list had grown
+from TWO files to SEVEN. The company's own log shows the round:
+
+```
+submit_plan: superseded subtask af4dc971 (replaced by a revision)
+...
+turn complete: Programmer's subtask af4dc971 is superseded; ending turn.
+
+hand-off on disk REFUSED for 44c4247c: the piece e858c669 is a revision and
+the worker wrote nothing this turn ... Telling the worker to redo the work.
+```
+
+The file was never written, the piece failed, the file was owed again, and
+the next plan took the next piece's work away too.
+
+**Why.** v2.2.202 said the rule -- "a file a RUNNING piece owns is IN
+FLIGHT" -- and v2.2.313 applied it to the model's plan, but the filter
+counted only `running` and `in_qc`. A piece that is READY is not over
+either. And the v2.2.263 path already refused to supersede a piece that
+was still working: **the two paths disagreed about one contract, and the
+disagreeing one is the one that threw the work away.**
+
+**The fix.** Three rules, and the same rule in the two places that used to
+disagree:
+
+- a piece that is not over (`ready`, `running`, `in_qc`, `blocked`) owns
+  its file: the plan may not replace it and the supersede path may not take
+  it;
+- **a file with no extension is still a file** -- the "no worker can write"
+  rule tested for a dot in the path, and it dropped `Dockerfile` and
+  `infra/Caddyfile` (two of the thirty files the customer named) out of
+  every replacement plan;
+- **the nested job tree is not part of the job** -- `job_relative_name` now
+  reads `jobs/<job>/jobs/<job>/x` as NOTHING, and the rule lives in
+  `paths`, the one module that answers questions about paths, with
+  `manifestcheck` asking it.
+
+**Measured.**
+`agentkernel/tests/test_v2323_a_plan_may_not_take_work_in_flight.py` --
+**9 of the 14 fail on the pre-fix tree** (`7a989a2`), every one of them an
+`AssertionError` (a missing rule is looked up at RUN TIME, so it is never
+an import error). The 5 that pass on both trees are the old-case guards.
+
 ## v2.2.322 -- 2026-11-22
 
 **A FILE THAT STOPS IN THE MIDDLE OF A LINE IS NOT A DELIVERABLE.**
@@ -4223,6 +4273,7 @@ still does not work. This file is the measurement in one place.
 | v2.2.320 | -- | -- | -- | -- |
 | v2.2.321 | -- | -- | -- | -- |
 | v2.2.322 | -- | -- | -- | -- |
+| v2.2.323 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 and v2.2.287 rows are here and their report files are not:
@@ -4235,10 +4286,10 @@ the same rubric on the same build gives **0.950** (see [10.204]).
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322 rows are empty because that run has not been taken yet. The
-v2.2.322 row is the final run: the six briefs -- the customer's
+v2.2.322, v2.2.323 rows are empty because that run has not been taken
+yet. The v2.2.323 row is the final run: the six briefs -- the customer's
 Neuragreet brief FIRST and then the same five standard ones -- on the
-deployed **v2.2.322** build, the build that moves on from the defect the
+deployed **v2.2.323** build, the build that moves on from the defect the
 run before it found. A measurement is only worth taking on the build
 that ships.
 <!-- measurement:status END -->

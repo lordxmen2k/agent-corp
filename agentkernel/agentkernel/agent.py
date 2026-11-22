@@ -1274,6 +1274,51 @@ def _hash_reader_for(company_id: str, task_id: str) -> Any:
     return _reader
 
 
+def _the_path_is_a_folder(company_id: str, task_id: str, path: str) -> bool:
+    """True when a piece's path names a FOLDER, not a file.
+
+    v2.2.323. A FILE WITH NO EXTENSION IS STILL A FILE.
+
+    The old test was "the last segment of the path has no dot in it",
+    which was a PROXY for "this is a folder". It caught the job folder --
+    and it caught ``Dockerfile`` and ``infra/Caddyfile``, two of the thirty
+    files the customer's brief names. Every replacement plan dropped those
+    two pieces, so a defect in either file could never be fixed: the plan
+    could not plan for it, and the file stayed owed for ever.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.322 build, 2026-11-22::
+
+        the replacement plan drops the piece infra/Caddyfile -- owed by the
+        job (no owner): it owns jobs/44c4247c-.../infra/Caddyfile, which no
+        worker can write
+
+        the replacement plan drops the piece Dockerfile -- owed by the job
+        (no owner): it owns jobs/44c4247c-.../Dockerfile, which no worker
+        can write
+
+    So the rule is now the TRUTH: a path is a folder when it ends with a
+    separator, when it IS the job folder, or when it names a directory
+    that is on disk. Everything else is a file, whatever it is called.
+    """
+    rel = str(path or "").replace("\\", "/").strip()
+    if not rel:
+        return True
+    if rel.endswith("/"):
+        return True
+    job_folder = "%s/%s" % (job_paths.JOBS_DIR, str(task_id or ""))
+    if rel.rstrip("/") == job_folder:
+        return True
+    try:
+        name = job_paths.job_relative_name(rel, str(task_id or ""))
+        if not name:
+            return False
+        return job_paths.job_dir(company_id, str(task_id)).joinpath(
+            name).is_dir()
+    except Exception:  # noqa: BLE001 -- a missing volume is not a folder
+        return False
+
+
 def _replacement_rescue_plan(tasks: Any, task_id: str,
                              company_id: str = "") -> list[dict[str, Any]]:
     """The rescue plan that REPLACES a job's failed pieces.
@@ -1385,7 +1430,7 @@ def _replacement_rescue_plan(tasks: Any, task_id: str,
         # do is not a piece.
         if (not path
                 or path.endswith("/")
-                or "." not in path.rsplit("/", 1)[-1]):
+                or _the_path_is_a_folder(company_id, task_id, path)):
             # A piece that owns a FOLDER, or no file at all, is not a
             # piece a worker can do -- and a replacement for it is not
             # a piece a worker can do either.
@@ -1414,6 +1459,21 @@ def _replacement_rescue_plan(tasks: Any, task_id: str,
             # plan, so the plan still asked a worker to write a folder
             # -- the very thing the rule exists to stop. The item has
             # to go, not just its enrichment.
+            #
+            # v2.2.323. THE TEST IS THE TRUTH, NOT A PROXY.
+            #
+            # The test used to be "the last segment of the path has no dot
+            # in it", which was a proxy for "this is a folder" -- and it
+            # caught ``Dockerfile`` and ``infra/Caddyfile``, two of the
+            # thirty files the customer's brief names. Every replacement
+            # plan dropped those two pieces, so a defect in either file
+            # could never be fixed.
+            #
+            # Live proof -- the customer's LumiGreet job (44c4247c),
+            # measured on the deployed v2.2.322 build, 2026-11-22: "the
+            # replacement plan drops the piece Dockerfile -- owed by the
+            # job (no owner): it owns jobs/44c4247c-.../Dockerfile, which
+            # no worker can write".
             log.info(
                 "the replacement plan drops the piece %s: it owns %s, "
                 "which no worker can write",

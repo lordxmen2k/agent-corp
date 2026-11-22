@@ -204,6 +204,36 @@ def job_rel_path(task_id: str, rel: str) -> str:
     return "%s/%s" % (job_rel_dir(task_id), name)
 
 
+def is_in_the_job_tree(rel: str) -> bool:
+    """True when the path is INSIDE the job's own tree.
+
+    v2.2.323. THE NESTED JOB TREE IS NOT PART OF THE JOB.
+
+    A job's deliverable is the job's own tree. A path whose FIRST segment
+    is ``jobs`` names a job FOLDER, and a job folder inside the job folder
+    is a copy of the job -- not a file of the job.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.322 build, 2026-11-22. One of the three PWA icons was
+    written to::
+
+        <job folder>/jobs/44c4247c-.../frontend/public/icons/icon-512.png
+
+    and the piece that owned it -- the piece whose ``output_path`` said
+    ``jobs/44c4247c-.../jobs/44c4247c-.../frontend/public/icons/icon-512.png``
+    -- owned nothing the customer would ever receive. So the icon was owed,
+    and owed again, and again: the job's own tree grew a second copy of
+    itself.
+
+    The rule already existed in ``manifestcheck`` (v2.2.322), but "is this
+    path part of the job" is a question about PATHS, and this is the one
+    module that answers questions about paths -- so the rule lives HERE and
+    ``manifestcheck`` asks it.
+    """
+    parts = str(rel or "").replace("\\", "/").split("/")
+    return bool(parts) and parts[0] != JOBS_DIR
+
+
 def job_relative_name(name: str, parent_id: str = "") -> str:
     """The name of a file RELATIVE TO THE JOB FOLDER.
 
@@ -236,7 +266,9 @@ def job_relative_name(name: str, parent_id: str = "") -> str:
 
     So the key is the PATH inside the job folder, and this is the one
     place that computes it. A path that belongs to ANOTHER job's folder
-    is not this job's file at all, and reads as nothing.
+    is not this job's file at all, and reads as nothing -- and neither is
+    the job's own NESTED tree (v2.2.323): ``jobs/<job>/jobs/<job>/x`` is a
+    copy of the job inside the job, not a file of it.
 
     It lives HERE, and not in ``tools``, because ``tools`` imports
     ``paths`` and the two cannot import each other: a contract that both
@@ -251,7 +283,16 @@ def job_relative_name(name: str, parent_id: str = "") -> str:
             return ""
         if parent_id and parts[1] != str(parent_id):
             return ""
-        return parts[2]
+        rest = parts[2]
+        # v2.2.323. THE NESTED JOB TREE IS NOT PART OF THE JOB.
+        #
+        # ``jobs/<job>/jobs/<job>/frontend/public/icons/icon-512.png`` is a
+        # copy of the job inside the job. It is not a file of this job, so
+        # it reads as nothing -- and a piece that owns it owns NOTHING,
+        # which is what lets the job plan the REAL file again.
+        if not is_in_the_job_tree(rest):
+            return ""
+        return rest
     return rel
 
 

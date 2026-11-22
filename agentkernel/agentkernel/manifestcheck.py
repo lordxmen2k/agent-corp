@@ -139,6 +139,13 @@ def local_references(content: str) -> list[str]:
 def _is_in_the_job_tree(rel: str) -> bool:
     """True when the path is INSIDE the job's own tree.
 
+    v2.2.323. THE RULE LIVES IN ``paths``.
+
+    "Is this path part of the job" is a question about PATHS, and
+    ``paths`` is the one module that answers questions about paths -- so
+    the rule lives there and this module asks it. Two modules that each
+    carried their own copy of one rule is how the two copies drifted.
+
     v2.2.322. WHY THIS EXISTS
 
     Live proof -- the customer's LumiGreet job (44c4247c), measured on the
@@ -163,8 +170,9 @@ def _is_in_the_job_tree(rel: str) -> bool:
     OWN tree, and a member whose path starts with ``jobs/`` is not part
     of it.
     """
-    parts = str(rel or "").replace("\\", "/").split("/")
-    return bool(parts) and parts[0] != "jobs"
+    from .paths import is_in_the_job_tree
+
+    return is_in_the_job_tree(rel)
 
 
 def _exists_in(folder: Path, ref: str) -> bool:

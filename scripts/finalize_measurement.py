@@ -225,7 +225,31 @@ RUNS: list[tuple[str, str | None]] = [
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
     ("v2.2.321", "evals/live-report-stress-v2321.json"),
+    # v2.2.322: the run that was STOPPED. It was measuring the v2.2.322
+    # build -- the build that catches a file that stops in the middle of a
+    # line, and that keeps a nested job tree out of the package -- and the
+    # customer's own job, still running on that same build, found the
+    # SEVENTH defect: the plan superseded a piece that had NOT finished, so
+    # the worker that had just picked it up was told there was nothing left
+    # to do on it, wrote nothing, and the file was owed again. The job went
+    # round for nine hours -- 696 pieces superseded -- and the runner was
+    # killed before its first brief flushed a report. There is no report
+    # and no number: the row is a GAP.
     ("v2.2.322", "evals/live-report-stress-v2322.json"),
+    # v2.2.323: the FINAL run, on the build that ships: the six briefs --
+    # the customer's Neuragreet brief FIRST and then the same five
+    # standard ones -- on the build that carries the fixes this
+    # measurement cycle found (the client sees a stream that ended without
+    # a finish reason, a cut-off answer may not write the deliverable, a
+    # long file can be written in parts, the contract is closed under the
+    # config files the deliverable points at, a script's path is relative
+    # to the job folder, a file that stops mid-line is not a deliverable,
+    # a nested job tree is not part of the job, a plan may not take work in
+    # flight, and a file with no extension is still a file).
+    #
+    # The report does not exist yet: the run has not been taken. The row
+    # is a GAP and the documents say so.
+    ("v2.2.323", "evals/live-report-stress-v2323.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -249,11 +273,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.322"
-FINAL_REPORT = "evals/live-report-stress-v2322.json"
+FINAL_LABEL = "v2.2.323"
+FINAL_REPORT = "evals/live-report-stress-v2323.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.322"
+FINAL_BUILD = "v2.2.323"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
