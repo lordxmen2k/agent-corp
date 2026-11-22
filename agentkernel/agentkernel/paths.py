@@ -808,8 +808,17 @@ def piece_is_exhausted(sub: Any) -> bool:
     The mark lives on the PIECE, because a piece is APPENDED to and a
     job's spec is rewritten: a note on the piece cannot be lost by a
     concurrent write of the job.
+
+    v2.2.327. THE READER READS A DICT TOO.
+
+    The ship gate reads its pieces as DICTS (they come off the store as
+    plain rows), and a reader that only understands objects answers
+    "False" for every dict -- so the gate would never see the cap. Two
+    readers of one fact is how the two copies drift.
     """
     notes = getattr(sub, "notes", None)
+    if notes is None and isinstance(sub, dict):
+        notes = sub.get("notes")
     if not isinstance(notes, list):
         return False
     for n in notes:
@@ -1948,9 +1957,35 @@ def owed_declared_files(tasks: Any, task_id: str, declared: Any,
             if prev is None or float(getattr(s, "updated_at", 0) or 0) >= float(
                     getattr(prev, "updated_at", 0) or 0):
                 last_piece[key] = s
+    # v2.2.327. A FILE THAT SPENT ITS CAP IS REPORTED, NOT OWED.
+    #
+    # The cap ends the file's rework (v2.2.325): the replacement planner
+    # does not plan it again, and the plan may not revive it. So the file
+    # is not going to be worked on -- and a file that is not going to be
+    # worked on must not be reported as OWED, because "owed" is what the
+    # job WAITS for.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    # the deployed v2.2.325 build, 2026-11-22. Six files had spent their
+    # cap. Two of them -- ``frontend/src/App.tsx`` and
+    # ``backend/src/server.ts`` -- were WHOLE on disk and owned by no
+    # live piece, so the owed reader reported them, and the ship gate
+    # read the FAILED piece that owned them as "still owed" and refused to
+    # ship a job with twenty-eight of its thirty files finished. The job
+    # waited for a piece that could not be planned, and the waiting was
+    # the whole problem: "jobs need to finnish there is no getting stuck".
+    #
+    # So the cap's promise is kept in full: the file is not planned
+    # again, and the job says so -- in the failure reason (the stall
+    # watchdog names the exhausted files) and in the delivery gate's own
+    # reading of the bytes.
+    exhausted = {e.strip().lower()
+                 for e in exhausted_files_for_a_job(tasks, task_id)}
     for name in names:
         key = job_relative_name(name, task_id).lower()
         if not key:
+            continue
+        if key in exhausted:
             continue
         piece = last_piece.get(key)
         if key in owned and not _the_file_is_not_a_whole_file(

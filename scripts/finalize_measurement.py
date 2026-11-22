@@ -273,23 +273,42 @@ RUNS: list[tuple[str, str | None]] = [
     # running on that build, found the refusal cap defect (v2.2.325) --
     # and a measurement is only worth taking on the build that ships.
     ("v2.2.324", None),
-    # v2.2.325: the FINAL run, on the build that ships: the six briefs --
+    # v2.2.325: the run that was STARTED and STOPPED, because the build it
+    # was measuring was about to change -- the customer's own job, still
+    # running on that build, found the PACKER defect (v2.2.326): the
+    # packer re-rooted a path that names the job folder twice and the
+    # verifier compared the archive against the RAW folder listing, so a
+    # package that held the file the customer asked for was reported as
+    # broken and the delivery was blocked on it. The runner was killed
+    # while its first brief -- the customer's Neuragreet brief -- was
+    # still going, and the report was never flushed. So the report file
+    # does not exist and NO brief was scored: the briefs column is ZERO,
+    # which is not the same as a brief that scored zero.
+    ("v2.2.325", None),
+    # v2.2.326 is not in this list: that build was never deployed and no run
+    # was ever taken on it. The two fixes it carried (the packer and the
+    # verifier read one tree, and the delivery gate reads the bytes) went
+    # out in the same release as v2.2.327.
+    #
+    # v2.2.327: the FINAL run, on the build that ships: the six briefs --
     # the customer's Neuragreet brief FIRST and then the same five
     # standard ones -- on the build that carries the fixes this
-    # measurement cycle found (the client sees a stream that ended without
-    # a finish reason, a cut-off answer may not write the deliverable, a
-    # long file can be written in parts, the contract is closed under the
-    # config files the deliverable points at, a script's path is relative
-    # to the job folder, a file that stops mid-line is not a deliverable,
-    # a nested job tree is not part of the job, a plan may not take work in
-    # flight, a file with no extension is still a file, every note that
-    # tells a worker to write a file says how to write one that does not
-    # fit in a single message, and the refusal cap ends the FILE's
-    # rework instead of starting the round again).
+    # measurement cycle found (the client sees a stream that ended
+    # without a finish reason, a cut-off answer may not write the
+    # deliverable, a long file can be written in parts, the contract is
+    # closed under the config files the deliverable points at, a script's
+    # path is relative to the job folder, a file that stops mid-line is
+    # not a deliverable, a nested job tree is not part of the job, a plan
+    # may not take work in flight, a file with no extension is still a
+    # file, every note that tells a worker to write a file says how to
+    # write one that does not fit in a single message, the refusal cap
+    # ends the FILE's rework instead of starting the round again, the
+    # packer and the verifier read ONE tree, and the delivery gate reads
+    # the bytes it is delivering).
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.325", "evals/live-report-stress-v2325.json"),
+    ("v2.2.327", "evals/live-report-stress-v2327.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -318,14 +337,22 @@ UNREPORTED: dict[str, dict] = {
     # report file does not exist and NO brief was scored: the briefs
     # column is ZERO, which is not the same as a brief that scored zero.
     "v2.2.324": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.325: the run that was STARTED and STOPPED, because the build it
+    # was measuring was about to change -- the customer's own job, still
+    # running on that build, found the PACKER defect (v2.2.326). The
+    # runner was killed while its first brief -- the customer's Neuragreet
+    # brief -- was still going, and the report was never flushed. So the
+    # report file does not exist and NO brief was scored: the briefs
+    # column is ZERO, which is not the same as a brief that scored zero.
+    "v2.2.325": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.325"
-FINAL_REPORT = "evals/live-report-stress-v2325.json"
+FINAL_LABEL = "v2.2.327"
+FINAL_REPORT = "evals/live-report-stress-v2327.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.325"
+FINAL_BUILD = "v2.2.327"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -821,3 +848,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

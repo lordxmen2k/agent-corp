@@ -13931,6 +13931,151 @@ bigger than one message. Rule 3 changes what happens to a job that
 cannot deliver: the job ends, with the file named, instead of spending
 the customer's money on a loop that cannot converge.
 
+### 10.233 THE PACKER AND THE VERIFIER MUST READ THE SAME TREE (v2.2.326)
+
+**Problem. A PERFECT PACKAGE WAS REPORTED AS BROKEN, AND THE DELIVERY WAS BLOCKED ON IT.**
+
+The customer's LumiGreet job (`44c4247c`) had **twenty-nine of its thirty
+declared files whole and owned**. The thirtieth (`tests/e2e/flows.spec.ts`)
+was still truncated, and the two PWA icons were not real files -- but the
+PACKAGE would not verify, and a package that does not verify is a package
+that cannot ship. The report said:
+
+```
+jobs/<job>/frontend/public/icons/icon-512.png is in the deliverable
+    folder but not in the package
+frontend/public/icons/icon-512.png is in the package but not in the
+    deliverable folder
+```
+
+Two problems about ONE file, and the file was in the package.
+
+**Why. TWO READERS OF THE JOB'S OWN TREE, AND THEY DISAGREED.**
+
+* The PACKER re-roots a path that names the job folder twice (v2.2.321).
+  The worker wrote the icon at
+  `<job folder>/jobs/<job>/frontend/public/icons/icon-512.png`, and the
+  package ships it as `frontend/public/icons/icon-512.png` -- the path
+  the job owes, at the path the customer asked for.
+* The VERIFIER compared the archive against the RAW folder listing
+  (`package.list_files`), which holds the doubled path and not the
+  rerooted one.
+
+So the archive held the file the customer needs, the folder listing held
+a different name for the same file, and comparing the two produced two
+false problems. The verifier was not wrong about the archive: it was
+reading a different tree than the one the archive was built from. And a
+FALSE failure is worse than no check -- it blocks the delivery of work
+that is finished.
+
+**The rule. ONE READER FOR THE NAME A PATH SHIPS UNDER.**
+
+`package._the_shipped_name(rel, prefix, plain)` is that reader. It
+answers one question -- *what name does this path ship under?* -- and
+answers `None` when the path does not ship at all (another job's tree is
+not part of this package) or when the declared path already holds the
+file (the customer gets ONE file, not two).
+
+The packer asks it (`package._reroot_the_doubled_paths`) and the
+verifier asks it, so the two cannot drift apart again.
+
+`package.verify_package` therefore takes the job's id and reads the
+folder through `package._safe_members` -- the SAME function that builds
+the archive -- with the same exclusions, which are now one reader too
+(`package._the_excluded_artifacts`: the archive, its manifest sidecar,
+and every file that HAS a manifest sidecar, because a zip the kernel
+built is not a source file of the deliverable). Both call sites in
+`tools.py` pass the job's id.
+
+**What it does NOT change.** A package with no job id behaves exactly as
+before: without the id the reader cannot re-root, and the old behaviour
+stands. The verifier still catches a missing file, a stale package and a
+corrupt archive.
+
+**Measured.**
+`agentkernel/tests/test_v2326_the_package_and_its_verifier_read_the_same_tree.py`
+-- **6 of the 13 fail on the pre-fix tree** (`72d063d`), every one of them
+an `AssertionError`: the reader is looked up at RUN TIME and reported as
+missing, and the verifier's new keyword is wrapped so the `TypeError` the
+old tree raises is turned into a statement of what the verifier must be
+able to do. The 7 that pass on both trees are the old-case guards -- a
+good package verifies, a missing file is still caught, a stale package is
+still caught, an archive never contains itself, and a package with no job
+id is unchanged.
+
+**What it does to the measurement.** No brief's deliverable holds a path
+that names the job folder twice, so the rule does not change what a
+brief scores. It changes whether the customer's own job -- the one this
+measurement cycle was started for -- can SHIP.
+
+### 10.234 THE DELIVERY GATE READS THE BYTES, AND A SPENT CAP IS REPORTED (v2.2.327)
+
+**Problem. TWENTY-EIGHT FINISHED FILES, AND NO WAY TO SHIP THEM.**
+
+The customer's LumiGreet job (`44c4247c`), measured on the deployed
+v2.2.325 build on 2026-11-22: **twenty-nine of the thirty declared files
+were whole and owned.** The thirtieth (`tests/e2e/flows.spec.ts`) was
+truncated, and the two PWA icons were not real files. The job could not
+ship, and TWO readers were the reason.
+
+**1. The gate asked "is the file THERE?" -- and a truncated file IS
+there.** The whole-file rule (v2.2.322) was enforced at the PIECE hand
+over and NOWHERE ELSE. So a declared file that was cut off in the middle
+of an expression -- 35,672 bytes with eight unclosed brackets -- was a
+file the customer would have received. The rule existed; it was in the
+wrong place.
+
+**2. A file that spent its refusal cap was still OWED.** The cap ends
+the file's rework (v2.2.325): the replacement planner does not plan it
+again, and the plan may not revive it. So the file was not going to be
+worked on -- and "owed" is what the job **WAITS** for. The owed reader
+reported it; the ship gate read the FAILED piece that owned it as "still
+owed" (`bus._failed_piece_is_still_owed`); and the job sat with
+twenty-eight finished files and no way out.
+
+Measured on the deployed build: **six files had spent their cap**, and
+two of them -- `frontend/src/App.tsx` (30,578 bytes, whole) and
+`backend/src/server.ts` (15,201 bytes, whole) -- were owned by no live
+piece. They were whole. They were finished. And the job waited for
+pieces that could not be planned, because the cap had said the file's
+rework was over and the owed reader said the file was still owed.
+
+> jobs need to finnish there is no getting stuck unless its something
+> like the API key stops working bots dont get to decide the completion
+> of the job.
+
+**The rule, in two parts.**
+
+1. **The delivery gate reads the bytes.** A declared file that is not a
+   whole file is not deliverable. The reader is
+   `complete.file_incomplete_reason` -- the SAME reader the owed-file
+   reader and the write gate ask, so the three cannot disagree about
+   which files are broken. A file that is not source code, that cannot
+   be read, or that is missing answers "" and is never blocked here: the
+   reader has nothing to say about it, and the gate must not guess.
+
+2. **A file that spent its cap is REPORTED, not owed.** The cap's
+   promise is kept in full: the file is not planned again, the ship gate
+   does not wait for a piece that cannot exist, and the job says so -- in
+   the failure reason, which names the exhausted files. A file that is
+   whole ships; a file that is broken stops the delivery and is named.
+
+**Measured.**
+`agentkernel/tests/test_v2327_the_delivery_gate_reads_the_bytes.py` --
+**4 of the 9 fail on the pre-fix tree** (`72d063d`), every one of them an
+`AssertionError`: the readers are looked up at RUN TIME and reported as
+missing. The 5 that pass on both trees are the old-case guards -- a
+whole file is deliverable, a missing file is not, a file that is not
+source code is never blocked, a broken file whose cap has NOT been spent
+is still owed, and a failed piece whose cap has not been spent still
+holds the ship gate ("the gate never ships a job on a guess").
+
+**What it does to the measurement.** Rule 1 changes what a brief
+DELIVERS: a brief whose deliverable holds a truncated source file is now
+blocked at the door instead of shipped. Rule 2 changes what happens to a
+job that cannot deliver: it ends, with the file named, instead of
+waiting for a piece that cannot exist.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -14549,7 +14694,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.325** build -- the
+The final run is six briefs on the deployed **v2.2.327** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -14828,7 +14973,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.322**: not taken yet.
 * **v2.2.323**: not taken yet.
 * **v2.2.324**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.325**: not taken yet.
+* **v2.2.325**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.327**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

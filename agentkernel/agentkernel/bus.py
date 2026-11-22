@@ -25,7 +25,8 @@ from .message import Message, MessageKind, OWNER
 from .package import EXCLUDED_NAMES as _KERNEL_OWN_FILE_NAMES
 from .paths import (REJECTION_STILL_OWES, exhausted_files_for_a_job,
                     failed_piece_replacements,
-                    piece_output_path, piece_spec, reviewer_notes_only,
+                    piece_is_exhausted, piece_output_path, piece_spec,
+                    reviewer_notes_only,
                     replacement_plan_payload)
 from .budgets import max_stall_reasks as _max_stall_reasks
 # v2.2.316. THE READER OF "DO THESE NOTES NAME A DEFECT". A verdict that
@@ -222,11 +223,28 @@ def _failed_piece_is_still_owed(company_id: str, task_id: str,
 
     A piece with no recorded hash, or a file that cannot be read, is
     still owed: the gate never ships a job on a guess.
+
+    v2.2.327. A PIECE THAT SPENT THE CAP IS NOT A BLOCKER.
+
+    The cap ends the file's rework (v2.2.325): the file is not planned
+    again, so the job is not waiting for a piece that cannot exist. A
+    FAILED piece whose file spent its cap therefore holds the job for
+    ever -- the gate says "the work is still owed", the planner says "the
+    file is finished", and the job never ships.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    the deployed v2.2.325 build, 2026-11-22: two of the thirty declared
+    files were whole on disk, owned by no live piece, and blocked the
+    ship gate by exactly this route.
     """
     def _get(name: str, default: Any = "") -> Any:
         if isinstance(failed, dict):
             return failed.get(name, default)
         return getattr(failed, name, default)
+
+    # v2.2.327. THE CAP SPENT THE FILE'S CHANCES.
+    if piece_is_exhausted(failed):
+        return False
 
     if str(_get("last_verdict", "") or "") != "fail":
         # It was not the reviewer who failed it: the deterministic check,

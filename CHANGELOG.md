@@ -3446,6 +3446,101 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.327 -- 2026-11-22
+
+**THE DELIVERY GATE READS THE BYTES, AND A SPENT CAP IS REPORTED.**
+
+- The story, the rule and the measurement: [10.234].
+
+The customer's LumiGreet job (`44c4247c`) had **twenty-nine of its thirty
+declared files whole and owned**, and it could not ship.
+
+**The gate asked "is the file THERE?" -- and a truncated file IS there.**
+The whole-file rule (v2.2.322) ran at the PIECE hand-over and nowhere
+else, so a declared file cut off in the middle of an expression
+(`tests/e2e/flows.spec.ts`, 35,672 bytes, eight unclosed brackets) was a
+file the customer would have received.
+
+**And a file that spent its refusal cap was still OWED.** The cap ends
+the file's rework (v2.2.325) -- so the file was not going to be worked
+on, and "owed" is what the job WAITS for. Measured on the deployed
+build: six files had spent their cap, and two of them
+(`frontend/src/App.tsx`, 30,578 bytes, and `backend/src/server.ts`,
+15,201 bytes) were **whole**, owned by no live piece, and blocking the
+ship gate. The job waited for pieces that could not be planned.
+
+**The fix, in two rules.**
+
+1. **The delivery gate reads the bytes.** A declared file that is not a
+   whole file is not deliverable. The reader is
+   `complete.file_incomplete_reason` -- the same reader the owed-file
+   reader and the write gate ask.
+2. **A file that spent its cap is REPORTED, not owed.** The cap's promise
+   is kept in full: the file is not planned again, the ship gate does not
+   wait for a piece that cannot exist, and the job's failure reason names
+   it.
+
+**Measured.**
+`agentkernel/tests/test_v2327_the_delivery_gate_reads_the_bytes.py`
+-- **4 of the 9 fail on the pre-fix tree** (`72d063d`), every one of them
+an `AssertionError`: the readers are looked up at RUN TIME and reported
+as missing. The 5 that pass on both trees are the old-case guards.
+
+## v2.2.326 -- 2026-11-22
+
+**THE PACKER AND THE VERIFIER MUST READ THE SAME TREE.**
+
+- The story, the rule and the measurement: [10.233].
+
+The customer's LumiGreet job (`44c4247c`) had **twenty-nine of its thirty
+declared files whole and owned**. The thirtieth (`tests/e2e/flows.spec.ts`)
+was still truncated and the two PWA icons were not real files -- but the
+PACKAGE would not verify, and a package that does not verify is a package
+that cannot ship. The report said:
+
+```
+jobs/<job>/frontend/public/icons/icon-512.png is in the deliverable
+    folder but not in the package
+frontend/public/icons/icon-512.png is in the package but not in the
+    deliverable folder
+```
+
+Two problems about ONE file -- and the file was in the package.
+
+**Why.** Two readers of the job's own tree, and they disagreed. The
+PACKER re-roots a path that names the job folder twice (v2.2.321): the
+worker wrote the icon at
+`<job folder>/jobs/<job>/frontend/public/icons/icon-512.png`, and the
+package ships it as `frontend/public/icons/icon-512.png` -- the path the
+job owes. The VERIFIER compared the archive against the RAW folder
+listing, which holds the doubled path and not the rerooted one. The
+verifier was not wrong about the archive; it was reading a different tree
+than the one the archive was built from.
+
+**The fix.** ONE reader for the name a path ships under, and the verifier
+reads the folder through the packer's OWN reader.
+
+- `package._the_shipped_name(rel, prefix, plain)` answers "what name does
+  this path ship under?" -- and `None` when the path does not ship at all
+  (another job's tree) or when the declared path already holds the file
+  (the customer gets ONE file).
+- `package.verify_package` takes the job's id and reads the folder through
+  `package._safe_members` -- the function that builds the archive -- with
+  the same exclusions (`package._the_excluded_artifacts`: the archive, its
+  manifest sidecar, and every file that HAS a manifest sidecar).
+- Both call sites in `tools.py` pass the job's id.
+
+**Measured.**
+`agentkernel/tests/test_v2326_the_package_and_its_verifier_read_the_same_tree.py`
+-- **6 of the 13 fail on the pre-fix tree** (`72d063d`), every one of them
+an `AssertionError`: the reader is looked up at RUN TIME and reported as
+missing, and the verifier's new keyword is wrapped so the `TypeError` the
+old tree raises is turned into a statement of what the verifier must be
+able to do. The 7 that pass on both trees are the old-case guards -- a
+good package verifies, a missing file is still caught, a stale package is
+still caught, an archive never contains itself, and a package with no job
+id is unchanged.
+
 ## v2.2.325 -- 2026-11-22
 
 **THE CAP ENDS THE FILE'S REWORK, AND THE WORKER IS TOLD HOW.**
@@ -4375,7 +4470,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.322 | -- | -- | -- | -- |
 | v2.2.323 | -- | -- | -- | -- |
 | v2.2.324 | 0 | 0 | 0.000 | 0.000 |
-| v2.2.325 | -- | -- | -- | -- |
+| v2.2.325 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.327 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
@@ -4392,10 +4488,10 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.325 rows are empty because that run has not
-been taken yet. The v2.2.325 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.327 rows are empty because that run has not
+been taken yet. The v2.2.327 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.325** build, the build that moves on from the
+-- on the deployed **v2.2.327** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

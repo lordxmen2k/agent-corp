@@ -9567,6 +9567,32 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
                     "picture, so the declared file is still owed",
                     name, lying.upper())
                 present = False
+        if present:
+            # v2.2.327. THE DELIVERY GATE READS THE BYTES.
+            #
+            # The gate asked "is the file there?" -- and a file that was
+            # cut off in the middle of an expression IS there. So the
+            # whole-file rule (v2.2.322) was enforced at the PIECE hand
+            # over and nowhere else: a declared file that was truncated
+            # after the QC passed it was delivered to the customer.
+            #
+            # The reader is ``complete.file_incomplete_reason`` -- the SAME
+            # reader the owed-file reader and the write gate ask, so the
+            # three cannot disagree about which files are broken. A file
+            # that is not source code, that cannot be read, or that is
+            # missing answers "" and is never blocked here.
+            try:
+                from . import complete as _complete
+                broken = _complete.file_incomplete_reason(path)
+            except Exception:  # noqa: BLE001 -- a check must never crash
+                log.exception("could not read the completeness of %s",
+                              name[:60])
+                broken = ""
+            if broken:
+                log.warning(
+                    "declared file %s is on disk but is not a whole file: %s "
+                    "-- the deliverable is not ready", name, broken[:160])
+                present = False
         if not present and name not in missing:
             missing.append(name)
     return missing
@@ -10428,7 +10454,10 @@ def _package_job(ctx: Any, sub: Any, parent_id: str,
         return "", {}, [f"the deliverable could not be packed: {e}"]
     ok, problems = _pkg.verify_package(
         archive, manifest, folder=folder,
-        declared=_pkg.declared_names(_job_contract(ctx, parent_id, spec)))
+        declared=_pkg.declared_names(_job_contract(ctx, parent_id, spec)),
+        # v2.2.326. The verifier reads the folder the way the packer read
+        # it, so it has to know which job this is.
+        job_id=str(parent_id or ""))
     if not ok:
         log.warning("the package for %s did not verify: %s",
                     parent_id[:8], problems)
@@ -10614,7 +10643,10 @@ def refresh_task_package(ctx: Any, task_id: str) -> tuple[str, dict[str, Any], l
         return "", {}, [f"the deliverable could not be packed: {e}"]
     ok, problems = _pkg.verify_package(
         archive, manifest, folder=folder,
-        declared=_pkg.declared_names(contract))
+        declared=_pkg.declared_names(contract),
+        # v2.2.326. The verifier reads the folder the way the packer read
+        # it, so it has to know which job this is.
+        job_id=str(task_id or ""))
     if not ok:
         log.warning("the refreshed package for %s did not verify: %s",
                     task_id[:8], problems)

@@ -427,6 +427,54 @@ def build_manifest(root: Path, fmt: str = DEFAULT_PACKAGE_FORMAT,
     )
 
 
+def _the_shipped_name(rel: str, prefix: str, plain: set[str]) -> str | None:
+    """The name this path SHIPS under -- or None when it does not ship.
+
+    v2.2.326. ONE READER, so the packer and the verifier cannot disagree.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.325 build, 2026-11-22. The packer re-roots a path that
+    names the job folder twice (v2.2.321), so the archive and its manifest
+    hold ``frontend/public/icons/icon-512.png``. The VERIFIER did not: it
+    compared the archive against the RAW folder listing, so it reported::
+
+        jobs/<job>/frontend/public/icons/icon-512.png is in the deliverable
+            folder but not in the package
+        frontend/public/icons/icon-512.png is in the package but not in
+            the deliverable folder
+
+    Two false problems about one file that was in the package all along --
+    and the delivery was blocked on them.
+
+    THE RULE
+
+    The package is the JOB'S OWN TREE. A member whose path starts with
+    ``jobs/`` is not part of that tree, and when its second segment is THIS
+    job's id it is a file the job owes, written at the path the worker was
+    given -- so it ships at the path the job owes.
+
+    When the declared path already has a file, that file wins: the doubled
+    copy is a copy, and the customer gets ONE file.
+
+    ``plain`` is the set of names the job's own tree already holds. It is
+    the WHOLE of it -- the reader compares against every name in the
+    member list, so the declared path wins whatever order the members
+    were walked in.
+    """
+    if not prefix:
+        return str(rel)
+    parts = str(rel or "").split("/")
+    if not parts or parts[0] != "jobs":
+        return str(rel)
+    # A nested job path is not part of the job's own tree.
+    if not str(rel).startswith(prefix):
+        return None
+    alt = str(rel)[len(prefix):]
+    if not alt or alt in plain:
+        return None
+    return alt
+
+
 def _reroot_the_doubled_paths(members: list[tuple[Path, str]],
                               job_id: str) -> list[tuple[Path, str]]:
     """A PATH THAT NAMES THE JOB FOLDER TWICE IS THE SAME FILE.
@@ -445,36 +493,53 @@ def _reroot_the_doubled_paths(members: list[tuple[Path, str]],
     whose icon sat inside a nested ``jobs/`` tree, the declared file was not
     there at all, and the package check (v2.2.314) was right to fail it.
 
-    THE RULE
+    v2.2.326. THE DECISION IS IN ONE PLACE.
 
-    The package is the JOB'S OWN TREE. A member whose path starts with
-    ``jobs/`` is not part of that tree, and when its second segment is THIS
-    job's id it is a file the job owes, written at the path the worker was
-    given -- so it ships at the path the job owes.
-
-    When the declared path already has a file, that file wins: the doubled
-    copy is a copy, and the customer gets one file.
+    ``_the_shipped_name`` is the reader, and the verifier asks it the same
+    question the packer asked -- so the two cannot disagree about what the
+    package holds.
     """
     if not job_id:
         return members
     prefix = "jobs/%s/" % str(job_id)
-    taken = {rel for _path, rel in members}
+    plain = {rel for _path, rel in members if not str(rel).startswith("jobs/")}
     out: list[tuple[Path, str]] = []
     for path, rel in members:
-        parts = rel.split("/")
-        if not parts or parts[0] != "jobs":
-            out.append((path, rel))
+        name = _the_shipped_name(rel, prefix, plain)
+        if name is None:
             continue
-        # A nested job path is not part of the job's own tree.
-        if not rel.startswith(prefix):
-            continue
-        alt = rel[len(prefix):]
-        if not alt or alt in taken:
-            continue
-        taken.add(alt)
-        out.append((path, alt))
+        out.append((path, name))
     out.sort(key=lambda p: p[1])
     return out
+
+
+def _the_excluded_artifacts(root: Path, archive_name: str) -> set[str]:
+    """The files the packer leaves OUT of the archive, and why.
+
+    v2.2.326. ONE READER, so the packer and the verifier see the same tree.
+
+    The archive itself and its manifest sidecar live IN the deliverable
+    folder -- an archive cannot contain itself -- and a file that has a
+    manifest sidecar next to it is a package the kernel built, not a source
+    file of the deliverable.
+
+    The verifier used to strip the archive and its sidecar by hand and
+    nothing else, so the two sides of the comparison disagreed about every
+    other file the packer leaves out.
+    """
+    name = str(archive_name or "")
+    excluded = {name, name + ".manifest.json"}
+    if not name:
+        return excluded
+    try:
+        sidecars = {p.relative_to(root).as_posix()
+                    for p in root.rglob("*.manifest.json")}
+    except Exception:  # noqa: BLE001 -- a broken mount is not a crash
+        return excluded
+    for rel in sidecars:
+        if rel.endswith(".manifest.json"):
+            excluded.add(rel[:-len(".manifest.json")])
+    return excluded
 
 
 def _safe_members(root: Path, exclude: Iterable[str] = (),
@@ -541,21 +606,11 @@ def package_directory(root: Path, out_path: Path,
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     excluded = {str(e) for e in exclude}
-    excluded.add(out_path.name)
-    excluded.add(out_path.name + ".manifest.json")
-    # A previous package of THIS job is a build artifact, not a source
-    # file: a zip that sits next to its own ``.manifest.json`` was made
-    # by the kernel, and packing a package inside a package is how a
-    # deliverable doubles in size every revision. A zip the CUSTOMER
-    # supplied has no sidecar, so it stays in the package.
-    for candidate in root.rglob("*"):
-        if not candidate.is_file():
-            continue
-        rel = candidate.relative_to(root).as_posix()
-        if rel + ".manifest.json" in {
-                p.relative_to(root).as_posix() for p in root.rglob("*.manifest.json")
-        }:
-            excluded.add(rel)
+    # v2.2.326. ONE reader for what the packer leaves out: the archive, its
+    # manifest sidecar, and every file that HAS a manifest sidecar (a zip
+    # the kernel built, not a source file of the deliverable). A zip the
+    # CUSTOMER supplied has no sidecar, so it stays in the package.
+    excluded |= _the_excluded_artifacts(root, out_path.name)
     # v2.2.271. The contract says what the customer asked for, and a
     # DECLARED file ships even when its name is hidden.
     members = _safe_members(root, excluded, declared_names(contract),
@@ -621,7 +676,8 @@ def package_directory(root: Path, out_path: Path,
 
 def verify_package(archive: Path, manifest: Manifest,
                    folder: Path | None = None,
-                   declared: Iterable[str] = ()) -> tuple[bool, list[str]]:
+                   declared: Iterable[str] = (),
+                   job_id: str = "") -> tuple[bool, list[str]]:
     """Check that the archive really contains what the manifest claims.
 
     The individual files are always downloadable, so a corrupt archive is
@@ -632,6 +688,23 @@ def verify_package(archive: Path, manifest: Manifest,
     When ``folder`` is given, the folder is checked against the manifest
     too: a package built before the last edit is a STALE package, and
     shipping it means shipping yesterday's work.
+
+    v2.2.326. THE FOLDER IS READ THE WAY THE PACKER READ IT.
+
+    The comparison used to be made against the RAW folder listing, while
+    the archive and the manifest were built from the RE-ROOTED member
+    list. So a file the worker wrote at a path that names the job folder
+    twice was in the package and "not in the deliverable folder" at the
+    same time -- two false problems about one file, and the delivery was
+    blocked on them.
+
+    So the folder is read through ``_safe_members`` -- the packer's own
+    reader, with the same exclusions and the same re-rooting -- and the
+    two sides of the comparison are the same tree by construction.
+
+    ``job_id`` is the job this package belongs to: without it a path that
+    names the job folder twice cannot be re-rooted, and the old behaviour
+    stands.
 
     Returns ``(ok, problems)``. An empty problem list means the
     archive opens and every listed file is inside it at the right size.
@@ -667,14 +740,10 @@ def verify_package(archive: Path, manifest: Manifest,
                 "in the manifest")
 
     if folder is not None:
-        on_disk = set(list_files(Path(folder), declared=declared))
-        # v2.2.58: the archive and its manifest sidecar LIVE in the
-        # deliverable folder, so they are on disk and not in the package
-        # -- an archive cannot contain itself. Reporting that as a
-        # problem made every good package look broken, and the QC saw
-        # "the package did not verify" on a package that was perfect.
-        on_disk = {p for p in on_disk
-                   if p not in (archive.name, archive.name + ".manifest.json")}
+        root = Path(folder)
+        excluded = _the_excluded_artifacts(root, archive.name)
+        on_disk = {rel for _path, rel in _safe_members(
+            root, excluded, declared, job_id=str(job_id or ""))}
         for path in sorted(on_disk - listed):
             problems.append(
                 f"{path} is in the deliverable folder but not in the package")
