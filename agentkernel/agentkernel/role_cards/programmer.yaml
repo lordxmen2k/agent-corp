@@ -60,7 +60,7 @@ checklist:
   - imports resolve (run `python -c "import x"` if non-stdlib)
   - no TODO / FIXME / raise NotImplementedError in shipped code
   - file size under 2000 lines unless the spec demands otherwise
-tools: [read_file, run_python, send_message, update_task, write_file, check_deliverable]
+tools: [read_file, run_python, send_message, update_task, write_file, check_deliverable, npm_lockfile]
 approval: never
 thinking: required
 guidance: |

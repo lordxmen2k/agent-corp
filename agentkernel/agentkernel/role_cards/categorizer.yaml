@@ -24,7 +24,7 @@ deterministic_checks:
   file_exists: true
   csv_has_columns: [txn_id, category, confidence, needs_review]
   row_count_equals_input: true
-tools: [read_file, run_python, send_message, update_task, write_file]
+tools: [read_file, run_python, send_message, update_task, write_file, npm_lockfile]
 approval: none
 thinking: false
 guidance: |

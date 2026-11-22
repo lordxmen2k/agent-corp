@@ -2789,7 +2789,12 @@ class MessageBus:
             log.info("the resume of %s took back %d piece(s) the job still "
                      "owes", task_id[:8], revived)
         try:
-            plan = _replacement_rescue_plan(store, task_id)
+            # v2.2.318: the company id is needed to find the job's folder,
+            # so the owed-file reader can see the assets the job's own
+            # manifests name. Without it the rescue plan knew only the
+            # customer's words, and a file the deliverable names itself
+            # was owed by nobody.
+            plan = _replacement_rescue_plan(store, task_id, company_id)
         except Exception:  # noqa: BLE001
             log.exception("could not read the failed pieces of %s", task_id[:8])
             return False

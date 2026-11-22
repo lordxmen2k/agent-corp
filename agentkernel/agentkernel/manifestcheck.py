@@ -187,3 +187,66 @@ def describe(missing: Iterable[str]) -> list[str]:
     """The failure messages, in the kernel's voice."""
     return [f"the manifest references {ref!r}, which is not in the package"
             for ref in missing]
+
+
+def _resolve_asset(folder: Path, base: str, tail: str) -> str:
+    """Where the asset a reference names belongs, in the package.
+
+    A manifest is SERVED FROM ITS OWN FOLDER: a web manifest under
+    ``frontend/public/`` is served at the app's root, so
+    ``/icons/icon-192.png`` is ``frontend/public/icons/icon-192.png`` in
+    the package. The package root is the other candidate.
+
+    The file that is ALREADY there wins over either -- so the path the
+    kernel names is the path the file is on, and not a second copy of it
+    in a folder nobody reads from.
+    """
+    candidates = ([f"{base}/{tail}"] if base else []) + [tail]
+    for cand in candidates:
+        try:
+            if (folder / cand).is_file():
+                return cand
+        except OSError:  # pragma: no cover -- unreadable mount
+            pass
+    # The same suffix match the existence check uses: the file may sit
+    # anywhere in the package under that name.
+    try:
+        for path in sorted(folder.rglob("*")):
+            if path.is_file() and path.as_posix().endswith(tail):
+                return path.relative_to(folder).as_posix()
+    except Exception:  # noqa: BLE001 -- a broken mount is not a crash
+        pass
+    return candidates[0]
+
+
+def referenced_asset_paths(folder: str | Path, manifest_rel: str,
+                           content: str) -> list[str]:
+    """The PACKAGE paths the assets a manifest names resolve to.
+
+    v2.2.318. The existence check (``missing_references``) can see that a
+    manifest points at three files the package does not hold. It could not
+    say WHERE those files belong, and so the job could not owe them: the
+    kernel's write gate only allows the paths the CONTRACT names, and the
+    contract is closed over the customer's words.
+
+    So this answers the other half of the question -- "if the job owes
+    this asset, which file is it?" -- and it answers it the way the web
+    platform would: the manifest is served from its own folder, so
+    ``/icons/icon-192.png`` in ``frontend/public/manifest.webmanifest`` is
+    ``frontend/public/icons/icon-192.png`` in the package.
+    """
+    refs = local_references(content)
+    if not refs:
+        return []
+    root = Path(folder)
+    rel = str(manifest_rel or "").replace("\\", "/").strip("/")
+    base = rel.rsplit("/", 1)[0] if "/" in rel else ""
+    out: list[str] = []
+    for ref in refs:
+        tail = str(ref or "").lstrip("/")
+        if not tail:
+            continue
+        resolved = _resolve_asset(root, base, tail)
+        if resolved and resolved not in out:
+            out.append(resolved)
+    return out

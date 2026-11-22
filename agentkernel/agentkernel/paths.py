@@ -1442,6 +1442,95 @@ def live_piece_files(tasks: Any, task_id: str) -> dict[str, str]:
     return out
 
 
+def manifest_owed_files(company_id: str, task_id: str,
+                         declared: Any) -> list[str]:
+    """The files the job's OWN manifests name, as paths inside the job folder.
+
+    v2.2.318. THE CONTRACT IS CLOSED UNDER THE DELIVERABLE'S OWN REFERENCES.
+
+    WHY THIS EXISTS
+
+    The contract is what the customer named. On its own it is not closed:
+    a deliverable can NAME a file the contract never mentioned, and then
+    the job owes a file nobody may write.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.317 build, 2026-11-22. The customer's brief names thirty
+    files, and ``frontend/public/manifest.webmanifest`` is one of them.
+    That manifest names three icons::
+
+        "icons": [
+          {"src": "/icons/icon-192.png",         "sizes": "192x192"},
+          {"src": "/icons/icon-512.png",         "sizes": "512x512"},
+          {"src": "/icons/icon-maskable-512.png","sizes": "512x512"}
+        ]
+
+    NONE of the three was in the package. The worker had written
+    ``frontend/vite/generate-icons.mjs`` -- a rasteriser it never ran --
+    and a 370 KB ``image-0.png`` at the job root, unreferenced. So the
+    app the customer installs has no icon at all.
+
+    And the job COULD NOT fix it. The write gate allows the paths the
+    contract names (``tools._declared_set``), so the three icons were
+    outside the set and every attempt to write them was REFUSED. No piece
+    owned them, so no piece was planned for them
+    (``paths.owed_declared_files``). The package check (v2.2.314) failed
+    the package for exactly those three, the failure reached a piece that
+    could not act on it, and the job could never ship.
+
+    THE RULE
+
+    A file the deliverable's own manifest names is a file the job owes.
+    The contract is closed under the deliverable's references.
+
+    Only the DECLARED manifests are read -- the contract stays bounded --
+    and only the assets that are LOCAL (no http, no data URI) count: a
+    remote icon is the browser's problem, not the package's.
+    """
+    out: list[str] = []
+    names: list[str] = []
+    for raw in (declared or []):
+        name = job_relative_name(str(raw or ""), str(task_id or ""))
+        if name:
+            names.append(name)
+    if not names:
+        return out
+    try:
+        folder = job_dir(company_id, str(task_id or ""))
+    except Exception:  # noqa: BLE001 -- a missing volume is not a crash
+        return out
+    try:
+        if not folder.is_dir():
+            return out
+    except OSError:  # pragma: no cover -- unreadable mount
+        return out
+    try:
+        from . import manifestcheck
+    except Exception:  # noqa: BLE001
+        return out
+    known = {n.lower() for n in names}
+    for name in names:
+        if not manifestcheck.is_manifest(name):
+            continue
+        try:
+            content = (folder / name).read_text(encoding="utf-8",
+                                                errors="replace")
+        except OSError:
+            continue
+        try:
+            assets = manifestcheck.referenced_asset_paths(
+                folder, name, content)
+        except Exception:  # noqa: BLE001
+            continue
+        for asset in assets:
+            key = str(asset or "").replace("\\", "/").strip("/")
+            if not key or key.lower() in known:
+                continue
+            known.add(key.lower())
+            out.append(key)
+    return out
+
+
 def owed_declared_files(tasks: Any, task_id: str,
                         declared: Any) -> list[dict[str, Any]]:
     """The DECLARED files that no live piece owns. ONE reader.

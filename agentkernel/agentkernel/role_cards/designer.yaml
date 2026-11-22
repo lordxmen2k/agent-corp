@@ -32,7 +32,7 @@ deterministic_checks:
   min_words: 80
   required_sections: [concept, dimensions, palette, typography, on-asset text]
   no_banned_phrases: [TODO, FIXME, placeholder, TBD, lorem ipsum]
-tools: [image_generate, video_generate, tts_generate, read_file, send_message, update_task, write_file]
+tools: [image_generate, video_generate, tts_generate, read_file, send_message, update_task, write_file, npm_lockfile]
 approval: none
 thinking: false
 guidance: |

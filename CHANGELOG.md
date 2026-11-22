@@ -3446,6 +3446,195 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.318 -- 2026-11-22
+
+**A FILE THE DELIVERABLE NAMES IS A FILE THE JOB OWES.**
+
+- The story, the rule and the measurement: [10.222], [10.223] and [10.224].
+
+The customer's LumiGreet job (`44c4247c`), on the deployed v2.2.317 build.
+All **thirty** of the files the customer named were on disk -- and the job
+could not ship, because `frontend/public/manifest.webmanifest` is one of
+them and it names three icons:
+
+```
+"icons": [
+  {"src": "/icons/icon-192.png",         "sizes": "192x192"},
+  {"src": "/icons/icon-512.png",         "sizes": "512x512"},
+  {"src": "/icons/icon-maskable-512.png","sizes": "512x512"}
+]
+```
+
+None of the three was in the package. The worker had written
+`frontend/vite/generate-icons.mjs` -- a rasteriser it never ran -- and a
+370 KB `image-0.png` at the job root, unreferenced by anything. So the PWA
+the customer installs has no icon at all.
+
+**And the job could not fix it.** The contract was closed over the
+customer's words ONLY, and the contract is what the kernel enforces:
+
+- the WRITE GATE (`tools._declared_set`) allows the paths the contract
+  names, so the three icons were outside the set and every attempt to
+  write one was REFUSED as "not one of this deliverable's files";
+- the OWED reader (`paths.owed_declared_files`) knew only the customer's
+  words, so no piece owned the icons and NO PIECE WAS PLANNED for them;
+- the PACKAGE CHECK (v2.2.314) failed the package for exactly those
+  three, and the failure reached a piece that could not act on it.
+
+The refusal is the proof that the contract was not closed: the kernel told
+a worker to write a file it had already decided did not exist, and then
+refused the write.
+
+**The fix.** The contract is closed under the deliverable's own
+references. A file the manifest names is a file the job owes.
+
+- `manifestcheck.referenced_asset_paths` -- where a referenced asset
+  belongs. A manifest is served from its own folder, so
+  `/icons/icon-192.png` in `frontend/public/manifest.webmanifest` is
+  `frontend/public/icons/icon-192.png` in the package.
+- `paths.manifest_owed_files` -- the ONE reader of the files a job's own
+  manifests name. Only the DECLARED manifests are read, so the contract
+  stays bounded, and only LOCAL assets count: a remote icon is the
+  browser's problem, not the package's.
+- `tools._declared_set` -- the write gate now allows those files, so a
+  worker can write what the job owes.
+- `agent._owed_file_plan_items` -- the plan now has a PIECE for them, so
+  somebody is on the hook.
+- `tools._batch_items_for_a_job` -- the plan lock asks "does this plan add
+  files the brief still owes?". If it reads only the customer's words, a
+  plan that adds the icon is refused as a DUPLICATE of the locked plan and
+  the piece is never created. The check and the plan now read the SAME
+  owed set.
+- `bus` -- the resume path passes the company id, so the reader can find
+  the job's folder.
+
+**And a binary deliverable is written by the tool that can write it.**
+`write_file` writes TEXT. For a PNG it writes text under a `.png` name
+-- so the customer receives a file that is not an image, and **nothing
+can see it**: the package check asks whether the file is THERE, and it
+IS there.
+
+The kernel had a rule that refuses a script which cannot produce the
+file a piece owes, and the refusal pointed at `write_file`. For a TEXT
+deliverable that rule is right. For a BINARY one its premise is FALSE --
+`write_file` cannot produce a PNG either -- and the worker that follows
+the instruction writes the wrong bytes.
+
+Live proof, from the job's own conversation, on the Programmer's attempts
+at `package-lock.json`:
+
+```
+ERROR: A script cannot produce your file, so this script did not run.
+The file on disk is the version the QC REJECTED:
+jobs/44c4247c-.../package-lock.json ...
+```
+
+Forty pieces tried to produce that lockfile. The kernel refused the tool
+that could produce it and pointed at the one that cannot.
+
+So: a TEXT deliverable is still written by `write_file` (and the script
+that cannot produce it is still refused -- twenty-five scripts is not a
+turn of work), and a BINARY deliverable is written by `run_python`, which
+runs in the job's own folder and can write real bytes. The file still has
+to MOVE: a script that prints and does not write has produced nothing.
+
+**And a lockfile is written by the RESOLVER.**
+
+The QC's verdict on the customer's `package-lock.json` was exactly right:
+
+```
+FAIL -- the lockfile is hand-written and not installable: it lists only the
+direct deps, with no transitive closure and no integrity hashes, so the
+exact command a reviewer would run (`npm ci`) aborts.
+```
+
+And "write it with `write_file`" is a dead end. Measured in the deployed
+container, on this very `package.json`:
+
+| | the hand-written file | what npm produces |
+|---|---|---|
+| bytes | 13 176 | **184 893** |
+| packages in the closure | 26 (the direct deps) | **382** |
+| packages with an integrity hash | **0** | **381** |
+
+A model cannot type 184 893 bytes of resolved closure, and it cannot fake
+it: an integrity hash is the registry's SHA-512 of a tarball, so it is
+either the real one or it is wrong.
+
+So the same rule, one step further: a deliverable is written by the tool
+that can **PRODUCE** it. A text deliverable is written by `write_file`, a
+binary one by `run_python`, and a **lockfile by the resolver** -- because
+its content is not authored at all, it is computed from the dependency
+tree and the registry.
+
+**The kernel does not invent the lockfile.** It runs the resolver over the
+job's OWN `package.json` and writes npm's own output to the path the job
+owes -- the same relationship `write_file` has with the model: a tool
+that writes, on the worker's behalf, the thing the worker asked for.
+
+- `agentkernel/npmlock.py` -- the resolver. The image has no node and no
+  npm, and the container cannot install one; but node is a download, and
+  the node distribution **ships npm with it**. The resolver fetches node
+  once into a shared cache folder under the data root and runs npm from
+  there.
+- `tools.npm_lockfile` -- the tool the worker calls. The gates are the
+  gates `write_file` has, read by the same readers: inside this job's
+  folder, not another job's, not already shipped, and one of the
+  deliverable's own files.
+- `agent._how_to_write_the_file` and `agent._lockfile_note` -- the
+  guidance names the resolver instead of `write_file`.
+- `prompts` -- every role that can write a deliverable file can also
+  resolve one, because v2.2.286's rule is that a piece is never owned by
+  a role that cannot change the file it owes.
+- `role_cards/*.yaml` -- **the card and the allowlist are ONE list.** A
+  card that does not name a tool the kernel grants is a capability
+  nobody uses, and the kernel's own test says so: "a tool in the
+  allowlist that the card does not mention is a capability nobody uses".
+  All seven cards now advertise `npm_lockfile`.
+
+Measured live in the deployed container, 2026-11-22, on the customer's own
+`package.json`:
+
+```
+node v22.14.0 fetched in 1.5 s
+$ npm install --package-lock-only --ignore-scripts
+up to date in 15s
+-> package-lock.json: 184 893 bytes, lockfileVersion 3,
+   382 packages, 381 with an integrity hash
+```
+
+`--package-lock-only` writes the lockfile and **nothing else**: no
+`node_modules`, no lifecycle scripts, no audit, no funding prompt. And
+npm runs in a temporary folder, so the deliverable gains exactly one
+file -- the one it was owed.
+
+**The old cases still hold.** A contract with no manifest is unchanged. A
+remote icon is not owed. A source file is still written as text, with no
+talk of binary bytes. A file that is already in the package is still
+WRITABLE, because a QC rejection means it has to be rewritten. A plan
+that adds a file a live piece already owns is still refused -- one file,
+one owner.
+
+**Measured.**
+`agentkernel/tests/test_v2318_the_contract_is_closed_under_the_deliverables_own_references.py`
+-- **16 of 19 fail on the pre-fix tree**, every one of them on the
+assertion and not on an import. The 3 that pass are the old-case guards,
+and they pass on both trees.
+`agentkernel/tests/test_v2318_a_binary_deliverable_is_written_as_binary.py`
+-- **3 of 6 fail on the pre-fix tree**, every one of them on the
+assertion and not on an import. The 3 that pass are the old-case guards,
+and they pass on both trees.
+`agentkernel/tests/test_v2318_a_lockfile_is_resolved_not_typed.py`
+-- **9 of 11 fail on the pre-fix tree**, every one of them on the
+assertion and not on an import. The 2 that pass are the old-case guards,
+and they pass on both trees.
+
+All three together: **28 of 36 fail on the pre-fix tree** (`72834c5`),
+every one of them an `AssertionError`.
+
+**No measurement changed.** Not one of the 38 eval briefs ships a web
+manifest, so the closure has nothing to close over there.
+
 ## v2.2.317 -- 2026-11-22
 
 **A FILE THE CUSTOMER NAMED IS A FILE THE JOB OWES.**
@@ -3856,6 +4045,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.306 | -- | -- | -- | -- |
 | v2.2.313 | 4 | 0 | 0.000 | 0.000 |
 | v2.2.314 | -- | -- | -- | -- |
+| v2.2.317 | -- | -- | -- | -- |
+| v2.2.318 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 and v2.2.287 rows are here and their report files are not:
@@ -3867,12 +4058,12 @@ the same rubric on the same build gives **0.950** (see [10.204]).
 
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
-v2.2.306, v2.2.314 rows are empty because that run has not been taken
-yet. The v2.2.314 row is the final run: the six briefs -- the customer's
-Neuragreet brief FIRST and then the same five standard ones -- on the
-deployed **v2.2.314** build, the build that moves on from the defect the
-run before it found. A measurement is only worth taking on the build
-that ships.
+v2.2.306, v2.2.314, v2.2.317, v2.2.318 rows are empty because that run
+has not been taken yet. The v2.2.318 row is the final run: the six
+briefs -- the customer's Neuragreet brief FIRST and then the same five
+standard ones -- on the deployed **v2.2.318** build, the build that
+moves on from the defect the run before it found. A measurement is only
+worth taking on the build that ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->

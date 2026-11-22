@@ -78,6 +78,11 @@ PAIRS: list[tuple[str, str]] = [
     # through it, so a hollow verdict cannot come back wrapped and be
     # mistaken for feedback.
     ("agentkernel/agentkernel/verdicts.py", f"{KERNEL}/verdicts.py"),
+    # v2.2.318: THE LOCKFILE IS THE RESOLVER'S OUTPUT. A module the kernel
+    # imports at run time and the image does not carry is a feature that
+    # exists only on the developer's machine (the v2.2.133 lesson), so the
+    # resolver ships with the kernel.
+    ("agentkernel/agentkernel/npmlock.py", f"{KERNEL}/npmlock.py"),
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),

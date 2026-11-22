@@ -341,6 +341,30 @@ ROLE_TOOL_ALLOWLIST: dict[str, set[str]] = {
 }
 
 
+# v2.2.318. A ROLE THAT CAN WRITE A FILE CAN ALSO PRODUCE THE RESOLVER'S
+# OUTPUT FOR ONE.
+#
+# v2.2.286 made the rule "only a role that can write owns a piece", so a
+# piece is never owned by a role that cannot change the file it owes. A
+# LOCKFILE is a file like any other -- but its content is not authored,
+# it is npm's output -- so the role that owns it needs the resolver too.
+#
+# Live proof: the customer's LumiGreet job (44c4247c) had a piece for
+# ``package-lock.json``, and the QC's verdict was right -- the lockfile
+# had no transitive closure and no integrity hashes, so ``npm ci`` aborts.
+# The only way to fix it is to RUN the resolver, and the role that owns
+# the piece is the role that has to call it.
+#
+# So every role that can write a deliverable file can also resolve one.
+# The table is edited IN PLACE: a second module-level definition of
+# ``ROLE_TOOL_ALLOWLIST`` would silently replace the first, which is
+# exactly the bug that made the v2.2.258 unwrap dead code (v2.2.316).
+for _role_name in list(ROLE_TOOL_ALLOWLIST):
+    if "write_file" in ROLE_TOOL_ALLOWLIST[_role_name]:
+        ROLE_TOOL_ALLOWLIST[_role_name].add("npm_lockfile")
+del _role_name
+
+
 # ---------------------------------------------------------------------------
 # v2.2.286. ONLY A ROLE THAT CAN WRITE OWNS A PIECE.
 # ---------------------------------------------------------------------------

@@ -165,15 +165,38 @@ RUNS: list[tuple[str, str | None]] = [
     # are recorded here rather than hidden -- a report that cannot tell
     # the two apart is not a report.
     ("v2.2.313", "evals/live-report-stress-v2313-provider-blocked.json"),
-    # v2.2.314: the FINAL run, on the build that ships: the six briefs --
+    # v2.2.314: the run that was NEVER TAKEN. It was measuring the
+    # v2.2.314 build, and the customer's own job -- re-run on that same
+    # build -- found TWO MORE defects: a hollow QC verdict that came
+    # back WRAPPED, so a worker was told to redo a file against notes
+    # that named no defect; and a contract the kernel enforced that was
+    # NOT the contract the customer wrote (28 files where the customer
+    # named 30). The fix batch (v2.2.316 and v2.2.317) replaced that
+    # build before the runner started, so there is no report and no
+    # number: the row is a GAP.
+    ("v2.2.314", None),
+    # v2.2.317: the run that was STOPPED, for the same reason as the rows
+    # above: the build it measured was about to change. It was measuring
+    # the v2.2.317 build, and the customer's own job -- still running on
+    # that same build -- found a THIRD defect: a contract that was closed
+    # over the customer's words ONLY, so the deliverable's own manifest
+    # named three icons that no piece could write and no piece was
+    # planned for. The fix batch (v2.2.318) replaced that build before
+    # the runner's first brief finished, so the runner was cancelled and
+    # no brief of it had flushed a report: the row is a GAP.
+    ("v2.2.317", None),
+    # v2.2.318: the FINAL run, on the build that ships: the six briefs --
     # the customer's Neuragreet brief FIRST and then the same five
-    # standard ones -- on the build that carries the two fixes this
+    # standard ones -- on the build that carries the five fixes this
     # measurement cycle found (a job that is still working is not asked
-    # to re-plan, and a package holds every file its manifest names).
+    # to re-plan, a package holds every file its manifest names, a
+    # hollow verdict cannot come back wrapped, a file the customer named
+    # is a file the job owes, and the contract is closed under the
+    # deliverable's own references).
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.314", "evals/live-report-stress-v2314.json"),
+    ("v2.2.318", "evals/live-report-stress-v2318.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -197,11 +220,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.314"
-FINAL_REPORT = "evals/live-report-stress-v2314.json"
+FINAL_LABEL = "v2.2.318"
+FINAL_REPORT = "evals/live-report-stress-v2318.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.314"
+FINAL_BUILD = "v2.2.318"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -246,7 +269,15 @@ FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"asks, whose job that is still WORKING is not asked to "
               f"re-plan (and whose package holds every file its manifest "
               f"names, and whose sniffer asks whether a file IS an SVG "
-              f"document rather than whether it contains one).")
+              f"document rather than whether it contains one, and whose "
+              f"notes a worker is handed NAME A DEFECT -- or the file is "
+              f"still OWED and the brief says so -- and whose contract is "
+              f"the UNION of what the customer wrote and what the "
+              f"structured spec adds, so a file the customer NAMED is a "
+              f"file the job owes, and whose contract is CLOSED UNDER THE "
+              f"deliverable's own references, so a file the manifest NAMES "
+              f"is a file the job owes too, and so a binary file is "
+              f"written as binary).")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.
@@ -478,10 +509,18 @@ def status_text(data: dict | None, when: str, heading: bool) -> str:
             "MiniMax's Token Plan window closed at 02:54 UTC on 2026-11-22 "
             "and the four briefs it had measured all came back 'last state: "
             "parked'. Those four zeros are recorded in the v2.2.313 row as "
-            "the provider's doing and not the product's. The build this run "
-            "measures is the one that fixes the two defects that run -- and "
-            "the customer's own job on the same build -- found, and a "
-            "measurement is only worth taking on the build that ships.") \
+            "the provider's doing and not the product's. The run after "
+            "that one was never started: the customer's own job, re-run on "
+            "the same build, found two more defects and the fix batch "
+            "replaced it. The run after THAT one was started and STOPPED "
+            "with its first brief still going -- the customer's own job, "
+            "still running on that build, found a third defect (a contract "
+            "closed over the customer's words only, so the deliverable's "
+            "own manifest named three files that no piece could write), "
+            "and the build it was measuring was about to change. The build "
+            "this run measures is the one that carries every fix this "
+            "measurement cycle found -- and a measurement is only worth "
+            "taking on the build that ships.") \
             + "\n\n" + _wrap(
             "A provider's limit is PERIODIC: the key comes back on its own "
             "when the window resets, the kernel parks a job that hits it "

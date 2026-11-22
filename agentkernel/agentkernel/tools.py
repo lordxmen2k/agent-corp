@@ -5399,6 +5399,23 @@ def _batch_items_for_a_job(ctx: Any, task_id: str,
         log.exception("could not read the declared files of %s",
                       str(task_id)[:8])
         return None
+    # v2.2.318. THE CONTRACT IS CLOSED UNDER THE DELIVERABLE'S OWN
+    # REFERENCES -- HERE TOO.
+    #
+    # The batch check answers "does this plan add files the brief still
+    # owes?". If it reads only the customer's words, then a plan that adds
+    # the icon the manifest names is refused as a duplicate of the locked
+    # plan -- and the piece that would have written it is never created.
+    # The check and the plan must read the SAME owed set, or the job owes
+    # a file that no plan may carry.
+    try:
+        from .paths import manifest_owed_files
+        declared += manifest_owed_files(
+            str(getattr(ctx, "company_id", "") or ""), str(task_id or ""),
+            declared)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the manifest-named files of %s",
+                      str(task_id)[:8])
     if not declared:
         return None
     try:
@@ -8902,6 +8919,28 @@ def _declared_set(ctx: Any, pinned: str, sub: Any = None) -> tuple[set[str], str
                 out.add(_norm_rel(name))
             else:
                 out.add(_norm_rel(f"{folder}/{name}"))
+        # v2.2.318. THE SET IS CLOSED UNDER THE DELIVERABLE'S OWN REFERENCES.
+        #
+        # The set above is what the customer's words named. A deliverable
+        # can name a file the contract never mentioned -- a web manifest
+        # names its icons -- and a file outside the set may not be written,
+        # so the job owed an asset nobody could produce.
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c) on the
+        # v2.2.317 build: ``frontend/public/manifest.webmanifest`` names
+        # "/icons/icon-192.png", "/icons/icon-512.png" and
+        # "/icons/icon-maskable-512.png", none of them is in the package,
+        # and every attempt to write one was refused as a file that is not
+        # one of the deliverable's files. The job could not ship.
+        try:
+            from .paths import manifest_owed_files
+            for extra in manifest_owed_files(ctx.company_id, parent_id,
+                                             required):
+                rel_extra = _norm_rel(f"{folder}/{extra}")
+                if rel_extra:
+                    out.add(rel_extra)
+        except Exception:  # noqa: BLE001 -- a missing volume is not a crash
+            pass
         if len(out) < 2:
             return set(), ""
 
@@ -11316,6 +11355,153 @@ async def _run_python(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 
 
 @tool(
+    name="npm_lockfile",
+    description=(
+        "Produce an npm lockfile (package-lock.json) the way npm itself "
+        "produces it: the real transitive closure of the dependencies in "
+        "package.json, with the real integrity hashes, so that `npm ci` "
+        "installs. A lockfile is NOT something you can type -- its content "
+        "is the resolver's output, and a hand-written one does not install. "
+        "Call this once with the path of the lockfile you owe; it resolves "
+        "the dependencies from the npm registry and writes that one file."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {
+                "type": "string",
+                "description": ("the lockfile to write, e.g. "
+                                "jobs/<task id>/package-lock.json"),
+            },
+        },
+        "required": ["path"],
+    },
+)
+async def _npm_lockfile(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    """Write the lockfile the resolver produces.
+
+    v2.2.318. A lockfile is the RESOLVER'S output: the transitive closure
+    of the dependency tree and the registry's own integrity hashes. A
+    model cannot type it -- measured on the customer's own package.json it
+    is 382 packages and 184 893 bytes -- and it cannot be faked, because
+    the integrity hashes are the SHA-512 of each tarball.
+
+    So the kernel runs npm itself, over the job's OWN package.json, and
+    writes npm's own output to the path the job owes. The kernel does
+    not invent the lockfile: it runs the resolver the customer will run.
+
+    The gates are the SAME gates ``write_file`` has, read by the SAME
+    readers: the path must be inside this job's folder, must not belong
+    to another job, must not be a file this job has already shipped, and
+    must be one of the deliverable's own files.
+    """
+    from . import npmlock
+    from . import paths as job_paths
+    raw_path = args.get("path")
+    if not raw_path:
+        return {"error": "npm_lockfile requires 'path'"}
+    company_id = str(getattr(ctx, "company_id", "") or "")
+    current_task = str(getattr(ctx, "current_task_id", "") or "")
+    rel_path, path_error = job_paths.normalize_write_path(
+        company_id, current_task, raw_path)
+    if path_error:
+        note = (f"{raw_path} is not a path this job may write to. "
+                f"{path_error}")
+        return {"error": note, "path": str(raw_path),
+                "refused": "path_outside_job", "note": note, "message": note}
+    path = _norm_rel(rel_path)
+    name = os.path.basename(path)
+    if not npmlock.is_a_lockfile(name):
+        note = (
+            f"{path} is not an npm lockfile. This tool produces "
+            f"{' or '.join(npmlock.LOCKFILE_NAMES)} -- the resolver's own "
+            "output for a package.json. A file with any other name is "
+            "written with write_file."
+        )
+        return {"error": note, "path": path, "refused": "not_a_lockfile",
+                "note": note, "message": note}
+    # v2.2.44: a job's folder belongs to that job.
+    parts = path.split("/")
+    if (current_task and len(parts) >= 2 and parts[0] == "jobs"
+            and parts[1] != current_task):
+        note = (
+            f"You asked for {path}, but that file belongs to another job "
+            f"({parts[1]}). This job is {current_task}, so its deliverable "
+            f"must be written to jobs/{current_task}/<file>. The file was "
+            f"NOT written."
+        )
+        return {"error": note, "path": path, "refused": "cross_job_path",
+                "note": note, "message": note}
+    # v2.2.44: a DELIVERED file is final.
+    if current_task and _settled_deliverable_path(ctx, current_task, path):
+        note = (
+            f"{path} has already shipped: the QC passed that deliverable. "
+            f"A delivered file is final and must not be overwritten. "
+            f"Write a NEW file, or do not write at all."
+        )
+        return {"error": note, "path": path,
+                "refused": "settled_deliverable", "note": note, "message": note}
+    # v2.2.142: a write that is NOT one of the deliverable's own files.
+    pinned = _pinned_output_path(ctx)
+    allowed = _declared_set_paths(ctx, pinned) if pinned else set()
+    if allowed:
+        if path not in allowed:
+            _set = _current_declared_set(ctx) or {}
+            _names = [str(n) for n in (_set.get("names") or [])
+                      if str(n or "").strip()]
+            note = (
+                f"{path} is not one of this deliverable's files. It was NOT "
+                f"written. This deliverable is ({', '.join(_names)}). Write "
+                f"the file of THIS piece, and only that one."
+            )
+            return {"error": note, "path": path, "refused": "out_of_set",
+                    "note": note, "message": note}
+    elif pinned and path != _norm_rel(pinned):
+        note = (
+            f"{path} is not this subtask's deliverable. It was NOT written. "
+            f"This subtask's deliverable is {pinned}."
+        )
+        return {"error": note, "path": path, "refused": "out_of_set",
+                "note": note, "message": note}
+    # v2.2.9: a worker writes its deliverable ONCE per turn.
+    _wrote = ctx.turn_written_paths
+    if _wrote is None:
+        _wrote = set()
+        ctx.turn_written_paths = _wrote
+    if path in _wrote:
+        note = (
+            f"{path} was already written in this turn. Do NOT call "
+            "npm_lockfile again for THIS file. The file on disk is the "
+            "deliverable."
+        )
+        return {"path": path, "note": note, "message": note}
+    base = _workspace_root(company_id)
+    target = base / path
+    job_dir = job_paths.job_dir(company_id, current_task)
+    try:
+        result = await npmlock.resolve_lockfile(job_dir, target)
+    except Exception as exc:  # noqa: BLE001 -- the network can fail
+        note = (f"The lockfile was NOT written: {type(exc).__name__}: {exc}")
+        return {"error": note, "path": path, "note": note, "message": note}
+    if result.get("error"):
+        note = str(result.get("error"))
+        return {"error": note, "path": path, "note": note, "message": note}
+    _wrote.add(path)
+    note = (
+        f"Wrote {path}: {result.get('bytes')} bytes, "
+        f"{result.get('packages')} packages in the closure, "
+        f"{result.get('integrity')} of them with an integrity hash. It was "
+        f"resolved by npm from the job's own package.json. Do NOT write it "
+        f"again; hand it to the QC."
+    )
+    out: dict[str, Any] = dict(result)
+    out["path"] = path
+    out["note"] = note
+    out["message"] = note
+    return out
+
+
+@tool(
     name="check_deliverable",
     description=(
         "Check the deliverable you just wrote for internal consistency, "
@@ -11406,6 +11592,10 @@ BUILTIN_TOOLS: list[Tool] = [
     _send_message, _read_messages, _update_task,
     _create_subtask, _submit_plan,
     _ping_user, _write_file, _read_file, _run_python,
+    # v2.2.318: the lockfile is the RESOLVER's output, so the resolver
+    # writes it. A model cannot type 382 packages of transitive closure
+    # with the registry's integrity hashes -- and it cannot fake them.
+    _npm_lockfile,
     # v2.2.15: the QC's dedicated way to rule. The QC used to have to
     # read_file + send_message(kind="response"); on the live run it
     # read the same file three times and the turn was killed before it

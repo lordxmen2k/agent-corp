@@ -958,7 +958,138 @@ def _role_for_an_owed_file(name: str, last_role: str) -> str:
     return role
 
 
-def _owed_file_plan_items(tasks: Any, task_id: str) -> list[dict[str, Any]]:
+#: The suffixes of the files whose bytes are NOT text. ``write_file``
+#: writes text, so a brief that says "write it with write_file" is a lie
+#: for one of these -- and a worker that believes it produces a file with
+#: the right NAME and the wrong bytes.
+BINARY_FILE_SUFFIXES = (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".avif",
+    ".pdf", ".zip", ".gz", ".tar", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+    ".mp3", ".mp4", ".webm", ".wasm",
+)
+
+
+def _is_a_binary_file(name: str) -> bool:
+    """True when the file's bytes are NOT text.
+
+    v2.2.318. ``write_file`` writes UTF-8 text, so it cannot produce a
+    PNG, a font or an archive: the bytes it would write are not the
+    bytes the file claims to hold. A file with the right NAME and the
+    wrong bytes is worse than a missing file, because the package check
+    cannot see it -- the file IS there.
+    """
+    text = str(name or "").lower()
+    return text.endswith(BINARY_FILE_SUFFIXES)
+
+
+def _is_a_lockfile(name: str) -> bool:
+    """True when the file is one of npm's lockfiles.
+
+    v2.2.318. ONE reader: ``npmlock.is_a_lockfile``. The kernel asks
+    "is this a lockfile" in three places -- the guidance, the owed-file
+    brief and the write gate -- and they must not drift, so they all ask
+    the same module.
+    """
+    from . import npmlock
+    return npmlock.is_a_lockfile(name)
+
+
+def _how_to_write_the_file(rel: str) -> str:
+    """The one sentence that says HOW to write this file.
+
+    v2.2.318. ``write_file`` writes TEXT. For a binary deliverable it
+    cannot produce the file at all, so a sentence that says "write it with
+    write_file" sends the worker to a tool that cannot do the job -- and
+    the file it produces has the right NAME and the wrong bytes, which
+    is worse than a missing file because nothing can see it.
+
+    So the sentence names the tool that CAN write it: ``run_python``,
+    which runs in the job's own folder.
+
+    v2.2.318. And for a LOCKFILE there is a third answer, because a
+    lockfile's content is not authored at all: it is the resolver's
+    output. The QC's own verdict on the customer's lockfile said it
+    lists only the direct deps, with no transitive closure and no
+    integrity hashes, so ``npm ci`` aborts -- and the full closure of
+    this project's dependencies is 382 packages and 184 893 bytes of
+    real integrity hashes. No model types that, and a model that tries
+    produces a lockfile that does not install.
+    """
+    target = str(rel or "")
+    if _is_a_binary_file(target):
+        return (
+            " Write the file NOW: write the real BYTES to that exact path "
+            "with run_python -- it runs in this job's own folder -- "
+            "because write_file writes TEXT and cannot produce a "
+            f"{target.rsplit('.', 1)[-1]} file."
+        )
+    if _is_a_lockfile(target):
+        return (
+            f" Write the file NOW: call npm_lockfile(path=\"{target}\") -- "
+            "it runs the REAL npm over this job's own package.json and "
+            "writes the lockfile npm produces (the whole transitive "
+            "closure, with the registry's integrity hashes). You cannot "
+            "type this file: a hand-written lockfile does not install."
+        )
+    return (
+        f" Write the file NOW, in ONE call: write_file(path=\"{target}\", "
+        f"content=...) with the finished file."
+    )
+
+
+def _binary_file_note(name: str) -> str:
+    """How to write a file whose bytes are not text.
+
+    v2.2.318. The owed-file brief tells the worker to write the file with
+    ``write_file``. That is true for a source file and FALSE for a PNG:
+    ``write_file`` writes text, so a worker that follows the brief
+    produces a file named ``icon-192.png`` whose bytes are not a PNG, and
+    the package check -- which asks whether the file is THERE -- passes a
+    broken image to the customer.
+
+    So the brief says what is true for a binary file: ``run_python``
+    runs in the job's own folder, and the real bytes are written with it.
+    """
+    text = str(name or "").lower()
+    if not text.endswith(BINARY_FILE_SUFFIXES):
+        return ""
+    return (
+        " This file is BINARY: write_file writes text, so it cannot produce"
+        " this file. Use run_python -- it runs in this job's own folder --"
+        " to write the real bytes to that exact path, and make them the"
+        " real thing the file claims to be (a real PNG, a real font, a"
+        " real archive). A file with the right NAME and the wrong bytes is"
+        " a broken deliverable."
+    )
+
+
+def _lockfile_note(name: str) -> str:
+    """How to write a file whose content is the RESOLVER'S OUTPUT.
+
+    v2.2.318. A lockfile is not authored: it is what npm writes when it
+    resolves a dependency tree. The owed-file brief used to tell the
+    worker to write it with ``write_file``, and that instruction is a
+    dead end -- the content is 382 packages of transitive closure with
+    the registry's own integrity hashes, so the worker's best effort is
+    a lockfile that ``npm ci`` refuses.
+
+    So the brief names the resolver: one call, and the file npm itself
+    produces lands on disk.
+    """
+    if not _is_a_lockfile(name):
+        return ""
+    return (
+        " This file is a LOCKFILE: its content is not yours to write -- it"
+        " is the npm resolver's output (the whole transitive closure of"
+        " package.json, with the registry's integrity hashes). Call"
+        " npm_lockfile(path=...) with the exact path and the real"
+        " lockfile is written there. A hand-written lockfile does not"
+        " install, and the QC will reject it."
+    )
+
+
+def _owed_file_plan_items(tasks: Any, task_id: str,
+                          company_id: str = "") -> list[dict[str, Any]]:
     """The plan items for the DECLARED files that no piece owns.
 
     v2.2.225. THE JOB OWES FILES NOBODY IS WORKING ON.
@@ -978,6 +1109,13 @@ def _owed_file_plan_items(tasks: Any, task_id: str) -> list[dict[str, Any]]:
     that is already locked. Without it the rescue produced a plan the
     lock refused, which is what the kernel's own first rescue did
     (v2.2.176).
+
+    v2.2.318. THE OWED SET IS CLOSED UNDER THE DELIVERABLE'S OWN
+    REFERENCES. The declared files are what the customer named; the
+    assets the job's own manifests name are files the job owes as well,
+    and without them there is no plan item and no piece -- so the icon a
+    web manifest points at was owed by nobody and could not be written
+    even if somebody had tried.
     """
     try:
         from . import brief as brief_contract
@@ -985,11 +1123,19 @@ def _owed_file_plan_items(tasks: Any, task_id: str) -> list[dict[str, Any]]:
         parent = tasks.get(str(task_id or "")) if tasks is not None else None
         contract = brief_contract.contract_for(
             getattr(parent, "spec", None) or {})
-        declared = contract.get("required_files") or []
+        declared = list(contract.get("required_files") or [])
     except Exception:  # noqa: BLE001
         log.exception("could not read the declared files of %s",
                       str(task_id or "")[:8])
         return []
+    # v2.2.318: the files the job's own manifests name.
+    try:
+        from .paths import manifest_owed_files
+        declared += manifest_owed_files(company_id, str(task_id or ""),
+                                        declared)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the manifest-named files of %s",
+                      str(task_id or "")[:8])
     if not declared:
         return []
     try:
@@ -1028,7 +1174,7 @@ def _owed_file_plan_items(tasks: Any, task_id: str) -> list[dict[str, Any]]:
                 f"set -- and write it to that exact path with write_file. "
                 f"The file may not exist yet: that is why you are writing "
                 f"it, so do not read it first. A file that is missing is a "
-                f"deliverable that failed."
+                f"deliverable that failed." + _binary_file_note(name) + _lockfile_note(name)
             ),
         }
         if entry.get("subtask_id"):
@@ -1141,7 +1287,7 @@ def _replacement_rescue_plan(tasks: Any, task_id: str,
     # v2.2.223 build: ``app.js`` had seventeen pieces over the job's life
     # and every one of them was superseded. Nothing failed, the plan was
     # empty, and the file was never written.
-    owed_items = _owed_file_plan_items(tasks, task_id)
+    owed_items = _owed_file_plan_items(tasks, task_id, company_id)
     if not replacements:
         return owed_items
     # v2.2.202. A FILE A RUNNING PIECE OWNS IS NOT OWED WORK.
@@ -4973,23 +5119,28 @@ class Agent:
         target = job_paths.job_rel_path(job_id, name) if name else str(rel)
         if not target or target.endswith("/"):
             target = str(rel)
+        # v2.2.318. A BINARY FILE IS WRITTEN BY THE TOOL THAT CAN WRITE IT.
+        #
+        # write_file writes TEXT. For a PNG it writes text under a .png
+        # name, and the customer receives a file that is not an image --
+        # so the guidance that says "write_file(path=..., content=...)" is
+        # a dead end for a binary deliverable, and a dead end the worker
+        # cannot see: it follows the instruction and the bytes are wrong.
+        how = _how_to_write_the_file(target)
         if on_disk and rejected:
             return (
                 "The file on disk is the version the QC REJECTED: "
                 f"{target}. Your piece is to produce a NEW version of "
-                "that file, so the bytes must CHANGE. Write a different "
-                f"file now: write_file(path=\"{target}\", content=...) "
-                "with the fixes the reviewer asked for. Writing the same "
-                "content again is the same rejection again."
+                f"that file, so the bytes must CHANGE. {how} "
+                "Writing the same content again is the same rejection again."
             )
         if on_disk:
             return (
                 "The file on disk is the OLD version of the file your "
                 f"piece owes: {target}. It has not changed during this "
                 "turn, and your piece is to produce a NEW version of it, "
-                "so the bytes must CHANGE. Write the file now: "
-                f"write_file(path=\"{target}\", content=...) with the "
-                "finished file. Do not run another script to look at the "
+                f"so the bytes must CHANGE. {how} "
+                "Do not run another script to look at the "
                 "project: read what you need in ONE call, then write that "
                 "file. The reviewer only ever sees the bytes on disk."
             )
@@ -4997,8 +5148,7 @@ class Agent:
             "Your piece is ONE FILE and it is NOT on disk yet: "
             f"{target}. Nothing you have run so far produced it. The "
             "customer receives the FILE, not what a script printed. "
-            f"Your next tool call must be write_file(path=\"{target}\", "
-            "content=...) with the finished file. Do not run another "
+            f"{how} Do not run another "
             "script to look at the project: read what you need, then "
             "write that file. When it is on disk, hand it to the QC."
         )
@@ -5056,6 +5206,22 @@ class Agent:
         if current != self._piece_file_start:
             self._piece_file_written = True
             return None
+        # v2.2.318. A BINARY FILE IS PRODUCED BY THE SCRIPT, NOT BY
+        # write_file.
+        #
+        # The refusal below says "a script cannot produce your file" --
+        # and for a TEXT file that is true: write_file can. For a PNG it
+        # is FALSE: write_file writes text, so it cannot produce one
+        # either, and the refusal would send the worker to a tool that
+        # cannot do the job. A refusal that names a DIFFERENT action is a
+        # loop being bought (v2.2.142).
+        #
+        # So the script is NOT refused for a binary deliverable. The file
+        # still has to MOVE, which is what the nag and the turn-end check
+        # are for: a script that prints and does not write has produced
+        # nothing, exactly like a read that prints and does not write.
+        if name == "run_python" and _is_a_binary_file(rel):
+            return None
         # v2.2.256. The same state the note uses, so the refusal and the
         # note cannot tell the worker two different things about the
         # same file.
@@ -5069,9 +5235,7 @@ class Agent:
                 "run. You have read %d files already, and the file you "
                 "owe is not one of them. " % self._piece_file_reads
             ) + note + (
-                " You have what you need. Write the file NOW, in ONE call: "
-                "write_file(path=\"%s\", content=...) with the finished "
-                "file." % rel
+                " You have what you need." + _how_to_write_the_file(rel)
             )
         else:
             note = (

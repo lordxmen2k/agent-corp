@@ -27,7 +27,7 @@ deterministic_checks:
   file_exists: true
   min_words: 10
   no_banned_phrases: [TODO, FIXME, placeholder, TBD, xxx, lorem ipsum]
-tools: [send_message, update_task, write_file, read_file]
+tools: [send_message, update_task, write_file, read_file, npm_lockfile]
 approval: none
 thinking: false
 guidance: |
