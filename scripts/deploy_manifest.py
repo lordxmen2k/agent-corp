@@ -83,6 +83,12 @@ PAIRS: list[tuple[str, str]] = [
     # exists only on the developer's machine (the v2.2.133 lesson), so the
     # resolver ships with the kernel.
     ("agentkernel/agentkernel/npmlock.py", f"{KERNEL}/npmlock.py"),
+    # v2.2.320: A FILE THE DELIVERABLE POINTS AT. The one reader of what a
+    # tool's config flag means -- the write gate, the plan and the batch
+    # check all go through it, so they cannot disagree about what the job
+    # owes. A module the kernel imports at run time and the image does not
+    # carry is a feature that exists only on the developer's machine.
+    ("agentkernel/agentkernel/configcheck.py", f"{KERNEL}/configcheck.py"),
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),

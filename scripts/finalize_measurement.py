@@ -185,18 +185,36 @@ RUNS: list[tuple[str, str | None]] = [
     # the runner's first brief finished, so the runner was cancelled and
     # no brief of it had flushed a report: the row is a GAP.
     ("v2.2.317", None),
-    # v2.2.318: the FINAL run, on the build that ships: the six briefs --
+    # v2.2.318: the run that was NEVER STARTED. It was measuring the
+    # v2.2.318 build, and the customer's own job -- still running on that
+    # same build -- found a FOURTH defect: the provider cut a stream off
+    # WITHOUT a finish reason, the kernel did not know that was a cut-off,
+    # and it WROTE the half of the answer the provider had sent -- so two
+    # of the thirty files the customer named do not compile. The fix
+    # batch (v2.2.319) replaced that build before the runner started, so
+    # there is no report and no number: the row is a GAP.
+    ("v2.2.318", None),
+    # v2.2.319: the run that was NEVER STARTED. It was measuring the
+    # v2.2.319 build, and the customer's own job -- still running on that
+    # same build -- found a FIFTH defect: the deliverable POINTS AT a file
+    # the package does not hold (``playwright.config.ts`` runs
+    # ``npx vite --config frontend/vite.config.ts``), the contract did not
+    # know about it, and the QC could not pass the job while the file was
+    # missing. The fix batch (v2.2.320) replaced that build before the
+    # runner started, so there is no report and no number: the row is a
+    # GAP.
+    ("v2.2.319", None),
+    # v2.2.320: the FINAL run, on the build that ships: the six briefs --
     # the customer's Neuragreet brief FIRST and then the same five
-    # standard ones -- on the build that carries the five fixes this
-    # measurement cycle found (a job that is still working is not asked
-    # to re-plan, a package holds every file its manifest names, a
-    # hollow verdict cannot come back wrapped, a file the customer named
-    # is a file the job owes, and the contract is closed under the
-    # deliverable's own references).
+    # standard ones -- on the build that carries the fixes this
+    # measurement cycle found (the client sees a stream that ended without
+    # a finish reason, a cut-off answer may not write the deliverable, a
+    # long file can be written in parts, and the contract is closed under
+    # the config files the deliverable points at).
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.318", "evals/live-report-stress-v2318.json"),
+    ("v2.2.320", "evals/live-report-stress-v2320.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -220,11 +238,11 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.318"
-FINAL_REPORT = "evals/live-report-stress-v2318.json"
+FINAL_LABEL = "v2.2.320"
+FINAL_REPORT = "evals/live-report-stress-v2320.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.318"
+FINAL_BUILD = "v2.2.320"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -277,7 +295,12 @@ FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"file the job owes, and whose contract is CLOSED UNDER THE "
               f"deliverable's own references, so a file the manifest NAMES "
               f"is a file the job owes too, and so a binary file is "
-              f"written as binary).")
+              f"written as binary, and whose client SEES a stream that "
+              f"ended without a finish reason, and whose cut-off answer "
+              f"may not WRITE the deliverable, and whose long file can be "
+              f"written in parts, and whose contract is CLOSED UNDER THE "
+              f"config files the deliverable POINTS AT, so a file the "
+              f"deliverable itself names is a file the job owes).")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.

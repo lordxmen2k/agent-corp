@@ -5409,12 +5409,12 @@ def _batch_items_for_a_job(ctx: Any, task_id: str,
     # The check and the plan must read the SAME owed set, or the job owes
     # a file that no plan may carry.
     try:
-        from .paths import manifest_owed_files
-        declared += manifest_owed_files(
+        from .paths import closure_owed_files
+        declared += closure_owed_files(
             str(getattr(ctx, "company_id", "") or ""), str(task_id or ""),
             declared)
     except Exception:  # noqa: BLE001
-        log.exception("could not read the manifest-named files of %s",
+        log.exception("could not read the closure of %s",
                       str(task_id)[:8])
     if not declared:
         return None
@@ -7165,12 +7165,22 @@ def _atomic_write(path: Any, content: str) -> None:
 
 @tool(
     name="write_file",
-    description="Write a text file inside the company's volume (e.g., a draft).",
+    description=(
+        "Write a text file inside the company's volume (e.g., a draft). "
+        "To write a file that is longer than one message can carry, write "
+        "the first part with this tool and every part after it with "
+        "append=true."
+    ),
     parameters={
         "type": "object",
         "properties": {
             "path": {"type": "string"},
             "content": {"type": "string"},
+            "append": {
+                "type": "boolean",
+                "description": ("add the content to the end of the file "
+                                "instead of replacing it"),
+            },
         },
         "required": ["path", "content"],
     },
@@ -7183,6 +7193,8 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         return {"error": "write_file requires 'path'"}
     if content is None:
         return {"error": "write_file requires 'content'"}
+    # v2.2.319. A LONG FILE IS WRITTEN IN PARTS.
+    append_mode = bool(args.get("append"))
     # Write to the company volume's WORKSPACE/ dir (the agent's working
     # area). v2.2.137: the volume is not computed HERE any more. ONE
     # resolver (agentkernel.paths) says where this company lives, so
@@ -7441,6 +7453,50 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         }
     p = base / path
     p.parent.mkdir(parents=True, exist_ok=True)
+    # v2.2.319. THE APPEND.
+    #
+    # The provider's answer can be cut off in the middle of a long file
+    # (v2.2.319), and a file that stops in the middle of a line is a
+    # broken deliverable. So a long file is written in PARTS: the first
+    # part with write_file(path=..., content=...), every part after it with
+    # write_file(path=..., content=..., append=true).
+    #
+    # The gates ABOVE still apply -- inside this job's folder, not another
+    # job's, not a file this job has already shipped, and one of the
+    # deliverable's own files. An append is not a way around the
+    # contract.
+    #
+    # The draft rules do NOT apply, because an append is not a re-draft:
+    # it adds to the file, it does not replace it. And the file is NOT
+    # handed to the QC here: an append is by definition not the whole
+    # file, so the QC must not be given half of it. The worker hands it
+    # over when it is whole.
+    if append_mode:
+        try:
+            with open(p, "a", encoding="utf-8", newline="") as fh:
+                fh.write(content)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as exc:
+            note = (f"{path} could not be appended to: {exc}. Nothing was "
+                    f"written.")
+            return {"error": note, "path": path, "note": note,
+                    "message": note}
+        added = len(content.encode("utf-8"))
+        total = p.stat().st_size if p.is_file() else added
+        note = (
+            f"Appended {added} bytes to {path}; the file is now {total} "
+            f"bytes. If the file is not whole yet, append the next part the "
+            f"same way, and hand it to the QC when it IS whole."
+        )
+        return {
+            "path": str(p),
+            "appended": True,
+            "bytes_appended": added,
+            "total_bytes": total,
+            "note": note,
+            "message": note,
+        }
     # ---- v2.2.32: keep the best draft ----
     #
     # The pinned deliverable is not "the file the worker wrote last"; it is
@@ -8923,8 +8979,9 @@ def _declared_set(ctx: Any, pinned: str, sub: Any = None) -> tuple[set[str], str
         #
         # The set above is what the customer's words named. A deliverable
         # can name a file the contract never mentioned -- a web manifest
-        # names its icons -- and a file outside the set may not be written,
-        # so the job owed an asset nobody could produce.
+        # names its icons, and a test config names the build config it
+        # runs -- and a file outside the set may not be written, so the job
+        # owed an asset nobody could produce.
         #
         # Live proof -- the customer's LumiGreet job (44c4247c) on the
         # v2.2.317 build: ``frontend/public/manifest.webmanifest`` names
@@ -8932,10 +8989,15 @@ def _declared_set(ctx: Any, pinned: str, sub: Any = None) -> tuple[set[str], str
         # "/icons/icon-maskable-512.png", none of them is in the package,
         # and every attempt to write one was refused as a file that is not
         # one of the deliverable's files. The job could not ship.
+        #
+        # v2.2.320: the same rule, one pointer further -- the config files
+        # the deliverable's own files POINT AT (a tool's ``--config``
+        # flag). One reader, so the write gate, the plan and the batch
+        # check cannot disagree about what the job owes.
         try:
-            from .paths import manifest_owed_files
-            for extra in manifest_owed_files(ctx.company_id, parent_id,
-                                             required):
+            from .paths import closure_owed_files
+            for extra in closure_owed_files(ctx.company_id, parent_id,
+                                            required):
                 rel_extra = _norm_rel(f"{folder}/{extra}")
                 if rel_extra:
                     out.add(rel_extra)

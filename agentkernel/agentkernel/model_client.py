@@ -298,7 +298,8 @@ def _publish_answer(context: dict[str, str], text: str, model: str) -> None:
 #: v2.2.155. The provider is explicit about it: ``length`` is what it
 #: returns when the answer ran into the output cap. The kernel used to
 #: treat that as a finished answer.
-_TRUNCATED_FINISH_REASONS = ("length", "max_tokens", "max_output_tokens")
+_TRUNCATED_FINISH_REASONS = ("length", "max_tokens", "max_output_tokens",
+                              "incomplete")
 
 
 def _is_truncated_response(resp: "ModelResponse") -> bool:
@@ -3258,6 +3259,29 @@ class RealModelClient:
         text = "".join(text_parts)
         if "</think>" in text:
             text = text.split("</think>", 1)[1].lstrip()
+        # v2.2.319. A STREAM THAT ENDS WITHOUT A FINISH REASON DID NOT
+        # ARRIVE WHOLE.
+        #
+        # The provider's OpenAI-compatible protocol ends every stream with a
+        # chunk carrying ``choices[0].finish_reason``. So a stream that
+        # produced an answer and NO finish reason was cut off -- the
+        # connection died, the gateway closed the body, the output cap was
+        # hit without the reason arriving.
+        #
+        # Live proof, 2026-11-22, on the customer's own LumiGreet job
+        # (44c4247c): the Programmer's ``write_file`` carried 35 648 bytes
+        # of ``tests/e2e/flows.spec.ts`` and stopped in the middle of a
+        # line -- "const pwned = await page.evaluate(() => (window as
+        # unknown as Record<string," -- and the kernel WROTE IT, because
+        # the provider never said the answer was cut off. The company's own
+        # log covers 00:47 to 10:45 and holds exactly ONE truncation event,
+        # for a different call. The customer's file did not compile.
+        #
+        # So the kernel now says what it knows: the answer is incomplete.
+        # Without this the cut-off is invisible, and a file that stops in
+        # the middle of a line is the deliverable the customer receives.
+        if not finish and (text_parts or calls):
+            finish = "incomplete"
         tool_calls: list[ToolCall] = []
         for index in sorted(calls):
             slot = calls[index]
@@ -3391,7 +3415,10 @@ class RealModelClient:
                     output_tokens=getattr(r.usage, "completion_tokens", 0) or 0,
                 ),
                 model=model,
-                finish_reason=choice.finish_reason or "",
+                # v2.2.319. The same rule as the stream: an answer with no
+                # finish reason did not arrive whole.
+                finish_reason=(choice.finish_reason
+                               or ("incomplete" if (text or tool_calls) else "")),
                 extra=extra,
             )
 

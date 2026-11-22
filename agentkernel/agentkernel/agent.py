@@ -1128,13 +1128,15 @@ def _owed_file_plan_items(tasks: Any, task_id: str,
         log.exception("could not read the declared files of %s",
                       str(task_id or "")[:8])
         return []
-    # v2.2.318: the files the job's own manifests name.
+    # v2.2.320: the files the job's own manifests name and the config files
+    # its own files point at -- ONE reader, so the plan and the write gate
+    # cannot disagree about what the job owes.
     try:
-        from .paths import manifest_owed_files
-        declared += manifest_owed_files(company_id, str(task_id or ""),
-                                        declared)
+        from .paths import closure_owed_files
+        declared += closure_owed_files(company_id, str(task_id or ""),
+                                       declared)
     except Exception:  # noqa: BLE001
-        log.exception("could not read the manifest-named files of %s",
+        log.exception("could not read the closure of %s",
                       str(task_id or "")[:8])
     if not declared:
         return []
@@ -2791,8 +2793,10 @@ class Agent:
                     self.bus.crutch_counters.get("model_response_truncated", 0) + 1
                 )
                 log.warning(
-                    "%s: the model response was cut off by the output "
-                    "limit (truncation %d)", self.config.role, self._truncations,
+                    "%s: the model response was cut off by %s (truncation %d)",
+                    self.config.role,
+                    _cut_off_cause(getattr(resp, "finish_reason", "")),
+                    self._truncations,
                 )
                 if self._truncations > MAX_TURN_TRUNCATIONS:
                     # The model keeps getting cut off. End the turn with
@@ -2800,7 +2804,8 @@ class Agent:
                     # what is on disk.
                     self._turn_stopped = True
                     self._turn_stop_reason = (
-                        f"the model response was cut off by the output limit "
+                        f"the model response was cut off by "
+                        f"{_cut_off_cause(getattr(resp, 'finish_reason', ''))} "
                         f"{self._truncations} times")
                     self._set_state("waiting", self._turn_stop_reason)
                     break
@@ -2820,10 +2825,13 @@ class Agent:
                 else:
                     self._append_history(ctx, {
                         "role": "user",
-                        "content": _CUT_OFF_CONTINUATION,
+                        "content": _CUT_OFF_CONTINUATION.format(
+                            cause=_cut_off_cause(
+                                getattr(resp, "finish_reason", ""))),
                     })
-                    self._set_state("talking",
-                                    "response cut off by the output limit")
+                    self._set_state(
+                        "talking", "response cut off by " + _cut_off_cause(
+                            getattr(resp, "finish_reason", "")))
                     continue
 
             # Stuck detection
@@ -3092,7 +3100,28 @@ class Agent:
                         self._piece_explore_refusals += 1
                         self._piece_explore_refusals_in_response += 1
                     else:
-                        out = await self._execute_tool(tc, event)
+                        # v2.2.319. A CUT-OFF RESPONSE MAY NOT WRITE THE
+                        # DELIVERABLE.
+                        #
+                        # The response was cut off, so the ARGUMENTS of the
+                        # call are what the cut damaged: the provider closed
+                        # the JSON, so a half-written file arrives as a
+                        # valid string that stops in the middle of a line.
+                        # Writing it would put a broken file where the
+                        # customer expects a finished one -- and NOTHING
+                        # can see it, because the package check asks
+                        # whether the file is THERE, and it IS there.
+                        #
+                        # So the write is REFUSED and the refusal names the
+                        # one thing to do instead. A READ is still allowed
+                        # (v2.2.156): a half-read file is still the file.
+                        if (cut_off_with_action
+                                and tc.name in _CUT_OFF_WRITE_TOOLS):
+                            out = _cut_off_write_refusal(
+                                tc, _cut_off_cause(
+                                    getattr(resp, "finish_reason", "")))
+                        else:
+                            out = await self._execute_tool(tc, event)
                     # v2.2.246: THE TURN MUST END WITH ITS FILE.
                     #
                     # A successful tool call is not PROGRESS when the
@@ -3633,10 +3662,13 @@ class Agent:
                 if cut_off_with_action:
                     self._append_history(ctx, {
                         "role": "user",
-                        "content": _CUT_OFF_CONTINUATION,
+                        "content": _CUT_OFF_CONTINUATION.format(
+                            cause=_cut_off_cause(
+                                getattr(resp, "finish_reason", ""))),
                     })
-                    self._set_state("talking",
-                                    "response cut off by the output limit")
+                    self._set_state(
+                        "talking", "response cut off by " + _cut_off_cause(
+                            getattr(resp, "finish_reason", "")))
                 # Checkpoint after every round
                 self.checkpoint()
                 continue
@@ -7652,7 +7684,33 @@ def _counts_as_stuck_error(out: Any) -> bool:
 # finished turn.
 _TRUNCATED_FINISH_REASONS = frozenset({
     "length", "max_tokens", "max_output_tokens", "output_truncated",
+    # v2.2.319: the provider's stream ended before the answer did.
+    "incomplete",
 })
+
+# v2.2.319. THE TOOLS A CUT-OFF RESPONSE MAY NOT RUN.
+#
+# v2.2.156 says "a call is not half a call": when the provider cut the
+# answer off but it still carried a usable call, the kernel executes the
+# call and asks for the rest afterwards. That is right for a READ -- a
+# half-read file is still the whole file.
+#
+# It is WRONG for a WRITE. The arguments of a cut-off call are exactly
+# what the cut damaged: the provider closed the JSON, so the content
+# arrives as a valid string that stops in the middle of a line. The
+# kernel writes it, the file is on disk, the package check sees it, and
+# the customer receives a file that does not compile.
+#
+# Live proof, 2026-11-22, on the customer's own LumiGreet job
+# (44c4247c): ``tests/e2e/flows.spec.ts`` was written with 35 648 bytes
+# that stop at "const pwned = await page.evaluate(() => (window as
+# unknown as Record<string," -- and ``frontend/src/App.tsx`` stops at
+# "value={token". The project's own typecheck reports 6 errors in one and
+# 1 in the other.
+#
+# So a cut-off response may not WRITE. It is refused, and the refusal
+# names the one thing to do instead.
+_CUT_OFF_WRITE_TOOLS = frozenset({"write_file"})
 
 # How many times one turn may be cut off before the kernel stops
 # trying to continue it. Continuing is right ONCE; a model that is
@@ -7670,16 +7728,64 @@ MAX_TURN_TRUNCATIONS = 3
 # left undone). The second one is sent AFTER the tool result, because a
 # tool result answers a tool call.
 _CUT_OFF_CONTINUATION = (
-    "Your previous response was CUT OFF by the output "
-    "token limit. It is incomplete. Continue exactly "
-    "where you stopped. If you were writing a file, "
-    "the file on disk is truncated -- finish it and "
-    "write the whole thing.")
+    "Your previous response was CUT OFF by {cause}. It is incomplete: what "
+    "you sent stops in the middle. If the cut damaged a file, that file was "
+    "NOT written -- write it again so that it arrives whole. Otherwise "
+    "continue exactly where you stopped.")
 
 
 def _is_truncated(finish_reason: str) -> bool:
     """True when the provider cut the response off mid-way."""
     return str(finish_reason or "").strip().lower() in _TRUNCATED_FINISH_REASONS
+
+
+def _cut_off_cause(finish_reason: str) -> str:
+    """WHY the answer was cut off -- said honestly, because the two causes
+    need different words.
+
+    v2.2.319. The provider usually says "length": the model ran into the
+    output cap. But a stream that ends WITHOUT a finish reason was cut off
+    by something else -- the connection died, the gateway closed the body
+    -- and telling the worker "you hit the output limit" when it did not
+    is a lie that sends it to make the file shorter for no reason.
+    """
+    reason = str(finish_reason or "").strip().lower()
+    if reason == "incomplete":
+        return ("the provider's connection ended before the answer did "
+                "(the answer is incomplete)")
+    return "the output token limit"
+
+
+def _cut_off_write_refusal(tc: Any, cause: str) -> dict[str, Any]:
+    """The refusal for a write the provider cut off.
+
+    v2.2.319. A refusal that names a DIFFERENT action is a loop being
+    bought (v2.2.142), so this one names the ONE thing to do: write the
+    file again, and write it so it arrives whole.
+
+    The file was NOT written, and the worker is told so plainly: the
+    bytes it sent stop in the middle of a line, and a file that stops in
+    the middle of a line is a broken deliverable.
+    """
+    path = str((getattr(tc, "arguments", None) or {}).get("path") or "")
+    note = (
+        f"Your last response was CUT OFF by {cause}, so the file you were "
+        f"writing never arrived whole and it was NOT written. What you sent "
+        f"stops in the middle of a line, and a file that stops in the middle "
+        f"of a line is a broken deliverable -- the reviewer only ever sees "
+        f"the bytes on disk. Write it again, and write it so that it "
+        f"arrives WHOLE: if the file is longer than one message can carry, "
+        f"write it in parts -- the first part with "
+        f"write_file(path=\"{path}\", content=...) and every part after it "
+        f"with write_file(path=\"{path}\", content=..., append=true)."
+    )
+    return {
+        "error": note,
+        "path": path,
+        "refused": "cut_off_by_the_provider",
+        "note": note,
+        "message": note,
+    }
 
 
 def _parse_action(text: str) -> dict[str, Any]:

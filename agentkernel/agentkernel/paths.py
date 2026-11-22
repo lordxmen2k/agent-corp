@@ -1531,6 +1531,114 @@ def manifest_owed_files(company_id: str, task_id: str,
     return out
 
 
+def config_owed_files(company_id: str, task_id: str,
+                      declared: Any) -> list[str]:
+    """The config files the job's OWN files point at, as paths inside the job folder.
+
+    v2.2.320. THE CONTRACT IS CLOSED UNDER THE DELIVERABLE'S OWN POINTERS.
+
+    WHY THIS EXISTS
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.319 build, 2026-11-22. The customer's brief names thirty
+    files and one of them is ``playwright.config.ts``. The Programmer wrote
+    it, and line 216 of the file says::
+
+        return 'npx vite --config frontend/vite.config.ts';
+
+    So the deliverable POINTS AT ``frontend/vite.config.ts`` and the package
+    does not hold it. The QC failed the job on exactly that, and the job
+    could not fix it: the write gate did not allow the path, no piece was
+    planned for it, and the QC could not pass a job whose own test config
+    names a file that is not there.
+
+    THE RULE
+
+    A file the deliverable POINTS AT is a file the job owes.
+
+    The pointer is a TOOL'S CONFIG FLAG (``--config <path>``), and it is
+    read out of the deliverable's own bytes -- not out of a model's opinion
+    about what the tool might want. Only the CONFIG files are read (a
+    README may mention anything), and only a value that carries a config
+    file's suffix counts (a Playwright ``--project=desktop-chrome`` names a
+    project, not a file).
+    """
+    out: list[str] = []
+    names: list[str] = []
+    for raw in (declared or []):
+        name = job_relative_name(str(raw or ""), str(task_id or ""))
+        if name:
+            names.append(name)
+    if not names:
+        return out
+    try:
+        folder = job_dir(company_id, str(task_id or ""))
+    except Exception:  # noqa: BLE001 -- a missing volume is not a crash
+        return out
+    try:
+        if not folder.is_dir():
+            return out
+    except OSError:  # pragma: no cover -- unreadable mount
+        return out
+    try:
+        from . import configcheck
+    except Exception:  # noqa: BLE001
+        return out
+    known = {n.lower() for n in names}
+    for name in names:
+        if not configcheck.is_config_file(name):
+            continue
+        try:
+            path = folder / name
+            if not path.is_file():
+                continue
+            if path.stat().st_size > configcheck.MAX_CONFIG_BYTES:
+                continue
+            content = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        try:
+            refs = configcheck.referenced_config_paths(folder, name, content)
+        except Exception:  # noqa: BLE001
+            continue
+        for ref in refs:
+            key = str(ref or "").replace("\\", "/").strip("/")
+            if not key or key.lower() in known:
+                continue
+            known.add(key.lower())
+            out.append(key)
+    return out
+
+
+def closure_owed_files(company_id: str, task_id: str,
+                       declared: Any) -> list[str]:
+    """THE ONE READER of the files the deliverable OWES beyond the customer's words.
+
+    v2.2.320. The contract is closed under the deliverable's own references:
+    the assets its manifests name (v2.2.318) AND the config files its own
+    files point at (v2.2.320).
+
+    ONE reader, because the write gate, the plan and the batch check must
+    all ask the SAME question. A reader that the plan knows about and the
+    write gate does not is a job that owes a file nobody may write -- which
+    is exactly the deadlock v2.2.318 and v2.2.320 were both about.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for reader in (manifest_owed_files, config_owed_files):
+        try:
+            got = reader(company_id, task_id, declared)
+        except Exception:  # noqa: BLE001 -- a missing volume is not a crash
+            continue
+        for name in (got or []):
+            key = str(name or "").replace("\\", "/").strip("/")
+            if not key or key.lower() in seen:
+                continue
+            seen.add(key.lower())
+            out.append(key)
+    return out
+
+
 def owed_declared_files(tasks: Any, task_id: str,
                         declared: Any) -> list[dict[str, Any]]:
     """The DECLARED files that no live piece owns. ONE reader.

@@ -13236,6 +13236,205 @@ tree, every one of them an `AssertionError`.
 **No measurement changed.** Not one of the 38 eval briefs ships a
 lockfile, so the rule has nothing to act on there.
 
+### 10.225 A CUT-OFF RESPONSE NEVER PRODUCES THE DELIVERABLE (v2.2.319)
+
+**Problem. THE PROVIDER CUT OFF A FILE, AND THE KERNEL WROTE IT.**
+
+Found live on the customer's own job, measured on the deployed v2.2.318
+build, 2026-11-22. Two of the thirty files the customer named do not
+compile:
+
+* `frontend/src/App.tsx` (932 lines) ends in the middle of a JSX
+  attribute -- the last characters on disk are `value={token`;
+* `tests/e2e/flows.spec.ts` (968 lines) ends in the middle of an
+  expression -- the last characters on disk are
+  `const pwned = await page.evaluate(() => (window as unknown as Record<string,`.
+
+The project's own typecheck (real node, real `tsc`) reports **6 errors**
+in the first -- unclosed JSX at lines 915, 916, 921 and 925, and `</` and
+`}` expected at line 932 -- and **1** in the second, at 968:81.
+
+The cause is in the job's own record. The Programmer's `write_file` call
+carried **35 648 bytes** and stopped in the middle of a line. The
+provider's stream ended **without a finish reason**.
+
+And the kernel's truncation guard did not fire. The company's own log
+covers 00:47 to 10:45 (393 936 lines) and holds exactly ONE "cut off"
+event -- for a different call, the QC's `send_message` at 06:46. Nothing
+for the write.
+
+**Why the guard missed it. THE PROVIDER SAYS "LENGTH", OR IT SAYS
+NOTHING.**
+
+The kernel's rule was "the provider told us the answer was truncated",
+and the provider's own vocabulary is `length` (the output cap),
+`max_tokens` and `max_output_tokens`. A stream that ends with **no
+finish reason at all** was not in that list, so it passed as a COMPLETE
+answer -- with all of its content -- and the kernel wrote it.
+
+That is the worst shape this failure can take. The file is on disk. The
+package check asks whether the file is THERE, and it IS there. Nothing
+downstream can see that it stops in the middle of a line, so the job
+reports progress and the customer receives a file that does not compile.
+
+**The fix, in three parts.**
+
+**1. THE KERNEL SEES THE CUT-OFF.**
+
+The provider's OpenAI-compatible protocol ends every stream with a chunk
+carrying `choices[0].finish_reason`. So a stream that produced an answer
+and NO finish reason was cut off -- the connection died, the gateway
+closed the body, the output cap was hit without the reason arriving. The
+client now says so, in its own vocabulary: `finish = "incomplete"`. The
+one-shot path does the same.
+
+**2. A CUT-OFF RESPONSE MAY NOT WRITE.**
+
+v2.2.156 says "a call is not half a call": when the provider cut the
+answer off but it still carried a usable call, the kernel executes the
+call and asks for the rest afterwards. That is right for a READ -- a
+half-read file is still the whole file.
+
+It is WRONG for a WRITE, and the reason is precise: **the arguments of
+a cut-off call are exactly what the cut damaged.** The provider closed
+the JSON, so the content arrives as a valid string that stops in the
+middle of a line. Writing it puts a broken file where the customer
+expects a finished one.
+
+So `write_file` from a cut-off response is REFUSED. The refusal says
+what is true -- the file was NOT written, and what you sent stops in the
+middle of a line -- and it names the ONE thing to do, because a refusal
+that names a different action is a loop being bought (v2.2.142): write
+the file again so that it arrives whole, and if the file is longer than
+one message can carry, write it in parts.
+
+**3. A LONG FILE IS WRITTEN IN PARTS.**
+
+`write_file` grew an `append` parameter. The first part is written
+normally; every part after it is written with `append=true`. The gates
+are the gates `write_file` already had, read by the same readers: inside
+this job's folder, not another job's, not a file this job has already
+shipped, and one of the deliverable's own files. An append is not a way
+around the contract.
+
+Two things the append deliberately does NOT do. It does not trigger the
+draft-scoring rules -- an append adds to a file, it does not replace
+one. And it does not hand the file to the QC: an append is by definition
+not the whole file, so the QC must not be given half of it. The worker
+hands it over when it IS whole.
+
+**The wording is honest about the cause.**
+
+The provider usually says `length`: the model ran into the output cap. A
+stream that ended with no finish reason was cut off by something else.
+Telling the worker "you hit the output limit" when it did not is a lie
+that sends it to make the file shorter for no reason. So the cause is
+named, and the two causes read differently: "the output token limit" and
+"the provider's connection ended before the answer did (the answer is
+incomplete)".
+
+**Measured.**
+
+`agentkernel/tests/test_v2319_a_cut_off_response_never_produces_the_deliverable.py`
+-- **6 of 11 fail on the pre-fix tree** (`3af23b7`), every one of them on
+the assertion and not on an import. The 5 that pass are the old-case
+guards -- a cut-off READ still runs (v2.2.156), an ordinary write still
+writes, and a refusal still says what to do -- and they pass on both
+trees.
+
+**No measurement changed.** The append path is a new capability; the
+old path is untouched. The refusal fires only on a response the provider
+cut off, and no recorded eval run produced one.
+
+### 10.226 A FILE THE DELIVERABLE POINTS AT IS A FILE THE JOB OWES (v2.2.320)
+
+**Problem. THE DELIVERABLE POINTS AT A FILE THE PACKAGE DOES NOT HOLD.**
+
+Found live on the customer's own job, measured on the deployed v2.2.319
+build, 2026-11-22. The customer's brief names thirty files and one of them
+is `playwright.config.ts`. The Programmer wrote it, and line 216 of the
+file says this, verbatim:
+
+```ts
+return 'npx vite --config frontend/vite.config.ts';
+```
+
+So the deliverable POINTS AT `frontend/vite.config.ts` -- the Playwright
+web server is told to read it -- and the package does not hold it. The QC
+found it and failed the job on exactly that:
+
+```
+FAIL -- 2 must-fix defects in the delivered file set for job 44c4247c.
+(1) frontend/vite.config.ts DOES NOT EXIST on disk (read_file returns "file
+not found ... you have not written it"), yet package.json drives the web
+app with `vite build frontend` (build:web) and `vite frontend --host
+0.0.0.0 --port 5173` (dev:web) and typechecks with `--types node,vite/
+client`. Fix: write jobs/44c4247c-.../frontend/vite.config.ts with
+root:'frontend', plugins:[react()] (add @vitejs/plugin-react to
+devDependencies if absent), build.outDir:'dist', server:{port:5173,host:
+true}, base:'/' so the API can serve the built PWA from the single origin;
+do not read the file before writing it, then hand that path to QC.
+```
+
+**And the job could not fix it.** The contract is what the kernel enforces,
+and it was closed over the customer's words and the manifest's assets
+([10.222]). So:
+
+* the WRITE GATE did not allow the path, so every attempt to write it was
+  REFUSED as "not one of this deliverable's files";
+* the OWED reader did not know about it, so NO PIECE was planned for it;
+* the QC could not pass a job whose own test config names a file that is
+  not there -- and the job could not ship.
+
+**The rule. A FILE THE DELIVERABLE POINTS AT IS A FILE THE JOB OWES.**
+
+This is [10.214]'s rule, one pointer further. That section said "a file a
+MANIFEST points at must be in the package"; the manifest was only the first
+kind of pointer a deliverable has. A tool's `--config` flag is the second:
+it says "read this file", and a file the deliverable tells a tool to read
+has to be in the package.
+
+**The pointer is read out of the deliverable's own bytes.** Not out of a
+model's opinion about what the tool might want. That is the difference
+between this and every other widening of the contract: the pointer is
+DATA, and it is in the file the customer already has.
+
+**What is not a pointer.**
+
+* **A value that is not a config file.** `--project=desktop-chrome` names a
+  Playwright PROJECT and `--config=off` names nothing at all. Only a value
+  that carries a config file's suffix is a pointer.
+* **A path outside the package.** `--config /etc/nginx/nginx.conf` is the
+  machine's file, and a relative path that climbs out of the package
+  (`../../secrets.json`) is not this package's file either.
+* **A glob.** `--config '*.json'` names a set, and the kernel does not read
+  sets.
+* **A mention in prose.** A README may write "run it with --config
+  foo.json" as an example. Only the CONFIG files are read -- a README is
+  documentation, and documentation may mention anything.
+
+**One reader.** `paths.closure_owed_files` is the ONE reader of the
+closure: the assets the manifests name ([10.222]) AND the config files the
+deliverable points at (this section). The write gate, the plan and the
+batch check all read it. A reader that the plan knows about and the write
+gate does not is a job that owes a file nobody may write -- which is the
+deadlock both of these releases were about.
+
+**Measured.**
+`agentkernel/tests/test_v2320_a_file_the_deliverable_points_at_is_a_file_the_job_owes.py`
+-- **13 of 19 fail on the pre-fix tree** (`3af23b7`), every one of them on
+the assertion and not on an import. The 6 that pass are the old-case
+guards -- the reading itself (4 checks) and the two that must keep working
+(the customer's own files stay writable, and a plan may not add work the
+job does not owe) -- and they pass on both trees.
+
+**What it does to the measurement.** The rule adds a file to the contract
+only when a config file IN the deliverable points at a file that is not
+there. The reference deliverable of the LumiGreet brief ships no such
+pointer, so the rule fires only if a worker writes one. The rubric scores
+the files the brief NAMES and does not penalise an extra one, so the
+measurement's numbers are unaffected either way.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -13854,7 +14053,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.318** build -- the
+The final run is six briefs on the deployed **v2.2.320** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -13886,7 +14085,11 @@ UNION of what the customer wrote and what the structured spec adds, so a
 file the customer NAMED is a file the job owes, and whose contract is
 CLOSED UNDER THE deliverable's own references, so a file the manifest
 NAMES is a file the job owes too, and so a binary file is written as
-binary).
+binary, and whose client SEES a stream that ended without a finish
+reason, and whose cut-off answer may not WRITE the deliverable, and
+whose long file can be written in parts, and whose contract is CLOSED
+UNDER THE config files the deliverable POINTS AT, so a file the
+deliverable itself names is a file the job owes).
 
 It has not been taken yet. The run before it was BLOCKED: MiniMax's
 Token Plan window closed at 02:54 UTC on 2026-11-22 and the four briefs
@@ -14121,6 +14324,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.314**: not taken yet.
 * **v2.2.317**: not taken yet.
 * **v2.2.318**: not taken yet.
+* **v2.2.319**: not taken yet.
+* **v2.2.320**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

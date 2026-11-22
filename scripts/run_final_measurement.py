@@ -40,7 +40,10 @@ sys.path.insert(0, str(REPO / "evals"))
 import rubric  # noqa: E402
 
 TIMEOUT = 2400
-OUT = REPO / "evals" / "live-report-stress-v2318.json"
+#: v2.2.320. The report's name carries the build it measured, and it must
+#: be the SAME path ``scripts/finalize_measurement.py`` reads -- the writer
+#: refuses to write a number it cannot point at.
+OUT = REPO / "evals" / "live-report-stress-v2320.json"
 PARTS = REPO / "evals" / "_parts"
 
 CUSTOMER_FIRST = ["neuragreet-system-spec"]

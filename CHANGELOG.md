@@ -3446,6 +3446,88 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.320 -- 2026-11-22
+
+**A FILE THE DELIVERABLE POINTS AT IS A FILE THE JOB OWES.**
+
+- The story, the rule and the measurement: [10.226].
+
+The customer's LumiGreet job (`44c4247c`), on the deployed v2.2.319 build.
+The customer's brief names thirty files and one of them is
+`playwright.config.ts`. The Programmer wrote it, and line 216 of the file
+says:
+
+```ts
+return 'npx vite --config frontend/vite.config.ts';
+```
+
+So the deliverable POINTS AT `frontend/vite.config.ts` -- the Playwright
+web server is told to read it -- and the package does not hold it. The QC
+failed the job on exactly that (`frontend/vite.config.ts DOES NOT EXIST on
+disk`), and the job could not fix it: the write gate did not allow the
+path, no piece was planned for it, and the QC could not pass a job whose
+own test config names a file that is not there.
+
+**The rule.** A file the deliverable POINTS AT is a file the job owes --
+v2.2.314's rule one pointer further (a manifest's assets were the first
+kind of pointer; a tool's `--config` flag is the second). The pointer is
+read out of the deliverable's OWN bytes, so it is data and not a model's
+opinion.
+
+**Not a pointer:** a value that is not a config file
+(`--project=desktop-chrome` names a Playwright project), a path outside
+the package, a glob, and a mention in prose -- only the CONFIG files are
+read, because a README is documentation and documentation may mention
+anything.
+
+**One reader.** `paths.closure_owed_files` carries the manifest assets and
+the pointed-at config files, and the write gate, the plan and the batch
+check all read it.
+
+**Measured.**
+`agentkernel/tests/test_v2320_a_file_the_deliverable_points_at_is_a_file_the_job_owes.py`
+-- **13 of 19 fail on the pre-fix tree**, every one of them an
+`AssertionError`. The 6 that pass are the old-case guards, and they pass
+on both trees.
+
+## v2.2.319 -- 2026-11-22
+
+**A RESPONSE THE PROVIDER CUT OFF NEVER PRODUCES THE DELIVERABLE.**
+
+- The story, the rule and the measurement: [10.225].
+
+The customer's LumiGreet job (`44c4247c`), on the deployed v2.2.318
+build. Two of the thirty files the customer named do not compile:
+`frontend/src/App.tsx` (932 lines) ends mid-JSX -- the last characters
+on disk are `value={token` -- and `tests/e2e/flows.spec.ts` (968 lines)
+ends mid-expression -- `... as unknown as Record<string,`. The project's
+own typecheck reports 6 errors in the first and 1 in the second.
+
+The cause is in the job's own record: the Programmer's `write_file`
+carried **35 648 bytes** and stopped mid-line, because the provider's
+stream ended **without a finish reason**. The kernel's truncation guard
+only knew the words `length` / `max_tokens` / `max_output_tokens`, so a
+cut-off it was never told about looked exactly like a finished answer.
+The file went to disk, the package check saw it THERE, and nothing could
+see that it stopped in the middle of a line.
+
+**The kernel now sees the cut-off** (`finish_reason = "incomplete"` when
+a stream ends with no finish reason), **refuses a cut-off write** (a
+READ from a cut-off response still runs -- v2.2.156 -- but the arguments
+of a cut-off call are exactly what the cut damaged), and **can write a
+long file in parts** (`write_file(..., append=true)`: the same gates, no
+draft-scoring, and NO QC hand-off on a part).
+
+**The wording is honest about the cause**, because "you hit the output
+limit" is a lie that sends a worker to make the file shorter when it
+did not.
+
+**Measured.**
+`agentkernel/tests/test_v2319_a_cut_off_response_never_produces_the_deliverable.py`
+-- **6 of 11 fail on the pre-fix tree**, every one of them an
+`AssertionError`. The 5 that pass are the old-case guards, and they pass
+on both trees.
+
 ## v2.2.318 -- 2026-11-22
 
 **A FILE THE DELIVERABLE NAMES IS A FILE THE JOB OWES.**
@@ -4047,6 +4129,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.314 | -- | -- | -- | -- |
 | v2.2.317 | -- | -- | -- | -- |
 | v2.2.318 | -- | -- | -- | -- |
+| v2.2.319 | -- | -- | -- | -- |
+| v2.2.320 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 and v2.2.287 rows are here and their report files are not:
@@ -4058,12 +4142,12 @@ the same rubric on the same build gives **0.950** (see [10.204]).
 
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
-v2.2.306, v2.2.314, v2.2.317, v2.2.318 rows are empty because that run
-has not been taken yet. The v2.2.318 row is the final run: the six
-briefs -- the customer's Neuragreet brief FIRST and then the same five
-standard ones -- on the deployed **v2.2.318** build, the build that
-moves on from the defect the run before it found. A measurement is only
-worth taking on the build that ships.
+v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320 rows are
+empty because that run has not been taken yet. The v2.2.320 row is the
+final run: the six briefs -- the customer's Neuragreet brief FIRST and
+then the same five standard ones -- on the deployed **v2.2.320** build,
+the build that moves on from the defect the run before it found. A
+measurement is only worth taking on the build that ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->
