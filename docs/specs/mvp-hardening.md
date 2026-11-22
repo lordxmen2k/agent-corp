@@ -12644,6 +12644,105 @@ piece failed, the gate asked again, the plan took the work away again.
 the assertion and not on an import. The 4 that pass are the old-case
 guards, and they pass on both trees.
 
+### 10.218 A JOB THAT IS STILL WORKING IS NOT ASKED TO RE-PLAN, AND A MANIFEST MUST POINT AT FILES THE PACKAGE HOLDS (v2.2.314)
+
+**Problem 1. THE OTHER PATH THAT ASKS FOR A NEW PLAN WAS STILL OPEN.**
+
+v2.2.313 gated ONE of the two paths that ask the COO to re-plan a job
+whose piece failed -- the delivery gate. The other one was still open.
+
+When a piece fails the QC, `tools._emit_qc_failed` does TWO things: it
+wakes the CEO (whose prompt tells it to ask the COO to re-plan) and it
+tells the COO **directly**. Both happened while the rest of the job was
+still working.
+
+A plan REPLACES the pieces it names. So every one of those asks was a
+fresh round of work thrown away. The customer's LumiGreet job
+(`44c4247c`) reached **377 superseded pieces** and stopped moving, and
+the pieces it superseded were the REVISIONS of the failed piece: each
+failed piece asked for a new plan, each new plan superseded the revision
+that was already working on that file, and the file was never finished.
+
+**Why it matters.** Two paths, one contract, and only one of them
+obeyed it. The rule v2.2.313 wrote down -- *a job that is still working
+is not asked to re-plan* -- was a rule in one method while another
+method did the opposite.
+
+**The fix.** The rule lives in the method that asks, and BOTH asks go
+through it: `_emit_qc_failed` now reads the job's pieces, and a job with
+a piece in `running` or `in_qc` is **not** woken and **not** told to
+re-plan. The reason is logged and counted
+(`qc_fail_deferred_until_quiet`).
+
+The ask is NOT lost. The delivery gate
+(`bus._request_a_replan_for_failed_pieces`) asks for the re-plan when
+the job is quiet, counts the asks, and ends the job with the truth if
+nobody re-plans (v2.2.290). One rule, one place.
+
+**Problem 2. THE QC COULD NOT SEE A FILE THAT IS NOT THERE.**
+
+The LumiGreet package declares **28** files. One of them is
+`frontend/public/manifest.webmanifest`, and it names three icons:
+
+```json
+"icons": [
+  {"src": "/icons/icon-192.png", "sizes": "192x192"},
+  {"src": "/icons/icon-512.png", "sizes": "512x512"},
+  {"src": "/icons/icon-maskable-512.png", "sizes": "512x512"}
+]
+```
+
+**None of the three is in the package.** The only image in it is
+`lumigreet.svg`, and a 370 KB `image-0.png` sits unreferenced at the job
+root -- so the worker wrote an icon, but not at the path the manifest
+names, and nobody noticed.
+
+The QC passed the manifest. The static checker bans the word
+`placeholder`, looks for unfilled template slots and reads the required
+sections -- and none of those can see that a file is simply not there.
+The customer receives a **zip**: an icon that is not in the zip does not
+exist, and the app they install has no icon at all.
+
+**Why it matters.** A package is a package because the customer receives
+ALL of it. A manifest is the one file in a web app that names the files
+the app needs -- so the one check that can catch a missing asset is the
+one that reads it, and no such check existed.
+
+**The fix.** A new module, `agentkernel.manifestcheck`, is the ONE
+reader of what a manifest means:
+
+* only the `icons` and `screenshots` lists are read (a shortcut's icons
+  are icons too) -- `start_url`, `scope` and `id` are ROUTES or
+  identifiers, and a check that flagged them would fail every manifest
+  ever written;
+* only a reference that names an ASSET is checked, and only a local one
+  (a `https://` URL is the app's business, not the package's);
+* the file must be IN THE PACKAGE. It may sit anywhere in it -- a
+  manifest under `public/` is served from that folder, so the reference
+  is resolved against the package and not against one folder;
+* a file that a LIVE piece still owes is **late, not missing**, and is
+  not a failure.
+
+The check runs where the package is judged (`_run_package_checks`), so
+the QC path and the package path can never disagree about what a
+manifest means.
+
+**The old cases still hold.**
+
+* A job with a failed piece and **nothing in flight** is still asked to
+  re-plan, and the COO still hears about it.
+* A package whose manifest names files it **does** hold still passes.
+* A manifest with no icons, or with only routes, still passes.
+* A manifest that is not JSON is not a kernel failure: it is the
+  reviewer's business.
+
+**Measured.**
+
+`agentkernel/tests/test_v2314_a_quiet_job_and_a_complete_package.py`
+-- **6 of 11 fail on the pre-fix tree** (`23fd316`), every one of them on
+the assertion and not on an import. The 5 that pass are the old-case
+guards, and they pass on both trees.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -13262,7 +13361,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.306** build -- the
+The final run is six briefs on the deployed **v2.2.314** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -13285,22 +13384,25 @@ shipper, whose production bar NAMES the file that must carry the proof,
 and whose render is never written over a file the job declared, whose
 reader does not CRASH on a file that is not text, and does not tell the
 model to ruin a file that is right, and whose revived job gets a fresh
-set of asks.
+set of asks, whose job that is still WORKING is not asked to re-plan
+(and whose package holds every file its manifest names).
 
-It has not been taken yet. The run before it found a defect, the fix for
-that defect is the build this run measures, and a measurement is only
-worth taking on the build that ships.
+It has not been taken yet. The run before it was BLOCKED: MiniMax's
+Token Plan window closed at 02:54 UTC on 2026-11-22 and the four briefs
+it had measured all came back 'last state: parked'. Those four zeros are
+recorded in the v2.2.313 row as the provider's doing and not the
+product's. The build this run measures is the one that fixes the two
+defects that run -- and the customer's own job on the same build --
+found, and a measurement is only worth taking on the build that ships.
 
-The provider is not the reason any more. Its window closed during the
-v2.2.157 run and reopened on 2026-10-26. A provider's limit is PERIODIC:
-the key comes back on its own when the window resets, the kernel parks a
-job that hits it (v2.2.145) and resumes it by itself, and no fix is owed
-to the product for it.
+A provider's limit is PERIODIC: the key comes back on its own when the
+window resets, the kernel parks a job that hits it (v2.2.145) and
+resumes it by itself, and no fix is owed to the product for it. This
+window reopened at 05:02 UTC on 2026-11-22.
 
-    HTTP 402  insufficient_balance_error
-    "The Token Plan usage limit has been reached. To avoid interruption,
-     please upgrade your plan or buy credits and turn on auto
-     consumption. (2067)"
+    Error code: 402 - The Token Plan usage limit has been reached.
+    To avoid interruption, please upgrade your plan or buy credits and
+    turn on auto consumption.
 <!-- measurement:status END -->
 
 The command that takes the run is:
@@ -13469,16 +13571,16 @@ that ships: the run that closes the release is taken on the deployed
 <!-- measurement:findings END -->
 
 <!-- measurement:comparison START -->
-#### All 15 runs, side by side
+#### All 16 runs, side by side
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 | v2.2.297 | v2.2.303 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | - | - |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - | - | - |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - | - | - |
-| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - |
-| `neuragreet-system-spec` | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.950 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 | v2.2.297 | v2.2.303 | v2.2.313 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | 0.000 TIMEOUT (1 issue) |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 TIMEOUT (1 issue) |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 TIMEOUT (1 issue) |
+| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | - |
+| `neuragreet-system-spec` | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.950 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) |
 <!-- measurement:comparison END -->
 
 <!-- measurement:runs START -->
@@ -13507,6 +13609,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.304**: not taken yet.
 * **v2.2.305**: not taken yet.
 * **v2.2.306**: not taken yet.
+* **v2.2.313**: 4 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.314**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

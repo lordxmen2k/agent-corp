@@ -4645,6 +4645,13 @@ class MessageBus:
             # dropped by the loader and its count resets on every
             # restart.
             "plan_dropped_for_live_work": 0,
+            # v2.2.314: a QC verdict that failed a piece while the rest of
+            # the job was still WORKING did not ask for a re-plan -- the
+            # ask waits for the job to be quiet, or it throws the work in
+            # flight away. REGISTERED here: an unregistered counter is
+            # dropped by the loader and its count resets on every
+            # restart.
+            "qc_fail_deferred_until_quiet": 0,
             # v2.2.133: a worker answered with prose and produced no
             # file. The kernel corrected it in-turn ("piece_correction_
             # given"), re-dispatched the piece ("piece_redispatched"),

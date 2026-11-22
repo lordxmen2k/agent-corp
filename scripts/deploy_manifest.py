@@ -68,6 +68,10 @@ PAIRS: list[tuple[str, str]] = [
     # This module reads the real bytes and says what the picture is, so
     # the kernel can check an image and SHOW it to the reviewer.
     ("agentkernel/agentkernel/imagecheck.py", f"{KERNEL}/imagecheck.py"),
+    # v2.2.314: A MANIFEST THAT POINTS AT FILES THE PACKAGE DOES NOT
+    # CONTAIN. The one reader of what a web manifest means -- the QC path
+    # and the package path both go through it, so they cannot disagree.
+    ("agentkernel/agentkernel/manifestcheck.py", f"{KERNEL}/manifestcheck.py"),
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),

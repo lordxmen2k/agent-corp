@@ -208,6 +208,10 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.313: a plan that tried to take a file a worker was
             # writing had that item dropped.
             "plan_dropped_for_live_work",
+            # v2.2.314: a QC verdict that failed a piece while the rest of
+            # the job was still WORKING did not ask for a re-plan -- the
+            # ask waits for the job to be quiet.
+            "qc_fail_deferred_until_quiet",
             # v2.2.290: the kernel asked the COO to re-plan a job whose
             # piece had failed. The ask is counted so the cap survives a
             # restart -- a cap that resets on a restart is not a cap.

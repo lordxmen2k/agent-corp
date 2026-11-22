@@ -4248,7 +4248,8 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                     manifest = {"files": [{"path": p} for p in
                                           _package_list_files(folder)]}
                     failures.extend(_run_package_checks(
-                        ctx.company_id, parent_id, checks, manifest))
+                        ctx.company_id, parent_id, checks, manifest,
+                        tasks=ctx.tasks))
                     failures = [f for f in failures if f]
                 if failures:
                     ctx.bus.crutch_counters["deterministic_qc_fail"] += 1
@@ -10392,14 +10393,22 @@ def _package_list_files(folder: "Path") -> list[str]:
 
 def _run_package_checks(company_id: str, task_id: str,
                         checks: dict[str, Any],
-                        manifest: dict[str, Any]) -> list[str]:
+                        manifest: dict[str, Any],
+                        tasks: Any = None) -> list[str]:
     """The checks that only make sense for a SET of files.
 
     * ``required_files``       -- every named file is in the manifest
     * ``required_file_contains`` -- a named file contains a string
     * ``runs``                 -- the deliverable is served and fetched
+    * (always) a manifest that points at a file the package does not
+      contain
 
     A text check cannot tell a landing page from a paragraph. These can.
+
+    v2.2.314: the manifest check is always on. A package is a package
+    because the customer receives ALL of it, so a manifest that names an
+    icon the zip does not hold is a broken package -- and no amount of
+    text checking can see it.
     """
     from . import package as _pkg
 
@@ -10414,7 +10423,8 @@ def _run_package_checks(company_id: str, task_id: str,
             failures.append(f"the deliverable is missing the file {want!r}")
 
     folder = None
-    if checks.get("required_file_contains") or checks.get("runs"):
+    if (checks.get("required_file_contains") or checks.get("runs")
+            or listed):
         folder = _workspace_root(company_id) / "jobs" / str(task_id)
 
     for name, needle in (checks.get("required_file_contains") or {}).items():
@@ -10447,6 +10457,99 @@ def _run_package_checks(company_id: str, task_id: str,
             expect_text=str(runs.get("expect_text") or ""),
         )
         failures.extend(problems)
+    if folder is not None:
+        failures.extend(_manifest_reference_failures(
+            folder, manifest, tasks=tasks, task_id=str(task_id)))
+    return failures
+
+
+def _files_the_job_still_owes(tasks: Any, task_id: str) -> list[str]:
+    """The paths a LIVE piece of this job still owes.
+
+    A file that a piece has not written YET is late, not missing. The
+    manifest check must not fail a package because the icon belongs to
+    a piece that is still working.
+    """
+    out: list[str] = []
+    if tasks is None:
+        return out
+    try:
+        subs = tasks.all_subtasks(parent_id=str(task_id))
+    except Exception:  # noqa: BLE001
+        return out
+    for piece in subs or []:
+        state = str(getattr(getattr(piece, "state", None), "value",
+                            getattr(piece, "state", "")) or "")
+        if state == "superseded":
+            continue
+        spec = getattr(piece, "spec", None) or {}
+        if not isinstance(spec, dict):
+            continue
+        for key in ("output_path", "output_paths"):
+            value = spec.get(key)
+            values = (list(value) if isinstance(value, (list, tuple))
+                      else [value])
+            for raw in values:
+                rel = str(raw or "").replace("\\", "/").strip()
+                if rel:
+                    out.append(rel)
+    return out
+
+
+def _manifest_reference_failures(folder: "Path", manifest: dict[str, Any],
+                                 tasks: Any = None,
+                                 task_id: str = "") -> list[str]:
+    """The files the package's manifests point at that the package lacks.
+
+    v2.2.314. The customer's LumiGreet package declared 28 files and one
+    of them -- ``frontend/public/manifest.webmanifest`` -- named three
+    icons that were not in the package. The QC passed it: the static
+    checker bans the word "placeholder", looks for unfilled template
+    slots and reads the required sections, and none of those can see a
+    file that is simply not there.
+
+    The customer receives a zip. An icon that is not in the zip does not
+    exist, and the app they install has no icon at all.
+    """
+    from . import manifestcheck
+    failures: list[str] = []
+    try:
+        listed = [str(f.get("path") or "")
+                  for f in (manifest.get("files") or [])]
+    except Exception:  # noqa: BLE001
+        return failures
+    owed = _files_the_job_still_owes(tasks, task_id)
+
+    def _is_owned(ref: str) -> bool:
+        segs = [s for s in str(ref or "").replace("\\", "/").strip("/")
+                .split("/") if s]
+        if not segs:
+            return False
+        for path in owed:
+            psegs = [s for s in path.replace("\\", "/").strip("/").split("/")
+                     if s]
+            if len(psegs) >= len(segs) and psegs[-len(segs):] == segs:
+                return True
+        return False
+
+    for rel in listed:
+        if not manifestcheck.is_manifest(rel):
+            continue
+        try:
+            content = (folder / rel).read_text(encoding="utf-8",
+                                                errors="replace")
+        except OSError:
+            continue
+        try:
+            missing = manifestcheck.missing_references(
+                content, folder, is_owned=_is_owned)
+        except Exception as e:  # noqa: BLE001
+            failures.append(f"check error: {e}")
+            continue
+        for ref in missing:
+            failures.append(
+                f"the manifest {rel!r} references {ref!r}, which is not in "
+                f"the package")
     return failures
 
 
@@ -12104,6 +12207,50 @@ async def _emit_qc_failed(task_id: str, ctx) -> None:
         if s.state == SubtaskState.FAILED and s.last_verdict == "fail"
     ]
     if not failed:
+        return
+
+    # v2.2.314. A JOB THAT IS STILL WORKING IS NOT ASKED TO RE-PLAN.
+    #
+    # v2.2.313 gated ONE of the two paths that ask the COO for a new
+    # plan: the delivery gate. This is the other one, and it was still
+    # open. When a piece fails the QC, this function does TWO things:
+    # it wakes the CEO (whose prompt tells it to ask the COO to re-plan)
+    # and it tells the COO DIRECTLY. Both happened while the rest of the
+    # job was still working -- and a plan replaces the pieces it names,
+    # so every ask was a fresh round of work thrown away.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), measured
+    # on the deployed v2.2.313 build, 2026-11-22: the job reached 377
+    # superseded pieces and stopped moving. The pieces it superseded
+    # were the REVISIONS of the failed piece: each failed piece asked
+    # for a new plan, each new plan superseded the revision that was
+    # already working on that file, and the file was never finished.
+    #
+    # So the ask waits for the job to be QUIET -- the same rule, the
+    # same reason, the same place: a job with one failed piece and
+    # twenty pieces in flight is not a job that needs a new plan, it is
+    # a job that needs its workers to finish.
+    #
+    # The ask is NOT lost: the delivery gate (bus.
+    # ``_request_a_replan_for_failed_pieces``) asks for the re-plan when
+    # the job is quiet, counts the asks, and ends the job with the truth
+    # if nobody re-plans (v2.2.290). One rule, one place.
+    def _state_of(piece: Any) -> str:
+        return str(getattr(getattr(piece, "state", None), "value",
+                           getattr(piece, "state", "")) or "")
+
+    working = [s for s in subs if _state_of(s) in ("running", "in_qc")]
+    if working:
+        try:
+            ctx.bus.crutch_counters["qc_fail_deferred_until_quiet"] = (
+                ctx.bus.crutch_counters.get("qc_fail_deferred_until_quiet", 0)
+                + 1)
+        except Exception:  # noqa: BLE001
+            pass
+        log.info(
+            "qc_fail for task %s is DEFERRED: %d piece(s) are still "
+            "working; the re-plan ask waits for them",
+            str(task_id)[:8], len(working))
         return
 
     payload_subs = [{

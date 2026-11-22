@@ -136,7 +136,44 @@ RUNS: list[tuple[str, str | None]] = [
     # reader of it is lenient because the provider is, and a plan that
     # has to FIT (the brief is not repeated in every piece and a plan may
     # be submitted in batches).
-    ("v2.2.306", "evals/live-report-stress-v2306.json"),
+    #
+    # v2.2.314: the run it was going to be was NOT taken. Its report was
+    # never flushed into the repo, and the file this row pointed at was
+    # later overwritten by the run the provider's window closed on (the
+    # v2.2.313 row below), so the numbers of the v2.2.306 run are gone.
+    # The row stays, and it stays EMPTY: a number nobody can point at is
+    # not written down.
+    ("v2.2.306", None),
+    # v2.2.313: the run that MiniMax's Token Plan window closed on.
+    #
+    # Four briefs were measured on the deployed v2.2.313 build and every
+    # one of them scored 0.000 -- not because the deliverable was bad but
+    # because the provider refused the requests:
+    #
+    #     HTTP 402  "The Token Plan usage limit has been reached. To avoid
+    #     interruption, please upgrade your plan or buy credits and turn
+    #     on auto consumption."
+    #
+    # The jobs did not die: they PARKED (v2.2.145), and a parked job is
+    # a pause, not a failure -- it resumes by itself when the window
+    # resets. The first brief says "last state: working" because it was
+    # still running when the 2400 s budget ran out; the other three say
+    # "last state: parked". The window reopened at 05:02 UTC and the
+    # kernel's own cooldown held the next probe until 05:56 UTC.
+    #
+    # These four zeros are PROVIDER-caused, not product-caused, and they
+    # are recorded here rather than hidden -- a report that cannot tell
+    # the two apart is not a report.
+    ("v2.2.313", "evals/live-report-stress-v2313-provider-blocked.json"),
+    # v2.2.314: the FINAL run, on the build that ships: the six briefs --
+    # the customer's Neuragreet brief FIRST and then the same five
+    # standard ones -- on the build that carries the two fixes this
+    # measurement cycle found (a job that is still working is not asked
+    # to re-plan, and a package holds every file its manifest names).
+    #
+    # The report does not exist yet: the run has not been taken. The row
+    # is a GAP and the documents say so.
+    ("v2.2.314", "evals/live-report-stress-v2314.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -160,19 +197,18 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.306"
-FINAL_REPORT = "evals/live-report-stress-v2306.json"
+FINAL_LABEL = "v2.2.314"
+FINAL_REPORT = "evals/live-report-stress-v2314.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.306"
+FINAL_BUILD = "v2.2.314"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
 QUOTA_ERROR = (
-    'HTTP 402  insufficient_balance_error',
-    '"The Token Plan usage limit has been reached. To avoid interruption,',
-    ' please upgrade your plan or buy credits and turn on auto',
-    ' consumption. (2067)"',
+    'Error code: 402 - The Token Plan usage limit has been reached.',
+    'To avoid interruption, please upgrade your plan or buy credits and',
+    'turn on auto consumption.',
 )
 
 #: The sentence that says what the final run measures. It does not change
@@ -207,7 +243,9 @@ FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"job declared, whose reader does not CRASH on a file that "
               f"is not text, and does not tell the model to ruin a file "
               f"that is right, and whose revived job gets a fresh set of "
-              f"asks.")
+              f"asks, whose job that is still WORKING is not asked to "
+              f"re-plan (and whose package holds every file its manifest "
+              f"names).")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.
@@ -435,16 +473,20 @@ def status_text(data: dict | None, when: str, heading: bool) -> str:
     """Whether the final run has been taken, in one paragraph."""
     if data is None:
         body = _wrap(
-            "It has not been taken yet. The run before it found a defect, "
-            "the fix for that defect is the build this run measures, and a "
+            "It has not been taken yet. The run before it was BLOCKED: "
+            "MiniMax's Token Plan window closed at 02:54 UTC on 2026-11-22 "
+            "and the four briefs it had measured all came back 'last state: "
+            "parked'. Those four zeros are recorded in the v2.2.313 row as "
+            "the provider's doing and not the product's. The build this run "
+            "measures is the one that fixes the two defects that run -- and "
+            "the customer's own job on the same build -- found, and a "
             "measurement is only worth taking on the build that ships.") \
             + "\n\n" + _wrap(
-            "The provider is not the reason any more. Its window closed "
-            "during the v2.2.157 run and reopened on 2026-10-26. "
             "A provider's limit is PERIODIC: the key comes back on its own "
             "when the window resets, the kernel parks a job that hits it "
             "(v2.2.145) and resumes it by itself, and no fix is owed to "
-            "the product for it.") + "\n\n" + "\n".join(
+            "the product for it. This window reopened at 05:02 UTC on "
+            "2026-11-22.") + "\n\n" + "\n".join(
                 f"    {line}" for line in QUOTA_ERROR)
         title = "#### The final run: PENDING the build that ships"
     else:

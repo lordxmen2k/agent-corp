@@ -1,0 +1,118 @@
+{
+  "summary": {
+    "briefs": 4,
+    "passed": 0,
+    "pass_rate": 0.0,
+    "mean_total": 0.0,
+    "dimensions": {
+      "contract": 0.0,
+      "structure": 0.0,
+      "substance": 0.0,
+      "fidelity": 0.0,
+      "completeness": 0.0,
+      "constraints": 0.0
+    }
+  },
+  "results": [
+    {
+      "id": "neuragreet-system-spec",
+      "title": "Neuragreet: Project Overview & System Specification",
+      "role": "Writer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 2400s timeout; last state: working"
+      ],
+      "words": 0,
+      "state": "working",
+      "thread_id": "551065e6b256",
+      "task_id": "1585e071-ef16-48b4-bf8c-3779d2e1eda1",
+      "timed_out": true,
+      "attached": false
+    },
+    {
+      "id": "ticoshop-roast-calculator",
+      "title": "Build the Tico Coffee brew calculator (an interactive web app)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 2400s timeout; last state: parked"
+      ],
+      "words": 0,
+      "state": "parked",
+      "thread_id": "ae31f85cbe94",
+      "task_id": "42e4c0c8-12a4-4cf7-b95f-0729402dbd85",
+      "timed_out": true,
+      "attached": false
+    },
+    {
+      "id": "ticoshop-drip-arcade",
+      "title": "Build Drip Dash, a browser arcade game for Tico Coffee",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 2400s timeout; last state: parked"
+      ],
+      "words": 0,
+      "state": "parked",
+      "thread_id": "c73cec770c16",
+      "task_id": "62246919-ba90-4249-bde3-5c6cd8195263",
+      "timed_out": true,
+      "attached": false
+    },
+    {
+      "id": "saltcreek-teaser-package",
+      "title": "Produce the delivery package for Salt Creek Brewing Co.'s teaser video",
+      "role": "Designer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 2400s timeout; last state: parked"
+      ],
+      "words": 0,
+      "state": "parked",
+      "thread_id": "39ed6eec35bb",
+      "task_id": "58e1ee96-4be7-4e89-aa44-3c6ba3c17b2e",
+      "timed_out": true,
+      "attached": false
+    }
+  ]
+}

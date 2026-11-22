@@ -3446,6 +3446,53 @@ the archive must not ship without a README.
 import. The 2 that pass are the old-case guards, and they pass on both
 trees.
 
+## v2.2.314 -- 2026-11-22
+
+**A JOB THAT IS STILL WORKING IS NOT ASKED TO RE-PLAN, AND A MANIFEST MUST POINT AT FILES THE PACKAGE HOLDS.**
+
+- The story, the rule and the measurement: [10.218].
+
+**The other path that asked for a new plan was still open.** v2.2.313
+gated the delivery gate's ask. When a piece fails the QC,
+`_emit_qc_failed` ALSO wakes the CEO and tells the COO **directly** --
+and both happened while the rest of the job was still working. A plan
+REPLACES the pieces it names, so every one of those asks was a fresh
+round of work thrown away: the customer's LumiGreet job reached **377
+superseded pieces** and stopped moving, its revisions superseding the
+revision that was already working on the same file.
+
+**The fix.** The rule lives in the method that asks: a job with a piece
+in `running` or `in_qc` is not woken and not told to re-plan. The reason
+is logged and counted (`qc_fail_deferred_until_quiet`). The ask is not
+lost -- the delivery gate asks for it when the job is quiet, counts the
+asks, and ends the job with the truth if nobody re-plans.
+
+**The QC could not see a file that is not there.** The LumiGreet
+package declares 28 files, and `frontend/public/manifest.webmanifest`
+names three icons -- `/icons/icon-192.png`, `/icons/icon-512.png` and
+`/icons/icon-maskable-512.png` -- and **none of the three is in the
+package**. The QC passed it: the static checker bans the word
+"placeholder", looks for unfilled template slots and reads the required
+sections, and none of those can see a missing file. The customer
+receives a zip, so an icon that is not in the zip does not exist.
+
+**The fix.** A new module, `agentkernel.manifestcheck`, is the ONE
+reader of what a manifest means: only the `icons` and `screenshots`
+lists are read (`start_url` and `scope` are routes, not files), only a
+local ASSET reference is checked, the file must be in the package, and a
+file a live piece still owes is late rather than missing.
+
+**The old cases still hold.** A quiet job is still asked to re-plan, a
+package that holds the files its manifest names still passes, a manifest
+with no icons still passes, and a manifest that is not JSON is not a
+kernel failure.
+
+**Measured.**
+`agentkernel/tests/test_v2314_a_quiet_job_and_a_complete_package.py`
+-- **6 of 11 fail on the pre-fix tree**, on the assertion and not on an
+import. The 5 that pass are the old-case guards, and they pass on both
+trees.
+
 ## v2.2.313 -- 2026-11-22
 
 **A PLAN MAY NOT TAKE A FILE AWAY FROM A PIECE THAT IS WORKING ON IT.**
@@ -3666,6 +3713,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.304 | -- | -- | -- | -- |
 | v2.2.305 | -- | -- | -- | -- |
 | v2.2.306 | -- | -- | -- | -- |
+| v2.2.313 | 4 | 0 | 0.000 | 0.000 |
+| v2.2.314 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154 and v2.2.287 rows are here and their report files are not:
@@ -3676,13 +3725,13 @@ run had started had already **shipped**, and re-scoring that job with
 the same rubric on the same build gives **0.950** (see [10.204]).
 
 <!-- measurement:status START -->
-The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305, v2.2.306
-rows are empty because that run has not been taken yet. The v2.2.306 row
-is the final run: the six briefs -- the customer's Neuragreet brief
-FIRST and then the same five standard ones -- on the deployed
-**v2.2.306** build, the build that moves on from the defect the run
-before it found. A measurement is only worth taking on the build that
-ships.
+The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
+v2.2.306, v2.2.314 rows are empty because that run has not been taken
+yet. The v2.2.314 row is the final run: the six briefs -- the customer's
+Neuragreet brief FIRST and then the same five standard ones -- on the
+deployed **v2.2.314** build, the build that moves on from the defect the
+run before it found. A measurement is only worth taking on the build
+that ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->
@@ -3691,16 +3740,16 @@ number nobody measured is not written down.
 <!-- measurement:final END -->
 
 <!-- measurement:comparison START -->
-**All 15 runs, brief by brief.**
+**All 16 runs, brief by brief.**
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 | v2.2.297 | v2.2.303 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | - | - |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 | - | - | - | - | - |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 | - | - | - | - | - |
-| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - | - |
-| `neuragreet-system-spec` | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.950 FAIL | 0.000 TIMEOUT |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 | v2.2.297 | v2.2.303 | v2.2.313 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | - | - | 0.000 TIMEOUT |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 | - | - | - | - | - | 0.000 TIMEOUT |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 | - | - | - | - | - | 0.000 TIMEOUT |
+| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - | - | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - | - | - |
+| `neuragreet-system-spec` | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.950 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT |
 <!-- measurement:comparison END -->
 
 **What each run found, and what it shipped as.**
