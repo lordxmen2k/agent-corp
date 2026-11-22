@@ -306,9 +306,34 @@ RUNS: list[tuple[str, str | None]] = [
     # packer and the verifier read ONE tree, and the delivery gate reads
     # the bytes it is delivering).
     #
+    # v2.2.327: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the BLINDNESS defect
+    # (v2.2.328): the reviewer was shown no file at all, so it ruled on
+    # nothing, and the job walked in a circle against a verdict no one
+    # had ever made. So NO brief was scored: the briefs column is ZERO,
+    # which is not the same as a brief that scored zero.
+    ("v2.2.327", None),
+    # v2.2.328: the FINAL run, on the build that ships: the six briefs --
+    # the customer's Neuragreet brief FIRST and then the same five
+    # standard ones -- on the build that carries the fixes this
+    # measurement cycle found (the client sees a stream that ended
+    # without a finish reason, a cut-off answer may not write the
+    # deliverable, a long file can be written in parts, the contract is
+    # closed under the config files the deliverable points at, a script's
+    # path is relative to the job folder, a file that stops mid-line is
+    # not a deliverable, a nested job tree is not part of the job, a plan
+    # may not take work in flight, a file with no extension is still a
+    # file, every note that tells a worker to write a file says how to
+    # write one that does not fit in a single message, the refusal cap
+    # ends the FILE's rework instead of starting the round again, the
+    # packer and the verifier read ONE tree, the delivery gate reads the
+    # bytes it is delivering, the gate and the packer read the SAME tree,
+    # and THE REVIEWER IS SHOWN THE FILE).
+    #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.327", "evals/live-report-stress-v2327.json"),
+    ("v2.2.328", "evals/live-report-stress-v2328.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -345,14 +370,23 @@ UNREPORTED: dict[str, dict] = {
     # report file does not exist and NO brief was scored: the briefs
     # column is ZERO, which is not the same as a brief that scored zero.
     "v2.2.325": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.327: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start. The customer's own
+    # job, still running on that build, found the blindness defect
+    # (v2.2.328): the reviewer was shown no file, so it refused to
+    # certify what it had not seen, and the job re-planned the same file
+    # for hours. The report was never written, so there is no report file
+    # and no number to read: NO brief was scored, which is not the same
+    # as a brief that scored zero.
+    "v2.2.327": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.327"
-FINAL_REPORT = "evals/live-report-stress-v2327.json"
+FINAL_LABEL = "v2.2.328"
+FINAL_REPORT = "evals/live-report-stress-v2328.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.327"
+FINAL_BUILD = "v2.2.328"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.

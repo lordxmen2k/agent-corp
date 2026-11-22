@@ -2692,6 +2692,34 @@ class MessageBus:
             "role": "HARNESS",
             "is_final": bool(getattr(sub, "final", False)),
         }
+        # v2.2.328. THE REVIEWER GETS THE FILE ON THIS PATH TOO.
+        #
+        # This hand-over told the reviewer WHERE the file was and gave it
+        # NOTHING to read. The QC has no read_file (v2.2.15): the kernel
+        # hands it the bytes, and this path never did. The reviewer then
+        # says it cannot open the file and refuses to certify what it has
+        # not seen -- and the piece is failed for that.
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c), the
+        # deployed v2.2.327 build, 2026-11-22.
+        try:
+            from .tools import _ReviewCtx, attach_review_input
+            # The company the REVIEWER's files live in. The resolver is
+            # the authority, and the bus's own company is the fallback:
+            # a hand-over with no company cannot resolve a file, and a
+            # review of a file nobody can name is a review of nothing.
+            company = (self._company_id_for(task_id)
+                       or getattr(self, "_company_id", "")
+                       or "")
+            rctx = _ReviewCtx(
+                company, task_id,
+                str(getattr(sub, "id", "") or ""), self, self._task_store)
+            body = attach_review_input(
+                rctx, body, sub,
+                str(getattr(sub, "parent_id", "") or task_id or ""))
+        except Exception:  # noqa: BLE001
+            log.exception("could not attach the deliverable for the "
+                          "hand-over of %s", str(getattr(sub, "id", ""))[:8])
         try:
             await self.publish(Message.new(
                 from_role="HARNESS", to_role="QC", kind=MessageKind.REQUEST,

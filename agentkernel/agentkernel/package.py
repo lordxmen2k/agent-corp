@@ -542,6 +542,51 @@ def _the_excluded_artifacts(root: Path, archive_name: str) -> set[str]:
     return excluded
 
 
+def the_shipped_file(root: Path, name: str, job_id: str = "") -> Path | None:
+    """The FILE that ships under this name -- or None. (v2.2.328) ONE reader.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.327 build, 2026-11-22. The worker wrote the 512 icon
+    with a script that ran in the JOB FOLDER, so the bytes landed at::
+
+        <job folder>/jobs/44c4247c-.../frontend/public/icons/icon-512.png
+
+    The PACKER re-roots that path (v2.2.321), so the archive and the
+    manifest hold ``frontend/public/icons/icon-512.png`` -- the right
+    name, the right bytes, a real 512x512 PNG. The DELIVERY GATE asked
+    the deliverable FOLDER, found nothing at the declared path, and said
+    the file was MISSING -- so a deliverable that was complete could not
+    be delivered.
+
+    So the gate asks the PACKER's reader. The answer is the same for the
+    packer, the verifier and the gate, because it is ONE reader: the
+    name a path ships under is decided by ``_the_shipped_name``.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        return None
+    wanted = str(name or "").strip()
+    if not wanted:
+        return None
+    prefix = "jobs/%s/" % str(job_id or "")
+    members: list[tuple[Path, str]] = []
+    plain: set[str] = set()
+    try:
+        for path in sorted(root.rglob("*")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            members.append((path, rel))
+            if not rel.startswith("jobs/"):
+                plain.add(rel)
+    except OSError:
+        return None
+    for path, rel in members:
+        if _the_shipped_name(rel, prefix, plain) == wanted:
+            return path
+    return None
+
+
 def _safe_members(root: Path, exclude: Iterable[str] = (),
                   declared: Iterable[str] = (),
                   job_id: str = "") -> list[tuple[Path, str]]:

@@ -109,6 +109,36 @@ NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE = (
     "re-requesting them",
 )
 
+#: A note that says the REVIEWER COULD NOT SEE THE DELIVERABLE.
+#:
+#: v2.2.328. The reviewer has no read_file (v2.2.15) -- the kernel hands
+#: it the bytes to judge. When the kernel handed it NOTHING, the
+#: reviewer said so, and the sentence was RECORDED as a verdict:
+#:
+#:   "in this QC session I cannot open the file (no read access in this
+#:    lane), so I will not certify content I have not seen"
+#:
+#: That is not a finding about the deliverable. It is a report that the
+#: REVIEW did not happen, and a worker cannot fix the reviewer's lane.
+#: The job spent eighteen hours re-planning the same file against it.
+#:
+#: The markers are the reviewer's own words about its own SIGHT of the
+#: deliverable. A finding about the deliverable ("the picker cannot see
+#: the file") does not match one of them.
+NOTES_THAT_NAME_THE_REVIEWERS_OWN_BLINDNESS = (
+    "no read access",
+    "will not certify",
+    "cannot certify",
+    "could not certify",
+    "not certify content",
+    "cannot see the file",
+    "could not see the file",
+    "cannot see the deliverable",
+    "could not see the deliverable",
+    "have not seen the file",
+    "have not seen the deliverable",
+)
+
 #: The words that mean the note SAYS WHAT IS WRONG with the file.
 #:
 #: Used only to keep a real finding from being refused: "the lockfile is
@@ -148,6 +178,13 @@ def fail_names_no_defect(notes: str) -> bool:
     low = text.lower()
     # (1) The note is about the REVIEWER, not about the file.
     for marker in NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE:
+        if marker in low:
+            return True
+    # (1a) v2.2.328. The reviewer was shown NOTHING and said so. That is
+    # a report that the review did not happen, not a finding about the
+    # deliverable -- so it is refused, and the reviewer is asked again
+    # with the file attached.
+    for marker in NOTES_THAT_NAME_THE_REVIEWERS_OWN_BLINDNESS:
         if marker in low:
             return True
     # (2) The note is a bare word with nothing in it.

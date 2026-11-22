@@ -3486,6 +3486,63 @@ ship gate. The job waited for pieces that could not be planned.
 an `AssertionError`: the readers are looked up at RUN TIME and reported
 as missing. The 5 that pass on both trees are the old-case guards.
 
+## v2.2.328 -- 2026-11-22
+
+**THE REVIEWER IS SHOWN THE FILE, AND SO THE JOB CAN FINISH.**
+
+- The story, the rule and the measurement: [10.235].
+
+The customer's LumiGreet job (`44c4247c`) had **twenty-nine of its thirty
+declared files whole** and could not ship -- and the truth on the disk was
+BETTER than the truth in the job's own record: `compose.yaml` was a
+**real, parsing compose file** with six services (13,060 bytes), and all
+three PWA icons were **real PNGs at the right dimensions** (192x192,
+512x512, 512x512 maskable).
+
+Three readers disagreed, and one of them was blind.
+
+- **The gate read the FOLDER; the packer read the SHIPPED tree.** The
+  512 icon's bytes sat at `<job folder>/jobs/<job id>/frontend/public/
+  icons/icon-512.png` -- a path naming the job folder twice, because the
+  worker wrote it with a script that ran in the job folder. The packer
+  re-roots that path, so the archive holds the right name and the right
+  bytes; the delivery gate asked the folder, found nothing, and said the
+  file was MISSING.
+- **The reviewer was shown NO FILE.** The re-planned pieces named their
+  file in `spec.output_path` while their `deliverable_path` was EMPTY, so
+  the request named no file, the attach helper returned at once, and the
+  reviewer was asked to judge a file it had never seen. It said so in its
+  verdict: *"in this QC session I cannot open the file (no read access
+  in this lane), so I will not certify content I have not seen"*. The
+  bus hand-over told the reviewer WHERE the file was and gave it nothing
+  to read.
+- **A blind verdict was RECORDED as a verdict.** The kernel already
+  refused a fail built on the reviewer's own trouble -- and asked the
+  reviewer again WITH the file attached -- but "no read access" and "will
+  not certify" were not in that list. So the fail stood, the piece went
+  back for a redo, and the redo brief told the worker to fix
+  `frontend/vite.config.ts`, which EXISTS (7,610 bytes).
+
+**The fix, in four rules.**
+
+1. **The gate reads the file that SHIPS** -- through the packer's own
+   reader (`package.the_shipped_file`), so the gate and the packer
+   cannot disagree about the deliverable.
+2. **A request that names no file gets the file** -- the pinned path, read
+   through the one reader that validates it, on every path that asks for
+   a review.
+3. **A verdict that says the reviewer was BLIND is not a verdict** -- it
+   is refused, and the reviewer is asked again with the file attached.
+4. **The cap is read under the CURRENT rule** -- the exhaustion mark
+   carries the rule that produced it, exactly like the refusal does, so
+   the refusals made under a superseded rule are HISTORY, not debt.
+
+**Measured.**
+`agentkernel/tests/test_v2328_the_job_can_see_the_file_and_finish.py`
+-- **7 of the 20 fail on the pre-fix tree** (`dd66ebb`), every one of them
+an `AssertionError`: the new reader is looked up at RUN TIME and reported
+as missing. The 13 that pass on both trees are the old-case guards.
+
 ## v2.2.326 -- 2026-11-22
 
 **THE PACKER AND THE VERIFIER MUST READ THE SAME TREE.**
@@ -4471,7 +4528,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.323 | -- | -- | -- | -- |
 | v2.2.324 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.325 | 0 | 0 | 0.000 | 0.000 |
-| v2.2.327 | -- | -- | -- | -- |
+| v2.2.327 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.328 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
@@ -4488,10 +4546,10 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.327 rows are empty because that run has not
-been taken yet. The v2.2.327 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.328 rows are empty because that run has not
+been taken yet. The v2.2.328 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.327** build, the build that moves on from the
+-- on the deployed **v2.2.328** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

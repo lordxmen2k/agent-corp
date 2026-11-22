@@ -73,7 +73,33 @@ JOBS_DIR = "jobs"
 #: So every refusal carries the rule that produced it, and the count only
 #: counts refusals made under the CURRENT rule. A refusal recorded under
 #: an older rule is history, not debt.
-REVISION_REFUSAL_RULE = "v2.2.325"
+#:
+#: v2.2.328. THE RULE MOVED AGAIN, AND THE DEBT MOVED WITH IT.
+#:
+#: Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+#: deployed v2.2.327 build, 2026-11-22. The refusals of v2.2.325 were
+#: made under a rule the WORKER COULD NOT SATISFY:
+#:
+#:   * the reviewer was shown NO file at all (the piece named no
+#:     deliverable_path), and the reviewer said so in its verdict: "in
+#:     this QC session I cannot open the file (no read access in this
+#:     lane), so I will not certify content I have not seen";
+#:   * the redo brief told the worker to answer EVERY point of that
+#:     verdict -- including "frontend/vite.config.ts DOES NOT EXIST on
+#:     disk", about a file that DOES exist (7,610 bytes, verified on the
+#:     same build).
+#:
+#: So the worker was charged for the kernel's blindness and for a stale
+#: defect it was told to fix. The same principle that made the older
+#: refusals history -- "a refusal counts what the WORKER did not do, and
+#: what the worker does depends on what the kernel TOLD it to do" -- says
+#: the v2.2.325 refusals are history too, now that the file is attached
+#: and the verdict is read by ONE reader.
+#:
+#: The rule string is the mechanism: every refusal and every exhaustion
+#: mark carries the rule that produced it, and only the CURRENT rule
+#: counts. Nothing is deleted, and the history stays on the piece.
+REVISION_REFUSAL_RULE = "v2.2.328"
 
 
 # ---- where things live -----------------------------------------------------
@@ -822,8 +848,23 @@ def piece_is_exhausted(sub: Any) -> bool:
     if not isinstance(notes, list):
         return False
     for n in notes:
-        if isinstance(n, dict) and n.get("kind") == "revision_exhausted":
-            return True
+        if not (isinstance(n, dict)
+                and n.get("kind") == "revision_exhausted"):
+            continue
+        # v2.2.328. THE MARK IS READ UNDER THE CURRENT RULE.
+        #
+        # The exhaustion mark carries the rule that produced it, exactly
+        # like the refusal does. A mark made under a rule that has been
+        # superseded is HISTORY, not debt: the cap it recorded was
+        # reached under guidance the worker could not follow, so it must
+        # not keep the file from being worked on again.
+        #
+        # The mark with no rule at all is kept, because a mark the kernel
+        # cannot attribute to a rule is not history.
+        rule = str(n.get("rule") or "")
+        if rule and rule != REVISION_REFUSAL_RULE:
+            continue
+        return True
     return False
 
 

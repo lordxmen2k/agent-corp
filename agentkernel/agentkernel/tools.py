@@ -1190,6 +1190,33 @@ def _name_the_file_in_a_review_request(ctx: Any,
                 sub = None
             if sub is not None:
                 named = str(getattr(sub, "deliverable_path", "") or "")
+                if not named:
+                    # v2.2.328. THE PIECE'S OWN PINNED PATH.
+                    #
+                    # The comment above says "the piece's own pinned path
+                    # is the fallback when the request names none" -- and
+                    # the code read ``deliverable_path``, which is NOT the
+                    # pinned path. The pinned path is
+                    # ``spec["output_path"]``, and it is almost never
+                    # copied onto the subtask: only a change request sets
+                    # ``deliverable_path`` (changes.py).
+                    #
+                    # Live proof -- the customer's LumiGreet job
+                    # (44c4247c), the deployed v2.2.327 build, 2026-11-22:
+                    # the pieces the COO re-planned named their file in
+                    # ``spec.output_path`` while their
+                    # ``deliverable_path`` was EMPTY, so ``deliv`` was
+                    # empty, so ``attach_review_input`` was SKIPPED and
+                    # the reviewer was asked to judge a file it was never
+                    # shown. It said so in its verdict: "in this QC
+                    # session I cannot open the file (no read access in
+                    # this lane), so I will not certify content I have
+                    # not seen".
+                    #
+                    # So the pinned path is read through the ONE reader
+                    # that validates it (v2.2.44: a pin from another job
+                    # is not a contract anybody may write to).
+                    named = _pinned_output_path(ctx, sub)
     if named:
         body["deliverable_path"] = named
         body["deliverable_path_named_by"] = (
@@ -1212,8 +1239,40 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
     model looks at the deliverable the way the customer will.
     """
     path = body.get("deliverable_path")
-    if not path or body.get("deliverable_content"):
+    if body.get("deliverable_content"):
         return body
+    if not path:
+        # v2.2.328. A REQUEST THAT NAMES NO FILE GETS THE FILE.
+        #
+        # The QC has no read_file (v2.2.15): the kernel hands it the
+        # bytes to judge, and a request that names no file gave the
+        # reviewer nothing at all. The reviewer said so in its verdict:
+        #
+        #   "in this QC session I cannot open the file (no read access
+        #    in this lane), so I will not certify content I have not
+        #    seen"
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c), the
+        # deployed v2.2.327 build, 2026-11-22: the pieces the COO
+        # re-planned named their file in ``spec.output_path`` while their
+        # ``deliverable_path`` was EMPTY, so the reviewer was asked to
+        # judge a file it was never shown -- and it failed the piece for
+        # saying so.
+        #
+        # So a request that names no file falls back to the path the
+        # CONTRACT pins -- the same reader the path-that-does-not-
+        # resolve fallback already uses (v2.2.135) -- and the request is
+        # rewritten to name it, so the verdict records the path the file
+        # really is at.
+        pinned = _pinned_output_path(ctx)
+        if not pinned:
+            return body
+        path = str(pinned)
+        body = dict(body)
+        body["deliverable_path"] = pinned
+        body["deliverable_path_corrected"] = (
+            "this request named no file, so the deliverable attached here "
+            f"is the one the contract pins: {pinned}")
     try:
         p = _resolve_workspace_file(ctx.company_id, str(path),
                                     ctx.current_task_id,
@@ -1458,7 +1517,22 @@ def attach_review_input(ctx: Any, body: dict[str, Any], sub: Any,
     # wrong file. So the text is read again, NOW, and the list and the
     # text are ONE snapshot.
     listed = (manifest or {}).get("files") or []
-    if len(listed) > 1:
+    # v2.2.328. THE REQUEST GETS THE FILE EVEN WHEN THE SET IS ONE FILE.
+    #
+    # The re-attach below exists because "the first attachment happened
+    # BEFORE the manifest existed, so it carried the entry point and none
+    # of the other files". That FIRST attachment happens on the worker's
+    # own hand-over path -- and not on the paths that never had one.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), the deployed
+    # v2.2.327 build, 2026-11-22: the bus hand-over told the reviewer
+    # WHERE the file was and gave it nothing to read, and the reviewer
+    # said so in its verdict -- "in this QC session I cannot open the
+    # file (no read access in this lane), so I will not certify content
+    # I have not seen" -- and the piece was failed for it.
+    #
+    # So the content is attached whenever the request does not carry it.
+    if len(listed) > 1 or not body.get("deliverable_content"):
         keep = body.pop("deliverable_content", None)
         body.pop("deliverable_files_content", None)
         try:
@@ -8298,8 +8372,14 @@ def _settled_deliverable_path(ctx: Any, task_id: str, path: str) -> str:
     return ""
 
 
-def _pinned_output_path(ctx: Any) -> str:
+def _pinned_output_path(ctx: Any, sub: Any = None) -> str:
     """The output path the current subtask's contract pins, if any.
+
+    v2.2.328. THE READER CAN BE ASKED ABOUT A PIECE.
+    ``sub`` names the piece; without it the reader asks the context for
+    the piece it is working on. ONE reader, two ways to name the piece --
+    and the piece that OWNS a file is not always the piece the turn
+    happens to be about.
 
     v2.2.13: the subtask spec's ``output_path`` is the file the
     deliverable MUST land in. ``_pin_deliverable_filename`` set it to
@@ -8321,15 +8401,16 @@ def _pinned_output_path(ctx: Any) -> str:
     id on a task switch), and THIS check makes the consequence
     impossible even if a stale context arrives by some other route.
     """
-    sub_id = getattr(ctx, "current_subtask_id", None)
-    if not sub_id:
-        return ""
-    try:
-        sub = ctx.tasks.get_subtask(sub_id)
-    except Exception:  # noqa: BLE001
-        return ""
     if sub is None:
-        return ""
+        sub_id = getattr(ctx, "current_subtask_id", None)
+        if not sub_id:
+            return ""
+        try:
+            sub = ctx.tasks.get_subtask(sub_id)
+        except Exception:  # noqa: BLE001
+            return ""
+        if sub is None:
+            return ""
     # The pin must belong to the task this turn is working on.
     current_task = str(getattr(ctx, "current_task_id", "") or "")
     parent = str(getattr(sub, "parent_id", "") or "")
@@ -9556,6 +9637,32 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
             present = path.is_file()
         except OSError:
             present = False
+        if not present:
+            # v2.2.328. THE GATE READS THE FILE THAT SHIPS.
+            #
+            # The packer re-roots a path that names the job folder twice
+            # (v2.2.321), so the archive and its manifest hold
+            # "frontend/public/icons/icon-512.png" while the DELIVERABLE
+            # FOLDER holds the bytes at
+            # "jobs/<job>/frontend/public/icons/icon-512.png". The gate
+            # asked the folder and said "missing" -- about a file the
+            # customer is going to get, under the right name, with the
+            # right bytes.
+            #
+            # So the gate asks the PACKER's reader (v2.2.326: one reader
+            # for the name a path ships under) and judges the bytes of
+            # the file that SHIPS. The gate and the packer cannot
+            # disagree about the deliverable any more.
+            try:
+                from .package import the_shipped_file as _the_shipped_file
+                shipped = _the_shipped_file(folder, name, str(parent_id))
+            except Exception:  # noqa: BLE001 -- a check must never crash
+                log.exception("could not read the shipped file for %s",
+                              name[:60])
+                shipped = None
+            if shipped is not None:
+                path = shipped
+                present = True
         if present:
             # v2.2.297: the file is there. Is it the file the job
             # declared?

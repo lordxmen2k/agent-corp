@@ -102,10 +102,13 @@ class _Job:
             spec={"output_path": "jobs/%s/%s" % (self.job.id, NAME)})
         self.piece.state = piece_state
         if exhausted:
+            # v2.2.328. The rule is read, not written: the cap is spent
+            # under the CURRENT rule, and a mark made under a superseded
+            # one is history.
             self.piece.notes = [{"kind": "revision_exhausted",
                                  "at": 1.0, "by": "harness",
                                  "reason": "the cap was spent",
-                                 "rule": "v2.2.325"}]
+                                 "rule": job_paths.REVISION_REFUSAL_RULE}]
         self.store.save_subtask(self.piece)
         self.spec = {"deliverable_spec": {"required_files": [NAME],
                                           "entry": NAME}}

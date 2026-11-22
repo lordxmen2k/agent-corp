@@ -14076,6 +14076,139 @@ blocked at the door instead of shipped. Rule 2 changes what happens to a
 job that cannot deliver: it ends, with the file named, instead of
 waiting for a piece that cannot exist.
 
+### 10.235 THE REVIEWER IS SHOWN THE FILE (v2.2.328)
+
+**Problem. TWENTY-NINE FINISHED FILES, AND A REVIEWER WHO COULD NOT SEE
+ANY OF THEM.**
+
+The customer's LumiGreet job (`44c4247c`), measured on the deployed
+v2.2.327 build on 2026-11-22. The job had **twenty-nine of its thirty
+declared files whole**, and it could not ship. And the truth on the disk
+was better than the truth in the job's own record:
+
+* `compose.yaml` -- the file the customer named FIRST -- was a **real,
+  parsing compose file** with six services (`postgres`, `migrate`, `api`,
+  `worker`, `scheduler`, `caddy`), 13,060 bytes, 309 lines. It parsed.
+* All three PWA icons were **real PNGs at the right dimensions**:
+  `icon-192.png` (192x192, 25,297 B), `icon-512.png` (512x512, 74,364 B)
+  and `icon-maskable-512.png` (512x512, 45,651 B).
+
+And the job could not ship, for three reasons that all have the same
+shape: **three readers disagreed, and one of them was blind.**
+
+**1. The gate read the FOLDER; the packer read the SHIPPED tree.** The
+512 icon's bytes were at
+
+    <job folder>/jobs/44c4247c-.../frontend/public/icons/icon-512.png
+
+-- a path that names the job folder twice, because the worker wrote it
+with a script that ran in the job folder. The packer re-roots that path
+(v2.2.321), so the archive and the manifest hold
+`frontend/public/icons/icon-512.png`: the right name, the right bytes. The
+delivery gate asked the deliverable FOLDER, found nothing at the
+declared path, and said the file was MISSING -- so a deliverable that
+was complete could not be delivered.
+
+**2. The reviewer was shown NO FILE.** The QC has no `read_file`
+(v2.2.15): the kernel hands it the bytes to judge, and it hands over the
+bytes in the request body. The pieces the COO re-planned named their
+file in `spec.output_path`, while their `deliverable_path` was **EMPTY**
+-- and `deliverable_path` is only ever set by a change request
+(`changes.py`). So:
+
+* `_name_the_file_in_a_review_request` looked for `body["output_path"]`
+  and then for `sub.deliverable_path`, found neither, and named no file.
+  Its own comment promised "the piece's own pinned path is the fallback
+  when the request names none" -- and the code read a different field.
+* `deliv` came back empty, so the `if sub_id and deliv:` guard skipped
+  `attach_review_input` entirely.
+* `_attach_deliverable_content` returned at once -- "no path, nothing to
+  attach" -- and its fallback to the pinned path was unreachable, because
+  that fallback only runs when the body names a path that does not
+  resolve.
+* `bus._hand_the_piece_to_the_reviewer` told the reviewer WHERE the file
+  was and gave it nothing to read. It never attached anything at all.
+
+The reviewer said exactly what had happened, in its verdict on
+`compose.yaml`:
+
+    (A) compose.yaml (the file of record) -- NOT PASSED. The Programmer
+    reports a rewritten 382-line file, but in this QC session I cannot
+    open the file (no read access in this lane), so I will not certify
+    content I have not seen.
+
+**3. A blind verdict was RECORDED as a verdict.** The kernel has a list
+of the sentences a reviewer writes when it cannot review
+(`verdicts.NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE`), and a fail built
+on one of them is REFUSED: the piece is not failed, the worker is not
+sent back, and the reviewer is asked again **with the brief and the
+deliverable attached**. That mechanism existed, and it was written for
+exactly this failure -- "the deliverable is in front of you, so judge
+it, and if you cannot, say which part of it you could not judge".
+
+But `"no read access"` and `"will not certify"` were not in that list.
+So `fail_names_no_defect` answered False, the fail was RECORDED, the
+piece was sent back for a redo, and the redo brief told the worker to
+answer **EVERY point** of that verdict -- including
+
+    (1) frontend/vite.config.ts DOES NOT EXIST on disk
+
+about a file that DOES exist (7,610 bytes, verified on the same build).
+
+The refusals that followed were charged to the worker's file. When the
+cap was spent, the file's rework ENDED (v2.2.325), and **eight files of
+the job were finished being worked on**. The job waited for pieces that
+could not be planned.
+
+**The rule, in four parts.**
+
+1. **The gate reads the file that SHIPS.** The gate asks the PACKER's
+   reader -- `package.the_shipped_file` -- so the gate and the packer
+   cannot disagree about the deliverable. The reader is the ONE reader
+   that already existed for the name a path ships under
+   (`package._the_shipped_name`, v2.2.326); this is the third reader
+   that needed it, and the last.
+
+2. **A request that names no file gets the file.** The pinned path is
+   the fallback, read through the ONE reader that validates it
+   (`tools._pinned_output_path` -- a pin from another job is not a
+   contract anybody may write to, v2.2.44). It is now read on every path
+   that asks for a review: the worker's own hand-over, the re-ask after a
+   refused verdict, and the bus hand-over that had never attached
+   anything at all.
+
+3. **A verdict that says the reviewer was BLIND is not a verdict.** It
+   is refused, and the reviewer is asked again with the file attached --
+   the rule v2.2.312 wrote for a fail that names no defect, applied to
+   the sentence that says the review never happened.
+
+4. **The cap is read under the CURRENT rule.** The exhaustion mark
+   carries the rule that produced it, exactly like the refusal does: a
+   mark made under a superseded rule is HISTORY, not debt. The refusals
+   of v2.2.325 were made under a rule the worker could not follow -- the
+   reviewer was shown no file, and the redo brief named a defect that no
+   longer existed -- so they are history in the same way, and by the same
+   mechanism, that v2.2.325 made the refusals before it history.
+
+**Measured.**
+`agentkernel/tests/test_v2328_the_job_can_see_the_file_and_finish.py` --
+**7 of the 20 fail on the pre-fix tree** (`dd66ebb`), every one of them an
+`AssertionError` and not an import: the new reader is looked up at RUN
+TIME and reported as missing. The 13 that pass on both trees are the
+old-case guards -- a whole file is deliverable, a missing file is not, a
+shipped file that is not whole is still missing, a request that names a
+file keeps its name, content that is already attached is not replaced, a
+real finding is still a finding, a finding that mentions the worker is
+still a finding, a mark made under the CURRENT rule still ends the file's
+rework, a mark with no rule is kept, and the refusal cap still counts
+the refusals made under the current rule.
+
+**What it does to the measurement.** Rule 3 changes what a brief
+DELIVERS: a brief whose reviewer was shown nothing now gets the reviewer
+asked again instead of a fail the worker cannot act on. Rule 4 changes
+what happens to a job whose files spent their cap under a rule that has
+been superseded: the files are worked on again instead of ending.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -14694,7 +14827,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.327** build -- the
+The final run is six briefs on the deployed **v2.2.328** build -- the
 build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
 (and whose NULL pins sort with the unpinned ones), whose list can be
 searched and sorted either way, whose every shipped job carries a
@@ -14974,7 +15107,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.323**: not taken yet.
 * **v2.2.324**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.325**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.327**: not taken yet.
+* **v2.2.327**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.328**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is
