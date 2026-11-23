@@ -186,6 +186,18 @@ class TestTheTurnMustEndWithItsFile(_Harness):
         path = self._write("backend/src/worker.ts", body)
         original.qc_file_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
         original.qc_content_hash = original.qc_file_hash
+        # v2.2.335. THE FIXTURE CARRIES A REAL REJECTION OF ITS OWN FILE.
+        #
+        # The rejection used to be a hash and nothing else: no verdict and
+        # no notes. That is the shape of a rejection that named NO defect,
+        # and v2.2.335 says such a piece is not owed a rework -- so the
+        # note would no longer be built. The rule this test guards (a file
+        # the reviewer REALLY rejected is told to change) is still
+        # tested, and only the case that changed moved.
+        original.last_verdict = "fail"
+        original.last_notes = (
+            "the reviewer rejected backend/src/worker.ts: it does not "
+            "close the bracket it opens.")
         self.store.save_subtask(original)
         revision = self._piece(revision_of=original.id)
         self._snapshot()

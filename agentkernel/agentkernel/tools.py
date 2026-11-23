@@ -2080,11 +2080,44 @@ def rejected_bytes_on_disk(tasks: Any, company_id: str, task_id: str,
     When the piece is not a revision, or the QC never recorded a hash,
     or the file cannot be read, the answer is ``""``: do not guess. A
     false "unchanged" would block a legitimate hand-over.
+
+    v2.2.335. AND A REVISION WITH NOTHING TO ANSWER IS NOT OWED A REWORK,
+    SO THE REJECTED BYTES DO NOT HOLD ANY GATE.
+
+    This reader is asked by FOUR consumers: the auto hand-over gate, the
+    message hand-over gate, the QC's refusal to pass the rejected bytes,
+    and the keep-the-best rule. They all want the same answer -- "are
+    these bytes a reason to refuse?" -- so the answer carries the reason
+    with it.
+
+    The reason is the reviewer's notes. A revision whose reviewer named
+    no defect -- or named a defect in ANOTHER file -- has no rework to
+    do, so the file on disk is the deliverable and no gate may refuse it.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.334 build, 2026-11-23. FIVE pieces were exhausted by
+    the hand-over gate refusing to hand over files nobody had asked to be
+    redone: README.md, the maskable icon, the Caddyfile,
+    compose.production.yaml and the Dockerfile. The log said "the piece
+    e0560f67 is a revision and the worker wrote nothing this turn, so the
+    file at .../Dockerfile is the old one" -- and not one of the five
+    carried a reviewer's note to answer. The job reached 1,314 pieces.
     """
     spec = getattr(sub, "spec", None)
     spec = spec if isinstance(spec, dict) else {}
     if not str(spec.get("revision_of") or ""):
         return ""
+    # v2.2.335. THE ONE QUESTION THE GATES ASK.
+    try:
+        from .paths import job_relative_name as _job_relative_name
+        from .paths import piece_has_work_to_answer as _has_work
+        _name = _job_relative_name(str(path or ""), str(task_id or ""))
+        if not _has_work(sub, tasks, str(task_id or ""), _name):
+            # Nothing to answer -> nothing is owed -> these bytes are the
+            # deliverable, and refusing them would be a treadmill.
+            return ""
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        log.exception("could not read what the worker has to answer")
     try:
         old = tasks.get_subtask(str(spec.get("revision_of") or ""))
     except Exception:  # noqa: BLE001

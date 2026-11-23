@@ -475,6 +475,15 @@ RUNS: list[tuple[str, str | None]] = [
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
     ("v2.2.334", "evals/live-report-stress-v2334.json"),
+    # v2.2.335: the run the documents are waiting for -- the customer's
+    # Neuragreet brief FIRST and then the same five standard ones -- on
+    # the build that carries every fix this measurement cycle found,
+    # including the one this build adds: A REVISION WITH NOTHING TO
+    # ANSWER IS NOT OWED A REWORK.
+    #
+    # The report does not exist yet: the run has not been taken. The row
+    # is a GAP and the documents say so.
+    ("v2.2.335", "evals/live-report-stress-v2335.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -566,14 +575,23 @@ UNREPORTED: dict[str, dict] = {
     # and no number to read: NO brief was scored, which is not the same as
     # a brief that scored zero.
     "v2.2.333": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.334: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the HAND-OVER GATE defect
+    # (v2.2.335): the gate refused a hand-over for a revision that had
+    # NO reviewer's note to answer, and five files were exhausted by it.
+    # The report was never written, so there is no report file and no
+    # number to read: NO brief was scored, which is not the same as a
+    # brief that scored zero.
+    "v2.2.334": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.334"
-FINAL_REPORT = "evals/live-report-stress-v2334.json"
+FINAL_LABEL = "v2.2.335"
+FINAL_REPORT = "evals/live-report-stress-v2335.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.334"
+FINAL_BUILD = "v2.2.335"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.

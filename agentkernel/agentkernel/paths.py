@@ -261,7 +261,35 @@ JOBS_DIR = "jobs"
 #: So the debt the v2.2.333 rule produced is history under v2.2.334, and
 #: the file is worked on again. The cap is NOT lost: it re-arms under the
 #: current rule.
-REVISION_REFUSAL_RULE = "v2.2.334"
+#:
+#: v2.2.335. A REVISION WITH NOTHING TO ANSWER IS NOT OWED A REWORK.
+#:
+#: v2.2.334 gave the BRIEF four states and the note it builds says the
+#: truth. But the HAND-OVER GATE was a THIRD reader, and it still held the
+#: old rule: it refused the hand-over of ANY revision whose worker wrote
+#: nothing this turn, and of ANY revision whose file was still the
+#: rejected bytes -- even when the reviewer had named no defect at all.
+#:
+#: Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+#: deployed v2.2.334 build, 2026-11-23. FIVE pieces were exhausted by that
+#: gate -- README.md, the maskable icon, the Caddyfile,
+#: compose.production.yaml and the Dockerfile -- and NOT ONE of them had a
+#: reviewer's note to answer. The gate said:
+#:
+#:     hand-off on disk REFUSED for 44c4247c: the piece e0560f67 is a
+#:     revision and the worker wrote nothing this turn, so the file at
+#:     .../Dockerfile is the old one.
+#:
+#: The worker had nothing to fix and could not fix it. The piece failed,
+#: the file was planned again, and the job reached 1,314 pieces.
+#:
+#: So the refusal now asks ONE question -- "is there something for this
+#: worker to ANSWER?" -- and it asks it with the SAME reader the brief
+#: uses (``piece_has_work_to_answer``). A revision with nothing to answer
+#: is not owed a rework, so NOTHING may refuse its hand-over.
+#:
+#: The cap is NOT lost either: it re-arms under the current rule.
+REVISION_REFUSAL_RULE = "v2.2.335"
 
 
 # ---- where things live -----------------------------------------------------
@@ -1718,6 +1746,126 @@ def write_it_in_parts(path: str = "") -> str:
         "every part after it with write_file(path=%s, content=..., "
         "append=true)." % (where, where)
     )
+
+
+def _the_notes_to_answer(piece: Any, tasks: Any, task_id: str) -> str:
+    """The reviewer's notes for this piece's FILE. ONE reader. (v2.2.335)
+
+    The rejection lives on the piece the reviewer RULED ON, and a revision
+    only NAMES that piece (``spec.revision_of``). So the notes are read
+    the way the replacement plan reads them --
+    ``_notes_about_the_file_on_disk`` -- which is the reader the
+    replacement piece's ``spec.qc_feedback`` is built from. The piece's
+    OWN notes are the fallback, so a piece that carries them works the
+    same way with or without the store.
+
+    v2.2.335. MEASURED ON THE LIVE JOB, BOTH READINGS AGREE.
+
+    The customer's LumiGreet job (44c4247c), measured on the deployed
+    v2.2.334 build: eleven live pieces were read BOTH ways -- the piece's
+    own notes, and the chain -- and the two readings gave the SAME
+    answer for every one of them. So this reader adds the chain without
+    changing what the live job is told.
+
+    Why it matters: the pieces whose rejection lives on an ANCESTOR would
+    otherwise read as "nothing to answer", and the hand-over gate would
+    hand the rejected bytes to the reviewer -- which is the defect
+    v2.2.129 closed.
+    """
+    if tasks is not None and task_id:
+        try:
+            subs = list(tasks.all_subtasks(parent_id=task_id))
+        except Exception:  # noqa: BLE001
+            subs = []
+        if subs:
+            by_id = {_piece_id(s): s for s in subs}
+            try:
+                notes = _notes_about_the_file_on_disk(subs, piece, by_id)
+            except Exception:  # noqa: BLE001 -- a reader must never crash
+                notes = ""
+            if notes:
+                return str(notes)
+    spec = piece_spec(piece)
+    raw = "%s\n%s" % (str(spec.get("qc_feedback") or ""),
+                      str(_piece_field(piece, "last_notes", "") or ""))
+    return actionable_notes(reviewer_notes_only(raw))
+
+
+def piece_has_work_to_answer(piece: Any, tasks: Any = None,
+                              task_id: str = "", name: str = "") -> bool:
+    """Is there something for this worker to ANSWER? (v2.2.335)
+
+    ONE reader, and it answers for the NOTE, the auto hand-over gate and
+    the message-path hand-over gate alike -- so the three cannot disagree
+    about what the worker is being asked to fix.
+
+    v2.2.334. THE BYTES MUST CHANGE ONLY WHEN SOMETHING IS WRONG WITH
+    THEM. "Something" is the reviewer's verdict naming a defect FOR THIS
+    PIECE'S OWN FILE: the notes name a defect (``actionable_notes``), and
+    they are about this file (``notes_are_about_this_file`` -- the reader
+    the brief uses, so the brief and the gate cannot disagree).
+
+    A piece with nothing to answer has no rewrite to do: the file on disk
+    is the deliverable and the hand-over owns it.
+
+    v2.2.335. AND A REVISION WITH NOTHING TO ANSWER IS NOT OWED A REWORK,
+    SO NOTHING MAY REFUSE ITS HAND-OVER.
+
+    This reader is what the hand-over gate asks now. Before, the gate had
+    its own rule -- "a revision whose worker wrote nothing this turn" --
+    and it refused the hand-over of files nobody had asked to be redone.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.334 build, 2026-11-23. FIVE pieces were exhausted by
+    that gate -- README.md, the maskable icon, the Caddyfile,
+    compose.production.yaml and the Dockerfile -- and NOT ONE of them
+    carried a reviewer's note. The log said, for the Dockerfile::
+
+        hand-off on disk REFUSED for 44c4247c: the piece e0560f67 is a
+        revision and the worker wrote nothing this turn, so the file at
+        .../Dockerfile is the old one.
+
+    The worker had nothing to fix and could not fix it. The piece failed,
+    the file was planned again, and the job reached 1,314 pieces.
+
+    The three answers this reader gives, and they are the three states of
+    a revision:
+
+    * it is a revision AND the notes name a defect for THIS file --
+      there IS work to answer;
+    * it is a revision and the notes name NO defect -- there is nothing
+      to answer, so no gate may refuse it;
+    * it is a revision and the notes name a defect for ANOTHER file --
+      this piece owns ONE file, and it is not the one that was rejected,
+      so again there is nothing to answer HERE.
+    """
+    spec = piece_spec(piece)
+    if not str(spec.get("revision_of") or ""):
+        # Not a revision: it was planned to WRITE the file, so there is
+        # no rejection to answer.
+        return False
+    verdict = str(_piece_field(piece, "last_verdict", "") or "")
+    if verdict and verdict not in ("fail", "pass"):
+        # It was not the REVIEWER who failed it, and it did not pass
+        # either: the deterministic check, the model-time budget or the
+        # COO was. Something is wrong with the work, and it is not a
+        # reviewer's notes -- so there is still work to do.
+        return True
+    notes = _the_notes_to_answer(piece, tasks, str(task_id or ""))
+    if not notes:
+        # Nothing named a defect: there is no rejection to answer.
+        return False
+    if not name:
+        path = _piece_path_of(piece)
+        try:
+            name = job_relative_name(str(path or ""), str(task_id or ""))
+        except Exception:  # noqa: BLE001
+            name = ""
+    if not name:
+        # The kernel does not know which file this piece owns. Do not
+        # guess: keep the work.
+        return True
+    return bool(notes_are_about_this_file(notes, name))
 
 
 def file_state_on_disk(company_id: str, task_id: str, name: str) -> dict:

@@ -5367,45 +5367,43 @@ class Agent:
         files that were already whole on disk, and NOT ONE of them
         changed a byte. They were told "the bytes must CHANGE" and had
         nothing to change.
+
+        v2.2.335. ONE READER.
+
+        The reader moved to ``paths.piece_has_work_to_answer``, because
+        the hand-over gate now asks the SAME question and it must get the
+        SAME answer: a revision with nothing to answer may not have its
+        hand-over refused.
         """
-        piece = self._piece_file_piece
-        spec = getattr(piece, "spec", None)
-        spec = spec if isinstance(spec, dict) else {}
-        if not str(spec.get("revision_of") or ""):
-            return False
+        from . import paths as job_paths
+        return bool(job_paths.piece_has_work_to_answer(
+            self._piece_file_piece, self.tasks,
+            str(self.current_task_id or ""),
+            str(self._piece_file_rel or "")))
+
+    def _revision_has_work_to_answer(self, sub: Any, path: str) -> bool:
+        """Does this revision have something to ANSWER? (v2.2.335)
+
+        ONE reader: ``paths.piece_has_work_to_answer`` -- the reader the
+        brief uses, so the brief and the hand-over gate cannot disagree
+        about what the worker is being asked to fix.
+
+        Live proof -- the customer's LumiGreet job (44c4247c), measured
+        on the deployed v2.2.334 build: FIVE pieces were exhausted by the
+        gate refusing a hand-over for a revision that had NO reviewer's
+        note to answer (README.md, the maskable icon, the Caddyfile,
+        compose.production.yaml, the Dockerfile). The gate refused, the
+        worker could not fix what nobody had named, the piece failed, and
+        the file was planned again -- 1,314 pieces for one job.
+        """
+        from . import paths as job_paths
         try:
-            verdict = str(getattr(piece, "last_verdict", "") or "")
+            name = job_paths.job_relative_name(
+                str(path or ""), str(self.current_task_id or ""))
         except Exception:  # noqa: BLE001
-            verdict = ""
-        if verdict and verdict != "fail":
-            # It was not the REVIEWER who failed it: the deterministic
-            # check, the model-time budget or the COO was. Something is
-            # wrong with the work, and it is not a reviewer's notes -- so
-            # there is still work to do.
-            return True
-        try:
-            from .paths import reviewer_notes_only as _reviewer_notes_only
-            from .verdicts import actionable_notes as _actionable_notes
-            raw = "%s\n%s" % (str(spec.get("qc_feedback") or ""),
-                              str(getattr(piece, "last_notes", "") or ""))
-            notes = _actionable_notes(_reviewer_notes_only(raw))
-        except Exception:  # noqa: BLE001 -- a reader must never crash
-            return True
-        if not notes:
-            # Nothing named a defect: there is nothing to answer.
-            return False
-        name = job_paths.job_relative_name(
-            str(self._piece_file_rel or ""),
-            str(self.current_task_id or ""))
-        if not name:
-            # The kernel does not know which file this piece owns. Do not
-            # guess: keep the work.
-            return True
-        try:
-            from .paths import notes_are_about_this_file as _about
-            return bool(_about(notes, name))
-        except Exception:  # noqa: BLE001 -- a reader must never crash
-            return True
+            name = ""
+        return bool(job_paths.piece_has_work_to_answer(
+            sub, self.tasks, str(self.current_task_id or ""), name))
 
     async def _piece_file_is_rejected(self, abs_path: Any) -> bool:
         """Is the file on disk the version the reviewer rejected?
@@ -6675,8 +6673,41 @@ class Agent:
         # is on disk and no longer changing; handing it to the
         # reviewer"), the reviewer rejected the untouched file, the COO
         # re-planned, and the job went round for ever.
+        # v2.2.335. A REVISION WITH NOTHING TO ANSWER IS NOT OWED A
+        # REWORK -- SO THIS GATE MAY NOT REFUSE ITS HAND-OVER.
+        #
+        # The gate below had its OWN rule: "a revision piece that wrote
+        # nothing this turn is not done". That rule was right about a
+        # revision that had something to answer and wrong about one that
+        # did not -- and the live job had BOTH kinds, and the gate could
+        # not tell them apart.
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c), measured
+        # on the deployed v2.2.334 build, 2026-11-23. FIVE pieces were
+        # exhausted by this gate -- README.md, the maskable icon, the
+        # Caddyfile, compose.production.yaml and the Dockerfile -- and not
+        # one of them carried a reviewer's note. The company log said:
+        #
+        #     hand-off on disk REFUSED for 44c4247c: the piece e0560f67 is
+        #     a revision and the worker wrote nothing this turn, so the
+        #     file at .../Dockerfile is the old one.
+        #
+        # The worker was asked to change bytes for a defect nobody had
+        # named. It could not do that, so the piece failed, so the file
+        # was planned again -- and the job reached 1,314 pieces.
+        #
+        # So the gate asks ONE question now, with the SAME reader the
+        # brief uses: is there something for this worker to ANSWER? If
+        # not, the file on disk is the deliverable and the hand-over is
+        # NOT refused.
+        has_work = self._revision_has_work_to_answer(sub, path)
         wrote_nothing = False
-        if not unchanged and not self._revision_wrote_its_file(sub, path):
+        if not has_work:
+            # Nothing to answer -> nothing is owed -> the hand-over goes
+            # ahead. The file is whole, it is on disk, and the reviewer
+            # is the one who decides whether it is good.
+            unchanged = ""
+        elif not unchanged and not self._revision_wrote_its_file(sub, path):
             wrote_nothing = True
             unchanged = "the worker wrote nothing this turn"
         if unchanged:

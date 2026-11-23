@@ -3653,6 +3653,84 @@ does not want is not a draft worth keeping.**
 `AssertionError` and not an import. The 2 that pass on both trees are the
 old-case guards.
 
+## v2.2.335 -- 2026-11-23
+
+**A REVISION WITH NOTHING TO ANSWER IS NOT OWED A REWORK.**
+
+- The story, the rule and the measurement: [10.242].
+
+v2.2.334 gave the BRIEF four states and the NOTE it builds says the truth. But
+the HAND-OVER GATE was a **THIRD reader**, and it still held the old rule: it
+refused the hand-over of ANY revision whose worker wrote nothing this turn, and
+of ANY revision whose file was still the rejected bytes -- even when the
+reviewer had named no defect at all.
+
+**FIVE pieces were exhausted by that gate, and NOT ONE of them had a note.**
+
+```
+pieces exhausted by the gate:  README.md, the maskable icon, the Caddyfile,
+                               compose.production.yaml, the Dockerfile
+the company's own log:          hand-off on disk REFUSED for 44c4247c: the
+                               piece e0560f67 is a revision and the worker
+                               wrote nothing this turn, so the file at
+                               .../Dockerfile is the old one.
+reviewer's notes on those five:  none
+```
+
+The worker was asked to change bytes for a defect nobody had named. It could
+not do that, so the piece failed, so the file was planned again -- and the job
+reached **1,314 pieces** for one deliverable.
+
+**The rule.** A revision is owed a rework only when the reviewer named a defect
+**for its own file**. When there is nothing to answer, **nothing may refuse the
+hand-over**: the file on disk is the deliverable, and the reviewer is the one
+who decides whether it is good.
+
+**Also.**
+
+- **ONE reader** answers it -- `paths.piece_has_work_to_answer` -- and the brief,
+  the auto hand-over gate and the message hand-over gate all ask it, so the
+  three cannot disagree about what the worker is being asked to fix.
+- **The reader walks the CHAIN**, because a rejection lives on the piece the
+  reviewer RULED ON and a revision only NAMES that piece
+  (`spec.revision_of`). It reads the notes the way the replacement plan reads
+  them (`paths._notes_about_the_file_on_disk`), so a real rejection is never
+  read as "nothing to answer" -- that would hand the rejected bytes to the
+  reviewer, which is the defect v2.2.129 closed.
+- **MEASURED ON THE LIVE JOB, BOTH READINGS AGREE.** The eleven live pieces of
+  the customer's job were read both ways -- the piece's own notes and the
+  chain -- and the two readings gave the SAME answer for every one of them.
+  So the chain adds the ancestor without changing what the live job is told:
+  six of the eleven have nothing to answer (README.md, server.ts, domain.ts,
+  worker.ts, scheduler.ts, push.ts) and five have a real rejection to answer
+  (the maskable icon, main.tsx, manifest.webmanifest, routes.ts, db.ts).
+- `tools.rejected_bytes_on_disk` is asked by FOUR gates (the auto hand-over,
+  the message hand-over, the QC's refusal to pass the rejected bytes, and the
+  keep-the-best rule). They all want the same answer -- "are these bytes a
+  reason to refuse?" -- so the answer carries the reason with it: a revision
+  with nothing to answer does not hold any of them.
+- The v2.2.256 / v2.2.198 rule survives: a revision that HAS something to
+  answer is still told to write the file, and its hand-over is still refused
+  when the bytes on disk are the ones that were rejected.
+- The v2.2.246, v2.2.250, v2.2.279 and v2.2.334 fixtures are **re-based** on
+  a piece that carries a REAL rejection of its own file -- a verdict and notes
+  that name it -- because the shape they carried (a hash and no notes) is the
+  shape of a rejection that named NO defect, and v2.2.335 says such a piece is
+  not owed a rework. The rule they guard is still tested; only the case that
+  changed moved.
+- The refusal rule moves to v2.2.335, so the exhaustion marks the v2.2.334 rule
+  left behind are HISTORY and the five files are worked on again. The cap is
+  NOT lost: it re-arms under the current rule.
+
+**Measured.** `agentkernel/tests/test_v2335_a_revision_with_nothing_to_answer_is_not_owed.py`
+-- **12 of the 20 fail on the pre-fix tree** (`76507e8`), every one of them an
+`AssertionError` and not an import. The 8 that pass on both trees are the
+old-case guards: a revision with a rejection to answer is still owed a rework,
+its hand-over is still refused, a rejection that lives on the piece the
+reviewer ruled on is still work, the first draft is unaffected, the rejected
+bytes still hold a gate that has a reason, and the current rule's exhaustion
+mark is still debt.
+
 ## v2.2.334 -- 2026-11-23
 
 **THE BYTES MUST CHANGE ONLY WHEN SOMETHING IS WRONG WITH THEM.**
@@ -4933,7 +5011,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.331 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.332 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.333 | 0 | 0 | 0.000 | 0.000 |
-| v2.2.334 | -- | -- | -- | -- |
+| v2.2.334 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.335 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
@@ -4950,10 +5029,10 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.334 rows are empty because that run has not
-been taken yet. The v2.2.334 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.335 rows are empty because that run has not
+been taken yet. The v2.2.335 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.334** build, the build that moves on from the
+-- on the deployed **v2.2.335** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

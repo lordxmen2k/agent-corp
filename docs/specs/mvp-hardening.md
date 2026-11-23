@@ -14773,6 +14773,110 @@ kernel cannot attribute to a rule is not history, a revision with a verdict on
 its OWN file is still nagged, and a cut-off file is still nagged without any
 verdict at all.
 
+### 10.242 A REVISION WITH NOTHING TO ANSWER IS NOT OWED A REWORK (v2.2.335)
+
+**Problem. THE BRIEF WAS FIXED AND THE HAND-OVER GATE WAS STILL A THIRD READER.**
+
+v2.2.334 fixed the BRIEF and the NOTE: the state of the file on disk decides
+what the worker is told, in four states, and the note says the truth about a
+file that was cut off.
+
+But the **hand-over gate** was a third reader, and it still held the old rule.
+It refused the hand-over of ANY revision whose worker wrote nothing this turn
+(v2.2.198), and of ANY revision whose file was still the rejected bytes
+(v2.2.129) -- **even when the reviewer had named no defect at all**.
+
+**FIVE PIECES WERE EXHAUSTED BY THAT GATE, AND NOT ONE OF THEM HAD A NOTE.**
+
+Measured on the deployed v2.2.334 build, 2026-11-23, on the customer's
+LumiGreet job (`44c4247c`):
+
+```
+pieces exhausted by the gate:  README.md, the maskable icon, the Caddyfile,
+                               compose.production.yaml, the Dockerfile
+the company's own log:          hand-off on disk REFUSED for 44c4247c: the
+                               piece e0560f67 is a revision and the worker
+                               wrote nothing this turn, so the file at
+                               .../Dockerfile is the old one.
+reviewer's notes on those five:  none
+pieces in the job by then:      1,314
+```
+
+The worker was asked to change bytes for a defect nobody had named. It could
+not do that, so the piece failed, so the file was planned again -- and the job
+reached **1,314 pieces** for one deliverable.
+
+**The rule.** A revision is owed a rework only when the reviewer named a defect
+**for its own file**. When there is nothing to answer, **nothing may refuse the
+hand-over**: the file on disk is the deliverable, and the reviewer is the one
+who decides whether it is good.
+
+**ONE reader answers it** -- `paths.piece_has_work_to_answer` -- and three
+consumers ask it, so they cannot disagree:
+
+1. the **brief** (`agent._piece_has_work_to_answer`, used by
+   `_piece_file_status`): a revision with nothing to answer is NOT nagged and
+   its reads are NOT refused;
+2. the **auto hand-over gate** (`agent._hand_off_code_deliverable`): a
+   revision with nothing to answer is NOT refused;
+3. the **message hand-over gate** (`tools._refuse_rejected_handoff`): the same.
+
+And `tools.rejected_bytes_on_disk` -- asked by FOUR gates (the auto hand-over,
+the message hand-over, the QC's refusal to pass the rejected bytes, and the
+keep-the-best rule) -- carries the reason with the answer: a revision with
+nothing to answer does not hold any of them.
+
+**THE READER WALKS THE CHAIN.** A rejection lives on the piece the reviewer
+RULED ON, and a revision only NAMES that piece (`spec.revision_of`). So the
+notes are read the way the replacement plan reads them --
+`paths._notes_about_the_file_on_disk`, the reader the replacement piece's
+`spec.qc_feedback` is built from. Without the chain, a real rejection would be
+read as "nothing to answer", and the hand-over gate would hand the rejected
+bytes to the reviewer -- the defect v2.2.129 closed.
+
+**MEASURED ON THE LIVE JOB, BOTH READINGS AGREE.** The eleven live pieces of
+the customer's job were read BOTH ways -- the piece's own notes, and the
+chain -- on the deployed v2.2.334 build, and the two readings gave the SAME
+answer for every one of them:
+
+```
+nothing to answer (6):  README.md, backend/src/server.ts,
+                        backend/src/domain.ts, backend/src/worker.ts,
+                        backend/src/scheduler.ts, backend/src/push.ts
+a real rejection (5):   frontend/public/icons/icon-maskable-512.png,
+                        frontend/src/main.tsx,
+                        frontend/public/manifest.webmanifest,
+                        backend/src/routes.ts, backend/src/db.ts
+```
+
+So the chain adds the ancestor without changing what the live job is told.
+
+**The old case survives.** A revision that HAS something to answer is still
+told to write the file (v2.2.256), and its hand-over is still refused when the
+bytes on disk are the ones that were rejected (v2.2.129). A piece that is not
+a revision at all is never refused. The first draft is unaffected.
+
+**The fixtures that moved.** The v2.2.246, v2.2.250, v2.2.279 and v2.2.334
+fixtures carried a rejection with a HASH and NO NOTES -- the shape of a
+rejection that named no defect, which v2.2.335 says is not owed a rework. They
+now carry a REAL rejection of their own file (a verdict and notes that name
+it), so the rules they guard are still tested.
+
+**The cap re-arms.** The refusal rule moves to v2.2.335, so the exhaustion
+marks the v2.2.334 rule left behind are HISTORY and the five files are worked
+on again. The cap is NOT lost: it re-arms under the current rule.
+
+**Measured.**
+
+`agentkernel/tests/test_v2335_a_revision_with_nothing_to_answer_is_not_owed.py`
+-- **12 of the 20 fail on the pre-fix tree** (`76507e8`), every one of them an
+`AssertionError` and not an import. The 8 that pass on both trees are the
+old-case guards: a revision with a rejection to answer is still owed a rework,
+its hand-over is still refused, a rejection that lives on the piece the
+reviewer ruled on is still work, the first draft is unaffected, the rejected
+bytes still hold a gate that has a reason, and the current rule's exhaustion
+mark is still debt.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -15391,7 +15495,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.334** build -- the
+The final run is six briefs on the deployed **v2.2.335** build -- the
 build whose job list is sorted BY DATE AND TIME, NEWEST FIRST (and whose
 NULL pins sort with the unpinned ones), whose list can be searched and
 sorted either way, whose every shipped job carries a README, whose
@@ -15686,7 +15790,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.331**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.332**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.333**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.334**: not taken yet.
+* **v2.2.334**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.335**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

@@ -183,6 +183,19 @@ class _Harness(unittest.TestCase):
             digest = hashlib.sha256(self.path.read_bytes()).hexdigest()
             old.qc_file_hash = digest
             old.qc_content_hash = digest
+            # v2.2.335. THE FIXTURE CARRIES A REAL REJECTION OF ITS OWN
+            # FILE.
+            #
+            # The rejection used to be a hash and nothing else: no verdict
+            # and no notes. That is the shape of a rejection that named NO
+            # defect, and v2.2.335 says such a piece is not owed a rework
+            # -- so it would no longer be nagged. The rule this test
+            # guards (a file the reviewer REALLY rejected is still nagged)
+            # is still tested, and only the case that changed moved.
+            old.last_verdict = "fail"
+            old.last_notes = (
+                "the reviewer rejected %s: it does not close the bracket "
+                "it opens." % self.name)
         self.store.save_subtask(old)
         spec: dict = {"output_path": self.rel, "revision_of": old.id}
         if feedback:

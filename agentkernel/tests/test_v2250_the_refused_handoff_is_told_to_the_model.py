@@ -98,6 +98,19 @@ class _Harness(unittest.TestCase):
                            spec={"output_path": "jobs/%s/README.md" % self.task.id})
         old.qc_file_hash = self.digest
         old.qc_content_hash = self.digest
+        # v2.2.335. THE FIXTURE CARRIES A REAL REJECTION OF ITS OWN FILE.
+        #
+        # The rejection used to be a hash and nothing else: no verdict and
+        # no notes. That is the shape of a rejection that named NO defect,
+        # and v2.2.335 says such a piece is not owed a rework -- so the
+        # hand-over would no longer be refused. The rule this test guards
+        # (the refused hand-over is told to the model, with the path and
+        # the reason) is still tested, and only the case that changed
+        # moved.
+        old.last_verdict = "fail"
+        old.last_notes = (
+            "the reviewer rejected README.md: the contrast ratios are "
+            "wrong: 1.50:1 is not readable.")
         old.state = SubtaskState.FAILED
         self.store.save_subtask(old)
         piece = Subtask.new(
