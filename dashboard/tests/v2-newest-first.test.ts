@@ -12,26 +12,26 @@
  * Live proof on the deployed build: the newest job by creation sat at
  * position 3 of 232, because two older jobs had been updated after it.
  *
- * The order is now PINNED FIRST, then NEWEST FIRST BY CREATION. The
- * API orders the page the same way, because the PAGINATION is built on
- * that order.
+ * v2.2.332. THE PIN NO LONGER OUTRANKS RECENCY.
  *
- * v2.2.177. The customer looked at the DEPLOYED list -- five jobs
- * created four days ago, all pinned, sitting at the top -- and said
- * the plain thing: "4d old jobs show up first". Then they said the
- * other half, which is the half that matters:
+ * v2.2.177 had made the order PINNED FIRST, then NEWEST FIRST BY
+ * CREATION, because the customer asked for that then. The customer has
+ * now changed it:
  *
- *   "if a job is pinned then its fine for it to show first, ahead of
- *    anything else"
- *   "any non pinned below it is fine even if recently created"
+ *   "when it comes to the threads sorting the most recent jobs should
+ *    always show on top so the 1h and 2h in order of date and time"
  *
- * So the rule is unchanged, and the tests below now say it in the
- * customer's words: a PINNED job is ahead of everything, and a job
- * created this morning sits below it. Nobody is to "fix" this by
- * taking the pin out.
+ *   "its easier to sort them by date and time descending that would
+ *    work also"
  *
- * The rules live in the view, so the view is bundled with esbuild
- * (vite's own bundler, already installed) and loaded from Node.
+ * The "1h and 2h" jobs were not at the top -- five jobs created THIRTY
+ * DAYS EARLIER were, because they are pinned. So the order is now BY
+ * DATE AND TIME, DESCENDING, and the pin is a TIE-BREAK between two
+ * jobs created in the same second.
+ *
+ * The tests below say it in the customer's words. The rules live in the
+ * view, so the view is bundled with esbuild (vite's own bundler,
+ * already installed) and loaded from Node.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -133,15 +133,16 @@ test("a job just created is at the top of the list", async () => {
     "the job just created must be at the top");
 });
 
-test("a pinned job is still first", async () => {
+test("a pinned job does not outrank a newer job", async () => {
   const orderThreads = await loadOrder();
   const list = [
     job("newest", 3000, 3000),
     job("pinned-old", 1000, 1000, true),
   ];
   const ordered = orderThreads(list).map((t: any) => t.id);
-  assert.deepEqual(ordered, ["pinned-old", "newest"],
-    "pinning is what pinning is FOR: it survives the order");
+  assert.deepEqual(ordered, ["newest", "pinned-old"],
+    "the pin does not outrank recency: the most recent job always shows "
+    + "on top");
 });
 
 test("the order does not throw the pin away", async () => {
@@ -152,25 +153,27 @@ test("the order does not throw the pin away", async () => {
     job("newest", 3000, 3000),
   ];
   const ordered = orderThreads(list).map((t: any) => t.id);
-  assert.equal(ordered[0], "pinned-old");
-  assert.equal(ordered[ordered.length - 1], "newer");
+  assert.equal(ordered[0], "newest");
+  assert.equal(ordered[ordered.length - 1], "pinned-old");
 });
 
-test("a pinned job is ahead of a job created this morning", async () => {
-  const orderThreads = await loadOrder();
-  const list = [
-    job("recent-unpinned", 9000, 9000),
-    job("pinned-four-days-old", 1000, 1000, true),
-  ];
-  const ordered = orderThreads(list).map((t: any) => t.id);
-  assert.deepEqual(
-    ordered,
-    ["pinned-four-days-old", "recent-unpinned"],
-    "a pinned job is ahead of everything: that is the customer's rule",
-  );
-});
+test("a job created this morning is above a job created four days ago",
+  async () => {
+    const orderThreads = await loadOrder();
+    const list = [
+      job("recent-unpinned", 9000, 9000),
+      job("pinned-four-days-old", 1000, 1000, true),
+    ];
+    const ordered = orderThreads(list).map((t: any) => t.id);
+    assert.deepEqual(
+      ordered,
+      ["recent-unpinned", "pinned-four-days-old"],
+      "the most recent job always shows on top: the pin is a tie-break "
+      + "between jobs created in the same second, not a rule that puts "
+      + "a month-old job above an hour-old one");
+  });
 
-test("the unpinned jobs are newest-created first, pin or no pin", async () => {
+test("the jobs are newest-created first, pin or no pin", async () => {
   const orderThreads = await loadOrder();
   const list = [
     job("oldest", 1000, 1000),
@@ -181,8 +184,9 @@ test("the unpinned jobs are newest-created first, pin or no pin", async () => {
   const ordered = orderThreads(list).map((t: any) => t.id);
   assert.deepEqual(
     ordered,
-    ["pinned-old", "newest", "middle", "oldest"],
-    "the pinned job leads, and the rest are newest-created first",
+    ["newest", "middle", "oldest", "pinned-old"],
+    "the list is ordered by the date and time the job was created, and "
+    + "the pin does not move a job up",
   );
 });
 

@@ -1580,6 +1580,45 @@ def _replacement_rescue_plan(tasks: Any, task_id: str,
         _notes = _actionable_notes(_reviewer_notes_only(str(
             (ispec.get("qc_feedback") if isinstance(ispec, dict) else "")
             or item.get("qc_feedback") or "")))
+        # v2.2.332. THE NOTES MUST BE ABOUT THIS PIECE'S FILE.
+        #
+        # The notes are real and the reviewer's -- but they are real about
+        # SOMETHING ELSE. A piece owns ONE file, so a verdict that names
+        # other files is not this piece's verdict, and the brief must not
+        # tell the worker to "address EVERY point in the QC feedback" when
+        # the points are about files it cannot write.
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c), measured
+        # on the deployed v2.2.331 build, 2026-11-22. The piece for
+        # ``tests/e2e/flows.spec.ts`` was handed this:
+        #
+        #     THE REVIEWER'S NOTES:
+        #     FAIL -- 2 must-fix defects in the delivered file set for job
+        #     44c4247c. (1) frontend/vite.config.ts DOES NOT EXIST on disk
+        #     ...
+        #
+        # ``frontend/vite.config.ts`` DOES exist (7,610 bytes, verified on
+        # the same build), and the worker owns ``flows.spec.ts``. So the
+        # worker went to read the file the note named, the kernel refused
+        # the read ("a read cannot produce your file"), the worker found
+        # nothing it could write, and the piece died with the file
+        # unchanged -- so the hand-over was refused for an unchanged hash,
+        # the cap was spent, and the job never came back to the one file
+        # the customer was waiting for.
+        #
+        # So the notes go in only when they name THIS file. Otherwise the
+        # brief takes the branch that says what is TRUE: there are no
+        # reviewer notes for this file, and the work is to redo it from
+        # the deliverable's own requirements.
+        if _notes:
+            from .paths import notes_are_about_this_file as _about
+            # The JOB-relative name of the file this piece owns. This is
+            # a MODULE-level function, so the job id is the argument --
+            # there is no ``self`` here to ask.
+            _rel = job_paths.job_relative_name(
+                str(path or ""), str(task_id or "")) or str(path or "")
+            if not _about(_notes, _rel):
+                _notes = ""
         # v2.2.239. THE BRIEF MUST NOT SAY SOMETHING THAT IS NOT TRUE.
         #
         # The brief used to end with "The file on disk is the version that

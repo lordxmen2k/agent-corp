@@ -188,16 +188,20 @@ class TestANullPinIsNotAPin(unittest.TestCase):
     def _the_dashboard_order(self, threads: list[dict]) -> list[str]:
         """The order the DASHBOARD renders.
 
-        This is ``orderThreads`` from the dashboard, in Python: PINNED
-        FIRST, then the creation comparison, with the moving job first
-        on a tie. The API has to agree with it -- the API's order is the
+        This is ``orderThreads`` from the dashboard, in Python: BY DATE
+        AND TIME (newest first), with the PIN as a tie-break between two
+        jobs created in the same second, and the moving job first on a
+        tie. The API has to agree with it -- the API's order is the
         order the PAGINATION is built on, so page 1 holds one set of jobs
         and the list renders another if the two disagree.
+
+        v2.2.332 changed this: the pin used to come FIRST, ahead of the
+        date and time.
         """
         return [t["id"] for t in sorted(
             threads,
-            key=lambda t: (1 if t.get("pinned") else 0,
-                           t.get("created_at") or 0,
+            key=lambda t: (t.get("created_at") or 0,
+                           1 if t.get("pinned") else 0,
                            t.get("updated_at") or 0),
             reverse=True)]
 
@@ -253,15 +257,19 @@ class TestANullPinIsNotAPin(unittest.TestCase):
 
     # -- the cases that must NOT change -----------------------------------
 
-    def test_a_pinned_job_is_still_first(self) -> None:
-        """Pinning is what pinning is FOR: it survives the order."""
+    def test_a_pinned_job_does_not_outrank_a_newer_job(self) -> None:
+        """v2.2.332. THE MOST RECENT JOB ALWAYS SHOWS ON TOP.
+
+        The pin used to come first (v2.2.177). The customer changed the
+        rule on 2026-11-22: the most recent job always shows on top.
+        """
         self._make("t-newest", 3000.0, 3000.0)
         self._make("t-pinned-old", 1000.0, 1000.0, pinned=True)
         ids = self._ids()
-        self.assertEqual(ids[0], "t-pinned-old",
-                         "a pinned job stays at the top: %r" % (ids[:4],))
-        self.assertEqual(ids[1], "t-newest",
-                         "the newest job is next: %r" % (ids[:4],))
+        self.assertEqual(ids[0], "t-newest",
+                         "the newest job must be first: %r" % (ids[:4],))
+        self.assertEqual(ids[1], "t-pinned-old",
+                         "the pinned job comes next: %r" % (ids[:4],))
 
     def test_the_newest_created_job_is_still_first(self) -> None:
         self._make("t-old-touched-last", 1000.0, 5000.0)

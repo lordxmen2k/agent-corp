@@ -14479,6 +14479,111 @@ file the reviewer has refused.
 the old-case guards -- a file nobody rejected is still kept over a
 shorter rewrite.
 
+### 10.239 THE NEWEST JOB IS ALWAYS ON TOP, AND THE NOTES MUST BE ABOUT THIS PIECE'S OWN FILE (v2.2.332)
+
+Two rules, and both of them came from the customer on 2026-11-22.
+
+**Problem 1. THE PIN OUTRANKED RECENCY, AND THE CUSTOMER SAID SO.**
+
+The customer looked at the DEPLOYED job list and said:
+
+> "when it comes to the threads sorting the most recent jobs should
+> always show on top so the 1h and 2h in order of date and time"
+
+> "its easier to sort them by date and time descending that would work
+> also"
+
+The "1h and 2h" jobs were **not** at the top. Five jobs created THIRTY
+DAYS EARLIER were, because they are **pinned**.
+
+That was not a bug. v2.2.177 made the pin outrank recency because the
+customer asked for exactly that, and it was written down so that nobody
+"fixed" it:
+
+> "if a job is pinned then its fine for it to show first, ahead of
+> anything else"
+
+The customer has now asked for the opposite. The later instruction is the
+one the product follows, and the earlier one stops being the rule.
+
+**Problem 2. THE LIST SHOWED A NUMBER IT WAS NOT SORTED BY.**
+
+The row printed `timeAgo(t.updated_at)` -- the age of the job's LAST
+TOUCH -- while the order was built on `created_at`. So the numbers down
+the list ran the WRONG WAY: measured on the deployed build, the pinned
+block read 31d, 31d, 31d, 31d, 27d while it was ordered by creation, and
+the unpinned jobs below it read 8h, 8h, 17h, 17h, 19h, 20h, 20h.
+
+A list whose visible numbers contradict its own order is a list the
+customer cannot read.
+
+**Problem 3. THE NOTES WERE ABOUT ANOTHER FILE.**
+
+The customer's LumiGreet job (`44c4247c`, company `b0882d0f5ac3`) is
+stuck in a Programmer treadmill: **twenty-three consecutive pieces**,
+every one of them a Programmer, every one of them re-working
+`tests/e2e/flows.spec.ts` -- the one file the customer is waiting for. The
+file did not move: 35,672 bytes, 8 unclosed brackets, twenty-three times
+over.
+
+The piece was handed this brief:
+
+```
+Redo tests/e2e/flows.spec.ts at jobs/.../tests/e2e/flows.spec.ts. The
+reviewer rejected the last version of this file and the notes below say
+why. Address EVERY point in the QC feedback ...
+
+THE REVIEWER'S NOTES:
+FAIL -- 2 must-fix defects in the delivered file set for job 44c4247c.
+(1) frontend/vite.config.ts DOES NOT EXIST on disk ...
+```
+
+Two things are wrong with it. **The notes are about ANOTHER FILE** --
+`frontend/vite.config.ts` (which DOES exist: 7,610 bytes, verified on the
+same build) and the PWA icons. And **the worker cannot act on a note
+about another file**: it owns ONE file. It went to read the file the note
+named, the kernel refused the read ("a read cannot produce your file"),
+it found nothing it could write, and the piece died with the file
+unchanged. The hand-over was then refused for an UNCHANGED content hash,
+the refusal cap was spent, and the job never came back to the one file
+the customer was waiting for.
+
+**The rule.**
+
+1. **The job list is sorted by DATE AND TIME, DESCENDING.** `created_at`
+   is the primary key, in the API and in the dashboard. The pin is a
+   **tie-break** between two jobs created in the same second -- it still
+   means something, but it cannot put a month-old job above an hour-old
+   one. The pin's tooltip said "Pin to the top of the list"; that is no
+   longer what it does, so the tooltip says what it does.
+2. **The age the list shows is the age the list is sorted by.** The row
+   prints the CREATION age, and the tooltip carries the exact date and
+   time, because "1h ago" and "2h ago" do not say WHICH hour.
+3. **A redo brief carries the reviewer's notes only when they name that
+   piece's own file.** The reader is `paths.notes_are_about_this_file`,
+   and both the brief and the redo note ask it -- ONE reader per
+   concept, so the two cannot disagree. When the notes name other files
+   the brief takes the branch that says what is TRUE: there are no
+   reviewer's notes for this file, and the work is to redo it from the
+   deliverable's own requirements.
+4. **The refusal rule moves to v2.2.332**, so the debt the v2.2.331 rule
+   produced is history -- exactly as the v2.2.331 debt became history in
+   v2.2.332, and the v2.2.330 debt in v2.2.331. The cap is NOT lost: it
+   re-arms under the current rule, so a hand-over that is genuinely
+   refused -- the bytes really did not change -- still ends the file's
+   rework in a state.
+
+**Measured.** On the pre-fix tree (`6b73971`):
+
+* `agentkernel/tests/test_v2332_the_notes_must_be_about_this_file.py` --
+  **12 of the 15 fail**, every one of them an `AssertionError` and not an
+  import. The 3 that pass on both trees are the old-case guards.
+* `control-plane/tests/test_v2332_the_newest_job_is_always_on_top.py` and
+  the three order tests it touches -- **8 of the 31 fail**, every one an
+  `AssertionError`.
+* `dashboard/tests/v2-newest-job-always-on-top.test.ts` and the two it
+  touches -- **9 of the 23 fail**, every one an `AssertionError`.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -15097,17 +15202,17 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.331** build -- the
-build whose job list is PINNED FIRST and then NEWEST FIRST BY CREATION
-(and whose NULL pins sort with the unpinned ones), whose list can be
-searched and sorted either way, whose every shipped job carries a
-README, whose conversation is readable by a human and is kept by the JOB
-itself (so a rotated log cannot take it away), whose quality bar is a
-promise the customer makes before the work starts and the finished job
-is read against, whose plan reconcile gives every file exactly ONE
-owner, whose QC records the content it judged, whose hand-over gate runs
-on EVERY path that hands a piece over, whose pass has to carry a reason,
-and whose state follows the job, whose job follows its company and has
+The final run is six briefs on the deployed **v2.2.332** build -- the
+build whose job list is sorted BY DATE AND TIME, NEWEST FIRST (and whose
+NULL pins sort with the unpinned ones), whose list can be searched and
+sorted either way, whose every shipped job carries a README, whose
+conversation is readable by a human and is kept by the JOB itself (so a
+rotated log cannot take it away), whose quality bar is a promise the
+customer makes before the work starts and the finished job is read
+against, whose plan reconcile gives every file exactly ONE owner, whose
+QC records the content it judged, whose hand-over gate runs on EVERY
+path that hands a piece over, whose pass has to carry a reason, and
+whose state follows the job, whose job follows its company and has
 exactly ONE home, whose revive cannot be killed by one bad record, whose
 refusal cap is counted per FILE across the whole job and is never
 charged to a worker for the provider's rate limit, whose pieces that own
@@ -15135,19 +15240,25 @@ whose long file can be written in parts, and whose contract is CLOSED
 UNDER THE config files the deliverable POINTS AT, so a file the
 deliverable itself names is a file the job owes, and whose script's path
 is RELATIVE TO THE JOB FOLDER, so a binary file lands where the
-deliverable says it does).
+deliverable says it does, and whose redo brief carries the reviewer's
+notes ONLY WHEN THEY NAME THAT PIECE'S OWN FILE, so a piece is never
+handed a verdict about a file it cannot write).
 
 It has not been taken yet. The run before it was BLOCKED: MiniMax's
 Token Plan window closed at 02:54 UTC on 2026-11-22 and the four briefs
 it had measured all came back 'last state: parked'. Those four zeros are
 recorded in the v2.2.313 row as the provider's doing and not the
-product's. The run after that one was never started: the customer's own
-job, re-run on the same build, found two more defects and the fix batch
-replaced it. The run after THAT one was started and STOPPED with its
-first brief still going -- the customer's own job, still running on that
-build, found a third defect (a contract closed over the customer's words
-only, so the deliverable's own manifest named three files that no piece
-could write), and the build it was measuring was about to change. The
+product's. Every run after that one was never taken, and each for the
+same reason: the CUSTOMER'S OWN JOB -- still running on the build that
+run would have measured -- found another defect (a contract closed over
+the customer's words only; a file that stops mid-line; a nested job tree
+inside the package; a plan that took work in flight; a packer and a
+verifier reading two different trees; a reviewer that was shown no file
+at all; a file that is not whole winning every comparison; a kernel that
+told a worker to read the file and then refused the read; a PNG failed
+by a prose check; a keep-the-best rule that kept the bytes the QC had
+refused; and a redo brief that carried a verdict about another file),
+and the fix batch replaced the build before the runner could start. The
 build this run measures is the one that carries every fix this
 measurement cycle found -- and a measurement is only worth taking on the
 build that ships.
@@ -15381,7 +15492,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.328**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.329**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.330**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.331**: not taken yet.
+* **v2.2.331**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.332**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

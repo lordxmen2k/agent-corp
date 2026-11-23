@@ -3653,6 +3653,76 @@ does not want is not a draft worth keeping.**
 `AssertionError` and not an import. The 2 that pass on both trees are the
 old-case guards.
 
+## v2.2.332 -- 2026-11-22
+
+**THE NEWEST JOB IS ALWAYS ON TOP, AND THE NOTES MUST BE ABOUT THIS PIECE'S OWN FILE.**
+
+- The story, the rule and the measurement: [10.239].
+
+Two rules, and both of them came from the customer.
+
+**1. The job list is sorted by DATE AND TIME, DESCENDING.**
+
+The customer looked at the deployed list and said:
+
+> "when it comes to the threads sorting the most recent jobs should
+> always show on top so the 1h and 2h in order of date and time"
+>
+> "its easier to sort them by date and time descending that would work
+> also"
+
+The "1h and 2h" jobs were **not** at the top: five jobs created THIRTY
+DAYS EARLIER were, because they are **pinned**. v2.2.177 had made the pin
+outrank recency, because the customer asked for that then; they have now
+asked for the opposite, and the later instruction is the one the product
+follows.
+
+- `created_at` is the PRIMARY key again, in the API and in the dashboard.
+  The pin is a **tie-break** between two jobs created in the same second
+  -- it still means something, but it cannot put a month-old job above an
+  hour-old one. The pin's tooltip said "Pin to the top of the list"; that
+  is no longer what it does, so the tooltip now says what it does.
+- **The age the list shows is the age the list is sorted by.** The row
+  printed `timeAgo(updated_at)` while the order was built on
+  `created_at`, so the numbers down the list ran the WRONG WAY -- the
+  pinned block read 31d, 31d, 31d, 31d, 27d while it was ordered by
+  creation. The row prints the creation age, and the tooltip carries the
+  exact date and time, because "1h ago" and "2h ago" do not say WHICH
+  hour.
+
+**2. A redo brief carries the reviewer's notes only when they name that piece's own file.**
+
+The customer's LumiGreet job (`44c4247c`) is stuck in a Programmer
+treadmill: **twenty-three consecutive pieces**, every one of them
+re-working `tests/e2e/flows.spec.ts`, the one file the customer is
+waiting for. The file did not move -- 35,672 bytes, 8 unclosed brackets,
+twenty-three times.
+
+The piece was handed a verdict about **`frontend/vite.config.ts`** and the
+PWA icons -- files the worker owns nothing of and cannot write. It went
+to read the file the note named, the kernel refused the read ("a read
+cannot produce your file"), it found nothing it could write, and the
+hand-over was refused for an UNCHANGED hash. A piece owns ONE file, so a
+verdict that names other files is not that piece's verdict.
+
+So the notes go in only when they name this file. Otherwise the brief
+takes the branch that says what is TRUE: there are no reviewer's notes
+for this file, and the work is to redo it from the deliverable's own
+requirements.
+
+**3. The refusal rule moves to v2.2.332**, so the debt the v2.2.331 rule
+produced is history. The cap is NOT lost: it re-arms under the current
+rule, so a hand-over that is genuinely refused still ends the file's
+rework in a state.
+
+**Measured.** On the pre-fix tree (`6b73971`): **12 of the 15 kernel
+tests fail**, **8 of the 31 control-plane tests fail** and **9 of the 23
+dashboard tests fail** -- every one of them an `AssertionError` and not an
+import, a `TypeError` or an `AttributeError`. The ones that pass on both
+trees are the old-case guards: a verdict about the right file still
+reaches the worker, the pin still breaks a tie, and the oldest order
+still puts the oldest job first.
+
 ## v2.2.330 -- 2026-11-22
 
 **THE KERNEL MUST NOT CONTRADICT ITS OWN INSTRUCTION.**
@@ -4700,7 +4770,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.328 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.329 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.330 | 0 | 0 | 0.000 | 0.000 |
-| v2.2.331 | -- | -- | -- | -- |
+| v2.2.331 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.332 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
@@ -4717,10 +4788,10 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.331 rows are empty because that run has not
-been taken yet. The v2.2.331 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.332 rows are empty because that run has not
+been taken yet. The v2.2.332 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.331** build, the build that moves on from the
+-- on the deployed **v2.2.332** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

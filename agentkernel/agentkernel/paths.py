@@ -179,7 +179,31 @@ JOBS_DIR = "jobs"
 #: worked on again. The cap is NOT lost: it re-arms under the current
 #: rule, so a hand-over that is genuinely refused -- the bytes really
 #: did not change -- still ends the file's rework in a state.
-REVISION_REFUSAL_RULE = "v2.2.331"
+#:
+#: v2.2.332. The rule moves again, and the v2.2.331 refusals become
+#: history -- for the same reason, and for the file the customer is
+#: waiting for.
+#:
+#: Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+#: deployed v2.2.331 build, 2026-11-22. The job re-planned, and the
+#: re-plan produced TWENTY-THREE pieces -- every one of them a Programmer,
+#: every one of them re-working tests/e2e/flows.spec.ts, the one file
+#: the customer was waiting for. The file did not move: 35,672 bytes and
+#: 8 unclosed brackets, twenty-three pieces in a row.
+#:
+#: Every one of them spent its refusal on the same cause, and the cause
+#: was the KERNEL's: the brief handed the worker a verdict about
+#: frontend/vite.config.ts and the PWA icons -- files the worker owns
+#: nothing of and cannot write. The worker went to read the file the
+#: note named, the kernel refused the read ("a read cannot produce your
+#: file"), the worker found nothing it could write, and the hand-over
+#: was refused for an UNCHANGED hash.
+#:
+#: v2.2.332 removes that link -- the notes go in only when they name the
+#: piece's OWN file -- so the debt the v2.2.331 rule produced is history
+#: under v2.2.332, and the file is worked on again. The cap is NOT lost:
+#: it re-arms under the current rule.
+REVISION_REFUSAL_RULE = "v2.2.332"
 
 
 # ---- where things live -----------------------------------------------------
@@ -1638,6 +1662,75 @@ def write_it_in_parts(path: str = "") -> str:
     )
 
 
+def notes_are_about_this_file(notes: str, rel_path: str) -> bool:
+    """Are the reviewer's notes about THIS file? (v2.2.332)
+
+    v2.2.256 already said a brief must not assert a rejection that did
+    not happen. This is the same rule for a reviewer's notes that ARE
+    real but are about a DIFFERENT file.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    the deployed v2.2.331 build, 2026-11-22. The piece for
+    ``tests/e2e/flows.spec.ts`` was handed this brief:
+
+        Redo tests/e2e/flows.spec.ts at jobs/.../tests/e2e/flows.spec.ts.
+        The reviewer rejected the last version of this file and the
+        notes below say why. Address EVERY point in the QC feedback ...
+
+        THE REVIEWER'S NOTES:
+        FAIL -- 2 must-fix defects in the delivered file set for job
+        44c4247c. (1) frontend/vite.config.ts DOES NOT EXIST on disk ...
+
+    Two things are wrong with that. The notes are about
+    ``frontend/vite.config.ts`` and the icons -- NOT about
+    ``flows.spec.ts`` -- and ``frontend/vite.config.ts`` DOES exist
+    (7,610 bytes, verified on the same build). And the worker cannot
+    act on a note about another file: it owns ONE file.
+
+    So the worker read the file the note named (the kernel refused the
+    read: "a read cannot produce your file"), looked for what to fix,
+    found nothing it could write, and gave up without writing. The file
+    never changed, the hand-over was refused for an unchanged hash, the
+    cap was spent, and the piece failed.
+
+    So: the notes belong to this file if they NAME it. Notes that name
+    other files are not this piece's notes, and the brief must say what
+    is TRUE -- "there are no reviewer notes for this file; redo it from
+    the deliverable's own requirements" -- which is a thing the worker
+    CAN act on.
+    """
+    text = str(notes or "").strip()
+    if not text:
+        return False
+    wanted = str(rel_path or "").strip().replace("\\", "/")
+    if not wanted:
+        # The kernel does not know which file this piece owns. Do not
+        # guess: keep the notes.
+        return True
+    # The job-relative name and the bare name.
+    names = {wanted}
+    if "/" in wanted:
+        names.add(wanted.rsplit("/", 1)[-1])
+    for name in list(names):
+        for mentioned in _PATH_LIKE.findall(text):
+            mentioned = mentioned.strip().strip("`'\"(),:;")
+            if not mentioned:
+                continue
+            if (mentioned == name or mentioned.endswith("/" + name)
+                    or mentioned.endswith(name)):
+                return True
+    # No file named at all: the notes are about this one in general.
+    if not _PATH_LIKE.findall(text):
+        return True
+    # The notes name OTHER files. They are not this piece's notes.
+    return False
+
+
+#: A path that LOOKS like a file path: it has a folder and an extension.
+_PATH_LIKE = re.compile(r"[A-Za-z0-9_.@/-]*[A-Za-z0-9_]/[A-Za-z0-9_./@-]*\."
+                        r"[A-Za-z0-9]+")
+
+
 def revision_redo_note(notes: str, wrote_nothing: bool = False,
                         path: str = "") -> str:
     """THE MESSAGE THAT ASKS FOR THE REDO -- with the notes in it.
@@ -1674,6 +1767,24 @@ def revision_redo_note(notes: str, wrote_nothing: bool = False,
     file yet (and here is the path to write).
     """
     where = str(path or "").strip()
+    # v2.2.332. THE NOTES MUST BE ABOUT THIS FILE.
+    #
+    # The notes are the reviewer's, and they are real -- but they are
+    # real about SOMETHING ELSE. A piece owns ONE file, so notes that
+    # name other files are not this piece's notes, and the message must
+    # say what is TRUE: there are no reviewer notes for this file, and
+    # the work is to redo it from the deliverable's own requirements.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    # the deployed v2.2.331 build, 2026-11-22. The piece for
+    # ``tests/e2e/flows.spec.ts`` was handed a verdict about
+    # ``frontend/vite.config.ts`` and the PWA icons. The worker went to
+    # read the file the note named, the kernel refused the read ("a read
+    # cannot produce your file"), the worker found nothing it could
+    # write, and the piece died with the file unchanged.
+    notes = str(notes or "").strip()
+    if notes and not notes_are_about_this_file(notes, where):
+        notes = ""
     # v2.2.256. THE PATH AND THE ACTION ARE IN EVERY VARIANT.
     #
     # The message used to say "the file at THAT PATH" -- a dangling
@@ -1702,7 +1813,6 @@ def revision_redo_note(notes: str, wrote_nothing: bool = False,
             "there: it is the old one."
             # v2.2.324. A FILE LONGER THAN ONE MESSAGE IS WRITTEN IN PARTS.
             + write_it_in_parts(where))
-        notes = str(notes or "").strip()
         if notes:
             text += ("\n\nTHE REVIEWER'S NOTES ON THE VERSION YOU MUST "
                      "REPLACE:\n" + notes)
@@ -1722,7 +1832,6 @@ def revision_redo_note(notes: str, wrote_nothing: bool = False,
         "the one that was rejected."
         # v2.2.324. A FILE LONGER THAN ONE MESSAGE IS WRITTEN IN PARTS.
         + write_it_in_parts(where))
-    notes = str(notes or "").strip()
     if notes:
         text += ("\n\nTHE REVIEWER'S NOTES ON THE VERSION YOU MUST REPLACE:\n"
                  + notes)

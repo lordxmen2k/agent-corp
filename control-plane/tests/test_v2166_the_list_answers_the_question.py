@@ -134,14 +134,24 @@ class TestTheListAnswersTheQuestion(unittest.TestCase):
         self.assertEqual(ids[0], "t-new",
                          "the newest job must be first: %r" % (ids[:4],))
 
-    def test_pinned_stays_first_in_the_oldest_order(self) -> None:
-        """Pinning is what pinning is FOR: it survives BOTH orders."""
+    def test_the_pin_does_not_outrank_the_date_and_time_in_the_oldest_order(
+            self) -> None:
+        """v2.2.332. The oldest order is the same rule from the other end.
+
+        The pin is a tie-break between two jobs created in the same
+        second -- it is not a rule that puts a month-old job above an
+        hour-old one, and that holds at BOTH ends of the list.
+        """
         self._make("t-pinned", 5000.0, 5000.0, pinned=True)
         self._make("t-old", 1000.0, 1000.0)
         ids = self._ids("&order=oldest")
         self.assertEqual(
-            ids[0], "t-pinned",
-            "a pinned job stays at the top in the oldest order too: %r"
+            ids[0], "t-old",
+            "the oldest job comes first in the oldest order: %r"
+            % (ids[:4],))
+        self.assertEqual(
+            ids[1], "t-pinned",
+            "the pinned job is the NEWEST of the two, so it comes next: %r"
             % (ids[:4],))
 
     def test_an_unknown_order_is_refused(self) -> None:

@@ -418,7 +418,41 @@ RUNS: list[tuple[str, str | None]] = [
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.331", "evals/live-report-stress-v2331.json"),
+    # v2.2.331: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the WRONG-FILE NOTES defect
+    # (v2.2.332): a redo brief carried a verdict about
+    # frontend/vite.config.ts and the PWA icons to the piece that owns
+    # tests/e2e/flows.spec.ts, so twenty-three pieces in a row looked for
+    # a file they could not write and died with the file unchanged. So NO
+    # brief was scored: the briefs column is ZERO, which is not the same
+    # as a brief that scored zero.
+    ("v2.2.331", None),
+    # v2.2.332: the FINAL run, on the build that ships: the six briefs --
+    # the customer's Neuragreet brief FIRST and then the same five
+    # standard ones -- on the build that carries the fixes this
+    # measurement cycle found (the client sees a stream that ended without
+    # a finish reason, a cut-off answer may not write the deliverable, a
+    # long file can be written in parts, the contract is closed under the
+    # config files the deliverable points at, a script's path is relative
+    # to the job folder, a file that stops mid-line is not a deliverable,
+    # a nested job tree is not part of the job, a plan may not take work
+    # in flight, a file with no extension is still a file, every note
+    # that tells a worker to write a file says how to write one that does
+    # not fit in a single message, the refusal cap ends the FILE's rework
+    # instead of starting the round again, the packer and the verifier
+    # read ONE tree, the delivery gate reads the bytes it is delivering,
+    # the gate and the packer read the SAME tree, THE REVIEWER IS SHOWN
+    # THE FILE, a file that is not whole is not a draft, THE WORKER MAY
+    # READ THE FILE ITS OWN PIECE OWES, a BINARY FILE IS NOT SCANNED FOR
+    # TEMPLATE SLOTS, a verdict that says the reviewer was shown nothing
+    # is not a verdict, A FILE THE QC REJECTED IS NOT A DRAFT WORTH
+    # KEEPING, THE NEWEST JOB IS ALWAYS ON TOP, and A REDO BRIEF CARRIES
+    # THE REVIEWER'S NOTES ONLY WHEN THEY NAME THAT PIECE'S OWN FILE).
+    #
+    # The report does not exist yet: the run has not been taken. The row
+    # is a GAP and the documents say so.
+    ("v2.2.332", "evals/live-report-stress-v2332.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -489,14 +523,21 @@ UNREPORTED: dict[str, dict] = {
     # NO brief was scored, which is not the same as a brief that scored
     # zero.
     "v2.2.330": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.331: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the WRONG-FILE NOTES defect
+    # (v2.2.332). The report was never written, so there is no report file
+    # and no number to read: NO brief was scored, which is not the same as
+    # a brief that scored zero.
+    "v2.2.331": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.331"
-FINAL_REPORT = "evals/live-report-stress-v2331.json"
+FINAL_LABEL = "v2.2.332"
+FINAL_REPORT = "evals/live-report-stress-v2332.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.331"
+FINAL_BUILD = "v2.2.332"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -511,8 +552,8 @@ QUOTA_ERROR = (
 #: heading above it does.
 FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"**{FINAL_BUILD}** build -- the build whose job list is "
-              f"PINNED FIRST and then NEWEST FIRST BY CREATION (and whose "
-              f"NULL pins sort with the unpinned ones), whose list can be "
+              f"sorted BY DATE AND TIME, NEWEST FIRST (and whose NULL pins "
+              f"sort with the unpinned ones), whose list can be "
               f"searched and sorted either way, whose every shipped job "
               f"carries a README, whose conversation is readable by a "
               f"human and is kept by the JOB itself (so a rotated log "
@@ -556,7 +597,10 @@ FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"config files the deliverable POINTS AT, so a file the "
               f"deliverable itself names is a file the job owes, and whose "
               f"script's path is RELATIVE TO THE JOB FOLDER, so a binary "
-              f"file lands where the deliverable says it does).")
+              f"file lands where the deliverable says it does, and whose "
+              f"redo brief carries the reviewer's notes ONLY WHEN THEY NAME "
+              f"THAT PIECE'S OWN FILE, so a piece is never handed a verdict "
+              f"about a file it cannot write).")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.
@@ -788,18 +832,22 @@ def status_text(data: dict | None, when: str, heading: bool) -> str:
             "MiniMax's Token Plan window closed at 02:54 UTC on 2026-11-22 "
             "and the four briefs it had measured all came back 'last state: "
             "parked'. Those four zeros are recorded in the v2.2.313 row as "
-            "the provider's doing and not the product's. The run after "
-            "that one was never started: the customer's own job, re-run on "
-            "the same build, found two more defects and the fix batch "
-            "replaced it. The run after THAT one was started and STOPPED "
-            "with its first brief still going -- the customer's own job, "
-            "still running on that build, found a third defect (a contract "
-            "closed over the customer's words only, so the deliverable's "
-            "own manifest named three files that no piece could write), "
-            "and the build it was measuring was about to change. The build "
-            "this run measures is the one that carries every fix this "
-            "measurement cycle found -- and a measurement is only worth "
-            "taking on the build that ships.") \
+            "the provider's doing and not the product's. Every run after "
+            "that one was never taken, and each for the same reason: the "
+            "CUSTOMER'S OWN JOB -- still running on the build that run would "
+            "have measured -- found another defect (a contract closed over "
+            "the customer's words only; a file that stops mid-line; a "
+            "nested job tree inside the package; a plan that took work in "
+            "flight; a packer and a verifier reading two different trees; "
+            "a reviewer that was shown no file at all; a file that is not "
+            "whole winning every comparison; a kernel that told a worker "
+            "to read the file and then refused the read; a PNG failed by a "
+            "prose check; a keep-the-best rule that kept the bytes the QC "
+            "had refused; and a redo brief that carried a verdict about "
+            "another file), and the fix batch replaced the build before the "
+            "runner could start. The build this run measures is the one "
+            "that carries every fix this measurement cycle found -- and a "
+            "measurement is only worth taking on the build that ships.") \
             + "\n\n" + _wrap(
             "A provider's limit is PERIODIC: the key comes back on its own "
             "when the window resets, the kernel parks a job that hits it "

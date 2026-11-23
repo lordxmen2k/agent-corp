@@ -771,13 +771,36 @@ def list_threads(request: Request = None, limit: int = 0, offset: int = 0,
         # owns the order: COALESCE(pinned, 0). A thread that was never
         # pinned is unpinned, and it sorts with every other unpinned
         # thread, by creation.
+        #
+        # v2.2.332. THE NEWEST JOB IS ALWAYS ON TOP. THE PIN DOES NOT
+        # OUTRANK RECENCY.
+        #
+        # The customer looked at the DEPLOYED list -- five jobs created
+        # THIRTY DAYS EARLIER, all pinned, sitting at the top, and the
+        # "1h and 2h" jobs buried underneath them -- and said:
+        #
+        #   "when it comes to the threads sorting the most recent jobs
+        #    should always show on top so the 1h and 2h in order of date
+        #    and time"
+        #
+        #   "its easier to sort them by date and time descending that
+        #    would work also"
+        #
+        # So the order is BY DATE AND TIME, DESCENDING: `created_at` is
+        # the PRIMARY key, and the pin is a TIE-BREAK between two jobs
+        # created in the same second -- not a rule that puts a
+        # thirty-day-old job above a one-hour-old one.
+        #
+        # This is still the ORDER THE PAGINATION IS BUILT ON, so it has
+        # to be the order the dashboard renders too -- otherwise page 1
+        # holds one set of jobs and the list shows another.
         from sqlalchemy import func
         pin = func.coalesce(Thread.pinned, 0)
         if want_order == "oldest":
-            query = query.order_by(pin.desc(), Thread.created_at.asc(),
+            query = query.order_by(Thread.created_at.asc(), pin.desc(),
                                    Thread.updated_at.desc())
         else:
-            query = query.order_by(pin.desc(), Thread.created_at.desc(),
+            query = query.order_by(Thread.created_at.desc(), pin.desc(),
                                    Thread.updated_at.desc())
         if limit and limit > 0:
             query = query.offset(max(0, offset)).limit(limit)

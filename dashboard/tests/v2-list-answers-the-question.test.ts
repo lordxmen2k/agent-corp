@@ -142,21 +142,23 @@ test("the oldest order puts the oldest job first", async () => {
     "the oldest job by creation must be first in the oldest order");
 });
 
-test("a pinned job is still first in the oldest order", async () => {
-  const orderThreads = await loadOrder();
-  const list = [
-    job("newest", 3000, 3000),
-    job("pinned", 2500, 2500, true),
-    job("oldest", 1000, 1000),
-  ];
-  const ordered = orderThreads(list, "oldest").map((t: any) => t.id);
-  assert.equal(ordered[0], "pinned",
-    "pinning is what pinning is FOR: it survives BOTH orders");
-  assert.equal(ordered[ordered.length - 1], "newest",
-    "in the oldest order the NEWEST job is last");
-  assert.equal(ordered[1], "oldest",
-    "and the oldest job comes next, right under the pin");
-});
+test("a pinned job does not outrank the date and time in the oldest order",
+  async () => {
+    const orderThreads = await loadOrder();
+    const list = [
+      job("newest", 3000, 3000),
+      job("pinned", 2500, 2500, true),
+      job("oldest", 1000, 1000),
+    ];
+    const ordered = orderThreads(list, "oldest").map((t: any) => t.id);
+    assert.equal(ordered[0], "oldest",
+      "the oldest order is the same rule read from the other end, and "
+      + "the pin does not outrank the date and time there either");
+    assert.equal(ordered[ordered.length - 1], "newest",
+      "in the oldest order the NEWEST job is last");
+    assert.equal(ordered[1], "pinned",
+      "and the pinned job comes next, because it was created next");
+  });
 
 test("the newest order is still the default", async () => {
   const orderThreads = await loadOrder();

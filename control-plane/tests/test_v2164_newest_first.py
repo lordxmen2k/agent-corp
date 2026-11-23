@@ -131,15 +131,23 @@ class TestTheNewestJobIsFirst(unittest.TestCase):
             ids[0], "t-newest",
             "the newest job by creation must be first; got %r" % (ids[:4],))
 
-    def test_a_pinned_job_is_still_first(self) -> None:
-        """Pinning is what pinning is FOR: it survives the order."""
+    def test_a_pinned_job_does_not_outrank_a_newer_job(self) -> None:
+        """v2.2.332. THE MOST RECENT JOB ALWAYS SHOWS ON TOP.
+
+        v2.2.177 made the PIN outrank recency, because the customer
+        asked for that then. The customer has since changed it: "the
+        most recent jobs should always show on top so the 1h and 2h in
+        order of date and time" -- the jobs that were 1h and 2h old were
+        not at the top, five jobs created thirty days earlier were, and
+        they were PINNED.
+        """
         self._make("t-newest", 3000.0, 3000.0)
         self._make("t-pinned-old", 1000.0, 1000.0, pinned=True)
         ids = self._ids()
-        self.assertEqual(ids[0], "t-pinned-old",
-                         "a pinned job stays at the top: %r" % (ids[:4],))
-        self.assertEqual(ids[1], "t-newest",
-                         "the newest job is next: %r" % (ids[:4],))
+        self.assertEqual(ids[0], "t-newest",
+                         "the newest job must be first: %r" % (ids[:4],))
+        self.assertEqual(ids[1], "t-pinned-old",
+                         "the pinned job comes next: %r" % (ids[:4],))
 
     def test_a_brand_new_job_is_first_on_its_own(self) -> None:
         """The case the customer reported: create a job, look for it."""

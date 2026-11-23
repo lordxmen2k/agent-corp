@@ -177,38 +177,7 @@ export function needsRelease(thread: Thread, live: any | null): boolean {
 }
 
 /**
- * The order of the job list: PINNED FIRST, then NEWEST FIRST BY CREATION.
- *
- * v2.2.164. The list used to be ordered by `updated_at` -- the last time
- * a job was TOUCHED -- so a job that had just been created sank as soon
- * as an older job was worked on. The customer creates a job and looks
- * for it at the top of the list, and it was not there.
- *
- * Live proof on the deployed build: the newest job by creation sat at
- * position 3 of 232, because two older jobs had been updated after it.
- *
- * Pinning still comes first -- that is what pinning is FOR. The API
- * orders the page the same way (`pinned DESC, created_at DESC`) because
- * the PAGINATION is built on that order.
- *
- * v2.2.177. The customer looked at the DEPLOYED list -- five jobs
- * created four days ago, all pinned, sitting at the top -- and said
- * the plain thing: "4d old jobs show up first". Then they said the
- * other half of it, which is the half that matters:
- *
- *   "if a job is pinned then its fine for it to show first, ahead of
- *    anything else"
- *   "any non pinned below it is fine even if recently created"
- *
- * So the order is EXACTLY as it was built, and it is written down here
- * so that nobody "fixes" it by taking the pin out: a PINNED job sits
- * ahead of everything, and a job created this morning sits below it --
- * and that is what the customer asked for.
- */
-export type ThreadOrder = "newest" | "oldest";
-
-/**
- * The order the job list is rendered in.
+ * THE ORDER OF THE JOB LIST: BY DATE AND TIME, NEWEST FIRST.
  *
  * v2.2.164. The list used to be ordered by `updated_at` -- the last time
  * a job was TOUCHED -- so a job that had just been created sank as soon
@@ -221,26 +190,75 @@ export type ThreadOrder = "newest" | "oldest";
  * v2.2.166. The customer asked for the other end of the list too, so
  * there is a toggle. "newest" is by CREATION -- which is what "most
  * recent" means -- and "oldest" is the same rule read from the other
- * end. PINNED STAYS FIRST in both: that is what pinning is FOR.
+ * end.
  *
- * The API orders the page the same way (`pinned DESC, created_at
- * DESC|ASC`) because the PAGINATION is built on that order.
+ * v2.2.177. The customer then asked for the PIN to come first:
+ *
+ *   "if a job is pinned then its fine for it to show first, ahead of
+ *    anything else"
+ *
+ * and for a while that WAS the rule: PINNED FIRST, then NEWEST FIRST BY
+ * CREATION.
+ *
+ * v2.2.332. THE CUSTOMER CHANGED THE RULE, AND SAID WHY.
+ *
+ *   "when it comes to the threads sorting the most recent jobs should
+ *    always show on top so the 1h and 2h in order of date and time"
+ *
+ *   "its easier to sort them by date and time descending that would
+ *    work also"
+ *
+ * The "1h and 2h" jobs were NOT at the top. Five jobs created THIRTY
+ * DAYS EARLIER were, because they are pinned. The customer is looking
+ * for the job they just created -- or the one running now -- and it is
+ * buried under month-old pinned jobs.
+ *
+ * So the order is now BY DATE AND TIME, DESCENDING: the newest job is
+ * first, and the PIN DOES NOT OUTRANK RECENCY. The pin survives as a
+ * TIE-BREAK -- between two jobs created in the same second -- so it still
+ * means something, but it cannot put a thirty-day-old job above a
+ * one-hour-old one.
+ *
+ * The API orders the page the same way (`created_at DESC`) because the
+ * PAGINATION is built on that order: if the two disagreed, page 1 would
+ * hold one set of jobs and the list would render another.
+ *
+ * AND THE NUMBER THE LIST SHOWS IS THE NUMBER THE LIST IS SORTED BY.
+ * The row used to print `timeAgo(updated_at)` while the order was built
+ * on `created_at`, so the ages ran the WRONG WAY down the list -- the
+ * pinned block read 31d, 31d, 31d, 31d, 27d while it was ordered by
+ * creation. The row now prints the CREATION age, which is the field the
+ * list is sorted by, and the tooltip carries the exact date and time.
+ */
+export type ThreadOrder = "newest" | "oldest";
+
+/**
+ * The order the job list is rendered in.
+ *
+ * v2.2.332: BY DATE AND TIME, NEWEST FIRST. The pin does not outrank
+ * recency -- it breaks a tie between two jobs created in the same
+ * second. The API orders the page the same way (`created_at
+ * DESC|ASC`), because the PAGINATION is built on that order.
  */
 export function orderThreads<T extends { pinned?: boolean; created_at: number; updated_at: number }>(
   list: T[],
   order: ThreadOrder = "newest",
 ): T[] {
-  // v2.2.166. The CREATION comparison flips with the order; the PIN and
-  // the tie-break do not. Pinning is what pinning is FOR, and "two jobs
-  // created in the same second: the one that is MOVING goes first" is a
-  // tie-break, not a direction -- so the moving job goes first in both
-  // orders, and only the primary order flips.
+  // v2.2.332. THE DATE AND TIME IS THE WHOLE ORDER. The pin and the
+  // moving job are TIE-BREAKS: they decide between two jobs created in
+  // the same second, and they decide it the same way in BOTH orders --
+  // a tie-break is not a direction.
+  //
+  // v2.2.166 kept the creation comparison as the primary key; v2.2.177
+  // put the PIN in front of it. The customer changed that on
+  // 2026-11-22: the most recent job always shows on top, so the pin is
+  // back to being a tie-break.
   const sign = order === "oldest" ? -1 : 1;
   return [...list].sort((a, b) => {
+    if (b.created_at !== a.created_at) return sign * (b.created_at - a.created_at);
     const ap = a.pinned ? 1 : 0;
     const bp = b.pinned ? 1 : 0;
     if (ap !== bp) return bp - ap;
-    if (b.created_at !== a.created_at) return sign * (b.created_at - a.created_at);
     // Two jobs created in the same second: the one touched last is the
     // one that is moving, so it goes first.
     return b.updated_at - a.updated_at;
@@ -248,8 +266,30 @@ export function orderThreads<T extends { pinned?: boolean; created_at: number; u
 }
 
 /**
- * The star that pins a job to the top of the list -- and takes it off
- * the top again.
+ * THE AGE THE LIST SHOWS IS THE AGE THE LIST IS SORTED BY. (v2.2.332)
+ *
+ * The row used to print the age of the job's LAST TOUCH, while the list
+ * was ordered by its CREATION -- so the numbers down the list ran the
+ * wrong way, and a customer reading the list could not tell which job
+ * was the new one.
+ *
+ * The row now prints the CREATION age, and the tooltip carries the exact
+ * date and time, because "1h ago" and "2h ago" do not say WHICH hour.
+ */
+export function jobMoment(created_at: number): string {
+  const d = new Date(Number(created_at || 0) * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toISOString().slice(0, 16).replace("T", " ") + " UTC";
+}
+
+export function JobAge({ thread }: { thread: { created_at: number } }) {
+  return (
+    <span title={jobMoment(thread.created_at)}>{timeAgo(thread.created_at)}</span>
+  );
+}
+
+/**
+ * The star that marks a job as PINNED -- and takes the mark off again.
  *
  * v2.2.177. The customer asked for two things about the pin, and they
  * are the same thing seen from both ends: a PINNED job may sit ahead
@@ -258,8 +298,15 @@ export function orderThreads<T extends { pinned?: boolean; created_at: number; u
  * forever, and the customer is the one who decides what the top of
  * the list is for.
  *
- * So the control is a toggle and it says what it does: "Unpin" on a
- * pinned job, "Pin to the top of the list" on one that is not.
+ * v2.2.332. THE PIN NO LONGER PUTS A JOB AT THE TOP OF THE LIST.
+ *
+ * The customer changed the order (the most recent job always shows on
+ * top), so the pin no longer means "ahead of everything" -- it is a
+ * TIE-BREAK between two jobs created in the same second.
+ *
+ * A control that lies about what it does is a defect: the tooltip used
+ * to say "Pin to the top of the list", and after v2.2.332 that is not
+ * what it does. So the tooltip says what it actually does.
  */
 export function PinButton({
   pinned,
@@ -277,7 +324,11 @@ export function PinButton({
         onToggle();
       }}
       className="text-text-dim hover:text-amber leading-none"
-      title={pinned ? "Unpin" : "Pin to the top of the list"}
+      title={
+        pinned
+          ? "Unpin"
+          : "Pin — among jobs created at the same time, this one goes first"
+      }
       aria-label={pinned ? "Unpin job" : "Pin job"}
     >
       {pinned ? "★" : "☆"}
@@ -613,7 +664,7 @@ export function ThreadsView() {
                 <div className="flex items-center justify-between mt-1 text-[11px] text-text-dim">
                   <span className="truncate">{bot?.name || "Unassigned"}</span>
                   <div className="flex items-center gap-2">
-                    <span>{timeAgo(t.updated_at)}</span>
+                    <JobAge thread={t} />
                     <PinButton pinned={!!t.pinned} onToggle={() => togglePin(t)} />
                   </div>
                 </div>
