@@ -3653,6 +3653,72 @@ does not want is not a draft worth keeping.**
 `AssertionError` and not an import. The 2 that pass on both trees are the
 old-case guards.
 
+## v2.2.336 -- 2026-11-23
+
+**A PASS THAT SAYS THE REVIEW DID NOT HAPPEN IS NOT A PASS.**
+
+- The story, the rule and the measurement: [10.243].
+
+v2.2.335 cut the treadmill: a revision with nothing to answer is not owed a
+rework, so nothing refuses its hand-over. With that fixed, the customer's
+LumiGreet job (`44c4247c`) got far enough for the NEXT defect to show -- a
+defect that had been there all along, hidden behind the churn.
+
+**TWO of the THIRTY declared files were PASSED on a verdict that says, in the
+reviewer's own words, that no review happened.**
+
+```
+backend/src/domain.ts   "No deliverable received to review yet - worker piece
+                         (backend/src/domain.ts) is still being written;
+                         nothing to evaluate."
+
+package.json            "NOT A FINAL VERDICT - informational only, ignore
+                         until the file is confirmed on disk."
+```
+
+Both pieces carried `last_verdict: pass` **and** a `qc_file_hash` -- so the
+kernel recorded the verdict and the hash of content it had never looked at.
+And `backend/src/domain.ts` had been through **FIFTY-SIX pieces**: fifty-five
+superseded, and the fifty-sixth passed on a note that says nothing was
+evaluated. The job called the file done.
+
+**The rule.** v2.2.280 asked a pass to carry a REASON. v2.2.312 asked a fail
+to name a DEFECT. Neither asked the other question: **did a review happen at
+all?**
+
+- A **PASS** whose notes name the reviewer's own trouble is **REFUSED** -- the
+  piece is not passed, and the reviewer is asked again on the same deliverable
+  with the brief and the file attached, because the reason it had nothing to
+  say was that it could not SEE the file.
+- After three asks the piece fails with the **truth**: nobody was able to
+  certify the file.
+- The **markers are the ones the fail path already uses** -- one list per
+  concept, one reader per contract. A sentence that names the reviewer's own
+  trouble names nothing about the deliverable, whichever verdict it is
+  attached to.
+- Three wordings the reviewer used on this job join the list: *"not a final
+  verdict"*, *"nothing to evaluate"* and *"no deliverable received"*.
+
+**Also.**
+
+- Two markers are **not** read on a pass, because a pass note can carry them
+  in a harmless way: *"no brief"* ("no brief change was required") and *"did
+  not arrive"*. A false refusal costs a re-review; a false acceptance ships
+  unreviewed work -- so the doubt is resolved in the safe direction.
+- There is **ONE place** in the kernel that transitions a piece to `passed`,
+  so the rule covers the tool path and the message path alike.
+- The refusal is **counted** (`pass_without_a_review_refused`) and the count is
+  **saved with the piece**, so the cap cannot reset on the next save.
+- The v2.2.280 rule is unchanged: a pass with no reason at all is still a
+  rubber stamp, and a real pass still stands.
+
+**Measured.** `agentkernel/tests/test_v2336_a_pass_that_says_no_review_happened_is_not_a_pass.py`
+-- **12 of the 17 fail on the pre-fix tree** (`5962ac7`), every one of them an
+`AssertionError` and not an import. The 5 that pass on both trees are the
+old-case guards: a real pass is recorded, a pass with no reason is still
+refused by the v2.2.280 rule, and a fail that names a real defect still
+stands.
+
 ## v2.2.335 -- 2026-11-23
 
 **A REVISION WITH NOTHING TO ANSWER IS NOT OWED A REWORK.**
@@ -5012,7 +5078,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.332 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.333 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.334 | 0 | 0 | 0.000 | 0.000 |
-| v2.2.335 | -- | -- | -- | -- |
+| v2.2.335 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.336 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
@@ -5029,10 +5096,10 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.335 rows are empty because that run has not
-been taken yet. The v2.2.335 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.336 rows are empty because that run has not
+been taken yet. The v2.2.336 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.335** build, the build that moves on from the
+-- on the deployed **v2.2.336** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

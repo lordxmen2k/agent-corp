@@ -35,7 +35,8 @@ from . import task_flow
 # v2.2.316. THE READER OF "DO THESE NOTES NAME A DEFECT". It lives in
 # ``verdicts`` so that the tool path, the plan path and the message path
 # cannot disagree about whether a verdict is worth handing to a worker.
-from .verdicts import actionable_notes, fail_names_no_defect
+from .verdicts import (actionable_notes, fail_names_no_defect,
+                       pass_says_the_review_did_not_happen)
 
 log = logging.getLogger("agentkernel")
 
@@ -3233,6 +3234,80 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
             "defect %d times. Failing the piece with the truth.",
             str(getattr(sub, "id", ""))[:8], _refusals,
         )
+
+    # v2.2.336. A PASS THAT SAYS THE REVIEW DID NOT HAPPEN IS NOT A PASS.
+    #
+    # v2.2.280 asked a pass to carry a REASON, and v2.2.312 asked a fail
+    # to name a DEFECT. Neither asked the other question: did a review
+    # happen AT ALL?
+    #
+    # The markers that name the reviewer's own trouble have been read on
+    # FAILS since v2.2.312. A PASS carried the same sentence and was
+    # accepted -- so the file was marked certified by a reviewer that had
+    # said it had not looked at it.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    # the deployed v2.2.335 build, 2026-11-23. Two of the THIRTY declared
+    # files were PASSED on such a verdict:
+    #
+    #   backend/src/domain.ts  "No deliverable received to review yet --
+    #                            worker piece (backend/src/domain.ts) is
+    #                            still being written; nothing to evaluate."
+    #   package.json           "NOT A FINAL VERDICT - informational only,
+    #                            ignore until the file is confirmed on
+    #                            disk."
+    #
+    # The first file had been through FIFTY-SIX pieces. It ended with a
+    # verdict that says nothing was evaluated, and the job called it done.
+    #
+    # So the pass is REFUSED, the piece is NOT passed, and the REVIEWER is
+    # asked again -- with the brief and the deliverable attached, because
+    # the reason it had nothing to say was that it could not see the file.
+    # After the cap the piece fails with the TRUTH: nobody was able to say
+    # the file was good.
+    if verdict == "pass" and pass_says_the_review_did_not_happen(notes):
+        _refusals = int(getattr(sub, "verdict_refusals", 0) or 0) + 1
+        sub.verdict_refusals = _refusals
+        ctx.bus.crutch_counters["pass_without_a_review_refused"] = (
+            ctx.bus.crutch_counters.get(
+                "pass_without_a_review_refused", 0) + 1)
+        log.warning(
+            "qc pass REFUSED for %s: the notes say the review did not "
+            "happen (%r).", str(getattr(sub, "id", ""))[:8], notes[:200],
+        )
+        if _refusals < MAX_VERDICT_REFUSALS:
+            _asked = await _ask_the_reviewer_again(ctx, sub, notes)
+            try:
+                ctx.tasks.save_subtask(sub)
+            except Exception:  # noqa: BLE001
+                log.exception("could not save the refusal count of %s",
+                              str(getattr(sub, "id", ""))[:8])
+            return {
+                "recorded": False,
+                "refused": "pass_without_a_review",
+                "note": (
+                    "the verdict was REFUSED: a pass says the deliverable "
+                    "was CHECKED, and your notes say the opposite -- they "
+                    f"say {notes!r}, which is a report that the review did "
+                    "not happen, not a finding about the file. The "
+                    "deliverable is still with you: rule again on it, and "
+                    "say in your notes what you checked and what you found. "
+                    "If you cannot see the file, say so plainly and the "
+                    "kernel will send it to you again with the content "
+                    "attached."
+                ),
+                "refusals": _refusals,
+                "reviewer_re_asked": bool(_asked),
+            }
+        # The cap. The piece fails with the TRUTH, not with a rubber
+        # stamp: nobody was able to certify the file.
+        notes = (
+            f"the reviewer was asked {MAX_VERDICT_REFUSALS} times to say "
+            f"whether this file was good and could not: the last time it "
+            f"said {notes!r}. The piece is failed on that truth: nobody was "
+            "able to certify the file."
+        )
+        verdict = "fail"
 
     if verdict == "pass":
         sub.transition(SubtaskState.PASSED, by="QC", note=notes, force=True)

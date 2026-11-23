@@ -4820,6 +4820,13 @@ class MessageBus:
             # the same reason: an unregistered counter is dropped by the
             # loader and its count resets on every restart.
             "fail_without_a_defect_capped": 0,
+            # v2.2.336: a PASS whose notes said the review did not happen
+            # was refused -- the piece was not passed, the worker was not
+            # sent back, and the reviewer was asked again with the brief
+            # and the file attached. REGISTERED here for the same reason:
+            # an unregistered counter is dropped by the loader and its count
+            # resets on every restart.
+            "pass_without_a_review_refused": 0,
             # v2.2.313: a plan that tried to take a file that a worker
             # was writing had that item DROPPED, and the working piece
             # kept its file. REGISTERED here: an unregistered counter is

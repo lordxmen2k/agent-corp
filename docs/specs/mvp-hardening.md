@@ -14773,6 +14773,72 @@ kernel cannot attribute to a rule is not history, a revision with a verdict on
 its OWN file is still nagged, and a cut-off file is still nagged without any
 verdict at all.
 
+### 10.243 A PASS THAT SAYS THE REVIEW DID NOT HAPPEN IS NOT A PASS (v2.2.336)
+
+**Problem. THE GATE WAS FIXED AND THE NEXT DEFECT SHOWED ITSELF.**
+
+v2.2.335 cut the treadmill: a revision with nothing to answer is not owed a
+rework, so nothing refuses its hand-over. With that fixed, the customer's
+LumiGreet job (`44c4247c`) got far enough for the NEXT defect to show -- a
+defect that had been there all along, hidden behind the churn.
+
+**TWO of the THIRTY declared files were PASSED on a verdict that says, in the
+reviewer's own words, that no review happened.**
+
+```
+backend/src/domain.ts   "No deliverable received to review yet - worker piece
+                         (backend/src/domain.ts) is still being written;
+                         nothing to evaluate."
+
+package.json            "NOT A FINAL VERDICT - informational only, ignore
+                         until the file is confirmed on disk."
+```
+
+Both pieces carried `last_verdict: pass` **and** a `qc_file_hash` -- so the
+kernel recorded the verdict and the hash of content it had never looked at.
+And `backend/src/domain.ts` had been through **FIFTY-SIX pieces**: fifty-five
+superseded, and the fifty-sixth passed on a note that says nothing was
+evaluated. The job called the file done.
+
+**The rule.** v2.2.280 asked a pass to carry a REASON. v2.2.312 asked a fail
+to name a DEFECT. Neither asked the other question: **did a review happen at
+all?**
+
+* a **PASS** whose notes name the reviewer's own trouble is **REFUSED** -- the
+  piece is not passed, and the REVIEWER is asked again on the same deliverable
+  with the brief and the file attached, because the reason it had nothing to
+  say was that it could not SEE the file;
+* after three asks the piece fails with the **truth**: nobody was able to
+  certify the file;
+* the **markers are the ones the fail path already uses** -- one list per
+  concept, one reader per contract. A sentence that names the reviewer's own
+  trouble names nothing about the deliverable, whichever verdict it is
+  attached to;
+* three wordings the reviewer used on this job join the list: *"not a final
+  verdict"*, *"nothing to evaluate"* and *"no deliverable received"*.
+
+**The two markers that are not read on a pass.** *"no brief"* ("no brief
+change was required") and *"did not arrive"* -- a pass note can carry them in
+a harmless way. A false refusal costs a re-review; a false acceptance ships
+unreviewed work, so the doubt is resolved in the safe direction.
+
+**One place.** There is exactly ONE place in the kernel that transitions a
+piece to `passed` (`tools.py`), so the rule covers the tool path and the
+message path alike.
+
+**The old cases survive.** A pass with no reason at all is still a rubber
+stamp (v2.2.280). A real pass is still recorded. A fail that names a real
+defect still stands.
+
+**Measured.**
+
+`agentkernel/tests/test_v2336_a_pass_that_says_no_review_happened_is_not_a_pass.py`
+-- **12 of the 17 fail on the pre-fix tree** (`5962ac7`), every one of them an
+`AssertionError` and not an import. The 5 that pass on both trees are the
+old-case guards: a real pass is recorded, a pass with no reason is still
+refused by the v2.2.280 rule, and a fail that names a real defect still
+stands.
+
 ### 10.242 A REVISION WITH NOTHING TO ANSWER IS NOT OWED A REWORK (v2.2.335)
 
 **Problem. THE BRIEF WAS FIXED AND THE HAND-OVER GATE WAS STILL A THIRD READER.**
@@ -15495,7 +15561,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.335** build -- the
+The final run is six briefs on the deployed **v2.2.336** build -- the
 build whose job list is sorted BY DATE AND TIME, NEWEST FIRST (and whose
 NULL pins sort with the unpinned ones), whose list can be searched and
 sorted either way, whose every shipped job carries a README, whose
@@ -15791,7 +15857,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.332**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.333**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.334**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.335**: not taken yet.
+* **v2.2.335**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.336**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

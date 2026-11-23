@@ -107,6 +107,24 @@ NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE = (
     "unable to review",
     "cannot review",
     "re-requesting them",
+    # v2.2.336. Three more, and every one of them is a sentence the
+    # REVIEWER used on the customer's LumiGreet job (44c4247c) on the
+    # deployed v2.2.335 build, 2026-11-23:
+    #
+    #   "No deliverable received to review yet - worker piece
+    #    (backend/src/domain.ts) is still being written; nothing to
+    #    evaluate."
+    #
+    #   "NOT A FINAL VERDICT - informational only, ignore until the file
+    #    is confirmed on disk."
+    #
+    # The first is a reviewer that had nothing to evaluate. The second is
+    # a reviewer that could not confirm the file. Both are reports about
+    # the REVIEW, not about the deliverable -- and the second says so in
+    # as many words.
+    "not a final verdict",
+    "nothing to evaluate",
+    "no deliverable received",
 )
 
 #: A note that says the REVIEWER COULD NOT SEE THE DELIVERABLE.
@@ -247,3 +265,53 @@ def actionable_notes(notes: str) -> str:
     if fail_names_no_defect(text):
         return ""
     return text
+
+
+def pass_says_the_review_did_not_happen(notes: str) -> bool:
+    """True when a PASS says the review did NOT happen. (v2.2.336)
+
+    v2.2.280 asked a pass to carry a REASON. v2.2.312 asked a fail to name
+    a DEFECT. Neither asked the other question: **did a review happen at
+    all?**
+
+    A pass whose notes say "NOT A FINAL VERDICT" or "nothing to evaluate"
+    is not a pass. It is a report that the reviewer did not look at the
+    file -- and the file is marked certified anyway.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.335 build, 2026-11-23. Two of the THIRTY declared files
+    were PASSED on such a verdict:
+
+        backend/src/domain.ts   "No deliverable received to review yet --
+                                 worker piece (backend/src/domain.ts) is
+                                 still being written; nothing to evaluate."
+        package.json            "NOT A FINAL VERDICT - informational only,
+                                 ignore until the file is confirmed on
+                                 disk."
+
+    The first file had been through FIFTY-SIX pieces. It ended with a
+    verdict that says nothing was evaluated, and the job called it done.
+
+    ONE reader, and the markers are the ones the FAIL path already uses: a
+    sentence that names the reviewer's own trouble names nothing about the
+    deliverable, whichever verdict it is attached to.
+
+    Two markers are NOT read on a PASS, because a pass note can carry
+    them in a harmless way: "no brief" ("no brief change was required")
+    and "did not arrive".
+    """
+    text = str(notes or "").strip()
+    if not text:
+        return True
+    low = text.lower()
+    for marker in NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE:
+        if marker == "no brief":
+            continue
+        if marker in low:
+            return True
+    for marker in NOTES_THAT_NAME_THE_REVIEWERS_OWN_BLINDNESS:
+        if marker == "did not arrive":
+            continue
+        if marker in low:
+            return True
+    return False
