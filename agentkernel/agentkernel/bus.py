@@ -28,8 +28,8 @@ from .paths import (REJECTION_STILL_OWES, _STALE_NOTES_HEAD,
                     failed_piece_is_still_owed,
                     failed_piece_replacements,
                     job_relative_name, notes_are_about_this_file,
-                    piece_is_exhausted, piece_output_path, piece_spec,
-                    reviewer_notes_only,
+                    piece_is_exhausted, piece_output_path, piece_record,
+                    piece_spec, reviewer_notes_only,
                     replacement_plan_payload, the_rejection_of_a_piece)
 from .budgets import max_stall_reasks as _max_stall_reasks
 # v2.2.316. THE READER OF "DO THESE NOTES NAME A DEFECT". A verdict that
@@ -1290,34 +1290,29 @@ class MessageBus:
                         except Exception:
                             live_subs = []
                         if live_subs:
-                            parent_subs = [
-                                {
-                                    "id": s.id,
-                                    "state": s.state.value,
-                                    "deliverable_path": s.deliverable_path,
-                                    # v2.2.285. A SPEC THAT IS NOT A DICT
-                                    # IS AN EMPTY SPEC.
-                                    #
-                                    # This read `s.spec or {}`, and a spec
-                                    # that is a STRING is truthy -- so the
-                                    # string survived into the dict and the
-                                    # file check below raised
-                                    # `AttributeError: 'str' object has no
-                                    # attribute 'get'`. The exception was
-                                    # caught by the watchdog's OUTER
-                                    # handler, which aborted the whole
-                                    # tick -- so ONE bad record stopped
-                                    # every job in the company from being
-                                    # delivered, every 15 seconds, for
-                                    # ever.
-                                    #
-                                    # Live proof -- the LumiGreet job
-                                    # (8d350c8a), piece f128b7ae.
-                                    "spec": piece_spec(s),
-                                    "title": s.title,
-                                }
-                                for s in live_subs
-                            ]
+                            # v2.2.338. THE RECORD CARRIES THE FACTS.
+                            #
+                            # The record used to be built here, field by
+                            # field, and it carried FIVE of them: id,
+                            # state, deliverable_path, spec and title. The
+                            # reader that answers "is this piece's
+                            # rejection still owed" needs FOUR more --
+                            # the notes (where the refusal cap is
+                            # recorded), the verdict, the reviewer's
+                            # notes and the hash of the bytes they
+                            # judged -- so the gate could not see that an
+                            # EXHAUSTED piece was exhausted, and the job
+                            # was blocked by a debt that did not exist.
+                            #
+                            # Live proof -- the customer's LumiGreet job
+                            # (44c4247c), measured on the deployed
+                            # v2.2.337 build, 2026-11-23: piece 5db1921d
+                            # (README.md) reads "still owed: True" through
+                            # this dict and "still owed: False" through the
+                            # piece itself. The record is built in ONE
+                            # place now -- ``paths.piece_record`` -- and it
+                            # carries every fact the readers read.
+                            parent_subs = [piece_record(s) for s in live_subs]
                     # v2.2.57: a SUPERSEDED piece is not a piece of the
                     # job.
                     #
@@ -4792,6 +4787,9 @@ class MessageBus:
             # reason: an unregistered counter is dropped by the loader and
             # its count resets on every restart.
             "plan_dropped_for_a_file_that_is_not_owed": 0,
+            # v2.2.339: a verdict that arrived on a piece that had ALREADY
+            # been replaced. It is recorded, and the piece stays replaced.
+            "verdict_on_a_dead_branch": 0,
             # v2.2.314: a QC verdict that failed a piece while the rest of
             # the job was still WORKING did not ask for a re-plan -- the
             # ask waits for the job to be quiet, or it throws the work in

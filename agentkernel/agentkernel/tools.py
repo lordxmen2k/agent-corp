@@ -3391,6 +3391,64 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
         )
         verdict = "fail"
 
+    # v2.2.339. A VERDICT ON A DEAD BRANCH DOES NOT BRING IT BACK.
+    #
+    # A piece that was SUPERSEDED was replaced: it owns nothing (v2.2.57),
+    # it is not work in flight, and the job is not waiting for it. A
+    # verdict that arrives AFTER that -- because the reviewer was still
+    # looking at the version it was given -- is a verdict on a DEAD
+    # BRANCH, and the same principle as v2.2.103 applies: a dead branch
+    # does not block the delivery and does not become a debt.
+    #
+    # The verdict is RECORDED -- the notes, the verdict and the hash of
+    # the bytes that were judged -- because the reviewer did judge
+    # something and the record must not be lost. What it may not do is
+    # move the piece: the piece is over.
+    #
+    # (And whether the file is still owed is the REVIVE path's question
+    # -- ``_revive_the_pieces_the_job_still_owes`` -- which is the one
+    # that already answers it for a superseded piece.)
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    # the deployed v2.2.338 build, 2026-11-23. Piece 4d15a40c was
+    # superseded at 16:29:50 ("dropped by the current plan") and the
+    # verdict arrived at 16:35:45 -- 354.9 seconds LATER. The verdict
+    # moved the piece from ``superseded`` back to ``failed``, and the job
+    # waited for a rework of a file that was whole on disk (16,157 bytes)
+    # and had been through NINETY-TWO pieces.
+    _state = str(getattr(sub.state, "value", sub.state) or "")
+    if _state == SubtaskState.SUPERSEDED.value:
+        ctx.bus.crutch_counters["verdict_on_a_dead_branch"] = (
+            ctx.bus.crutch_counters.get("verdict_on_a_dead_branch", 0) + 1)
+        log.warning(
+            "qc verdict on a DEAD BRANCH for %s: the piece %s was replaced, "
+            "so the verdict is recorded and the piece stays replaced.",
+            str(getattr(sub, "id", ""))[:8], str(getattr(sub, "id", ""))[:8],
+        )
+        try:
+            sub.last_verdict = verdict
+            sub.last_notes = notes
+            ctx.tasks.save_subtask(sub)
+        except Exception:  # noqa: BLE001
+            log.exception("could not record the verdict of a dead branch %s",
+                          str(getattr(sub, "id", ""))[:8])
+        return {
+            "recorded": True,
+            "refused": "verdict_on_a_dead_branch",
+            "verdict": verdict,
+            "notes": notes,
+            "subtask_id": sub.id,
+            "task_id": sub.parent_id,
+            "deliverable_path": deliverable_path,
+            "note": (
+                "Your verdict was RECORDED, and the piece it was about has "
+                "already been replaced by a later one -- so the piece stays "
+                "replaced, and your verdict does not send it back for "
+                "another round. The file it judged is still on disk, and "
+                "the job waits for the piece that owns it now."
+            ),
+        }
+
     if verdict == "pass":
         sub.transition(SubtaskState.PASSED, by="QC", note=notes, force=True)
     else:

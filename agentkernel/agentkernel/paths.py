@@ -1371,6 +1371,85 @@ def piece_spec(piece: Any) -> dict[str, Any]:
     return spec if isinstance(spec, dict) else {}
 
 
+#: v2.2.338. THE FACTS A PIECE'S RECORD MUST CARRY.
+#:
+#: The ship gate reads its pieces as DICTS, and the reader that answers "is
+#: this piece's rejection still owed" needs every one of these. A record
+#: without them answers a DIFFERENT question -- and the gate and the planner
+#: then disagree about what the job owes.
+PIECE_RECORD_FIELDS = (
+    "id",              # who it is
+    "state",           # where it is
+    "spec",            # which file it owns
+    "deliverable_path",
+    "title",
+    "created_at",      # was a LATER piece its replacement?
+    "last_verdict",    # did the REVIEWER fail it?
+    "last_notes",      # what did the reviewer say?
+    "qc_file_hash",    # which BYTES did the reviewer judge?
+    "notes",           # the refusal cap: has the file had its chances?
+)
+
+
+def piece_record(piece: Any) -> dict[str, Any]:
+    """The record of a piece that the kernel's own readers use. (v2.2.338)
+
+    ONE builder, so the shape of the record is written down in ONE place
+    and a reader cannot be handed a piece that is missing a fact.
+
+    WHY THIS EXISTS
+
+    Live proof -- the customer's LumiGreet job (``44c4247c``), measured on
+    the deployed v2.2.337 build, 2026-11-23. The job had ALL THIRTY
+    declared files whole on disk, no outstanding rejection anywhere, and
+    the v2.2.337 reader said it owed NOTHING. And the ship gate said the
+    job had a FAILED subtask and skipped it -- every fifteen seconds.
+
+    The two readers disagreed because they read DIFFERENT DATA. The gate
+    built each piece as a dict with five fields::
+
+        id, state, deliverable_path, spec, title
+
+    and the reader of "is this rejection still owed" needs four more:
+
+    * ``notes`` -- where the refusal cap is recorded. Without it the gate
+      cannot see that the file spent its chances (v2.2.327), so an
+      EXHAUSTED piece reads as a live debt;
+    * ``last_verdict`` -- whether the REVIEWER failed it. Without it the
+      reader takes the branch "it was not the reviewer who failed it", and
+      says the work is still owed;
+    * ``last_notes`` and ``qc_file_hash`` -- what the reviewer said, and
+      which BYTES they judged (the v2.2.235 hash test).
+
+    Measured on that job, piece ``5db1921d`` (README.md):
+
+        THE GATE'S DICT  -> still owed: True   (the job is blocked)
+        THE REAL OBJECT  -> still owed: False  (the file spent its cap)
+
+    So the record is built HERE, and it carries every fact the readers
+    read. The reader of a piece and the record of a piece are ONE pair.
+    """
+    def _get(name: str, default: Any = "") -> Any:
+        if isinstance(piece, dict):
+            return piece.get(name, default)
+        return getattr(piece, name, default)
+
+    state = _get("state", "")
+    record: dict[str, Any] = {
+        "id": str(_get("id", "") or ""),
+        "state": str(getattr(state, "value", state) or ""),
+        "spec": piece_spec(piece),
+        "deliverable_path": str(_get("deliverable_path", "") or ""),
+        "title": str(_get("title", "") or ""),
+        "created_at": float(_get("created_at", 0) or 0),
+        "last_verdict": str(_get("last_verdict", "") or ""),
+        "last_notes": str(_get("last_notes", "") or ""),
+        "qc_file_hash": str(_get("qc_file_hash", "") or ""),
+        "notes": _get("notes", []) or [],
+    }
+    return record
+
+
 def reviewer_notes_only(notes: str) -> str:
     """The REVIEWER's notes inside a note, and nothing else. ONE reader.
 
@@ -1485,10 +1564,33 @@ def _reviewer_verdict_for_a_file(pieces: list[Any],
     Returns ``(notes, judged_hash)``. The hash is the bytes the reviewer
     judged, so the caller can say whether the file on disk is still those
     bytes.
+
+    v2.2.339. TWO READERS, TWO CONTRACTS.
+
+    This reader UNWRAPS: it hands back what the reviewer SAID, with the
+    kernel's own sentence about the file taken off (the v2.2.258 and
+    v2.2.316 rule). It does not JUDGE. The question "does this verdict
+    name a defect?" belongs to the reader that DECIDES -- the one that
+    says what the job owes -- and it is asked with the ONE reader of
+    that question, ``actionable_notes``.
+
+    The first draft of v2.2.339 put the judgement INSIDE this reader, so
+    a hollow verdict came back as "". That broke the shipped v2.2.316
+    contract -- the reader must hand back the reviewer's own text -- and
+    the two contracts were fighting over one function. The rule is now
+    split where the CONSEQUENCES split: the unwrapper unwraps, and the
+    decider decides.
+
+    What this reader DOES do with a hollow verdict is not return it as
+    the answer: a note that names no defect is not a rejection, so it is
+    not the piece the reviewer actually rejected, and the reader moves
+    on to the one that is.
     """
     best_notes = ""
     best_hash = ""
     best_at = -1.0
+    hollow_notes = ""
+    hollow_at = -1.0
     for piece in pieces or []:
         if _piece_file_name_of(piece) != file_name:
             continue
@@ -1498,17 +1600,46 @@ def _reviewer_verdict_for_a_file(pieces: list[Any],
         # sentence wrapped around it.
         notes = reviewer_notes_only(
             str(_piece_field(piece, "last_notes", "") or ""))
-        if not notes:
-            continue
         try:
             at = float(_piece_field(piece, "created_at", 0) or 0)
         except (TypeError, ValueError):
             at = 0.0
+        if not actionable_notes(notes):
+            # v2.2.339. A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT.
+            #
+            # So this is NOT the piece the reviewer actually rejected, and
+            # the reader keeps looking for the one that is. But the
+            # reviewer's own words are the reviewer's own words: they are
+            # kept, and handed back if nothing else named a defect --
+            # the v2.2.316 contract is that the reader gives the worker
+            # what the reviewer SAID, not the kernel's sentence about it.
+            #
+            # Live proof -- the customer's LumiGreet job (44c4247c),
+            # measured on the deployed v2.2.338 build, 2026-11-23. The
+            # note on the piece for ``infra/compose.production.yaml`` was
+            # the writer's own words ("Context for job 44c4247c-... was
+            # compacted away and I cannot see the brief ... Requesting
+            # the brief details ... from OWNER before writing
+            # infra/compose.production.yaml"). The file on disk was
+            # 16,157 bytes and WHOLE, it had been through NINETY-TWO
+            # pieces, and the job could not ship because of it.
+            if at >= hollow_at:
+                hollow_at = at
+                hollow_notes = notes
+            continue
         if at >= best_at:
             best_at = at
             best_notes = notes
             best_hash = str(_piece_field(piece, "qc_file_hash", "") or "")
-    return best_notes, best_hash
+    if best_notes:
+        return best_notes, best_hash
+    # Nothing named a defect. The reviewer's own words are handed back --
+    # unwrapped, as the v2.2.316 contract says -- and NO judged bytes,
+    # because a verdict that names no defect judged nothing.
+    #
+    # Whether that verdict IS a verdict is the CALLER's question, and it
+    # is asked with the ONE reader of it: ``actionable_notes``.
+    return hollow_notes, ""
 
 
 def _notes_about_the_file_on_disk(pieces: list[Any], piece: Any,
@@ -2098,6 +2229,20 @@ def file_owes_work(tasks: Any, task_id: str, name: str,
         notes, judged = _reviewer_verdict_for_a_file(subs, base)
     except Exception:  # noqa: BLE001
         notes, judged = "", ""
+    # v2.2.339. A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT.
+    #
+    # The reader above hands back the reviewer's OWN words (the v2.2.316
+    # contract), so the question "does this verdict name a defect?" is
+    # asked HERE -- by the reader that DECIDES what is owed -- and it is
+    # asked with the ONE reader of that question: ``actionable_notes``.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c): the note on
+    # the piece for ``infra/compose.production.yaml`` was the writer's own
+    # words about its lost context. The file was whole on disk (16,157
+    # bytes) and had been through ninety-two pieces, and NOTHING had asked
+    # for that file to change. So it owed nothing, and the job waited for
+    # ever for a rework nobody had asked for.
+    notes = actionable_notes(notes)
     if not notes:
         # Nothing named a defect for this file: there is no rejection to
         # answer, so there is no work owed.

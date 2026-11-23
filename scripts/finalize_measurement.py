@@ -501,7 +501,48 @@ RUNS: list[tuple[str, str | None]] = [
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.337", "evals/live-report-stress-v2337.json"),
+    # v2.2.338: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the LOSSY RECORD defect
+    # (v2.2.338): the ship gate read its pieces as dicts that carried
+    # five fields, and the reader that decides what is owed needed four
+    # more -- so the gate could not see that a piece was EXHAUSTED and
+    # blocked a job whose thirty files were all whole on disk. Its report
+    # was never written, so there is no report file and no number to read:
+    # NO brief was scored, which is not the same as a brief that scored
+    # zero.
+    ("v2.2.337", None),
+    # v2.2.339: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the HOLLOW VERDICT defect
+    # (v2.2.339): a "rejection" whose notes named no defect at all ("my
+    # context was compacted away ... Requesting the brief details from
+    # OWNER") kept a file that was whole on disk owed, and the file had
+    # been through NINETY-TWO pieces. Its report was never written, so
+    # there is no report file and no number to read: NO brief was scored,
+    # which is not the same as a brief that scored zero.
+    ("v2.2.338", None),
+    # v2.2.339: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the CI gate itself
+    # found the CI-IS-A-COIN defect (v2.2.340) while this release was
+    # being checked: the dashboard suite ran its test files in parallel,
+    # one child per CPU, all building through ONE shared esbuild service,
+    # and on a loaded host that service died, so the gate failed on a
+    # build that was fine. Its report was never written, so there is no
+    # report file and no number to read: NO brief was scored, which is
+    # not the same as a brief that scored zero.
+    ("v2.2.339", None),
+    # v2.2.340: the run the documents are waiting for -- the customer's
+    # Neuragreet brief FIRST and then the same five standard ones -- on
+    # the build that carries every fix this measurement cycle found,
+    # including the three this build adds: THE GATE MUST SEE WHAT THE
+    # PLANNER SEES, A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT, and
+    # THE CI IS A COIN (so the gate that guards the measurement is itself
+    # a gate that can be trusted).
+    #
+    # The report does not exist yet: the run has not been taken. The row
+    # is a GAP and the documents say so.
+    ("v2.2.340", "evals/live-report-stress-v2340.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -619,14 +660,44 @@ UNREPORTED: dict[str, dict] = {
     # report file and no number to read: NO brief was scored, which is not
     # the same as a brief that scored zero.
     "v2.2.336": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.337: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the LOSSY RECORD defect
+    # (v2.2.338): the ship gate read its pieces as dicts that carried
+    # five fields, and the reader that decides what is owed needed four
+    # more -- so the gate could not see that a piece was EXHAUSTED and
+    # blocked a job whose thirty files were all whole on disk. The report
+    # was never written, so there is no report file and no number to read:
+    # NO brief was scored, which is not the same as a brief that scored
+    # zero.
+    "v2.2.337": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.338: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the HOLLOW VERDICT defect
+    # (v2.2.339): a "rejection" whose notes named no defect at all kept a
+    # file that was whole on disk owed, and that file had been through
+    # NINETY-TWO pieces. The report was never written, so there is no
+    # report file and no number to read: NO brief was scored, which is not
+    # the same as a brief that scored zero.
+    "v2.2.338": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.339: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the CI gate itself
+    # found the CI-IS-A-COIN defect (v2.2.340) while this release was
+    # being checked: the dashboard suite ran its test files in parallel,
+    # one child per CPU, all building through ONE shared esbuild service,
+    # and on a loaded host that service died, so the gate failed on a
+    # build that was fine. The report was never written, so there is no
+    # report file and no number to read: NO brief was scored, which is
+    # not the same as a brief that scored zero.
+    "v2.2.339": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.337"
-FINAL_REPORT = "evals/live-report-stress-v2337.json"
+FINAL_LABEL = "v2.2.340"
+FINAL_REPORT = "evals/live-report-stress-v2340.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.337"
+FINAL_BUILD = "v2.2.340"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.

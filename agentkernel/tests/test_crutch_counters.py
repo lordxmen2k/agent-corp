@@ -217,6 +217,10 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.337: a plan that tried to plan work for a file that OWES
             # NO WORK had that item dropped.
             "plan_dropped_for_a_file_that_is_not_owed",
+            # v2.2.339: a QC verdict that arrived on a piece that had
+            # ALREADY been replaced. It is recorded; the piece stays
+            # replaced.
+            "verdict_on_a_dead_branch",
             # v2.2.314: a QC verdict that failed a piece while the rest of
             # the job was still WORKING did not ask for a re-plan -- the
             # ask waits for the job to be quiet.

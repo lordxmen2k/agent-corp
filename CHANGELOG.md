@@ -3653,6 +3653,222 @@ does not want is not a draft worth keeping.**
 `AssertionError` and not an import. The 2 that pass on both trees are the
 old-case guards.
 
+## v2.2.339 -- 2026-11-23
+
+**A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT, AND A VERDICT ON A DEAD BRANCH DOES NOT BRING IT BACK.**
+
+- The story, the rule and the measurement: [10.246].
+
+v2.2.338 gave the ship gate and the planner the SAME facts. With that in place
+the customer's LumiGreet job (`44c4247c`) had **all thirty declared files whole
+on disk** -- and waited on **one** file, `infra/compose.production.yaml`,
+16,157 bytes of real content that had been through **NINETY-TWO pieces**.
+
+**What kept it owed was a "rejection" whose notes named no defect at all:**
+
+```
+Context for job 44c4247c-... was compacted away and I cannot see the brief
+or the referenced images (URLs only). Requesting the brief details (service
+name, image tag, ports, env/secrets, datastores, proxy/TLS) from OWNER
+before writing infra/compose.production.yaml, to avoid shipping a placeholder
+compose file.
+```
+
+That note says **nothing** about what is wrong with the file. It says the
+*writer* lost its context and is asking for the brief -- and the v2.2.312 rule
+says a verdict that names no defect is not a verdict. The **detector** missed it,
+because the detector is a list of the wordings the provider used *before*.
+
+**Three rules.**
+
+1. **The wordings are the wordings the provider ACTUALLY used.** The marker
+   list gains the stems of this note: `compacted away`, `cannot see the brief`
+   and `requesting the brief`. A rule that only knows the wordings it was
+   written with is a rule that misses the next wording.
+2. **THE UNWRAPPER UNWRAPS; THE DECIDER DECIDES.**
+   `paths._reviewer_verdict_for_a_file` took the notes as they were, so a
+   hollow verdict was read as a rejection. The question *"does this verdict
+   name a defect?"* is asked by the reader that **decides** what is owed
+   (`paths.file_owes_work`), with the ONE reader of that question
+   (`verdicts.actionable_notes`) -- and not by the reader that **unwraps**.
+   The unwrapper keeps the shipped v2.2.316 contract: the worker is given
+   what the **reviewer said**, not the kernel's sentence about it. And it
+   moves on to the piece the reviewer ACTUALLY rejected, so a hollow verdict
+   can never hide a real one.
+
+   *This rule was wrong in its first draft.* Putting the judgement inside
+   the unwrapper made a hollow verdict come back as `""`, which broke the
+   shipped v2.2.316 contract -- and two contracts were fighting over one
+   function. The rule is now split where the **consequences** split: the
+   unwrapper unwraps, the decider decides. (This was found by the suite,
+   not by inspection: `test_v2316_a_hollow_verdict_cannot_come_back_wrapped`
+   went red.)
+3. **A verdict on a piece that was SUPERSEDED does not bring it back.** Piece
+   `4d15a40c` was superseded at 16:29:50 ("dropped by the current plan") and
+   the verdict arrived at 16:35:45 -- **354.9 seconds later**. It moved the
+   piece from `superseded` back to `failed`, and the job waited for ever. The
+   verdict is **recorded**; the piece stays replaced. Whether the file is still
+   owed is the revive path's question, and it already answers it.
+
+The counter `verdict_on_a_dead_branch` is **registered**.
+
+**Measured.**
+
+`agentkernel/tests/test_v2339_a_verdict_that_names_no_defect_is_not_a_verdict.py`
+-- **8 of the 13 fail on the pre-fix tree** (`9d9a88d`), every one of them an
+`AssertionError` and not an import. The five that pass on the old tree are
+the OLD CASES: a real finding is still a finding, the reviewer's own words
+are still handed back, and the old wordings still count.
+
+The shipped test `test_v2316_a_hollow_verdict_cannot_come_back_wrapped` went
+RED against the first draft of this rule, and it was **not** edited. That is
+how the unwrapper and the decider were separated: the draft had put the
+judgement inside the unwrapper, so a hollow verdict came back as `""` where
+the shipped contract says the reader hands back the reviewer's own text.
+
+## v2.2.340 -- 2026-11-23
+
+**THE CI IS A COIN, AND A COIN IS NOT A GATE.**
+
+- The story, the rule and the measurement: [10.247].
+
+The release gate for v2.2.338 + v2.2.339 went RED -- and the red was not
+in the kernel. The kernel suite (2663 passed), the control-plane suite,
+the company suite, the eval suite and the scorer all passed. The
+**dashboard** suite failed: 36 failures out of 103, every one of them the
+same two lines --
+
+```
+Error: The service was stopped
+Error: The service is no longer running
+```
+
+-- and one process death:
+
+```
+FATAL ERROR: Zone Allocation failed - process out of memory
+```
+
+**WHAT IT WAS.** Every dashboard test file builds a component with
+`esbuild.build()`, and esbuild's JS API talks to **ONE shared service
+process**. `node --test` runs the test FILES in parallel -- one child
+process per file, up to the machine's CPU count -- so on this 28-core box
+the suite started 28 children, each asking that one service to build. On
+a loaded host (this one was running an unrelated 7 GB model server and
+7.5 GB of WSL, with 2.85 GB of 31.73 GB free) the service died, and
+every build waiting on it died with it.
+
+**THE CODE WAS FINE.** The same tree passes **200 of 200** with the
+fan-out bounded to one, and **202 of 202** with it bounded, in seconds.
+The suite was a coin: it passed on an idle machine and
+failed on a busy one. Nothing in the product changed; the *gate* was
+broken.
+
+**THE RULE. THE TEST SUITE'S FAN-OUT IS BOUNDED, AND THE BOUND LIVES IN
+THE SCRIPT** -- not in the CI invocation, because everyone who runs the
+suite must get the same bound, not only the pipeline:
+
+```json
+"test": "node --test --test-concurrency=2 \"tests/**/*.test.ts\""
+```
+
+`dashboard/tests/ci-fanout.test.ts` keeps the bound there, and keeps the
+suite asking for **every** test file -- a bound on the fan-out is not a
+bound on the coverage.
+
+**THE BOUND WAS CHOSEN BY MEASUREMENT, NOT BY TASTE.** The host was
+starved while this was measured (free memory fell to **1.23 GB of
+31.73 GB**, with an unrelated 7 GB model server and 9 GB of WSL running),
+so the same tree was run at every fan-out:
+
+| fan-out | result | duration |
+|---|---|---|
+| 28 (the CPU count -- what the script asked for) | **36 of 103 failed** | -- |
+| 4 | **7 of 195 failed** | 7.0 s |
+| 4 (again, with more memory free) | 202 of 202 passed | 7.1 s |
+| **2** | **202 of 202 passed** | 9.6 s |
+| 1 | 202 of 202 passed | 17.1 s |
+
+Two is the bound: it survived the worst memory state that was measured,
+and it costs less than half of what running the suite serially costs.
+
+**WHAT IS STILL NOT FIXED, STATED PLAINLY.** The residual failure mode is
+the **machine**, not the code: esbuild's service is a Go process, and when
+the host is genuinely out of memory it dies with `fatal error: runtime:
+cannot allocate memory`, and every build queued behind it dies with it. The
+bound is the product's part of the answer; the rest is the host's. This
+build does not pretend the suite is immune to a machine that has no memory
+left.
+
+**WHY IT MATTERS MORE THAN IT LOOKS.** The gate that guards the FINAL
+measurement was failing for a reason that had nothing to do with the
+code under test. A gate that goes red on a good build teaches you to
+ignore the red.
+
+**Measured.**
+
+`dashboard/tests/ci-fanout.test.ts` -- **1 of the 2 fails on the pre-fix
+tree** (`9d9a88d`), on the assertion that the script bounds its fan-out,
+and not on an import. On the fixed tree: **202 of 202** dashboard tests
+pass.
+
+## v2.2.338 -- 2026-11-23
+
+**THE GATE MUST SEE WHAT THE PLANNER SEES.**
+
+- The story, the rule and the measurement: [10.245].
+
+v2.2.337 gave the kernel ONE reader of "what does this job owe", and the
+reader's answer on the customer's LumiGreet job (`44c4247c`) was **nothing**:
+all THIRTY declared files whole on disk, no outstanding rejection anywhere.
+
+And the ship gate **blocked the job anyway**, every fifteen seconds:
+
+```
+auto-deliver: task 44c4247c has FAILED subtask; skipping
+```
+
+**Why the two readers disagreed.** They read **DIFFERENT DATA**. The gate
+builds each piece as a dict with five fields -- `id`, `state`,
+`deliverable_path`, `spec`, `title` -- and the reader of "is this piece's
+rejection still owed" needs **four more**:
+
+| field | what it answers | what the gate saw without it |
+|---|---|---|
+| `notes` | has the file spent its chances? (the refusal cap, v2.2.327) | an **exhausted** piece reads as a live debt |
+| `last_verdict` | did the REVIEWER fail it? | the reader took the branch *"it was not the reviewer who failed it"* and said the work was still owed |
+| `last_notes` | what did the reviewer say? | no rejection to judge |
+| `qc_file_hash` | which BYTES did they judge? (v2.2.235) | every rejection looked standing |
+
+Measured on that job, piece `5db1921d` (README.md):
+
+```
+THE GATE'S DICT  -> still owed: True   (the job is blocked)
+THE REAL OBJECT  -> still owed: False  (the file spent its cap)
+```
+
+**The rule.** A piece's **record** carries every fact the readers of a piece
+read, and there is **ONE** builder -- `paths.piece_record` -- so the shape of
+the record is written down in one place and cannot drift away from the readers
+again. The watchdog's hand-built dict is gone, and a test reads the watchdog's
+own source to make sure it stays gone.
+
+**Also.**
+
+- `paths.PIECE_RECORD_FIELDS` names the facts, so the shape is a list and not
+  a habit.
+- `created_at` is carried too: the reader of "was this failed piece replaced by
+  a LATER piece" (v2.2.174) could not see it either, so it never found a
+  replacement.
+- The **refusal rule does not move**: v2.2.338 does not invalidate the debt
+  the v2.2.335 rule produced, so the cap is not re-armed and the twelve
+  exhausted files are not worked on again.
+
+**Measured.**
+`agentkernel/tests/test_v2338_the_gate_must_see_what_the_planner_sees.py`
+-- **all 9 fail on the pre-fix tree** (`9d9a88d`), every one of them an
+`AssertionError` and not an import.
+
 ## v2.2.337 -- 2026-11-23
 
 **A FILE THAT OWES NO WORK IS NOT PLANNED AGAIN.**
@@ -5192,7 +5408,10 @@ still does not work. This file is the measurement in one place.
 | v2.2.334 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.335 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.336 | 0 | 0 | 0.000 | 0.000 |
-| v2.2.337 | -- | -- | -- | -- |
+| v2.2.337 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.338 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.339 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.340 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
@@ -5209,10 +5428,10 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.337 rows are empty because that run has not
-been taken yet. The v2.2.337 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.340 rows are empty because that run has not
+been taken yet. The v2.2.340 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.337** build, the build that moves on from the
+-- on the deployed **v2.2.340** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

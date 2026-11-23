@@ -14773,6 +14773,225 @@ kernel cannot attribute to a rule is not history, a revision with a verdict on
 its OWN file is still nagged, and a cut-off file is still nagged without any
 verdict at all.
 
+### 10.247 THE CI IS A COIN, AND A COIN IS NOT A GATE (v2.2.340)
+
+**Problem. THE RELEASE GATE WENT RED, AND THE RED WAS NOT IN THE CODE.**
+
+The release gate for v2.2.338 + v2.2.339 failed. The kernel suite (2663
+passed, 6 skipped, 42 subtests, 0 failed), the control-plane suite, the
+company suite, the eval set and the eval scorer all passed. The
+**dashboard** suite failed: **36 failures out of 103**, every one of them
+one of two lines --
+
+```
+Error: The service was stopped
+Error: The service is no longer running
+```
+
+-- and one process death:
+
+```
+FATAL ERROR: Zone Allocation failed - process out of memory
+```
+
+**WHAT IT WAS.** Every dashboard test file builds a component with
+`esbuild.build()`, and esbuild's JS API talks to **ONE shared service
+process**. `node --test` runs the test FILES in parallel -- one child
+process per file, up to the machine's CPU count. On this 28-core box the
+suite started **28** children, each asking that one service to build. The
+host was loaded -- an unrelated 7 GB model server and 7.5 GB of WSL, with
+**2.85 GB free of 31.73 GB** -- and the shared service died. Every build
+queued behind it died with it.
+
+**THE CODE WAS FINE.** Measured on the same tree:
+
+| fan-out | result | duration |
+|---|---|---|
+| 28 (the CPU count -- what the script asked for) | **36 of 103 failed** | -- |
+| 4 | **7 of 195 failed** | 7.0 s |
+| 4 (again, with more memory free) | 202 of 202 passed | 7.1 s |
+| **2** | **202 of 202 passed** | 9.6 s |
+| 1 | 202 of 202 passed | 17.1 s |
+
+The suite was a coin. It passed on an idle machine and failed on a busy
+one -- and **nothing in the product changed** between the two runs. The
+bound is **two**, because it survived the worst memory state that was
+measured, and it costs less than half of what running the suite serially
+costs.
+
+**WHAT IS STILL NOT FIXED, STATED PLAINLY.** The residual failure mode is
+the **machine**, not the code: esbuild's service is a Go process, and when
+the host is genuinely out of memory it dies with `fatal error: runtime:
+cannot allocate memory`, and every build queued behind it dies with it.
+The bound is the product's part of the answer; the rest is the host's.
+
+**THE RULE. THE TEST SUITE'S FAN-OUT IS BOUNDED, AND THE BOUND LIVES IN
+THE SCRIPT.**
+
+```json
+"test": "node --test --test-concurrency=2 \"tests/**/*.test.ts\""
+```
+
+Not in the CI invocation: the CI is one caller, and everyone who runs the
+suite must get the same bound. Two is small enough to be safe on a loaded
+host and fast enough to be worth it.
+
+`dashboard/tests/ci-fanout.test.ts` keeps the bound there -- and keeps the
+suite asking for **every** test file, because a bound on the fan-out is
+not a bound on the coverage.
+
+**WHY IT MATTERS MORE THAN IT LOOKS.** The gate that guards the FINAL
+measurement was failing for a reason that had nothing to do with the code
+under test. A gate that goes red on a good build teaches you to ignore
+the red, and then it is not a gate. The measurement is taken on a build
+that this gate has passed, and the gate has to be one whose answer means
+something.
+
+**Measured.**
+
+`dashboard/tests/ci-fanout.test.ts` -- **both tests fail on the pre-fix
+tree** (`9d9a88d`), on the assertion that the script bounds its fan-out,
+and not on an import. On the fixed tree: 202 of 202 dashboard tests pass.
+
+### 10.246 A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT, AND A VERDICT ON A DEAD BRANCH DOES NOT BRING IT BACK (v2.2.339)
+
+**Problem. THE JOB HAD ALL THIRTY FILES AND WAITED ON A NOTE THAT NAMED NO
+DEFECT.**
+
+v2.2.338 gave the ship gate and the planner the SAME facts. With that in place
+the customer's LumiGreet job (`44c4247c`), measured on the deployed v2.2.338
+build on 2026-11-23, had **all thirty declared files whole on disk** -- and
+waited on **one** file, `infra/compose.production.yaml`, 16,157 bytes of real
+content that had been through **NINETY-TWO pieces**.
+
+**What kept it owed was a "rejection" whose notes named no defect at all:**
+
+```
+Context for job 44c4247c-... was compacted away and I cannot see the brief
+or the referenced images (URLs only). Requesting the brief details (service
+name, image tag, ports, env/secrets, datastores, proxy/TLS) from OWNER
+before writing infra/compose.production.yaml, to avoid shipping a placeholder
+compose file.
+```
+
+That note says **nothing** about what is wrong with the file. It says the
+*writer* lost its context and is asking for the brief -- and the v2.2.312 rule
+says a verdict that names no defect is not a verdict. The **detector** missed
+it, because the detector is a list of the wordings the provider used *before*.
+
+**The three rules.**
+
+1. **The wordings are the wordings the provider ACTUALLY used.** The marker
+   list gains the stems of this note: `compacted away`, `cannot see the brief`
+   and `requesting the brief`. A rule that only knows the wordings it was
+   written with is a rule that misses the next wording -- and the provider
+   writes a new wording every time.
+2. **THE UNWRAPPER UNWRAPS; THE DECIDER DECIDES.**
+   `paths._reviewer_verdict_for_a_file` took the notes as they were, so a
+   hollow verdict was read as a rejection and the file was owed a rework
+   nobody had asked for.
+
+   The question *"does this verdict name a defect?"* belongs to the reader
+   that **decides** what is owed -- `paths.file_owes_work` -- and it is
+   asked there with the ONE reader of that question
+   (`verdicts.actionable_notes`). The reader that **unwraps** keeps the
+   shipped v2.2.316 contract: the worker is handed what the **reviewer
+   said**, not the kernel's sentence about it. And the unwrapper moves on
+   to the piece the reviewer ACTUALLY rejected, so a hollow verdict can
+   never hide a real one.
+
+   *This rule was wrong in its first draft.* Putting the judgement inside
+   the unwrapper made a hollow verdict come back as `""`, which broke the
+   shipped v2.2.316 contract -- the reader must hand back the reviewer's
+   own text -- and two contracts were fighting over one function. The rule
+   is now split where the **consequences** split: the unwrapper unwraps,
+   the decider decides. The suite found this, not inspection.
+3. **A verdict on a piece that was SUPERSEDED does not bring it back.** Piece
+   `4d15a40c` was superseded at 16:29:50 ("dropped by the current plan") and
+   the verdict arrived at 16:35:45 -- **354.9 seconds later**. It moved the
+   piece from `superseded` back to `failed`, and the job waited for ever. The
+   verdict is **recorded** (the notes, the verdict and the hash of the bytes
+   that were judged -- the record must not be lost); what it may not do is move
+   the piece. Whether the file is still owed is the **revive path's** question
+   (`_revive_the_pieces_the_job_still_owes`), and it already answers it for a
+   superseded piece.
+
+The counter `verdict_on_a_dead_branch` is **registered**.
+
+**Measured.**
+
+`agentkernel/tests/test_v2339_a_verdict_that_names_no_defect_is_not_a_verdict.py`
+-- **8 of the 13 fail on the pre-fix tree** (`9d9a88d`), every one of them an
+`AssertionError` and not an import. The five that pass on the old tree are
+the OLD CASES: a real finding is still a finding, the reviewer's own words
+are still handed back, and the old wordings still count.
+
+The shipped test `test_v2316_a_hollow_verdict_cannot_come_back_wrapped` went
+RED against the first draft of this rule, and it was **not** edited. That is
+how the unwrapper and the decider were separated: the draft had put the
+judgement inside the unwrapper, so a hollow verdict came back as `""` where
+the shipped contract says the reader hands back the reviewer's own text.
+
+### 10.245 THE GATE MUST SEE WHAT THE PLANNER SEES (v2.2.338)
+
+**Problem. THE READER WAS RIGHT AND THE JOB WAS BLOCKED ANYWAY.**
+
+v2.2.337 gave the kernel ONE reader of "what does this job owe". On the
+customer's LumiGreet job (`44c4247c`), measured on the deployed v2.2.337 build
+on 2026-11-23, that reader said the job owes **NOTHING**: all THIRTY declared
+files whole on disk, no outstanding rejection anywhere.
+
+And the ship gate **blocked the job**, every fifteen seconds:
+
+```
+auto-deliver: task 44c4247c has FAILED subtask; skipping
+```
+
+**Why the two readers disagreed.** They read **DIFFERENT DATA**. The ship gate
+builds each piece as a dict with five fields -- `id`, `state`,
+`deliverable_path`, `spec`, `title` -- and the reader of "is this piece's
+rejection still owed" needs **four more**:
+
+| field | what it answers | what the gate saw without it |
+|---|---|---|
+| `notes` | has the file spent its chances? (the refusal cap, v2.2.327) | an **exhausted** piece reads as a live debt |
+| `last_verdict` | did the REVIEWER fail it? | the reader took the branch *"it was not the reviewer who failed it"* and said the work was still owed |
+| `last_notes` | what did the reviewer say? | no rejection to judge |
+| `qc_file_hash` | which BYTES did they judge? (v2.2.235) | every rejection looked standing |
+
+Measured on that job, piece `5db1921d` (README.md):
+
+```
+THE GATE'S DICT  -> still owed: True   (the job is blocked)
+THE REAL OBJECT  -> still owed: False  (the file spent its cap)
+```
+
+**The rule.** A piece's **record** carries every fact the readers of a piece
+read, and there is **ONE** builder -- `paths.piece_record` -- so the shape of
+the record is written down in one place and cannot drift away from the readers
+again.
+
+1. `paths.PIECE_RECORD_FIELDS` names the facts, so the shape is a list and not
+   a habit.
+2. `paths.piece_record(piece)` builds it, from a piece OR from a dict.
+3. The auto-deliver watchdog uses it, and its hand-built dict is gone.
+4. A test reads the watchdog's **own source** and fails if it ever hand-builds
+   the record again: a hand-built record is how the gate lost the refusal cap,
+   the verdict and the hash.
+5. `created_at` is carried too: the reader of "was this failed piece replaced
+   by a LATER piece" (v2.2.174) could not see it either, so it never found a
+   replacement.
+
+The **refusal rule does not move**: v2.2.338 does not invalidate the debt the
+v2.2.335 rule produced, so the cap is not re-armed and the twelve exhausted
+files are not worked on again.
+
+**Measured.**
+
+`agentkernel/tests/test_v2338_the_gate_must_see_what_the_planner_sees.py` --
+**all 9 fail on the pre-fix tree** (`9d9a88d`), every one of them an
+`AssertionError` and not an import.
+
 ### 10.244 A FILE THAT OWES NO WORK IS NOT PLANNED AGAIN (v2.2.337)
 
 **Problem. THE GATES WERE FIXED AND THE JOB STILL COULD NOT FINISH.**
@@ -15694,7 +15913,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.337** build -- the
+The final run is six briefs on the deployed **v2.2.340** build -- the
 build whose job list is sorted BY DATE AND TIME, NEWEST FIRST (and whose
 NULL pins sort with the unpinned ones), whose list can be searched and
 sorted either way, whose every shipped job carries a README, whose
@@ -15996,7 +16215,10 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.334**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.335**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.336**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.337**: not taken yet.
+* **v2.2.337**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.338**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.339**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.340**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

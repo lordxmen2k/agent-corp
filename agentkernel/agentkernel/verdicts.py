@@ -125,6 +125,32 @@ NOTES_THAT_NAME_THE_REVIEWERS_OWN_TROUBLE = (
     "not a final verdict",
     "nothing to evaluate",
     "no deliverable received",
+    # v2.2.339. Three more, and every one of them is a word the PROVIDER
+    # used on the customer's LumiGreet job (44c4247c) on the deployed
+    # v2.2.338 build, 2026-11-23. The note was this:
+    #
+    #   "Context for job 44c4247c-... was compacted away and I cannot see
+    #   the brief or the referenced images (URLs only). Requesting the
+    #   brief details (service name, image tag, ports, env/secrets,
+    #   datastores, proxy/TLS) from OWNER before writing
+    #   infra/compose.production.yaml, to avoid shipping a placeholder
+    #   compose file."
+    #
+    # It says NOTHING about what is wrong with the file. It says the
+    # WRITER lost its context and is asking for the brief -- and the
+    # kernel recorded it as a reviewer's rejection, so the job waited for
+    # a rework that nobody had asked for, on a file that was whole on
+    # disk (16,157 bytes) and had been through NINETY-TWO pieces.
+    #
+    # The existing markers missed it because they are the sentences the
+    # provider used BEFORE ("my working context was compacted", "I have
+    # not received the brief"). A rule that only knows the wordings it
+    # was written with is a rule that misses the next wording -- so these
+    # are the STEMS, and they are the wordings the provider actually
+    # used.
+    "compacted away",
+    "cannot see the brief",
+    "requesting the brief",
 )
 
 #: A note that says the REVIEWER COULD NOT SEE THE DELIVERABLE.
