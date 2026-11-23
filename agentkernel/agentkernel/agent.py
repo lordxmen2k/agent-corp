@@ -217,6 +217,27 @@ _PIECE_FILE_LOOK_MAX = 4
 #: enough to read the file and to read it again after a write.
 _PIECE_FILE_OWN_READ_MAX = 2
 
+
+def _file_incomplete_reason(path: Any) -> str:
+    """Why the file on disk is not a WHOLE file, or "" when it is.
+
+    v2.2.334. ONE reader of "is this file whole":
+    ``complete.file_incomplete_reason`` -- the same reader the delivery
+    gate, the write gate and the owed-file reader ask.
+
+    The reader is imported HERE, not at the top of the module, because
+    ``complete`` and this module sit next to each other; a check must
+    never be the thing that crashes a turn.
+    """
+    if not path:
+        return ""
+    try:
+        from . import complete as _complete
+        return str(_complete.file_incomplete_reason(str(path)) or "")
+    except Exception:  # noqa: BLE001 -- a check must never crash
+        return ""
+
+
 # v2.2.133: how many times the kernel may RE-DISPATCH one piece that a
 # worker keeps leaving unfinished.
 #
@@ -1231,18 +1252,24 @@ def _owed_file_plan_items(tasks: Any, task_id: str,
                 f"is yours. Build it to the job's own requirements -- the "
                 f"brief, the acceptance rules and the other files of the "
                 f"set -- and write it to that exact path with write_file. "
-                f"The file may not exist yet: that is why you are writing "
-                f"it, so do not read it first. A file that is missing is a "
-                f"deliverable that failed."
-                # v2.2.325. THE THIRD BUILDER THAT DID NOT SAY IT.
+                # v2.2.334. THE BRIEF MUST SAY WHAT THE FILE IS.
                 #
-                # v2.2.324 gave ONE builder to the two redo notes and the
-                # two briefs in the rescue plan. This is the OWED-file
-                # brief -- the one the customer LumiGreet job's two
-                # unwriteable files were given, over and over, for
-                # eighteen hours -- and it said nothing about a file that
-                # does not fit in one message. A 35 KB spec and a 72 KB
-                # component are exactly that.
+                # The old sentence was "The file may not exist yet: that
+                # is why you are writing it, so do not read it first" --
+                # true for a file that is not there and FALSE for a file
+                # that was cut off in the middle of an expression. A
+                # worker that is told the file does not exist has no way
+                # to know it is holding a fragment, so it goes looking for
+                # what to fix and never writes.
+                #
+                # Live proof -- the customer's LumiGreet job (44c4247c),
+                # measured on the deployed v2.2.333 build:
+                # ``tests/e2e/flows.spec.ts`` was 35,672 bytes with 8
+                # unclosed brackets and 51 pieces claimed it. Not one of
+                # them wrote it, and this brief is what all 51 read.
+                + job_paths.owed_file_state_sentence(
+                    company_id, str(task_id or ""), name, path)
+                + " A file that is missing is a deliverable that failed."
                 + job_paths.write_it_in_parts(path)
                 + _binary_file_note(name) + _lockfile_note(name)
             ),
@@ -1659,6 +1686,13 @@ def _replacement_rescue_plan(tasks: Any, task_id: str,
                 "EVERY point in the QC feedback"
                 f", write the file again to that exact path with write_file, "
                 f"and only then hand it to the QC. {_close}"
+                # v2.2.334. AND WHAT THE FILE ON DISK IS RIGHT NOW.
+                #
+                # A file that was cut off is not "the version that was
+                # rejected" -- it is a FRAGMENT, and the worker has to
+                # write it WHOLE. The brief has to say which one it is.
+                + job_paths.owed_file_state_sentence(
+                    company_id, str(task_id or ""), name, path)
                 # v2.2.324. A FILE LONGER THAN ONE MESSAGE IS WRITTEN IN
                 # PARTS -- and the brief is the FIRST thing the worker
                 # reads, so it is the first place it has to be said.
@@ -1695,6 +1729,15 @@ def _replacement_rescue_plan(tasks: Any, task_id: str,
                 "write it from the deliverable's own requirements"
                 f", write the file to that exact path with write_file, and "
                 f"only then hand it to the QC."
+                # v2.2.334. AND WHAT THE FILE ON DISK IS RIGHT NOW.
+                #
+                # "There is no verdict on it that names a defect" and
+                # "the file on disk is a fragment that was cut off" are
+                # both true of the customer's LumiGreet job -- and the
+                # brief used to say only the first, so the worker had no
+                # way to know it had to write the file WHOLE.
+                + job_paths.owed_file_state_sentence(
+                    company_id, str(task_id or ""), name, path)
                 # v2.2.324. A FILE LONGER THAN ONE MESSAGE IS WRITTEN IN
                 # PARTS -- and the brief is the FIRST thing the worker
                 # reads, so it is the first place it has to be said.
@@ -5257,9 +5300,23 @@ class Agent:
         # The file did not move.
         on_disk = bool(current[0])
         rejected = False
+        incomplete = ""
         if on_disk:
             rejected = await self._piece_file_is_rejected(abs_path)
-            if not rejected and not self._piece_is_a_revision():
+            # v2.2.334. THE FILE'S OWN STATE IS A FOURTH STATE.
+            #
+            # A file that was cut off is neither "the version the QC
+            # rejected" nor "the old version of the file your piece owes":
+            # it is a FRAGMENT, and the worker has to write it WHOLE.
+            #
+            # The rule that survives is v2.2.256's: a REVISION piece
+            # whose file has not moved this turn is told to write it, and
+            # the script that cannot produce it is refused. The old
+            # version of that rule said the file on disk was "the OLD
+            # version", which is true and says nothing about the cut --
+            # and the note now says the cut instead.
+            incomplete = _file_incomplete_reason(abs_path)
+            if not rejected and not incomplete and not self._piece_has_work_to_answer():
                 # The file is ALREADY on disk and it is not the version
                 # the QC rejected, and this piece is not a revision. Then
                 # the hand-over owns it -- the worker has nothing to
@@ -5272,7 +5329,8 @@ class Agent:
         if self._piece_file_nags >= _PIECE_FILE_NAG_MAX:
             return "", False
         self._piece_file_nags += 1
-        return self._piece_file_note_text(rel, on_disk, rejected), False
+        return self._piece_file_note_text(rel, on_disk, rejected,
+                                          incomplete), False
 
     def _piece_is_a_revision(self) -> bool:
         """Is this piece work that exists to CHANGE a file?
@@ -5286,6 +5344,68 @@ class Agent:
         spec = getattr(piece, "spec", None)
         spec = spec if isinstance(spec, dict) else {}
         return bool(str(spec.get("revision_of") or ""))
+
+    def _piece_has_work_to_answer(self) -> bool:
+        """Is there something for this worker to ANSWER?
+
+        v2.2.256. A piece whose spec carries ``revision_of`` was made
+        because the reviewer refused what was on disk. Its job is to
+        produce different bytes, so "the file is already there" is not
+        the end of the conversation -- it is the beginning.
+
+        v2.2.334. BUT A REVISION WITH NOTHING TO ANSWER IS NOT A REVISION
+        IN THE ONLY SENSE THAT MATTERS.
+
+        A piece is a revision because it replaces work that did not
+        stand. But the WORK is what the reviewer said was wrong. If the
+        reviewer named no defect for THIS file, there is nothing to
+        answer, and "the bytes must CHANGE" is a demand to rewrite good
+        work with nothing to say about what to change.
+
+        Live proof -- the customer's LumiGreet job (44c4247c), measured on
+        the deployed v2.2.333 build: FOURTEEN live pieces were re-working
+        files that were already whole on disk, and NOT ONE of them
+        changed a byte. They were told "the bytes must CHANGE" and had
+        nothing to change.
+        """
+        piece = self._piece_file_piece
+        spec = getattr(piece, "spec", None)
+        spec = spec if isinstance(spec, dict) else {}
+        if not str(spec.get("revision_of") or ""):
+            return False
+        try:
+            verdict = str(getattr(piece, "last_verdict", "") or "")
+        except Exception:  # noqa: BLE001
+            verdict = ""
+        if verdict and verdict != "fail":
+            # It was not the REVIEWER who failed it: the deterministic
+            # check, the model-time budget or the COO was. Something is
+            # wrong with the work, and it is not a reviewer's notes -- so
+            # there is still work to do.
+            return True
+        try:
+            from .paths import reviewer_notes_only as _reviewer_notes_only
+            from .verdicts import actionable_notes as _actionable_notes
+            raw = "%s\n%s" % (str(spec.get("qc_feedback") or ""),
+                              str(getattr(piece, "last_notes", "") or ""))
+            notes = _actionable_notes(_reviewer_notes_only(raw))
+        except Exception:  # noqa: BLE001 -- a reader must never crash
+            return True
+        if not notes:
+            # Nothing named a defect: there is nothing to answer.
+            return False
+        name = job_paths.job_relative_name(
+            str(self._piece_file_rel or ""),
+            str(self.current_task_id or ""))
+        if not name:
+            # The kernel does not know which file this piece owns. Do not
+            # guess: keep the work.
+            return True
+        try:
+            from .paths import notes_are_about_this_file as _about
+            return bool(_about(notes, name))
+        except Exception:  # noqa: BLE001 -- a reader must never crash
+            return True
 
     async def _piece_file_is_rejected(self, abs_path: Any) -> bool:
         """Is the file on disk the version the reviewer rejected?
@@ -5301,7 +5421,8 @@ class Agent:
             return False
 
     def _piece_file_note_text(self, rel: str, on_disk: bool,
-                              rejected: bool = True) -> str:
+                              rejected: bool = True,
+                              incomplete: str = "") -> str:
         """The one sentence that says: the file is not there (or is stale).
 
         v2.2.246. It names the EXACT path, because a worker that is
@@ -5325,6 +5446,20 @@ class Agent:
         QC REJECTED" for a file the QC never judged, and the worker was
         told to fix "the fixes the reviewer asked for" that did not
         exist. That is the customer's paste, word for word.
+
+        v2.2.334. AND A FOURTH STATE: THE FILE IS CUT OFF.
+
+        A file that was written and then truncated in the middle of an
+        expression is not a file the reviewer rejected and not a file
+        that is fine -- it is a file that was CUT OFF, and the worker has
+        to write it WHOLE. The old note had no way to say that, so it
+        said "the OLD version of the file your piece owes ... the bytes
+        must CHANGE", which is true and says nothing about the cut.
+
+        Live proof -- the customer's LumiGreet job (44c4247c), measured
+        on the deployed v2.2.333 build: ``tests/e2e/flows.spec.ts`` was
+        35,672 bytes with 8 unclosed brackets, and the note never said
+        so. Fifty-one pieces claimed the file and none of them wrote it.
         """
         job_id = self.current_task_id or ""
         name = job_paths.job_relative_name(rel, job_id)
@@ -5339,6 +5474,19 @@ class Agent:
         # a dead end for a binary deliverable, and a dead end the worker
         # cannot see: it follows the instruction and the bytes are wrong.
         how = _how_to_write_the_file(target)
+        if on_disk and incomplete:
+            # v2.2.334. THE FILE WAS CUT OFF. Say so, and say how to
+            # finish it: the first write OVERWRITES what is there, and
+            # every part after it carries append=true.
+            return (
+                f"The file on disk is INCOMPLETE: {incomplete}. It was cut "
+                f"off, so it is not a deliverable: {target}. Write the WHOLE "
+                "file to that exact path, starting from its first line -- "
+                "the first write_file to that path overwrites what is "
+                "there, and every part after it carries append=true. An "
+                "append is not a re-draft: it is the only way to finish a "
+                f"file that does not fit in one message. {how}"
+            )
         if on_disk and rejected:
             return (
                 "The file on disk is the version the QC REJECTED: "
@@ -5387,6 +5535,45 @@ class Agent:
             return True
         return asked.endswith("/" + rel) or asked.endswith(rel)
 
+    def _piece_owes_the_file(self) -> bool:
+        """Does this worker still owe THIS file?
+
+        v2.2.334. THE FILE ON DISK DECIDES.
+
+        * the file is NOT on disk -- the worker owes it;
+        * the file is on disk and INCOMPLETE -- it was cut off, so the
+          worker owes a WHOLE file;
+        * the file is on disk, whole, and there is something to ANSWER --
+          the worker owes a rewrite;
+        * the file is on disk, whole, and there is NOTHING to answer --
+          the hand-over owns it and the worker owes nothing.
+
+        The reader of "is this file whole" is the SAME reader the delivery
+        gate and the owed-file reader ask, and the reader of "is there
+        something to answer" is the SAME reader the brief uses. So the
+        note, the refusal and the brief cannot disagree about what this
+        worker owes.
+        """
+        if not self._piece_file_rel or self._piece_file_abs is None:
+            return True
+        current = self._file_fingerprint(self._piece_file_abs)
+        if current is None:
+            return True
+        if not current[0]:
+            # The file is not there at all.
+            return True
+        if _file_incomplete_reason(self._piece_file_abs):
+            # It was cut off: the worker owes a WHOLE file.
+            return True
+        if self._piece_has_work_to_answer():
+            # There is a rejection to answer: the worker owes a rewrite.
+            return True
+        # v2.2.334. A piece that is NOT a revision was planned to WRITE
+        # this file -- that is its job, and the bytes on disk are
+        # somebody else's. A REVISION with nothing to answer owes
+        # nothing: the hand-over owns it.
+        return not self._piece_is_a_revision()
+
     async def _piece_file_explore_refusal(self, tc: Any) -> dict[str, Any] | None:
         """Refuse a script that cannot produce the file this piece owes.
 
@@ -5412,6 +5599,22 @@ class Agent:
         if name not in ("run_python", "read_file"):
             return None
         if self._piece_file_written:
+            return None
+        # v2.2.334. THE WORKER OWES THE FILE OR IT DOES NOT.
+        #
+        # A refusal that says "write the file NOW" is only right when the
+        # worker has a file to write. When the file on disk is whole and
+        # there is nothing to answer, the worker owes NOTHING: the
+        # hand-over owns it, and refusing its reads for "exploring
+        # instead of writing" is refusing the only thing it has to do.
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c), measured
+        # on the deployed v2.2.333 build: fourteen live pieces were
+        # re-working files that were already whole, and every read and
+        # every script was refused with "a read cannot produce your
+        # file" / "a script cannot produce your file" -- for a file that
+        # was already there and already whole.
+        if not self._piece_owes_the_file():
             return None
         # v2.2.264. THE READS ARE COUNTED, AND THEY ARE BUDGETED.
         #
@@ -5514,7 +5717,12 @@ class Agent:
         # note cannot tell the worker two different things about the
         # same file.
         rejected = await self._piece_file_is_rejected(abs_path)
-        note = self._piece_file_note_text(rel, bool(current[0]), rejected)
+        # v2.2.334. And the same state about the file being CUT OFF: a
+        # file that was truncated is not the old version, it is a
+        # fragment, and the worker has to write it whole.
+        incomplete = _file_incomplete_reason(abs_path)
+        note = self._piece_file_note_text(rel, bool(current[0]), rejected,
+                                          incomplete)
         if name == "read_file":
             # v2.2.264. You have read enough; a read cannot produce the
             # file, and the turn ends when the worker has had its chance.
@@ -5647,11 +5855,34 @@ class Agent:
             return None
         try:
             if await self._deliverable_already_on_disk(path):
-                # There IS a file. If it is the version the QC rejected,
-                # the hand-over gate owns it (and refuses it). If it is
-                # new, the hand-over owns it too. Either way this is not
-                # the "the worker did nothing" case.
-                return None
+                # v2.2.334. A FILE THAT WAS CUT OFF IS NOT THE DELIVERABLE.
+                #
+                # The old test was "is there a file on disk?" -- and a
+                # file that was truncated in the middle of an expression
+                # IS a file on disk. So the kernel accepted the fragment,
+                # told the worker it owed nothing, and the fragment went
+                # to the reviewer.
+                #
+                # So the question is not "is there a file" but "is there
+                # a WHOLE file": the reader is the same one the delivery
+                # gate asks.
+                try:
+                    from .tools import _resolve_workspace_file
+                    _p = _resolve_workspace_file(
+                        self.config.company_id or "", str(path),
+                        self.current_task_id)
+                    _whole = not _file_incomplete_reason(_p)
+                except Exception:  # noqa: BLE001
+                    _whole = True
+                if _whole:
+                    # There IS a whole file. If it is the version the QC
+                    # rejected, the hand-over gate owns it (and refuses
+                    # it). If it is new, the hand-over owns it too.
+                    # Either way this is not the "the worker did nothing"
+                    # case.
+                    return None
+                # The file is there and it is INCOMPLETE: the piece is
+                # still owed a WHOLE file, and the kernel says so.
         except Exception:  # noqa: BLE001
             return None
         return piece

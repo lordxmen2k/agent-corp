@@ -137,7 +137,12 @@ class _Harness(unittest.TestCase):
         piece = Subtask.new(
             parent_id=self.task.id, assigned_to="Programmer",
             title="%s -- owed by the job (no owner)" % rel,
-            spec={"output_path": rel, "revision_of": old.id})
+            # v2.2.334. The piece carries a rejection of its OWN file:
+            # the bytes must change only when there is something to
+            # answer, and the reviewer's notes have to name this file.
+            spec={"output_path": rel, "revision_of": old.id,
+                  "qc_feedback": ("FAIL -- %s is not a real image."
+                                  % rel.rsplit("/", 1)[-1])})
         piece.state = SubtaskState.RUNNING
         piece.created_at = time.time() + 30.0
         self.store.save_subtask(piece)

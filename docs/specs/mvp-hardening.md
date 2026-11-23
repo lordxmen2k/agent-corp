@@ -14661,6 +14661,118 @@ differ by the cap alone, which is what they were written to test.
 them an `AssertionError` and not an import. The 6 that pass on both
 trees are the old-case guards.
 
+### 10.241 THE BYTES MUST CHANGE ONLY WHEN SOMETHING IS WRONG WITH THEM (v2.2.334)
+
+**Problem. THE GATE WAS FIXED AND THE WORKER WAS STILL TOLD THE WRONG THING.**
+
+v2.2.333 fixed the GATE: a failed piece holds the job only when it was really
+rejected, for its own file, with the file on disk still the one that was
+rejected -- and the customer's job went from seven blocking pieces to one.
+
+But the WORKER was still told the wrong thing, and on that job it cost the
+last file of the deliverable.
+
+**`tests/e2e/flows.spec.ts` WAS CLAIMED BY FIFTY-ONE PIECES AND NONE OF THEM
+WROTE IT.**
+
+```
+pieces that claimed the file:  51   (50 superseded, 1 failed)
+the file on disk:              35,672 bytes, 968 lines
+the file ends with:            8 unclosed brackets -- it stops in the middle
+                               of an expression:
+                                 const pwned = await page.evaluate(
+                                   () => (window as unknown as Record<string,
+write_file calls on the path:  0
+```
+
+The other twenty-nine files of the customer's thirty were whole on disk, the
+package verified (`ok=True`, 807,854 B), and this one file could not be
+produced -- so the job could not ship.
+
+**WHY THE WORKER NEVER WROTE IT.** The kernel told it two things that cannot
+both be true.
+
+1. The BRIEF said: *"This file is OWED by the job and there is no reviewer's
+   verdict on it that names a defect, so there is nothing to answer and no
+   notes to follow: write it from the deliverable's own requirements"* -- and
+   the file on disk was a fragment that was cut off in the middle of an
+   expression.
+2. The OTHER owed brief said: *"The file may not exist yet: that is why you
+   are writing it, so do not read it first."* The file DID exist, and it was
+   not whole, and neither brief said so.
+3. The NOTE said: *"The file on disk is the OLD version of the file your piece
+   owes ... the bytes must CHANGE"* -- true, and saying nothing about the cut.
+
+So the worker was told to produce a NEW version of a file it had been told did
+not exist. It spent its turn on reads and scripts the kernel refused (*"a read
+cannot produce your file"*, *"a script cannot produce your file"*), the turn
+ended with the file unmoved, the hand-over was refused for an unchanged hash
+three times, the refusal cap was spent, and the file was marked EXHAUSTED:
+*"Do NOT plan it again: the refusal cap is spent, and the job will be reported
+with this file named if it cannot be produced."*
+
+**The rule.** The state of the file on disk decides what the worker is told,
+and it has FOUR states:
+
+1. the file is **not on disk** -- write it;
+2. the file is on disk and **INCOMPLETE** -- it was cut off, so it is not a
+   deliverable: write it WHOLE, and the brief and the note say so in as many
+   words, and say how to finish it -- the first `write_file` to that path
+   OVERWRITES what is there, and every part after it carries `append=true`;
+3. the file is on disk, whole, and the reviewer's verdict **names a defect
+   for THIS file** -- the bytes must change (v2.2.256, narrowed to a piece
+   that has something to answer);
+4. the file is on disk, whole, and **nothing was named for it** -- the
+   hand-over owns it. The worker is NOT told "the bytes must CHANGE", and
+   its reads are NOT refused for "exploring instead of writing", because it
+   owes nothing.
+
+**THE TREADMILL, MEASURED.** On the deployed v2.2.333 build the customer's
+job had **FOURTEEN live pieces re-working files that were already whole**,
+and **not one of them changed a byte**. They were told "the bytes must
+CHANGE" and they had nothing to change -- and every read and every script
+they tried was refused with *"a read cannot produce your file"* / *"a script
+cannot produce your file"*, for a file that was already there and already
+whole. The job had reached **1,232 pieces** and 1,203 of them were
+superseded.
+
+The reader of "is there something to answer" is `notes_are_about_this_file`
+-- the SAME reader the brief uses -- so the brief and the note cannot
+disagree about what the worker is being asked to fix.
+
+**The readers.** One reader of the file's state:
+`paths.file_state_on_disk` / `paths.owed_file_state_sentence`. And the reader
+of "is this file whole" is `complete.file_incomplete_reason` -- the SAME
+reader the delivery gate, the write gate and the owed-file reader ask. A file
+cannot be whole for one of them and cut off for another.
+
+**A fragment is still owed.** `_piece_owes_work` asked "is there a file on
+disk?" and a truncated file IS a file on disk, so the kernel accepted the
+fragment and told the worker it owed nothing. It asks "is there a WHOLE file?"
+now.
+
+**The fixtures that moved.** The v2.2.256, v2.2.318 and v2.2.330 fixtures
+carried a revision piece with NO verdict -- the exact shape that must no
+longer be nagged. They now carry a REAL rejection of their own file, so the
+rule they guard (a revision that HAS something to answer is still told to
+write) is still tested.
+
+**The cap re-arms.** The refusal rule moves to v2.2.334, so the exhaustion
+marks the v2.2.333 rule left behind are HISTORY and the file is worked on
+again. The cap is NOT lost: it re-arms under the current rule.
+
+**Measured.**
+
+`agentkernel/tests/test_v2334_the_bytes_must_change_only_when_something_is_wrong.py`
+-- **13 of the 21 fail on the pre-fix tree** (`b0ad9d0`), every one of them an
+`AssertionError` and not an import. The 8 that pass on both trees are the
+old-case guards: a rejected whole file is still nagged, a whole file on a
+plain piece is not nagged, a script still cannot produce the file, a whole file
+is not owed, the current rule's exhaustion mark is still debt, a mark the
+kernel cannot attribute to a rule is not history, a revision with a verdict on
+its OWN file is still nagged, and a cut-off file is still nagged without any
+verdict at all.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -15279,7 +15391,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.333** build -- the
+The final run is six briefs on the deployed **v2.2.334** build -- the
 build whose job list is sorted BY DATE AND TIME, NEWEST FIRST (and whose
 NULL pins sort with the unpinned ones), whose list can be searched and
 sorted either way, whose every shipped job carries a README, whose
@@ -15573,7 +15685,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.330**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.331**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.332**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.333**: not taken yet.
+* **v2.2.333**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.334**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

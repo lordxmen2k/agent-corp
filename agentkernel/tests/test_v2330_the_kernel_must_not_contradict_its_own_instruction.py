@@ -151,12 +151,19 @@ class _Harness(unittest.TestCase):
 
         The piece carries ``revision_of`` -- that is what makes it a
         REVISION, and a revision is told to write the file (v2.2.256).
+
+        v2.2.334 narrows that: the bytes must change only when there is
+        something to ANSWER, and the reviewer's notes have to name THIS
+        file -- the same reader the brief uses. So the fixture carries a
+        REAL rejection of its own file, and the rule it tests is the rule
+        that must still hold.
         """
         piece = Subtask.new(
             parent_id=self.task.id, assigned_to="Programmer",
             title="redo %s" % name,
             spec={"output_path": "jobs/%s/%s" % (self.task.id, name),
-                  "revision_of": "the-piece-before-this-one"})
+                  "revision_of": "the-piece-before-this-one",
+                  "qc_feedback": "FAIL -- %s does not serve the API." % name})
         piece.state = SubtaskState.RUNNING
         self.store.save_subtask(piece)
         self.agent.current_subtask_id = piece.id

@@ -137,7 +137,22 @@ class _Harness(unittest.TestCase):
         piece = Subtask.new(
             parent_id=self.task.id, assigned_to="Programmer",
             title="%s -- owed by the job (no owner)" % self.name,
-            spec={"output_path": self.rel, "revision_of": old.id})
+            # v2.2.334. THE PIECE CARRIES A REJECTION OF ITS OWN FILE.
+            #
+            # The rule this file guards used to be "a REVISION piece whose
+            # file has not moved is told to write it". v2.2.334 narrows
+            # it: the bytes must change only when there is something to
+            # ANSWER, and the reviewer's notes have to name THIS file
+            # (the same reader the brief uses). A revision with nothing
+            # to answer is handed over as it is -- which is what stopped
+            # the customer's LumiGreet job from rewriting fourteen whole
+            # files with nothing to say about them.
+            #
+            # So the fixture carries a REAL rejection of its own file, and
+            # the rule it tests is the rule that must still hold.
+            spec={"output_path": self.rel, "revision_of": old.id,
+                  "qc_feedback": ("FAIL -- %s does not define the api "
+                                  "service." % self.name)})
         piece.state = SubtaskState.RUNNING
         # The file was written BEFORE the piece existed, so the worker
         # wrote nothing in this turn.

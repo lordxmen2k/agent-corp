@@ -218,7 +218,50 @@ JOBS_DIR = "jobs"
 #: So the debt the v2.2.332 rule produced is history under v2.2.333, and
 #: the file is worked on again. The cap is NOT lost: it re-arms under the
 #: current rule.
-REVISION_REFUSAL_RULE = "v2.2.333"
+#:
+#: v2.2.334. The rule moves a third time, for the same job, and for the
+#: same reason: the v2.2.333 rule fixed the GATE, and the WORKER was
+#: still told the wrong thing.
+#:
+#: The customer LumiGreet job (44c4247c), measured on the deployed
+#: v2.2.333 build: ``tests/e2e/flows.spec.ts`` had been claimed by 51
+#: pieces. Every one of them was handed the same two briefs, and every
+#: one of them ended the same way -- the worker never wrote the file, the
+#: hand-over was refused three times, and the file was marked EXHAUSTED.
+#:
+#: The worker never wrote it because the kernel told it two things that
+#: cannot both be true:
+#:
+#:   1. the BRIEF said "there is no reviewer's verdict on it that names a
+#:      defect, so there is nothing to answer and no notes to follow" --
+#:      and the file on disk was 35,672 bytes with 8 unclosed brackets,
+#:      cut off in the middle of an expression;
+#:   2. the NOTE said "the file on disk is the OLD version of the file
+#:      your piece owes ... the bytes must CHANGE".
+#:
+#: So the kernel demanded a rewrite of a file it had never told the
+#: worker was BROKEN, on a file the reviewer had never rejected -- and the
+#: worker, told to produce a NEW version of a file it was told did not
+#: exist ("the file may not exist yet: that is why you are writing it, so
+#: do not read it first"), kept looking for what to fix, kept reading
+#: files the guard refused, and never wrote.
+#:
+#: v2.2.334. THE BYTES MUST CHANGE ONLY WHEN SOMETHING IS WRONG WITH
+#: THEM. The state of the file on disk decides what the worker is told,
+#: and it has THREE states:
+#:
+#:   * the file is NOT on disk -- write it;
+#:   * the file is on disk and INCOMPLETE -- it is not a deliverable, so
+#:     write it WHOLE, and say plainly that it was cut off;
+#:   * the file is on disk, whole, and nothing is wrong with it -- hand
+#:     it over. The kernel does NOT tell the worker "the bytes must
+#:     CHANGE", because that is how a good file is rewritten for no
+#:     reason and a whole file set is made worse.
+#:
+#: So the debt the v2.2.333 rule produced is history under v2.2.334, and
+#: the file is worked on again. The cap is NOT lost: it re-arms under the
+#: current rule.
+REVISION_REFUSAL_RULE = "v2.2.334"
 
 
 # ---- where things live -----------------------------------------------------
@@ -1674,6 +1717,107 @@ def write_it_in_parts(path: str = "") -> str:
         "parts: the first part with write_file(path=%s, content=...) and "
         "every part after it with write_file(path=%s, content=..., "
         "append=true)." % (where, where)
+    )
+
+
+def file_state_on_disk(company_id: str, task_id: str, name: str) -> dict:
+    """What the file on disk IS. ONE reader, so every caller agrees.
+
+    v2.2.334. The state of the file decides what the kernel tells the
+    worker, and the kernel tells the worker in three different places:
+    the BRIEF, the NOTE in the tool result, and the hand-over. Three
+    places, one fact -- they must ask ONE question the same way, or the
+    worker is told two things that cannot both be true.
+
+    The answer is a dict:
+
+    * ``"exists"`` -- the file is on disk;
+    * ``"whole"``  -- the file on disk is a WHOLE file, so it is a
+      deliverable and nothing has to change;
+    * ``"reason"`` -- why it is not whole ("" when it is).
+
+    The reader of "is this file whole" is ``complete.file_incomplete_reason``
+    -- the SAME reader the delivery gate, the write gate and the
+    owed-file reader ask, so a file cannot be whole for one of them and
+    cut off for another.
+    """
+    out: dict[str, Any] = {"exists": False, "whole": False, "reason": ""}
+    if not company_id or not task_id or not name:
+        return out
+    try:
+        p = job_abs_path(company_id, task_id, name)
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        return out
+    try:
+        if not p.is_file():
+            return out
+    except OSError:
+        return out
+    out["exists"] = True
+    try:
+        # Imported HERE, not at the top: ``complete`` reads this module.
+        from .complete import file_incomplete_reason
+        reason = str(file_incomplete_reason(p) or "")
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        reason = ""
+    out["reason"] = reason
+    out["whole"] = not reason
+    return out
+
+
+def owed_file_state_sentence(company_id: str, task_id: str, name: str,
+                             path: str = "") -> str:
+    """THE ONE SENTENCE that says what the file on disk is.
+
+    v2.2.334. THE BRIEF MUST SAY WHAT THE FILE IS.
+
+    The brief used to say, for every owed file:
+
+        The file may not exist yet: that is why you are writing it, so do
+        not read it first.
+
+    That sentence is TRUE for a file that is not there and FALSE for a
+    file that is on disk and was cut off in the middle of an expression.
+    And a worker that reads it does the only sensible thing: it looks for
+    the file, finds a fragment, has no idea the fragment is a fragment,
+    and goes looking for what to fix.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    the deployed v2.2.333 build: ``tests/e2e/flows.spec.ts`` was 35,672
+    bytes with 8 unclosed brackets, and the brief for all 51 pieces that
+    claimed it said the file "may not exist yet". Not one of them wrote
+    it.
+
+    So the sentence is built from the file's REAL state:
+
+    * not on disk  -- "it is not on disk yet, that is why you are writing
+      it";
+    * on disk and INCOMPLETE -- "it was cut off: <why>. Write the WHOLE
+      file. The first write_file overwrites what is there and every part
+      after it carries append=true";
+    * on disk and whole -- "it is already there and it is a whole file.
+      You own it now."
+    """
+    state = file_state_on_disk(company_id, task_id, name)
+    where = str(path or "") or job_rel_path(task_id, name)
+    if not state["exists"]:
+        return ("The file is not on disk yet: that is why you are writing "
+                "it, so do not read it first.")
+    if not state["whole"]:
+        return (
+            f"The file on disk at {where} is INCOMPLETE: "
+            f"{state['reason']}. It was cut off, so it is not a "
+            "deliverable. Write the WHOLE file to that exact path, "
+            "starting from its first line -- the first write_file to that "
+            "path overwrites what is there, and every part after it "
+            "carries append=true. An append is not a re-draft: it is the "
+            "only way to finish a file that does not fit in one message."
+        )
+    return (
+        f"The file on disk at {where} is already there and it is a whole "
+        "file. You own it now: read it, and if you do rewrite it, the "
+        "bytes must be at least as good as what is there. If it is right, "
+        "hand it to the QC as it is."
     )
 
 

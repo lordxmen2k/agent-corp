@@ -438,7 +438,17 @@ RUNS: list[tuple[str, str | None]] = [
     # briefs column is ZERO, which is not the same as a brief that scored
     # zero.
     ("v2.2.332", None),
-    # v2.2.333: the FINAL run, on the build that ships: the six briefs --
+    # v2.2.333: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the WORKER defect
+    # (v2.2.334): the piece that owns tests/e2e/flows.spec.ts was told the
+    # file "may not exist yet" when the file on disk was a fragment that
+    # had been cut off in the middle of an expression, so 51 pieces in a
+    # row looked for a file they could not write, and the refusal cap
+    # marked the file EXHAUSTED. So NO brief was scored: the briefs
+    # column is ZERO, which is not the same as a brief that scored zero.
+    ("v2.2.333", None),
+    # v2.2.334: the FINAL run, on the build that ships: the six briefs --
     # the customer's Neuragreet brief FIRST and then the same five
     # standard ones -- on the build that carries the fixes this
     # measurement cycle found (the client sees a stream that ended without
@@ -458,12 +468,13 @@ RUNS: list[tuple[str, str | None]] = [
     # TEMPLATE SLOTS, a verdict that says the reviewer was shown nothing
     # is not a verdict, A FILE THE QC REJECTED IS NOT A DRAFT WORTH
     # KEEPING, THE NEWEST JOB IS ALWAYS ON TOP, A REDO BRIEF CARRIES THE
-    # REVIEWER'S NOTES ONLY WHEN THEY NAME THAT PIECE'S OWN FILE, and A
-    # PIECE IS OWED A REWORK ONLY WHEN IT WAS REALLY REJECTED).
+    # REVIEWER'S NOTES ONLY WHEN THEY NAME THAT PIECE'S OWN FILE, A
+    # PIECE IS OWED A REWORK ONLY WHEN IT WAS REALLY REJECTED, and THE
+    # BYTES MUST CHANGE ONLY WHEN SOMETHING IS WRONG WITH THEM).
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.333", "evals/live-report-stress-v2333.json"),
+    ("v2.2.334", "evals/live-report-stress-v2334.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -548,14 +559,21 @@ UNREPORTED: dict[str, dict] = {
     # written, so there is no report file and no number to read: NO brief
     # was scored, which is not the same as a brief that scored zero.
     "v2.2.332": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.333: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the WORKER defect
+    # (v2.2.334). The report was never written, so there is no report file
+    # and no number to read: NO brief was scored, which is not the same as
+    # a brief that scored zero.
+    "v2.2.333": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.333"
-FINAL_REPORT = "evals/live-report-stress-v2333.json"
+FINAL_LABEL = "v2.2.334"
+FINAL_REPORT = "evals/live-report-stress-v2334.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.333"
+FINAL_BUILD = "v2.2.334"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
