@@ -203,7 +203,22 @@ JOBS_DIR = "jobs"
 #: piece's OWN file -- so the debt the v2.2.331 rule produced is history
 #: under v2.2.332, and the file is worked on again. The cap is NOT lost:
 #: it re-arms under the current rule.
-REVISION_REFUSAL_RULE = "v2.2.332"
+#:
+#: v2.2.333. The rule moves again, and the v2.2.332 refusals become
+#: history -- for the same reason, and for the same job.
+#:
+#: The v2.2.332 rule fixed the BRIEF: the notes a worker is handed name
+#: that piece's own file. But the PIECE was still FAILED by the same
+#: notes -- a verdict about frontend/vite.config.ts failed the piece that
+#: owns tests/e2e/flows.spec.ts -- and the ship gate still held the job
+#: for it. v2.2.333 fixes the gate: a piece is owed a rework only when
+#: it was really rejected, for its own file, and the file on disk is
+#: still the one that was rejected.
+#:
+#: So the debt the v2.2.332 rule produced is history under v2.2.333, and
+#: the file is worked on again. The cap is NOT lost: it re-arms under the
+#: current rule.
+REVISION_REFUSAL_RULE = "v2.2.333"
 
 
 # ---- where things live -----------------------------------------------------

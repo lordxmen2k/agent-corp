@@ -3653,6 +3653,73 @@ does not want is not a draft worth keeping.**
 `AssertionError` and not an import. The 2 that pass on both trees are the
 old-case guards.
 
+## v2.2.333 -- 2026-11-22
+
+**A PIECE IS OWED A REWORK ONLY WHEN IT WAS REALLY REJECTED.**
+
+- The story, the rule and the measurement: [10.240].
+
+v2.2.332 fixed the BRIEF -- the notes a worker is handed now name that
+piece's own file. But the piece was still **FAILED** by the same notes,
+and the ship gate still held the job for it. The customer's LumiGreet job
+(`44c4247c`) could not ship because of it.
+
+**Seven failed pieces held the job, and SIX of the seven had never been
+rejected for anything.**
+
+```
+99396aae  README.md                            no verdict, no notes
+f1f372e3  tests/e2e/flows.spec.ts              the verdict was about vite.config.ts
+4757e0df  frontend/src/main.tsx                the verdict was about package-lock.json
+78756d62  frontend/public/icons/icon-192.png   the notes say the file was REWRITTEN
+3e3d2f6a  .github/workflows/deploy.yml         the notes say the file was REWRITTEN
+30cdcdbd  backend/src/worker.ts                the notes are "null"
+cfc72419  backend/src/scheduler.ts             there are no notes at all
+```
+
+Every one of those files was WHOLE on disk, and the PLANNER -- the reader
+that decides what the job owes -- agreed: the only file the job still
+owed was `tests/e2e/flows.spec.ts`. So the job had **one file of real
+work** to do and **seven pieces it would never finish**, and the two
+readers disagreed about what was owed. The gate waited for seven pieces
+the planner was never going to plan.
+
+**The rule.** A failed piece holds the job only when ALL of these hold:
+
+1. the notes **name a defect** (`actionable_notes` is not empty);
+2. the notes are **about that piece's own file** (`notes_are_about_this_file`
+   -- the same reader the brief uses, so the two cannot disagree);
+3. the file on disk has **not been rewritten** since the notes were written
+   (the kernel's own stale-notes warning says so when it has); and
+4. the file on disk is **still the version that was rejected** (the
+   v2.2.235 hash test).
+
+A real rejection of a real file still holds the job until the file is
+rewritten. What stops holding the job is a rejection that was never
+made, a rejection of a DIFFERENT file, and a rejection of a version that
+is gone.
+
+**Also.**
+
+- `"null"` joins the notes that name no defect. The kernel's own reader
+  knew `"none"` and `"nil"`; the live job produced `"null"`.
+- The v2.2.327 guard was re-based on a piece that **was** really rejected.
+  Its fixture was a piece with no verdict and no notes -- the exact shape
+  that must no longer hold a job for ever -- so the two tests it carries
+  (a piece that spent the cap, and one that did not) now differ by the
+  cap alone, which is what they were written to test.
+- The refusal rule moves to v2.2.333, so the debt the v2.2.332 rule
+  produced is history. The cap is NOT lost: it re-arms under the current
+  rule.
+
+**Measured.** `agentkernel/tests/test_v2333_a_piece_is_owed_only_when_it_was_really_rejected.py`
+-- **11 of the 17 fail on the pre-fix tree** (`6be9e36`), every one of them
+an `AssertionError` and not an import. The 6 that pass on both trees are
+the old-case guards: a real rejection of this file still holds the job,
+a piece with no recorded hash is still owed, a piece the reviewer did not
+fail is still owed, a missing file is still owed, and a rewritten file
+releases the job.
+
 ## v2.2.332 -- 2026-11-22
 
 **THE NEWEST JOB IS ALWAYS ON TOP, AND THE NOTES MUST BE ABOUT THIS PIECE'S OWN FILE.**
@@ -4771,7 +4838,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.329 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.330 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.331 | 0 | 0 | 0.000 | 0.000 |
-| v2.2.332 | -- | -- | -- | -- |
+| v2.2.332 | 0 | 0 | 0.000 | 0.000 |
+| v2.2.333 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
@@ -4788,10 +4856,10 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.332 rows are empty because that run has not
-been taken yet. The v2.2.332 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.333 rows are empty because that run has not
+been taken yet. The v2.2.333 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.332** build, the build that moves on from the
+-- on the deployed **v2.2.333** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

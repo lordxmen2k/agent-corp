@@ -58,9 +58,9 @@ from __future__ import annotations
 
 #: A FAIL whose notes are only these says nothing about the file.
 FAIL_NOTES_THAT_NAME_NO_DEFECT = frozenset({
-    "", "-", "--", "...", "n/a", "na", "n.a.", "none", "nil", "nothing",
-    "placeholder", "todo", "tbd", "fixme", "xxx", "ok", "okay", "k",
-    "fine", "good", "yes", "y", "no", "n", "fail", "failed", "reject",
+    "", "-", "--", "...", "n/a", "na", "n.a.", "none", "nil", "null",
+    "nothing", "placeholder", "todo", "tbd", "fixme", "xxx", "ok", "okay",
+    "k", "fine", "good", "yes", "y", "no", "n", "fail", "failed", "reject",
     "rejected", "not ready", "no notes", "no comment", "no comments",
     "nothing to add", "see above", "as above", "same as above", "done",
     "changes requested", "needs work", "not good", "not good enough",

@@ -14584,6 +14584,83 @@ the customer was waiting for.
 * `dashboard/tests/v2-newest-job-always-on-top.test.ts` and the two it
   touches -- **9 of the 23 fail**, every one an `AssertionError`.
 
+### 10.240 A PIECE IS OWED A REWORK ONLY WHEN IT WAS REALLY REJECTED (v2.2.333)
+
+**Problem. THE BRIEF WAS FIXED AND THE PIECE WAS STILL FAILED BY THE SAME NOTES.**
+
+v2.2.332 fixed the BRIEF: the notes a worker is handed now name that
+piece's own file, and the live job's briefs prove it -- none of the
+sixteen live pieces carries a verdict about a file it cannot write.
+
+But the piece was still **FAILED** by the same notes, and the ship gate
+still held the job for it. The customer's LumiGreet job (`44c4247c`,
+company `b0882d0f5ac3`) could not ship because of it, and it could not
+ship for ever.
+
+**THE TWO READERS DISAGREED ABOUT WHAT WAS OWED.**
+
+The PLANNER asks "is this file finished?" -- and it says the file is
+finished when the file on disk is whole and the deterministic checks pass.
+The GATE asks "is this piece still owed?" -- and it used to answer "yes"
+for ANY failed piece whose rejection was not recorded as a reviewer
+"fail" with a matching hash.
+
+Seven failed pieces held the job, and **six of the seven had never been
+rejected for anything**:
+
+```
+99396aae  README.md                            no verdict, no notes
+f1f372e3  tests/e2e/flows.spec.ts              the verdict was about vite.config.ts
+4757e0df  frontend/src/main.tsx                the verdict was about package-lock.json
+78756d62  frontend/public/icons/icon-192.png   the notes say the file was REWRITTEN
+3e3d2f6a  .github/workflows/deploy.yml         the notes say the file was REWRITTEN
+30cdcdbd  backend/src/worker.ts                the notes are "null"
+cfc72419  backend/src/scheduler.ts             there are no notes at all
+```
+
+Every one of those files was WHOLE on disk -- 36,825 B of README, 11,969
+B of main.tsx, 11,211 B of a REAL 512x512 PNG, 19,085 B of deploy.yml,
+47,021 B of worker.ts, 15,501 B of scheduler.ts -- and the planner
+agreed: the only file the job still owed was `tests/e2e/flows.spec.ts`.
+
+So the job had **one file of real work** to do and **seven pieces it
+would never finish**, and the gate waited for seven pieces the planner
+was never going to plan.
+
+**The rule.**
+
+1. **A failed piece holds the job only when ALL of these hold.**
+   (a) the notes **name a defect** -- `actionable_notes` is not empty;
+   (b) the notes are **about that piece's own file** --
+   `notes_are_about_this_file`, the SAME reader the brief uses, so the
+   two cannot disagree; (c) the file on disk has **not been rewritten**
+   since the notes were written -- the kernel's own stale-notes warning
+   says so when it has; and (d) the file on disk is **still the version
+   that was rejected** -- the v2.2.235 hash test.
+2. **`"null"` joins the notes that name no defect.** The kernel's reader
+   knew `"none"` and `"nil"`; the live job produced `"null"`.
+3. **The refusal rule moves to v2.2.333**, so the debt the v2.2.332 rule
+   produced is history. The cap is NOT lost: it re-arms under the
+   current rule.
+
+A real rejection of a real file still holds the job until the file is
+rewritten. What stops holding the job is a rejection that was never
+made, a rejection of a DIFFERENT file, and a rejection of a version that
+is gone.
+
+**The v2.2.327 guard, re-based.** The two tests that carry it -- a
+failed piece that SPENT the cap, and one that did not -- used a fixture
+with no verdict and no notes: the exact shape that must no longer hold a
+job for ever. The fixture now carries a REAL rejection, so the two tests
+differ by the cap alone, which is what they were written to test.
+
+**Measured.**
+
+`agentkernel/tests/test_v2333_a_piece_is_owed_only_when_it_was_really_rejected.py`
+-- **11 of the 17 fail on the pre-fix tree** (`6be9e36`), every one of
+them an `AssertionError` and not an import. The 6 that pass on both
+trees are the old-case guards.
+
 ### 11.16 The measurement: what the six briefs really measured (v2.2.145 - v2.2.299)
 
 The spread is **36 briefs** and every one of them carries an explicit
@@ -15202,7 +15279,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.332** build -- the
+The final run is six briefs on the deployed **v2.2.333** build -- the
 build whose job list is sorted BY DATE AND TIME, NEWEST FIRST (and whose
 NULL pins sort with the unpinned ones), whose list can be searched and
 sorted either way, whose every shipped job carries a README, whose
@@ -15242,7 +15319,9 @@ deliverable itself names is a file the job owes, and whose script's path
 is RELATIVE TO THE JOB FOLDER, so a binary file lands where the
 deliverable says it does, and whose redo brief carries the reviewer's
 notes ONLY WHEN THEY NAME THAT PIECE'S OWN FILE, so a piece is never
-handed a verdict about a file it cannot write).
+handed a verdict about a file it cannot write, and whose ship gate does
+not hold a job for a piece that was NEVER REALLY REJECTED -- for its own
+file, with the file on disk still the one that was rejected).
 
 It has not been taken yet. The run before it was BLOCKED: MiniMax's
 Token Plan window closed at 02:54 UTC on 2026-11-22 and the four briefs
@@ -15493,7 +15572,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.329**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.330**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.331**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.332**: not taken yet.
+* **v2.2.332**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.333**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

@@ -101,6 +101,25 @@ class _Job:
             title="write %s" % NAME,
             spec={"output_path": "jobs/%s/%s" % (self.job.id, NAME)})
         self.piece.state = piece_state
+        # v2.2.333. THIS PIECE WAS REALLY REJECTED.
+        #
+        # The ship gate holds a job for a piece the reviewer rejected --
+        # for ITS OWN file, with the file on disk still the one they
+        # rejected. A piece with no verdict and no notes was never
+        # rejected for anything, and holding the job on it is the "open
+        # for ever" defect (v2.2.333): the PLANNER, which reads the
+        # bytes, says the file is finished, and the two readers would
+        # disagree for ever.
+        #
+        # So this fixture carries a REAL rejection, and the two tests
+        # below are about the cap alone: one piece that spent it, one
+        # that did not.
+        self.piece.last_verdict = "fail"
+        self.piece.last_notes = ("DEFECT: %s does not close the component, "
+                                 "so the build fails at the end of the file."
+                                 % NAME)
+        self.piece.qc_file_hash = tools_mod._file_content_hash(
+            CID, self.job.id, "jobs/%s/%s" % (self.job.id, NAME))
         if exhausted:
             # v2.2.328. The rule is read, not written: the cap is spent
             # under the CURRENT rule, and a mark made under a superseded

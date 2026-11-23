@@ -23,8 +23,10 @@ from typing import Any, AsyncIterator
 
 from .message import Message, MessageKind, OWNER
 from .package import EXCLUDED_NAMES as _KERNEL_OWN_FILE_NAMES
-from .paths import (REJECTION_STILL_OWES, exhausted_files_for_a_job,
+from .paths import (REJECTION_STILL_OWES, _STALE_NOTES_HEAD,
+                    exhausted_files_for_a_job,
                     failed_piece_replacements,
+                    job_relative_name, notes_are_about_this_file,
                     piece_is_exhausted, piece_output_path, piece_spec,
                     reviewer_notes_only,
                     replacement_plan_payload)
@@ -196,6 +198,44 @@ def _piece_owns_a_folder(sub: Any) -> bool:
     return path.endswith("/") or (bool(name) and "." not in name)
 
 
+def _the_rejection_of_a_piece(failed: Any, task_id: str = "") -> tuple[str, str]:
+    """The reviewer's rejection of a piece, and the file it was about.
+
+    ONE place that answers "what was this piece rejected for, and was it
+    rejected for ITS OWN file".
+
+    v2.2.333. The notes are read with the readers the kernel already
+    has -- ``reviewer_notes_only`` (the kernel's own sentence is not the
+    reviewer's feedback) and ``actionable_notes`` (a verdict that names
+    no defect is not a verdict). The file is the JOB-relative name, so
+    the reader that decides "are these notes about this file" is asked
+    with the same key the rest of the kernel uses.
+
+    Returns ``(notes, name)``. The notes are "" when the piece was
+    never rejected for anything -- and that is the answer that matters:
+    there is no rejection to answer.
+    """
+    def _get(name: str, default: Any = "") -> Any:
+        if isinstance(failed, dict):
+            return failed.get(name, default)
+        return getattr(failed, name, default)
+
+    spec = _get("spec", None) or {}
+    if not isinstance(spec, dict):
+        spec = {}
+    path = str(spec.get("output_path") or _get("deliverable_path", "") or "")
+    name = job_relative_name(path, str(task_id or "")) or path
+    raw = "%s\n%s" % (str(spec.get("qc_feedback") or ""),
+                      str(_get("last_notes", "") or ""))
+    notes = reviewer_notes_only(raw)
+    if notes.startswith(_STALE_NOTES_HEAD):
+        # v2.2.333. THE FILE ON DISK HAS MOVED SINCE THESE NOTES WERE
+        # WRITTEN. That is the kernel's own statement, and it means the
+        # rejection is about a version that is no longer there.
+        return "", name
+    return actionable_notes(notes), name
+
+
 def _failed_piece_is_still_owed(company_id: str, task_id: str,
                                  failed: Any) -> bool:
     """Is this FAILED piece's rejection STILL owed?
@@ -236,6 +276,53 @@ def _failed_piece_is_still_owed(company_id: str, task_id: str,
     the deployed v2.2.325 build, 2026-11-22: two of the thirty declared
     files were whole on disk, owned by no live piece, and blocked the
     ship gate by exactly this route.
+
+    v2.2.333. A PIECE IS OWED A REWORK ONLY WHEN IT WAS REALLY REJECTED,
+    FOR ITS OWN FILE, AND THE FILE ON DISK IS STILL THE ONE THAT WAS
+    REJECTED.
+
+    The gate and the planner must agree about what is owed. The planner
+    asks "is this file finished?" -- and it says the file is finished
+    when the file on disk is whole and the deterministic checks pass. The
+    gate asks "is this piece still owed?" -- and it used to answer "yes"
+    for ANY failed piece whose rejection was not recorded as a reviewer
+    "fail" with a matching hash. Two readers, two answers, and the job
+    waits for ever.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on
+    the deployed v2.2.332 build, 2026-11-22. SEVEN failed pieces held
+    the job, and SIX of the seven had never been rejected for anything:
+
+        99396aae  README.md          no verdict, no notes
+        f1f372e3  tests/e2e/...      the verdict was about vite.config.ts
+        4757e0df  frontend/src/...   the verdict was about package-lock.json
+        78756d62  icons/icon-192.png the notes say the file was REWRITTEN
+        3e3d2f6a  .github/...        the notes say the file was REWRITTEN
+        30cdcdbd  backend/src/...    the notes are "null"
+        cfc72419  backend/src/...    there are no notes at all
+
+    Every one of those files was WHOLE on disk, and the planner -- the
+    reader that decides what the job owes -- said so: the only file the
+    job still owed was tests/e2e/flows.spec.ts. So the job had one file
+    of real work to do and seven pieces it would never finish, and it
+    could not ship for ever.
+
+    So a failed piece holds the job only when ALL of these are true:
+
+    1. the notes NAME A DEFECT (``actionable_notes`` is not empty);
+    2. the notes are ABOUT THIS PIECE'S OWN FILE
+       (``notes_are_about_this_file`` -- the same reader the brief
+       uses, so the two cannot disagree);
+    3. the file on disk has NOT been rewritten since the notes were
+       written (the kernel's own stale-notes warning says so when it
+       has); and
+    4. the file on disk is still the version that was rejected (the
+       v2.2.235 hash test).
+
+    A real rejection of a real file still holds the job until the file
+    is rewritten. What stops holding the job is a rejection that was
+    never made, a rejection of a DIFFERENT file, and a rejection of a
+    version that is gone.
     """
     def _get(name: str, default: Any = "") -> Any:
         if isinstance(failed, dict):
@@ -244,6 +331,17 @@ def _failed_piece_is_still_owed(company_id: str, task_id: str,
 
     # v2.2.327. THE CAP SPENT THE FILE'S CHANCES.
     if piece_is_exhausted(failed):
+        return False
+
+    # v2.2.333. WAS THIS PIECE REALLY REJECTED, FOR ITS OWN FILE?
+    notes, name = _the_rejection_of_a_piece(failed, str(task_id or ""))
+    if not notes:
+        # Nothing named a defect: there is no rejection to answer, so
+        # the job is not waiting for one.
+        return False
+    if not notes_are_about_this_file(notes, name):
+        # The rejection is about ANOTHER file. This piece owns one file,
+        # and the file it owns is not the one that was rejected.
         return False
 
     if str(_get("last_verdict", "") or "") != "fail":

@@ -428,7 +428,17 @@ RUNS: list[tuple[str, str | None]] = [
     # brief was scored: the briefs column is ZERO, which is not the same
     # as a brief that scored zero.
     ("v2.2.331", None),
-    # v2.2.332: the FINAL run, on the build that ships: the six briefs --
+    # v2.2.332: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the WRONG-FILE NOTES defect
+    # (v2.2.332) and then the GATE defect (v2.2.333): six of the seven
+    # failed pieces that held the job had never been rejected for
+    # anything, so the gate and the planner disagreed about what was owed
+    # and the job could not ship for ever. So NO brief was scored: the
+    # briefs column is ZERO, which is not the same as a brief that scored
+    # zero.
+    ("v2.2.332", None),
+    # v2.2.333: the FINAL run, on the build that ships: the six briefs --
     # the customer's Neuragreet brief FIRST and then the same five
     # standard ones -- on the build that carries the fixes this
     # measurement cycle found (the client sees a stream that ended without
@@ -447,12 +457,13 @@ RUNS: list[tuple[str, str | None]] = [
     # READ THE FILE ITS OWN PIECE OWES, a BINARY FILE IS NOT SCANNED FOR
     # TEMPLATE SLOTS, a verdict that says the reviewer was shown nothing
     # is not a verdict, A FILE THE QC REJECTED IS NOT A DRAFT WORTH
-    # KEEPING, THE NEWEST JOB IS ALWAYS ON TOP, and A REDO BRIEF CARRIES
-    # THE REVIEWER'S NOTES ONLY WHEN THEY NAME THAT PIECE'S OWN FILE).
+    # KEEPING, THE NEWEST JOB IS ALWAYS ON TOP, A REDO BRIEF CARRIES THE
+    # REVIEWER'S NOTES ONLY WHEN THEY NAME THAT PIECE'S OWN FILE, and A
+    # PIECE IS OWED A REWORK ONLY WHEN IT WAS REALLY REJECTED).
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.332", "evals/live-report-stress-v2332.json"),
+    ("v2.2.333", "evals/live-report-stress-v2333.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -530,14 +541,21 @@ UNREPORTED: dict[str, dict] = {
     # and no number to read: NO brief was scored, which is not the same as
     # a brief that scored zero.
     "v2.2.331": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.332: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the WRONG-FILE NOTES defect
+    # (v2.2.332) and the GATE defect (v2.2.333). The report was never
+    # written, so there is no report file and no number to read: NO brief
+    # was scored, which is not the same as a brief that scored zero.
+    "v2.2.332": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.332"
-FINAL_REPORT = "evals/live-report-stress-v2332.json"
+FINAL_LABEL = "v2.2.333"
+FINAL_REPORT = "evals/live-report-stress-v2333.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.332"
+FINAL_BUILD = "v2.2.333"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -600,7 +618,10 @@ FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"file lands where the deliverable says it does, and whose "
               f"redo brief carries the reviewer's notes ONLY WHEN THEY NAME "
               f"THAT PIECE'S OWN FILE, so a piece is never handed a verdict "
-              f"about a file it cannot write).")
+              f"about a file it cannot write, and whose ship gate does not "
+              f"hold a job for a piece that was NEVER REALLY REJECTED -- "
+              f"for its own file, with the file on disk still the one that "
+              f"was rejected).")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.
