@@ -14773,6 +14773,139 @@ kernel cannot attribute to a rule is not history, a revision with a verdict on
 its OWN file is still nagged, and a cut-off file is still nagged without any
 verdict at all.
 
+### 10.244 A FILE THAT OWES NO WORK IS NOT PLANNED AGAIN (v2.2.337)
+
+**Problem. THE GATES WERE FIXED AND THE JOB STILL COULD NOT FINISH.**
+
+v2.2.333 fixed the ship gate, v2.2.334 fixed the brief and the note, v2.2.335
+fixed the hand-over gate and v2.2.336 stopped a blind pass from certifying a
+file. With all four in place, the customer's LumiGreet job (`44c4247c`) had
+**everything it needed and still could not finish.**
+
+Measured on the deployed v2.2.335 build, 2026-11-23:
+
+```
+declared files:                    30
+whole on disk:                     30
+outstanding rejections:             0
+blocking failed pieces:             0
+pieces in the job:              1,391  (1,364 superseded, 13 passed, 14 running)
+```
+
+**ONE PLAN SUPERSEDED EIGHTEEN PIECES IN A SINGLE SECOND.**
+
+```
+submit_plan: superseded subtask d84281c8 (replaced by a revision)
+... eighteen of them, 05:42:54 ...
+```
+
+Every one of those eighteen was a piece for a file that was **already whole**.
+The new pieces were told to redo files nobody had complained about; the workers
+had nothing to change; the hand-over was refused (*"the worker wrote nothing
+this turn"*); the piece failed; and the next round planned it again.
+
+**Why the loop held.** The reader that decides **what the job OWES** said a
+file was owed when **no piece owned it**. A file whose every piece was
+SUPERSEDED is owned by nobody -- so it was owed, so:
+
+1. the plan's completeness gate told the COO *"the brief still owes N files --
+   call submit_plan again with a piece for each of them"*;
+2. the COO planned a piece for each of them;
+3. the new pieces superseded the failed ones;
+4. the files were owned by nobody again;
+5. and the round repeated.
+
+**The rule.** A file OWES work when **either**
+
+1. its bytes on disk are **not a whole file** -- it is missing, or it was cut
+   off, so the work is to write it whole (the v2.2.322 rule); **or**
+2. the reviewer has an **OUTSTANDING rejection** of it -- their own last
+   verdict on that file is a fail, the notes name a defect for **that** file,
+   and the bytes on disk are **still** the ones they judged (the v2.2.235 and
+   v2.2.333 rules).
+
+Anything else is **DONE**. The file is a deliverable, nobody asked for it to
+change, and a plan that writes it is work nobody asked for.
+
+**The rule moves in TWO directions, and both matter.**
+
+- **NARROWER** -- a whole file that **no piece owns** is DELIVERED. It used to
+  be owed for ever, and that is what produced the 1,391 pieces.
+- **WIDER** -- a file that is **NOT on disk** is owed, **whoever owns it**. The
+  first draft of this rule said "missing AND unowned", and that let a missing
+  **declared** file through: the piece that owned it had failed, the piece was
+  over, and nothing planned the file again. The packer does not look for holes
+  -- it checks that the archive matches the manifest -- so the job would have
+  shipped a set with a file missing and said nothing about it.
+
+The doubt is still resolved in the **safe** direction: a file the kernel cannot
+judge is KEPT as owed. An extra plan item costs one worker turn; a hole in the
+deliverable costs the customer the whole job.
+
+**ONE reader answers it** -- `paths.file_owes_work` -- and four consumers ask
+it, so they cannot disagree:
+
+1. `paths.owed_declared_files` -- what the job owes, and what the plan's
+   completeness gate and the batch check read;
+2. `paths.failed_piece_replacements` -- what the planner may plan again, and
+   what the COO is TOLD to plan (the "way out" request and the kernel's own
+   rescue plan both read it);
+3. `tools._plan_items_for_files_that_are_not_owed` -- the **enforcement
+   point**, in the kernel, where the work is created. A plan item for a file
+   that owes nothing is dropped, and the piece it named is **not** superseded
+   either: the plan no longer has an item for it, and a piece that is still
+   working keeps its file;
+4. `paths.owed_file_state_sentence` and the briefs -- what the worker is told.
+
+**And ONE list for "a piece that is not over still owns its file"** --
+`paths.PIECE_IS_NOT_OVER` = READY, RUNNING, IN_QC, BLOCKED. The kernel's own
+rescue planner read only `"running"` (`paths.live_piece_files`) while the
+model's plan path read all four (`tools`). Two readers of one contract: the
+kernel planned a replacement for a file that was already **with the reviewer**
+or **waiting for a worker**, and the file got a second owner.
+
+**The doubt is resolved in the safe direction.** A file the kernel cannot
+judge is **kept**: no company (so the bytes cannot be read), pieces that
+cannot be read, a piece the reviewer never ruled on and a file whose hash
+cannot be compared -- all of them keep the work. The work is never dropped on
+a guess.
+
+**The old cases survive.** A file that was cut off is still owed. A file the
+reviewer rejected, whose bytes are still on disk, is still owed. A file whose
+rejection was about a DIFFERENT file is not. A caller that only wants the list
+of failed pieces -- the customer's failure reason -- asks without the company
+and gets every piece, as before.
+
+**Eight old-case fixtures were re-based, and this is what they said.** The rule
+changed what OWED means, so eight fixtures that asserted the OLD meaning no
+longer described the kernel. None of them was deleted: each was re-based onto
+the case the new rule still protects, and the narrowing is written down here.
+
+- `test_v2322` -- "a whole file with no owner is still owed" became "a file
+  that was **never written** is still owed", and the old case is now pinned as
+  the narrowing it became: "a whole file with no owner is **delivered**".
+- `test_v2312` and `test_v2324` -- the piece failed without writing anything,
+  so the file is removed and the file is owed; the brief still may not claim a
+  rejection no reviewer ever made, and it still has to say the file is OWED.
+- `test_dead_branch_revision` -- the worker died before writing anything, so
+  the file is not on disk and the stall path still resumes the job in place.
+- `test_v2162` -- the failed piece now writes a file of its own, because the
+  harness's own piece is **IN_QC** for the other file: a file that is with the
+  reviewer is IN FLIGHT, and a plan that writes it would give one file two
+  owners.
+- `test_v2318` -- the piece that **PASSED** has its file on disk (the reviewer
+  read it), so the file is not owed and the batch check still refuses a plan
+  that would give one file two owners.
+
+**Measured.**
+
+`agentkernel/tests/test_v2337_a_file_that_owes_no_work_is_not_planned_again.py`
+-- **17 of the 21 fail on the pre-fix tree** (`4001f05`), every one of them an
+`AssertionError` and not an import. The 4 that pass on both trees are the
+old-case guards: a piece that is over owns nothing, a file that was cut off is
+still owed, a file that is missing is still owed, and the reader without the
+company keeps every failed piece.
+
 ### 10.243 A PASS THAT SAYS THE REVIEW DID NOT HAPPEN IS NOT A PASS (v2.2.336)
 
 **Problem. THE GATE WAS FIXED AND THE NEXT DEFECT SHOWED ITSELF.**
@@ -15561,7 +15694,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.336** build -- the
+The final run is six briefs on the deployed **v2.2.337** build -- the
 build whose job list is sorted BY DATE AND TIME, NEWEST FIRST (and whose
 NULL pins sort with the unpinned ones), whose list can be searched and
 sorted either way, whose every shipped job carries a README, whose
@@ -15603,7 +15736,11 @@ deliverable says it does, and whose redo brief carries the reviewer's
 notes ONLY WHEN THEY NAME THAT PIECE'S OWN FILE, so a piece is never
 handed a verdict about a file it cannot write, and whose ship gate does
 not hold a job for a piece that was NEVER REALLY REJECTED -- for its own
-file, with the file on disk still the one that was rejected).
+file, with the file on disk still the one that was rejected -- and whose
+reader of what the job OWES reads the BYTES, so a file that is whole on
+disk and that nobody has asked to change is DELIVERED and is not planned
+again, and whose ONE list says that a piece that is not over still owns
+its file.
 
 It has not been taken yet. The run before it was BLOCKED: MiniMax's
 Token Plan window closed at 02:54 UTC on 2026-11-22 and the four briefs
@@ -15858,7 +15995,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.333**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.334**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.335**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.336**: not taken yet.
+* **v2.2.336**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.337**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

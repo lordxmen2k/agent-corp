@@ -397,6 +397,22 @@ class TestTheRevisionBriefNeverInventsARejection(unittest.TestCase):
         return _replacement_rescue_plan(self.store, self.task.id, self.cid)
 
     def test_the_brief_does_not_claim_a_rejection_that_did_not_happen(self):
+        # v2.2.337. THE FILE OWES WORK OR IT DOES NOT, AND THE READER
+        # READS THE BYTES.
+        #
+        # The file is here and it is WHOLE -- so under the new rule it is
+        # DELIVERED, nobody rejected it, and no piece is planned for it
+        # again. That is the rule that stops the customer's job from
+        # reaching 1,391 pieces.
+        #
+        # So the case this test protects is the one that is still owed: a
+        # file the worker NEVER WROTE. The file is removed here, so the
+        # brief has to be built for a file that is owed -- and it still
+        # may not claim a rejection no reviewer ever made.
+        try:
+            (self.job_dir / "copy.md").unlink()
+        except FileNotFoundError:
+            pass
         plan = self._plan_for_a_failed_piece_with_no_notes()
         self.assertTrue(plan, "the rescue plan is empty")
         brief = str((plan[0].get("spec") or {}).get("brief") or "")

@@ -355,10 +355,21 @@ class TestThePlanLockAcceptsTheIcon(_Harness):
 
     def test_the_batch_check_still_refuses_a_file_nobody_owes(self) -> None:
         """The old case still works: a plan may not give one file two
-        owners, and it may not add work the job does not owe."""
+        owners, and it may not add work the job does not owe.
+
+        v2.2.337. A PIECE THAT PASSED HAS ITS FILE ON DISK.
+
+        The reader that decides what the job OWES reads the bytes now, so
+        the file has to be THERE for the answer to be "not owed": a piece
+        that PASSED had its file read by the reviewer, so the file is on
+        disk and whole -- and a plan that writes it again would give one
+        file two owners.
+        """
         self._piece("frontend/public/manifest.webmanifest",
                     SubtaskState.PASSED)
         self._piece("compose.yaml", SubtaskState.PASSED)
+        (self.folder / "compose.yaml").write_text(
+            "services:\n  app:\n    build: .\n", encoding="utf-8")
         ctx = _Ctx(self.cid, self.store, self.job.id, "")
         items = [{
             "title": "compose.yaml",

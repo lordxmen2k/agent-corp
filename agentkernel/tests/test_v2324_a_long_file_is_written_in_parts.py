@@ -189,6 +189,21 @@ class TestTheBriefSaysItToo(unittest.TestCase):
         else:
             # The reviewer never ruled on this file: no verdict, no notes.
             sub.last_notes = ""
+            # v2.2.337. AND THE WORKER NEVER WROTE IT.
+            #
+            # The reader that decides what the job OWES reads the bytes
+            # now: a file that is whole on disk and that nobody has
+            # rejected is DELIVERED, so it is not planned again -- and
+            # that is what stops the customer's job (44c4247c) from
+            # reaching 1,391 pieces.
+            #
+            # So the case this fixture protects is the one that is still
+            # OWED: the file was never written. The piece failed without
+            # producing anything, so the file is not on disk.
+            try:
+                self.path.unlink()
+            except FileNotFoundError:
+                pass
         self.store.save_subtask(sub)
         return sub
 

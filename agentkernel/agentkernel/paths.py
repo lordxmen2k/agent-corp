@@ -1095,7 +1095,8 @@ def exhausted_files_for_a_job(tasks: Any, task_id: str) -> list[str]:
 
 
 def failed_piece_replacements(tasks: Any, task_id: str,
-                              hash_reader: Any = None) -> list[dict[str, Any]]:
+                              hash_reader: Any = None,
+                              company_id: str = "") -> list[dict[str, Any]]:
     """The replacement pieces the FAILED pieces of a job owe.
 
     v2.2.159. ONE reader of "what does a failed piece owe a
@@ -1198,6 +1199,31 @@ def failed_piece_replacements(tasks: Any, task_id: str,
             continue
         # v2.2.266. One reader: a spec that is not a dict is empty.
         spec = piece_spec(s)
+        # v2.2.337. A FILE THAT IS NOT OWED IS NOT PLANNED AGAIN.
+        #
+        # This reader is the ONE the COO is told to follow: the "way out"
+        # request names these pieces and their files, and the kernel's own
+        # rescue plan is built from them. So a piece whose file is whole on
+        # disk and that nobody has rejected is work nobody asked for, and
+        # planning it again is what made the customer's LumiGreet job
+        # (44c4247c) reach 1,391 pieces without one of them changing.
+        #
+        # The company id is what lets the reader LOOK at the bytes. Without
+        # it the reader cannot see the disk, so it keeps every piece -- a
+        # caller that only wants the list of failed pieces (the customer's
+        # failure reason) asks for exactly that.
+        if company_id:
+            try:
+                _path = piece_output_path(
+                    spec, str(getattr(s, "deliverable_path", "") or ""))
+                _name = job_relative_name(str(_path or ""),
+                                          str(task_id or "")) or ""
+            except Exception:  # noqa: BLE001
+                _name = ""
+            if _name and not file_owes_work(tasks, task_id, _name,
+                                            company_id=company_id,
+                                            hash_reader=hash_reader):
+                continue
         out.append({
             "subtask_id": str(getattr(s, "id", "") or ""),
             "title": str(getattr(s, "title", "") or ""),
@@ -1913,6 +1939,340 @@ def file_state_on_disk(company_id: str, task_id: str, name: str) -> dict:
     return out
 
 
+def file_owes_work(tasks: Any, task_id: str, name: str,
+                   company_id: str = "", hash_reader: Any = None) -> bool:
+    """Does this file still OWE work? ONE reader. (v2.2.337)
+
+    A file owes work when EITHER
+
+    1. the bytes on disk are not a whole file -- the file is missing, or it
+       was cut off, so the work is to write it whole (``file_state_on_disk``,
+       the reader the brief and the write gate use); OR
+    2. the reviewer has an OUTSTANDING rejection of it: the reviewer's own
+       last verdict on that FILE is a fail, the notes name a defect for THAT
+       file, and the bytes on disk are STILL the ones it judged (the
+       v2.2.235 hash test).
+
+    Anything else is DONE. The file is a deliverable, nobody has asked for
+    it to change, and a plan that writes it is work nobody asked for.
+
+    THE NARROWING, STATED PLAINLY
+
+    The old rule was "declared, and no piece owns it". This rule is
+    NARROWER in one direction and WIDER in another, and both matter:
+
+    * NARROWER: a whole file that no piece owns is DELIVERED. It used to
+      be owed for ever, and that is what made the customer's job reach
+      1,391 pieces (see WHY THIS EXISTS below).
+    * WIDER: a file that is NOT on disk is owed, whoever owns it. A
+      missing declared file is a hole in the customer's set, and the
+      packer does not look for holes -- it checks that the archive
+      matches the manifest.
+
+    So the doubt is resolved in the SAFE direction: a file the kernel
+    cannot judge (no company, no readable store, an unreadable file) is
+    KEPT as owed, because an extra plan item costs one worker turn and
+    a hole in the deliverable costs the customer the whole job.
+
+    WHY THIS EXISTS
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.335 build, 2026-11-23. The job had 1,391 pieces, ALL
+    THIRTY declared files whole on disk, and no outstanding rejection
+    anywhere -- and it could not finish.
+
+    The reader that decided what the job OWED said a file was owed when no
+    piece owned it. A file whose every piece was superseded is owned by
+    nobody, so it was owed, so:
+
+        * the plan's completeness gate told the COO "the brief still owes
+          N files -- call submit_plan again with a piece for each of them";
+        * the COO planned a piece for each of them;
+        * the new piece superseded the failed one, which left the file owned
+          by nobody again;
+        * and the round repeated.
+
+    The plan said "replaced by a revision" eighteen times in one second and
+    the job reached 1,391 pieces. The bytes on disk never changed.
+
+    So the reader that decides what is owed has to look at the BYTES, the
+    way the reader that decides what is on disk does. A file that is whole
+    and that nobody has rejected is DELIVERED, whoever owns it.
+
+    The two halves are the two rules the kernel already had: v2.2.322 (a
+    file whose bytes are not whole is owed, even when a piece owns it) and
+    v2.2.333 (a rejection survives only while the bytes are the ones that
+    were rejected). This reader is both of them, in one place.
+    """
+    rel = job_relative_name(str(name or ""), str(task_id or ""))
+    if not rel:
+        return False
+    key = rel.lower()
+    subs: list[Any] = []
+    readable = False
+    if tasks is not None:
+        try:
+            subs = list(tasks.all_subtasks(parent_id=str(task_id or "")))
+            readable = True
+        except Exception:  # noqa: BLE001
+            subs = []
+    if not readable:
+        # The kernel cannot see the pieces, so it cannot see what happened.
+        # Do not guess: the work is kept.
+        return True
+    # 1. THE OWNERS. A piece that is NOT OVER owns its file; a piece that is
+    #    over still owns it until it is SUPERSEDED -- and a superseded piece
+    #    owns NOTHING (v2.2.57).
+    #
+    # v2.2.337. ONLY THE LIVE SET MATTERS HERE. A piece that is OVER does not
+    # own anything that can excuse a missing file: the file is either there
+    # and whole (delivered) or it is not there and the work is to write it.
+    live: set[str] = set()
+    for s in subs:
+        state = getattr(s, "state", None)
+        state = str(getattr(state, "value", state) or "")
+        spec = piece_spec(s)
+        for p in piece_output_paths(
+                spec, str(getattr(s, "deliverable_path", "") or "")):
+            nm = job_relative_name(p, str(task_id or ""))
+            if not nm:
+                continue
+            if state == "superseded":
+                continue
+            if piece_is_not_over(state):
+                live.add(nm.lower())
+    # 2. A PIECE THAT IS NOT OVER OWNS ITS FILE: the work is IN FLIGHT.
+    if key in live:
+        return False
+    reader = hash_reader
+    if reader is None and company_id:
+        reader = _hash_reader_for_a_job(company_id, str(task_id or ""))
+    # 3. THE FAILED PIECES OF THIS FILE. The ship gate's rule, asked here
+    #    so the gate and the planner cannot disagree about what is owed.
+    for s in subs:
+        state = getattr(s, "state", None)
+        if str(getattr(state, "value", state) or "") != "failed":
+            continue
+        spec = piece_spec(s)
+        mine = {
+            job_relative_name(p, str(task_id or "")).lower()
+            for p in piece_output_paths(
+                spec, str(getattr(s, "deliverable_path", "") or ""))}
+        if key not in mine:
+            continue
+        if failed_piece_is_still_owed(
+                s, str(task_id or ""), hash_reader=reader,
+                company_id=company_id):
+            return True
+    # 4. THE BYTES ON DISK.
+    if company_id:
+        try:
+            state = file_state_on_disk(company_id, str(task_id or ""), rel)
+        except Exception:  # noqa: BLE001 -- a reader must never crash
+            state = {"exists": False, "whole": False, "reason": ""}
+        if state.get("exists"):
+            if not state.get("whole"):
+                # INCOMPLETE: it was cut off, so it is not a deliverable.
+                return True
+        else:
+            # NOT ON DISK: the file was never written, so the work is to
+            # write it.
+            #
+            # v2.2.337. A MISSING FILE IS OWED WHOSEVER OWNS IT. The
+            # first draft of this rule said "not on disk AND no piece
+            # owns it", and that let a missing DECLARED file through: the
+            # piece that owned it had failed, the piece was over, and
+            # nothing planned the file again. The packer does not check
+            # that the declared files are in the archive -- it checks that
+            # the archive matches the manifest -- so the job would have
+            # shipped a set with a hole in it and said nothing.
+            #
+            # The live proof is the customer's own job (44c4247c): the
+            # declared set is THIRTY files and the packer is the kernel's,
+            # so the reader that decides what is owed is the only thing
+            # between the customer and a set that is missing a file.
+            return True
+    # 5. THE REVIEWER'S OWN LAST VERDICT ON THIS FILE.
+    base = rel.rsplit("/", 1)[-1]
+    try:
+        notes, judged = _reviewer_verdict_for_a_file(subs, base)
+    except Exception:  # noqa: BLE001
+        notes, judged = "", ""
+    if not notes:
+        # Nothing named a defect for this file: there is no rejection to
+        # answer, so there is no work owed.
+        return False
+    if not notes_are_about_this_file(notes, rel):
+        # The verdict is about ANOTHER file. This one is not it.
+        return False
+    # 6. THE BYTES ARE STILL THE ONES THAT WERE JUDGED.
+    if judged and reader is not None:
+        try:
+            current = str(reader(job_rel_path(task_id, rel)) or "")
+        except Exception:  # noqa: BLE001
+            current = ""
+        if current and current != judged:
+            # The file has been rewritten since the reviewer ruled on
+            # it: the rejection is history, so the file is done.
+            return False
+    return True
+
+
+def the_rejection_of_a_piece(failed: Any, task_id: str = "") -> tuple[str, str]:
+    """The reviewer's rejection of a piece, and the file it was about.
+
+    ONE place that answers "what was this piece rejected for, and was it
+    rejected for ITS OWN file".
+
+    v2.2.333. The notes are read with the readers the kernel already
+    has -- ``reviewer_notes_only`` (the kernel's own sentence is not the
+    reviewer's feedback) and ``actionable_notes`` (a verdict that names
+    no defect is not a verdict). The file is the JOB-relative name, so
+    the reader that decides "are these notes about this file" is asked
+    with the same key the rest of the kernel uses.
+
+    Returns ``(notes, name)``. The notes are "" when the piece was
+    never rejected for anything -- and that is the answer that matters:
+    there is no rejection to answer.
+
+    v2.2.337. It lives HERE, next to the other file readers, so the
+    ship gate and the planner ask ONE implementation. ``bus`` imports it
+    (the module that cannot import this one).
+    """
+    def _get(name: str, default: Any = "") -> Any:
+        if isinstance(failed, dict):
+            return failed.get(name, default)
+        return getattr(failed, name, default)
+
+    spec = _get("spec", None) or {}
+    if not isinstance(spec, dict):
+        spec = {}
+    path = str(spec.get("output_path") or _get("deliverable_path", "") or "")
+    name = job_relative_name(path, str(task_id or "")) or path
+    raw = "%s\n%s" % (str(spec.get("qc_feedback") or ""),
+                      str(_get("last_notes", "") or ""))
+    notes = reviewer_notes_only(raw)
+    if notes.startswith(_STALE_NOTES_HEAD):
+        # v2.2.333. THE FILE ON DISK HAS MOVED SINCE THESE NOTES WERE
+        # WRITTEN. That is the kernel's own statement, and it means the
+        # rejection is about a version that is no longer there.
+        return "", name
+    return actionable_notes(notes), name
+
+
+def failed_piece_is_still_owed(failed: Any, task_id: str = "",
+                               hash_reader: Any = None,
+                               company_id: str = "") -> bool:
+    """Is this FAILED piece's rejection STILL owed?
+
+    v2.2.235. THE FILE ON DISK IS THE TRUTH.
+
+    A failed piece blocks the ship gate while its file is still the
+    version the reviewer rejected. When the file has been REWRITTEN --
+    the bytes are not the ones that were rejected -- the work was done:
+    the old rejection is history, and it must not hold the job for ever.
+
+    Live proof -- the Neuragreet web-app job (13f6a6c9), measured on
+    the v2.2.223 build. The Programmer did the work the reviewer asked
+    for: the file on disk no longer carries the active-state hook the
+    reviewer rejected. The two revisions of that piece FAILED anyway --
+    they were handed over before the rewrite landed -- and the gate
+    logged "auto-deliver: task 13f6a6c9 has FAILED subtask; skipping"
+    every fifteen seconds, with six correct files on disk and no way
+    out.
+
+    v2.2.327. A PIECE THAT SPENT THE CAP IS NOT A BLOCKER.
+
+    v2.2.333. A PIECE IS OWED A REWORK ONLY WHEN IT WAS REALLY REJECTED,
+    FOR ITS OWN FILE, AND THE FILE ON DISK IS STILL THE ONE THAT WAS
+    REJECTED.
+
+    So a failed piece holds the job only when ALL of these are true:
+
+    1. the notes NAME A DEFECT (``actionable_notes`` is not empty);
+    2. the notes are ABOUT THIS PIECE'S OWN FILE
+       (``notes_are_about_this_file`` -- the same reader the brief
+       uses, so the two cannot disagree);
+    3. the file on disk has NOT been rewritten since the notes were
+       written; and
+    4. the file on disk is still the version that was rejected (the
+       v2.2.235 hash test).
+
+    v2.2.337. It lives HERE, so the ship gate and the PLANNER ask one
+    implementation -- and a plan may not plan work the gate does not
+    think is owed.
+    """
+    def _get(name: str, default: Any = "") -> Any:
+        if isinstance(failed, dict):
+            return failed.get(name, default)
+        return getattr(failed, name, default)
+
+    # v2.2.327. THE CAP SPENT THE FILE'S CHANCES.
+    if piece_is_exhausted(failed):
+        return False
+
+    # v2.2.333. WAS THIS PIECE REALLY REJECTED, FOR ITS OWN FILE?
+    notes, name = the_rejection_of_a_piece(failed, str(task_id or ""))
+    if not notes:
+        # Nothing named a defect: there is no rejection to answer, so
+        # the job is not waiting for one.
+        return False
+    if not notes_are_about_this_file(notes, name):
+        # The rejection is about ANOTHER file. This piece owns one file,
+        # and the file it owns is not the one that was rejected.
+        return False
+
+    if str(_get("last_verdict", "") or "") != "fail":
+        # It was not the reviewer who failed it: the deterministic check,
+        # the model-time budget or the COO was. Those are not a rejection
+        # of a file, so this rule does not apply.
+        return True
+    rejected = str(_get("qc_file_hash", "") or "")
+    if not rejected or not task_id:
+        return True
+    reader = hash_reader
+    if reader is None:
+        cid = str(company_id or "")
+        if not cid:
+            return True
+        reader = _hash_reader_for_a_job(cid, str(task_id or ""))
+    try:
+        spec = _get("spec", None) or {}
+        path = piece_output_path(
+            spec, str(_get("deliverable_path", "") or ""))
+        if not path or path.endswith("/"):
+            return True
+        current = str(reader(str(path)) or "")
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the file of a failed piece")
+        return True
+    if not current:
+        # The file is gone: the work is still owed.
+        return True
+    return current == rejected
+
+
+def _hash_reader_for_a_job(company_id: str, task_id: str) -> Any:
+    """The reader that answers "are these the same bytes?" for a job.
+
+    v2.2.237. ``tools`` is imported lazily inside, because ``tools`` imports
+    ``bus`` and ``bus`` imports this module.
+    """
+    cid = str(company_id or "")
+    tid = str(task_id or "")
+
+    def _reader(rel_path: str) -> str:
+        if not cid or not rel_path:
+            return ""
+        try:
+            from .tools import _file_content_hash
+            return _file_content_hash(cid, tid, str(rel_path))
+        except Exception:  # noqa: BLE001
+            return ""
+
+    return _reader
+
+
 def owed_file_state_sentence(company_id: str, task_id: str, name: str,
                              path: str = "") -> str:
     """THE ONE SENTENCE that says what the file on disk is.
@@ -2148,6 +2508,31 @@ def revision_redo_note(notes: str, wrote_nothing: bool = False,
     return text
 
 
+#: v2.2.337. THE STATES OF A PIECE THAT IS NOT OVER.
+#:
+#: A piece that is not over still OWNS its file: it is either working on it
+#: (READY, RUNNING), it is with the reviewer (IN_QC), or it is waiting for
+#: something (BLOCKED). One list, so the kernel's own rescue planner and the
+#: model's plan path cannot disagree about which files are in flight.
+PIECE_IS_NOT_OVER = ("ready", "running", "in_qc", "blocked")
+
+
+def piece_is_not_over(state: Any) -> bool:
+    """Is this piece still working? A piece that is not over owns its file.
+
+    v2.2.337. ONE list (``PIECE_IS_NOT_OVER``), read here.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.335 build, 2026-11-23. The KERNEL's rescue planner read
+    only "running" (``live_piece_files``) while the MODEL's plan path read
+    "ready, running, in_qc, blocked" (``tools``). Two readers of one
+    contract: the kernel planned a replacement for a file that was already
+    with the reviewer, or waiting for a worker, and the file got a second
+    owner.
+    """
+    return str(getattr(state, "value", state) or "").strip().lower() in PIECE_IS_NOT_OVER
+
+
 def live_piece_files(tasks: Any, task_id: str) -> dict[str, str]:
     """The files the LIVE pieces of a job own, and the piece that owns each.
 
@@ -2163,6 +2548,11 @@ def live_piece_files(tasks: Any, task_id: str) -> dict[str, str]:
     turn with "your subtask is superseded; ending turn" and threw the
     work away. 412 pieces in one afternoon; not one file changed.
 
+    v2.2.337. AND A PIECE THAT IS NOT OVER OWNS ITS FILE. This reader used
+    to count "running" only, while the model's plan path counted "ready,
+    running, in_qc, blocked". So a file whose piece was with the reviewer,
+    or waiting for a worker, was planned a second time.
+
     It lives HERE, next to the other file readers, so the rescue planner
     and the reader cannot disagree.
     """
@@ -2176,7 +2566,7 @@ def live_piece_files(tasks: Any, task_id: str) -> dict[str, str]:
     for s in subs:
         state = getattr(s, "state", None)
         state = getattr(state, "value", state)
-        if str(state) != "running":
+        if not piece_is_not_over(state):
             continue
         spec = getattr(s, "spec", None) or {}
         # v2.2.307. A piece may OWN SEVERAL files -- the plan can name
@@ -2525,8 +2915,31 @@ def owed_declared_files(tasks: Any, task_id: str, declared: Any,
         if key in exhausted:
             continue
         piece = last_piece.get(key)
-        if key in owned and not _the_file_is_not_a_whole_file(
+        # v2.2.337. THE FILE OWES WORK OR IT DOES NOT. ONE reader.
+        #
+        # The old rule was "declared, and no piece owns it". A file whose
+        # every piece was SUPERSEDED is owned by nobody, so it was owed for
+        # ever -- and the plan's completeness gate kept telling the COO
+        # "the brief still owes N files, call submit_plan again with a piece
+        # for each of them". The COO planned them; the new pieces superseded
+        # the failed ones; the files were owned by nobody again; and the
+        # round repeated.
+        #
+        # Live proof -- the customer's LumiGreet job (44c4247c), measured on
+        # the deployed v2.2.335 build, 2026-11-23: all THIRTY declared files
+        # were whole on disk, no rejection was outstanding, and the job
+        # reached 1,391 pieces because the reader that decides what is owed
+        # never looked at the bytes.
+        #
+        # So the reader reads the bytes now: a file that is whole on disk
+        # and that nobody has rejected is DELIVERED, whoever owns it.
+        if company_id:
+            if not file_owes_work(tasks, task_id, name,
+                                  company_id=company_id):
+                continue
+        elif key in owned and not _the_file_is_not_a_whole_file(
                 company_id, task_id, name, task_id):
+            # No company: the bytes cannot be read, so the old rule stands.
             continue
         out.append({
             "file": name.strip(),

@@ -24,9 +24,10 @@ from .budgets import (EXT_LIMIT, EXT_MAX, HARD_CAP, MAX_REVIEW_EVENT_CHARS,
 from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
 from .paths import (REVISION_REFUSAL_RULE, failed_piece_replacements,
-                    job_relative_name, piece_claimed_files, piece_is_exhausted,
-                    piece_output_path, piece_output_paths, piece_spec,
-                    replacement_plan_payload, reviewer_notes_only)
+                    file_owes_work, job_relative_name, piece_claimed_files,
+                    piece_is_exhausted, piece_is_not_over, piece_output_path,
+                    piece_output_paths, piece_spec, replacement_plan_payload,
+                    reviewer_notes_only)
 from .task import SubtaskState, Task, TaskState
 from . import brief as brief_contract
 from . import drafts
@@ -2657,7 +2658,8 @@ def _plan_items_for_files_a_working_piece_owns(
         # wrote nothing this turn"), the piece failed, the file was owed
         # again -- and the round repeated. 696 pieces had been superseded by
         # then, and the job's owed list had grown from TWO files to SEVEN.
-        if state not in ("ready", "running", "in_qc", "blocked"):
+        # v2.2.337. ONE LIST: a piece that is not over still owns its file.
+        if not piece_is_not_over(state):
             continue
         spec = s.spec if isinstance(getattr(s, "spec", None), dict) else {}
         path = str(spec.get("output_path")
@@ -2758,6 +2760,86 @@ def _plan_items_for_files_a_working_piece_owns(
                 continue
             rest.append(item)
         kept = rest
+    return kept, dropped_targets
+
+
+def _plan_items_for_files_that_are_not_owed(
+        items: list[dict[str, Any]], ctx: Any, task_id: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The plan items whose file OWES NO WORK, removed from the plan.
+
+    v2.2.337. A PLAN MAY NOT PLAN WORK FOR A FILE THAT IS NOT OWED.
+
+    A file owes work when its bytes on disk are not a whole file, or when
+    the reviewer has an OUTSTANDING rejection of it (``file_owes_work``,
+    the ONE reader). A file that is whole on disk and that nobody has
+    asked to change is DELIVERED: planning a piece for it is work nobody
+    asked for, and it is what turns a job into a treadmill.
+
+    Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    deployed v2.2.335 build, 2026-11-23. All THIRTY declared files were
+    whole on disk, no rejection was outstanding, and the job had 1,391
+    pieces. The company's own log showed one plan superseding eighteen
+    pieces in a single second:
+
+        submit_plan: superseded subtask d84281c8 (replaced by a revision)
+        ... eighteen of them ...
+
+    Every one of them was a piece for a file that was already whole. The
+    new pieces were told to redo files nobody had complained about, the
+    workers had nothing to change, the hand-over was refused ("the worker
+    wrote nothing this turn"), and the next round planned them again.
+
+    The rule is enforced HERE, in the kernel, and not left to the model:
+    the plan is where the work is created, so this is where the work that
+    is not owed has to stop.
+
+    The dropped piece is NOT superseded: the plan no longer has an item
+    for it, and a piece that is still working keeps its file.
+    """
+    company_id = str(getattr(ctx, "company_id", "") or "")
+    if not company_id:
+        # The kernel cannot look at the disk, so it cannot tell: keep
+        # every item. The work is never dropped on a guess.
+        return list(items or []), []
+    kept: list[dict[str, Any]] = []
+    dropped_targets: list[str] = []
+    try:
+        hash_reader = _ctx_hash_reader(ctx)
+    except Exception:  # noqa: BLE001
+        hash_reader = None
+    for item in items or []:
+        ispec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+        rev = str(ispec.get("revision_of") or "").strip()
+        path = str(piece_output_path(
+            ispec, str(item.get("output_path") or "")) or "")
+        name = job_relative_name(path, str(task_id or "")) if path else ""
+        if not name:
+            # The item owns no file (the packaging piece owns the job
+            # folder): there is no file to judge, so the item stands.
+            kept.append(item)
+            continue
+        try:
+            owes = file_owes_work(ctx.tasks, str(task_id or ""), name,
+                                  company_id=company_id,
+                                  hash_reader=hash_reader)
+        except Exception:  # noqa: BLE001 -- a reader must never crash
+            owes = True
+        if owes:
+            kept.append(item)
+            continue
+        if rev and rev not in dropped_targets:
+            dropped_targets.append(rev)
+        try:
+            ctx.bus.crutch_counters["plan_dropped_for_a_file_that_is_not_owed"] = (
+                ctx.bus.crutch_counters.get(
+                    "plan_dropped_for_a_file_that_is_not_owed", 0) + 1)
+        except Exception:  # noqa: BLE001
+            pass
+        log.info(
+            "submit_plan: the plan drops %s -- the file %s is whole on disk "
+            "and nobody has asked for it to change, so it owes no work",
+            str(item.get("title") or "")[:48], name)
     return kept, dropped_targets
 
 
@@ -5889,7 +5971,8 @@ def _empty_plan_refusal(task_id: str, ctx: ToolContext,
     way_out = _plan_way_out(task_id, ctx)
     replacements = failed_piece_replacements(
         ctx.tasks, _plan_target_task(ctx, task_id),
-        hash_reader=_ctx_hash_reader(ctx))
+        hash_reader=_ctx_hash_reader(ctx),
+        company_id=str(getattr(ctx, "company_id", "") or ""))
     if not replacements:
         # Nothing has failed, so there is no revision to plan -- but the
         # JOB still owes files, and the way out names them.
@@ -6808,6 +6891,24 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         revision_targets -= set(_dropped_targets)
     except Exception:  # noqa: BLE001
         log.exception("submit_plan: could not keep the live work's files "
+                      "out of the plan for %s", str(task_id)[:8])
+    # v2.2.337. A PLAN MAY NOT PLAN WORK FOR A FILE THAT IS NOT OWED.
+    #
+    # The check above keeps the work in FLIGHT out of the plan. This one
+    # keeps work that was never OWED out of it: a file that is whole on
+    # disk and that nobody has asked to change.
+    #
+    # Live proof -- the customer's LumiGreet job (44c4247c), measured on the
+    # deployed v2.2.335 build, 2026-11-23: all thirty declared files were
+    # whole on disk, and one plan superseded eighteen pieces in a single
+    # second -- every one of them for a file nobody had complained about.
+    # The job reached 1,391 pieces without one of them changing.
+    try:
+        valid_items, _not_owed_targets = _plan_items_for_files_that_are_not_owed(
+            valid_items, ctx, task_id)
+        revision_targets -= set(_not_owed_targets)
+    except Exception:  # noqa: BLE001
+        log.exception("submit_plan: could not keep the work that is not owed "
                       "out of the plan for %s", str(task_id)[:8])
 
     # Phase 2: create all subtasks (in memory, not yet dispatched).
@@ -13225,7 +13326,8 @@ async def _emit_qc_failed(task_id: str, ctx) -> None:
         # that costs when the agent has to work it out. The kernel knows
         # it: it is the failed piece's own file.
         replacements = failed_piece_replacements(
-            ctx.tasks, task_id, hash_reader=_ctx_hash_reader(ctx))
+            ctx.tasks, task_id, hash_reader=_ctx_hash_reader(ctx),
+            company_id=str(getattr(ctx, "company_id", "") or ""))
         if replacements:
             paths_by_id = {
                 r["subtask_id"]: r["output_path"] for r in replacements

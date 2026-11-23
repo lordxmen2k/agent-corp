@@ -383,12 +383,33 @@ class TestTheOwedFile(_Harness):
                          "a passed piece owns a whole file: the job owes "
                          "nothing")
 
-    def test_a_whole_file_with_no_owner_is_still_owed(self) -> None:
-        """The old case still works: an unowned file is owed."""
-        self._write("frontend/src/App.tsx", WHOLE_APP)
+    def test_a_file_that_was_never_written_is_still_owed(self) -> None:
+        """v2.2.337. THE CASE THE NEW RULE STILL PROTECTS.
+
+        The old case was "a whole file with no owner is still owed". That
+        was the rule that made the customer's job (44c4247c) reach 1,391
+        pieces: the file was WHOLE on disk, nobody had rejected it, and
+        the plan was told to write it again -- for ever.
+
+        So the case is re-based onto the one the new rule still protects:
+        a file that was NEVER WRITTEN is owed, whoever owns it.
+        """
         self.assertIn("frontend/src/App.tsx", self._owed(
             ["frontend/src/App.tsx"]),
-            "a file no piece owns is owed")
+            "a file that was never written is owed")
+
+    def test_a_whole_file_with_no_owner_is_delivered(self) -> None:
+        """v2.2.337. THE NARROWING, PINNED WHERE THE OLD CASE WAS.
+
+        A file that is whole on disk and that nobody has rejected is
+        DELIVERED, whoever owns it: the bytes are the deliverable and
+        there is no work anybody asked for.
+        """
+        self._write("frontend/src/App.tsx", WHOLE_APP)
+        self.assertNotIn("frontend/src/App.tsx", self._owed(
+            ["frontend/src/App.tsx"]),
+            "a whole file that nobody rejected is delivered, whoever owns "
+            "it")
 
 
 class TestTheWriteGate(_Harness):

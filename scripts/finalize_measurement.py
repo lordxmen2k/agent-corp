@@ -482,15 +482,26 @@ RUNS: list[tuple[str, str | None]] = [
     # and no number to read: NO brief was scored, which is not the same as
     # a brief that scored zero.
     ("v2.2.335", None),
-    # v2.2.336: the run the documents are waiting for -- the customer's
+    # v2.2.336: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the TREADMILL defect
+    # (v2.2.337): every one of the thirty declared files was whole on disk
+    # and no rejection was outstanding, and the reader that decides what
+    # the job OWES never looked at the bytes -- so one plan superseded
+    # EIGHTEEN pieces in a single second and the job reached 1,391
+    # pieces. Its report was never written, so there is no report file and
+    # no number to read: NO brief was scored, which is not the same as a
+    # brief that scored zero.
+    ("v2.2.336", None),
+    # v2.2.337: the run the documents are waiting for -- the customer's
     # Neuragreet brief FIRST and then the same five standard ones -- on
     # the build that carries every fix this measurement cycle found,
-    # including the one this build adds: A PASS THAT SAYS THE REVIEW DID
-    # NOT HAPPEN IS NOT A PASS.
+    # including the one this build adds: A FILE THAT OWES NO WORK IS NOT
+    # PLANNED AGAIN.
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.336", "evals/live-report-stress-v2336.json"),
+    ("v2.2.337", "evals/live-report-stress-v2337.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -599,14 +610,23 @@ UNREPORTED: dict[str, dict] = {
     # is no report file and no number to read: NO brief was scored, which
     # is not the same as a brief that scored zero.
     "v2.2.335": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.336: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the customer's own
+    # job, still running on that build, found the TREADMILL defect
+    # (v2.2.337): all thirty declared files were whole on disk, no
+    # rejection was outstanding, and one plan superseded eighteen pieces
+    # in a single second. The report was never written, so there is no
+    # report file and no number to read: NO brief was scored, which is not
+    # the same as a brief that scored zero.
+    "v2.2.336": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.336"
-FINAL_REPORT = "evals/live-report-stress-v2336.json"
+FINAL_LABEL = "v2.2.337"
+FINAL_REPORT = "evals/live-report-stress-v2337.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.336"
+FINAL_BUILD = "v2.2.337"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.
@@ -672,7 +692,11 @@ FINAL_LEAD = (f"The final run is six briefs on the deployed "
               f"about a file it cannot write, and whose ship gate does not "
               f"hold a job for a piece that was NEVER REALLY REJECTED -- "
               f"for its own file, with the file on disk still the one that "
-              f"was rejected).")
+              f"was rejected -- and whose reader of what the job OWES reads "
+              f"the BYTES, so a file that is whole on disk and that nobody "
+              f"has asked to change is DELIVERED and is not planned again, "
+              f"and whose ONE list says that a piece that is not over still "
+              f"owns its file.")
 
 #: The house wrapping is 72 columns. A generated paragraph that does not
 #: match the hand-written ones looks like it was pasted in from somewhere.

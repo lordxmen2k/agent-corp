@@ -437,6 +437,22 @@ class TestTheStallPathStillFailsAnOrdinaryJob(unittest.TestCase):
         # The piece that stalls has NO change request behind it.
         self.h.rev.spec = {"output_path": f"jobs/{self.h.task.id}/index.html"}
         self.h.store.save_subtask(self.h.rev)
+        # v2.2.337. THE WORKER NEVER PRODUCED THE FILE.
+        #
+        # The reader that decides what the job OWES reads the bytes now: a
+        # file that is whole on disk and that nobody has rejected is
+        # DELIVERED, so the stall path has nothing to replace and the job
+        # would fail instead of resuming.
+        #
+        # That is the right answer for a file that is DELIVERED. This
+        # piece is not that case: the worker died before writing anything
+        # ("no progress: Programmer never produced the file after 3
+        # re-asks"), so the file is NOT on disk, so the job still owes it
+        # and the rescue must dispatch a new piece for it.
+        try:
+            (self.h.folder / "index.html").unlink()
+        except FileNotFoundError:
+            pass
 
     def tearDown(self):
         self.h.close()

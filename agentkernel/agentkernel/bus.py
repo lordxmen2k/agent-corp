@@ -25,11 +25,12 @@ from .message import Message, MessageKind, OWNER
 from .package import EXCLUDED_NAMES as _KERNEL_OWN_FILE_NAMES
 from .paths import (REJECTION_STILL_OWES, _STALE_NOTES_HEAD,
                     exhausted_files_for_a_job,
+                    failed_piece_is_still_owed,
                     failed_piece_replacements,
                     job_relative_name, notes_are_about_this_file,
                     piece_is_exhausted, piece_output_path, piece_spec,
                     reviewer_notes_only,
-                    replacement_plan_payload)
+                    replacement_plan_payload, the_rejection_of_a_piece)
 from .budgets import max_stall_reasks as _max_stall_reasks
 # v2.2.316. THE READER OF "DO THESE NOTES NAME A DEFECT". A verdict that
 # names none is not wrapped around the kernel's own sentence: a hollow
@@ -214,26 +215,12 @@ def _the_rejection_of_a_piece(failed: Any, task_id: str = "") -> tuple[str, str]
     Returns ``(notes, name)``. The notes are "" when the piece was
     never rejected for anything -- and that is the answer that matters:
     there is no rejection to answer.
-    """
-    def _get(name: str, default: Any = "") -> Any:
-        if isinstance(failed, dict):
-            return failed.get(name, default)
-        return getattr(failed, name, default)
 
-    spec = _get("spec", None) or {}
-    if not isinstance(spec, dict):
-        spec = {}
-    path = str(spec.get("output_path") or _get("deliverable_path", "") or "")
-    name = job_relative_name(path, str(task_id or "")) or path
-    raw = "%s\n%s" % (str(spec.get("qc_feedback") or ""),
-                      str(_get("last_notes", "") or ""))
-    notes = reviewer_notes_only(raw)
-    if notes.startswith(_STALE_NOTES_HEAD):
-        # v2.2.333. THE FILE ON DISK HAS MOVED SINCE THESE NOTES WERE
-        # WRITTEN. That is the kernel's own statement, and it means the
-        # rejection is about a version that is no longer there.
-        return "", name
-    return actionable_notes(notes), name
+    v2.2.337. The IMPLEMENTATION lives in ``paths`` now, next to the
+    other file readers, so the ship gate and the planner ask ONE reader.
+    This is the name the kernel has always used for it.
+    """
+    return the_rejection_of_a_piece(failed, task_id)
 
 
 def _failed_piece_is_still_owed(company_id: str, task_id: str,
@@ -323,52 +310,13 @@ def _failed_piece_is_still_owed(company_id: str, task_id: str,
     is rewritten. What stops holding the job is a rejection that was
     never made, a rejection of a DIFFERENT file, and a rejection of a
     version that is gone.
+
+    v2.2.337. The IMPLEMENTATION lives in ``paths`` now, so the ship
+    gate and the PLANNER ask ONE reader -- and a plan may not plan work
+    the gate does not think is owed.
     """
-    def _get(name: str, default: Any = "") -> Any:
-        if isinstance(failed, dict):
-            return failed.get(name, default)
-        return getattr(failed, name, default)
-
-    # v2.2.327. THE CAP SPENT THE FILE'S CHANCES.
-    if piece_is_exhausted(failed):
-        return False
-
-    # v2.2.333. WAS THIS PIECE REALLY REJECTED, FOR ITS OWN FILE?
-    notes, name = _the_rejection_of_a_piece(failed, str(task_id or ""))
-    if not notes:
-        # Nothing named a defect: there is no rejection to answer, so
-        # the job is not waiting for one.
-        return False
-    if not notes_are_about_this_file(notes, name):
-        # The rejection is about ANOTHER file. This piece owns one file,
-        # and the file it owns is not the one that was rejected.
-        return False
-
-    if str(_get("last_verdict", "") or "") != "fail":
-        # It was not the reviewer who failed it: the deterministic check,
-        # the model-time budget or the COO was. Those are not a rejection
-        # of a file, so this rule does not apply.
-        return True
-    rejected = str(_get("qc_file_hash", "") or "")
-    if not rejected or not company_id or not task_id:
-        return True
-    try:
-        from .paths import piece_output_path
-        from .tools import _file_content_hash
-        spec = _get("spec", None) or {}
-        path = piece_output_path(
-            spec, str(_get("deliverable_path", "") or ""))
-        if not path or path.endswith("/"):
-            return True
-        current = _file_content_hash(company_id, str(task_id), str(path))
-    except Exception:  # noqa: BLE001
-        log.exception("auto-deliver: could not read the file of a failed "
-                      "piece")
-        return True
-    if not current:
-        # The file is gone: the work is still owed.
-        return True
-    return current == rejected
+    return failed_piece_is_still_owed(failed, str(task_id or ""),
+                                       company_id=str(company_id or ""))
 
 
 def _failed_piece_was_replaced(parent_subs: list[Any], failed: Any) -> bool:
@@ -3352,7 +3300,8 @@ class MessageBus:
         # plan items ready to be copied into the next submit_plan call.
         store = getattr(self, "_task_store", None)
         replacements = failed_piece_replacements(
-            store, task_id, hash_reader=self._hash_reader(task_id))
+            store, task_id, hash_reader=self._hash_reader(task_id),
+            company_id=str(getattr(self, "_company_id", "") or ""))
         if replacements:
             paths_by_id = {
                 r["subtask_id"]: r["output_path"] for r in replacements
@@ -4838,6 +4787,11 @@ class MessageBus:
             # reason: an unregistered counter is dropped by the loader and
             # its count resets on every restart.
             "plan_dropped_for_exhausted_file": 0,
+            # v2.2.337: a plan that tried to plan work for a file that OWES
+            # NO WORK had that item DROPPED. REGISTERED here for the same
+            # reason: an unregistered counter is dropped by the loader and
+            # its count resets on every restart.
+            "plan_dropped_for_a_file_that_is_not_owed": 0,
             # v2.2.314: a QC verdict that failed a piece while the rest of
             # the job was still WORKING did not ask for a re-plan -- the
             # ask waits for the job to be quiet, or it throws the work in

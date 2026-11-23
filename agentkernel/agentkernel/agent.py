@@ -1413,7 +1413,8 @@ def _replacement_rescue_plan(tasks: Any, task_id: str,
                             live_piece_files,
                             replacement_plan_payload)
         replacements = failed_piece_replacements(
-            tasks, task_id, hash_reader=_hash_reader_for(company_id, task_id))
+            tasks, task_id, hash_reader=_hash_reader_for(company_id, task_id),
+            company_id=company_id)
     except Exception:  # noqa: BLE001
         log.exception("could not read the failed pieces of %s",
                       str(task_id or "")[:8])

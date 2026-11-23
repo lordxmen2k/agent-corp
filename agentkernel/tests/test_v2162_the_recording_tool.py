@@ -246,11 +246,23 @@ class TestAMissingTaskIdIsACorrection(_V2162Base):
         pieces. The v2.2.159 correction is for the empty plan; the
         v2.2.162 correction is for the missing id. One call must get
         both.
+
+        v2.2.337. THE FAILED PIECE OWNS A FILE OF ITS OWN.
+
+        The harness's own piece is IN_QC for ``index.html``, so that file
+        is IN FLIGHT: a piece that is not over owns its file, and a plan
+        that writes it would give one file two owners. So the failed
+        piece writes ``app.js`` -- a file nothing else owns, that is on
+        disk, and that the reviewer rejected and whose bytes on disk are
+        still the ones they judged.
         """
+        (self.root / "companies" / self.cid / "workspace" / "jobs"
+         / self.task.id / "app.js").write_text(
+            "const grind = 'hard-coded';\n", encoding="utf-8")
         sub = Subtask.new(
             parent_id=self.task.id, assigned_to="Programmer",
             title="build it", final=True,
-            spec={"output_path": f"jobs/{self.task.id}/index.html"})
+            spec={"output_path": f"jobs/{self.task.id}/app.js"})
         sub.transition(SubtaskState.RUNNING, by="worker")
         sub.transition(SubtaskState.IN_QC, by="worker")
         sub.transition(SubtaskState.FAILED, by="QC",
