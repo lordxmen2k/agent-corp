@@ -5511,10 +5511,10 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.340 rows are empty because that run has not
-been taken yet. The v2.2.340 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.341 rows are empty because that run has not
+been taken yet. The v2.2.341 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.340** build, the build that moves on from the
+-- on the deployed **v2.2.341** build, the build that moves on from the
 defect the run before it found. A measurement is only worth taking on
 the build that ships.
 <!-- measurement:status END -->

@@ -99,6 +99,12 @@ PAIRS: list[tuple[str, str]] = [
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),
+    # v2.2.341: A PROVIDER'S WINDOW. The module that reads
+    # ``<PROVIDER>_CONTEXT_TOKENS`` and says how much of the window the
+    # prompt may take. The agent imports it at run time, so a module the
+    # image does not carry is a prompt that never fits -- and a local
+    # model server that refuses every long turn.
+    ("agentkernel/agentkernel/context_budget.py", f"{KERNEL}/context_budget.py"),
     ("agentkernel/agentkernel/prompts.py", f"{KERNEL}/prompts.py"),
     ("agentkernel/agentkernel/roster.py", f"{KERNEL}/roster.py"),
     ("agentkernel/agentkernel/tools.py", f"{KERNEL}/tools.py"),

@@ -15996,7 +15996,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.340** build -- the
+The final run is six briefs on the deployed **v2.2.341** build -- the
 build whose job list is sorted BY DATE AND TIME, NEWEST FIRST (and whose
 NULL pins sort with the unpinned ones), whose list can be searched and
 sorted either way, whose every shipped job carries a README, whose
@@ -16301,7 +16301,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.337**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.338**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.339**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.340**: not taken yet.
+* **v2.2.340**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.341**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is
