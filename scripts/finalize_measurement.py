@@ -532,17 +532,27 @@ RUNS: list[tuple[str, str | None]] = [
     # report file and no number to read: NO brief was scored, which is
     # not the same as a brief that scored zero.
     ("v2.2.339", None),
-    # v2.2.340: the run the documents are waiting for -- the customer's
+    # v2.2.340: the run that was NEVER TAKEN. The build it would have
+    # measured changed before it could start: the local-model experiment
+    # found a defect the cloud provider had never shown -- THE PROMPT MUST
+    # FIT THE PROVIDER (v2.2.341). The kernel's context ceiling was sized
+    # for a 512k window, so a 16k local server refused every long turn with
+    # HTTP 500 "Context size has been exceeded" and the job stalled with
+    # nothing on disk. Its report was never written, so there is no report
+    # file and no number to read: NO brief was scored, which is not the
+    # same as a brief that scored zero.
+    ("v2.2.340", None),
+    # v2.2.341: the run the documents are waiting for -- the customer's
     # Neuragreet brief FIRST and then the same five standard ones -- on
     # the build that carries every fix this measurement cycle found,
-    # including the three this build adds: THE GATE MUST SEE WHAT THE
-    # PLANNER SEES, A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT, and
-    # THE CI IS A COIN (so the gate that guards the measurement is itself
-    # a gate that can be trusted).
+    # including the four this build adds: THE GATE MUST SEE WHAT THE
+    # PLANNER SEES, A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT, THE CI
+    # IS A COIN (so the gate that guards the measurement is itself a gate
+    # that can be trusted), and THE PROMPT MUST FIT THE PROVIDER.
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.340", "evals/live-report-stress-v2340.json"),
+    ("v2.2.341", "evals/live-report-stress-v2341.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -690,14 +700,24 @@ UNREPORTED: dict[str, dict] = {
     # report file and no number to read: NO brief was scored, which is
     # not the same as a brief that scored zero.
     "v2.2.339": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.340: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start -- the local-model
+    # experiment found a defect the cloud provider had never shown: THE
+    # PROMPT MUST FIT THE PROVIDER (v2.2.341). The kernel's context
+    # ceiling was sized for a 512k window, so a 16k local server refused
+    # every long turn with HTTP 500 "Context size has been exceeded" and
+    # the job stalled with nothing on disk. The report was never written,
+    # so there is no report file and no number to read: NO brief was
+    # scored, which is not the same as a brief that scored zero.
+    "v2.2.340": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.340"
-FINAL_REPORT = "evals/live-report-stress-v2340.json"
+FINAL_LABEL = "v2.2.341"
+FINAL_REPORT = "evals/live-report-stress-v2341.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.340"
+FINAL_BUILD = "v2.2.341"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.

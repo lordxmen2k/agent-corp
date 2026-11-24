@@ -36,6 +36,7 @@ from .model_client import (
     classify_provider_error,
     is_connection_failure,
 )
+from . import context_budget
 from .prompts import build_system_prompt
 from .state import StateStore
 from .task_store import TaskStore
@@ -367,6 +368,23 @@ def _history_chars(history: list[dict[str, Any]]) -> int:
     return total
 
 
+def _tools_schema_chars(tools_schema: Any) -> int:
+    """The size of the tool schema, in characters.
+
+    v2.2.341. The schema goes on the wire WITH the messages, but it is
+    not part of the message list, so a budget that only counted the
+    messages would promise the provider room it does not have. The
+    COO's schema alone is 2,863 characters -- about 700 tokens -- and
+    on a 16k window that is room the prompt has to give up.
+    """
+    if not tools_schema:
+        return 0
+    try:
+        return len(json.dumps(tools_schema, ensure_ascii=False, default=str))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def max_history_chars() -> int:
     """How much history the kernel is willing to carry, in characters.
 
@@ -554,6 +572,30 @@ def _compact_history(history: list[dict[str, Any]],
     if _history_chars(history) <= limit:
         return history
 
+    # v2.2.341. THE ROLE PROMPT IS NOT CONTEXT.
+    #
+    # The compaction drops from the FRONT, and the system message IS the
+    # front: it is the role prompt -- what this agent IS. The compaction
+    # was measured dropping it: a context over the ceiling kept only a
+    # "context compacted" marker and the last message, and the model was
+    # left with no role at all.
+    #
+    # That was survivable on the cloud provider, where the ceiling is
+    # 60,000 characters and the context rarely reaches it. It is NOT
+    # survivable on a small local server, where the ceiling is reached
+    # on the very first long turn -- and there the model would be told
+    # to be the COO by a user message that says "context compacted".
+    #
+    # So the system message is taken OUT of the compaction: it is the
+    # one message that is never dropped, and it comes back out in front
+    # of whatever survives.
+    head: list[dict[str, Any]] = []
+    body = history
+    if str(history[0].get("role") or "") == "system":
+        head = [history[0]]
+        body = history[1:]
+    body_limit = max(0, limit - _history_chars(head))
+
     # v2.2.163. Rule 3 above ("keep the groups intact") was in the
     # DOCSTRING for a long time and not in the CODE. The code walked the
     # history message by message, so it could keep a tool result and
@@ -579,7 +621,7 @@ def _compact_history(history: list[dict[str, Any]],
     # So the compaction now works in GROUPS: an assistant message and
     # the tool results that answer it travel together, and a group is
     # never split.
-    groups = _history_groups(history)
+    groups = _history_groups(body)
 
     keep_from: int | None = None
     for gi, (start, group) in enumerate(groups):
@@ -587,7 +629,7 @@ def _compact_history(history: list[dict[str, Any]],
         if suffix and str(suffix[0].get("role") or "") == "tool":
             # An orphaned tool result: skip past it.
             continue
-        if _history_chars(suffix) <= limit:
+        if _history_chars(suffix) <= body_limit:
             keep_from = start
             break
     if keep_from is None:
@@ -599,12 +641,12 @@ def _compact_history(history: list[dict[str, Any]],
         # kilobytes is affordable, while a split group is not affordable
         # at ANY price -- it ends the turn. The old code kept the last
         # MESSAGE, which is how a tool result ended up on its own.
-        keep_from = groups[-1][0] if groups else len(history)
+        keep_from = groups[-1][0] if groups else len(body)
 
-    dropped = history[:keep_from]
-    kept = history[keep_from:]
+    dropped = body[:keep_from]
+    kept = body[keep_from:]
     if not dropped:
-        return kept
+        return head + kept
     marker = {
         "role": "user",
         "content": (
@@ -615,7 +657,7 @@ def _compact_history(history: list[dict[str, Any]],
             "are unchanged.]"
         ),
     }
-    return [marker] + kept
+    return head + [marker] + kept
 
 
 def _refusal_action_key(tc: Any, out: Any) -> str:
@@ -2718,7 +2760,7 @@ class Agent:
             # v2.2.131: keep the live context under the ceiling before
             # the call. The context grows inside a turn as the model
             # works, and every call re-sends all of it.
-            self._compact_context(ctx)
+            self._compact_context(ctx, tools_schema)
             for attempt in range(max_retries):
                 # v2.2.33: never start an attempt the turn cannot afford.
                 remaining = turn_budget - model_time_spent
@@ -6252,7 +6294,8 @@ class Agent:
         self.history.append(entry)
         ctx.append(entry)
 
-    def _compact_context(self, ctx: list[dict[str, Any]]) -> None:
+    def _compact_context(self, ctx: list[dict[str, Any]],
+                         tools_schema: list[dict[str, Any]] | None = None) -> None:
         """Keep the LIVE context under the history ceiling.
 
         v2.2.131. The context grows inside a turn as the model works.
@@ -6273,6 +6316,24 @@ class Agent:
         # break, not a size problem.
         ctx[:] = _repair_tool_calls(ctx)
         limit = max_history_chars()
+        # v2.2.341. THE PROMPT MUST FIT THE PROVIDER.
+        #
+        # The ceiling above is the KERNEL's: 60,000 characters, sized
+        # for a 512k-token cloud window. A provider with a small window
+        # -- a local llama.cpp server with 16,384 tokens -- refuses the
+        # request outright ("Context size has been exceeded"), the turn
+        # dies, and the job stalls with nothing on disk.
+        #
+        # So when the operator says how big this provider's window is
+        # (``<PROVIDER>_CONTEXT_TOKENS``), the prompt is trimmed to fit
+        # IT. The budget is per-PROVIDER, so a budget for the local
+        # server cannot shrink the cloud provider's ceiling, and a
+        # provider that did not say keeps the kernel's own behaviour
+        # exactly as it was.
+        budget = context_budget.prompt_char_budget(
+            self.config.preferred_model, _tools_schema_chars(tools_schema))
+        if budget:
+            limit = min(limit, budget)
         if _history_chars(ctx) <= limit:
             return
         compacted = _compact_history(ctx, limit)

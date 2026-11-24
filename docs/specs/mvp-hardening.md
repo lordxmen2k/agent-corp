@@ -14853,6 +14853,89 @@ something.
 tree** (`9d9a88d`), on the assertion that the script bounds its fan-out,
 and not on an import. On the fixed tree: 202 of 202 dashboard tests pass.
 
+### 10.248 THE PROMPT MUST FIT THE PROVIDER, AND THE ROLE PROMPT IS NOT CONTEXT (v2.2.341)
+
+**Problem. THE PRODUCT COULD NOT FINISH A JOB ON THE OWNER'S LOCAL MODEL.**
+
+The owner's own model server -- llama.cpp, `Ternary-Bonsai-2-27B-Q2_0`,
+CPU-only, a **16,384-token window** -- ran the whole crew through the product
+for the first time. The `custom` connection was filled and the product's own
+probe answered it (`ok: true`, `answered: true`, HTTP 200 in 1.3 s). A
+company was created whose every role resolved to the local model through an
+exact-twin Bot row, and a real work project was submitted to it.
+
+The CEO, Sales and CFO turns all ran on the local model -- 23,455 tokens,
+four calls, **zero cloud tokens**. Then the COO's turn came back:
+
+```
+HTTP/1.1 500 Internal Server Error
+model call transient error (attempt 1/4): Error code: 500 - Context size has been exceeded.
+```
+
+...four times, and the job sat at `coo_assigned` with **no files on disk** and
+no reason anybody could see.
+
+**WHY.** The kernel's context ceiling is **60,000 CHARACTERS**, and the
+kernel itself estimates that at ~24k tokens (2.5 chars per token) -- half
+again the whole window. The ceiling was sized for a 512k-token cloud
+provider, and the kernel had no idea that the provider in front of it had a
+16k window. The tool schema (2,863 characters for the COO) goes on the wire
+*with* the messages and was not counted at all.
+
+**THE RULE. THE KERNEL KNOWS WHICH PROVIDER IT IS TALKING TO, AND A
+PROVIDER'S WINDOW IS A FACT ABOUT THAT PROVIDER.**
+
+So the window is read from the environment -- `<PROVIDER>_CONTEXT_TOKENS` --
+and the prompt is trimmed to fit it **before** the request goes on the wire
+(`agentkernel/agentkernel/context_budget.py`).
+
+The name is per-PROVIDER on purpose: a budget for `custom` **cannot** touch
+MiniMax, because a MiniMax call never asks for the custom provider's
+budget. That is what makes it safe to set -- the local server's small window
+does not shrink the cloud provider's, and a provider that did not say keeps
+the kernel's own ceiling and the kernel's own behaviour exactly as it was.
+
+**THE ESTIMATE IS DELIBERATELY PESSIMISTIC.** A token is not a fixed number
+of characters. Measured on the owner's server: **2.44** chars/token for a
+short prompt, **4.38** for a long one, and the kernel's prompts are a mix of
+prose and JSON -- the expensive end. So the budget assumes the FEWEST
+characters per token (2.0): the estimate then over-counts tokens, the prompt
+is trimmed further than strictly necessary, and the request fits even when
+the ratio is at its worst. The tool schema comes out of the same window,
+because it goes on the wire with the messages.
+
+**THE ROLE PROMPT IS NOT CONTEXT.** The compaction drops from the FRONT, and
+the system message IS the front. Measured on the pre-fix tree: a context
+over the ceiling came back as `['user', 'user']` -- the role prompt gone,
+replaced by a "context compacted" note. The model was left with no role at
+all. That was survivable on a 512k cloud window, where the ceiling is rarely
+reached; it is not survivable on a 16k local one, where it is reached on the
+first long turn. The system message now comes out of the compaction and
+comes back in front of whatever survives.
+
+**A REQUEST THAT DOES NOT FIT IS NOT A HICCUP.** llama.cpp answers HTTP 500
+for a too-big prompt, and the old classifier filed that under `transient`:
+four retries of the same too-big request, four times the wait, and then a
+turn that died with no reason anybody could see. It is now `permanent` --
+the request is wrong, not the network -- so the turn ends with a nameable
+reason instead of a stall. A plain 500 with no other reason is still
+transient, because a plain 500 IS a hiccup.
+
+**Measured.**
+
+`agentkernel/tests/test_v2341_the_prompt_must_fit_the_provider.py` -- **3 of
+the 6 fail on the pre-fix tree** (`c76f2d0`), every one of them an
+`AssertionError` and not an import:
+
+| test | pre-fix | fixed |
+|---|---|---|
+| the role prompt survives the compaction | FAIL: `'system' not found in ['user', 'user']` | pass |
+| the prompt fits the window the provider said | FAIL: `60319 not less than or equal to 27852.0` | pass |
+| a context overflow is permanent, not transient | FAIL: `'transient' != 'permanent'` | pass |
+| a budget for one provider cannot shrink another | pass | pass |
+| a provider that did not say keeps the kernel's ceiling | pass | pass |
+| a plain 500 is still transient | pass | pass |
+
 ### 10.246 A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT, AND A VERDICT ON A DEAD BRANCH DOES NOT BRING IT BACK (v2.2.339)
 
 **Problem. THE JOB HAD ALL THIRTY FILES AND WAITED ON A NOTE THAT NAMED NO

@@ -1007,6 +1007,32 @@ _CONNECTION_CLASS_NAMES = frozenset({
 })
 
 
+#: The provider's own words for "this request does not fit my window".
+#:
+#: v2.2.341. Read off a LIVE answer -- llama.cpp's server says exactly
+#: "Context size has been exceeded. Increase the context size or enable
+#: context shift". The OpenAI-compatible shape says "maximum context
+#: length" or "context_length_exceeded".
+#:
+#: Why it matters: a request that does not fit is not a hiccup. It is
+#: the same mistake four times, and the kernel used to treat it as
+#: transient -- four retries of the same too-big prompt, four times the
+#: wait, and then a turn that died with no reason anybody could see.
+#: The prompt is now trimmed to fit the provider's window before it is
+#: sent (see ``agentkernel.context_budget``); this classification is
+#: what says so when one still does not fit.
+CONTEXT_OVERFLOW_PHRASES = (
+    "context size has been exceeded",
+    "exceeds the context",
+    "maximum context length",
+    "context_length_exceeded",
+    "context window exceeded",
+    "prompt is too long",
+    "reduce the length of the messages",
+    "too many tokens",
+)
+
+
 #: Message shapes that mean the request never reached the provider.
 _TRANSPORT_PHRASES = (
     "no address associated with hostname",
@@ -1117,6 +1143,15 @@ def classify_provider_error(exc: BaseException) -> str:
         return "periodic"
     if any(phrase in blob for phrase in INVALID_KEY_PHRASES):
         return "dead_key"
+    # v2.2.341. A PROMPT THAT DOES NOT FIT IS NOT A HICCUP.
+    #
+    # This comes BEFORE the status rule on purpose: llama.cpp answers
+    # HTTP 500 for a prompt that is too big, and the status rule would
+    # file that under "transient" -- four retries of the same too-big
+    # request, four times the wait, and then a turn that died with no
+    # reason anybody could see. The request is wrong, not the network.
+    if any(phrase in blob for phrase in CONTEXT_OVERFLOW_PHRASES):
+        return "permanent"
     if status is not None:
         if status in (408, 409, 429) or status >= 500:
             return "transient"
