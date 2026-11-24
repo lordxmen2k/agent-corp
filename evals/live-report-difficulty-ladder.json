@@ -1,0 +1,248 @@
+{
+  "summary": {
+    "briefs": 3,
+    "passed": 1,
+    "pass_rate": 0.3333,
+    "mean_total": 0.3333,
+    "dimensions": {
+      "contract": 0.3333,
+      "structure": 0.3333,
+      "substance": 0.3333,
+      "fidelity": 0.3333,
+      "completeness": 0.3333,
+      "constraints": 0.3333
+    }
+  },
+  "results": [
+    {
+      "id": "ridgeline-standfirst",
+      "title": "Write the standfirst for Ridgeline Coffee's spring menu",
+      "role": "Copywriter",
+      "scores": {
+        "contract": 1.0,
+        "structure": 1.0,
+        "substance": 1.0,
+        "fidelity": 1.0,
+        "completeness": 1.0,
+        "constraints": 1.0
+      },
+      "gates": {
+        "contract": true,
+        "structure": true,
+        "substance": true,
+        "fidelity": true,
+        "constraints": true
+      },
+      "failed_gates": [],
+      "total": 1.0,
+      "threshold": 0.8,
+      "passed": true,
+      "issues": [],
+      "words": 244,
+      "notes": {
+        "contract": "",
+        "structure": "",
+        "substance": "",
+        "fidelity": "",
+        "completeness": "",
+        "constraints": ""
+      },
+      "state": "done",
+      "thread_id": "5ed88864cfaa",
+      "task_id": "df8d3d92-ee25-4abf-84af-5d8ec7c7876e",
+      "timed_out": false,
+      "attached": false,
+      "grade": "SIMPLE",
+      "on_disk": {
+        "brief_id": "ridgeline-standfirst",
+        "task_id": "df8d3d92-ee25-4abf-84af-5d8ec7c7876e",
+        "declared_files": [
+          "ridgeline-standfirst.md"
+        ],
+        "present_files": 1,
+        "files": {
+          "ridgeline-standfirst.md": 1271
+        },
+        "extras": [
+          "README.md"
+        ],
+        "kernel_files": [
+          "deliverable.zip",
+          "deliverable.zip.manifest.json"
+        ],
+        "bytes": 1271,
+        "total": 1.0,
+        "passed": true,
+        "scores": {
+          "contract": 1.0,
+          "structure": 1.0,
+          "substance": 1.0,
+          "fidelity": 1.0,
+          "completeness": 1.0,
+          "constraints": 1.0
+        },
+        "gates": {
+          "contract": true,
+          "structure": true,
+          "substance": true,
+          "fidelity": true,
+          "constraints": true
+        },
+        "failed_gates": [],
+        "issues": [],
+        "words": 244
+      }
+    },
+    {
+      "id": "beaconform-invoice-checker",
+      "title": "Build Beacon & Form's offline invoice checker",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 3600s timeout; last state: working"
+      ],
+      "words": 0,
+      "state": "working",
+      "thread_id": "34c637b350c9",
+      "task_id": "c7bee7d6-ae06-4caf-9fc1-842d6f6a510a",
+      "timed_out": true,
+      "attached": false,
+      "grade": "MEDIUM",
+      "on_disk": {
+        "brief_id": "beaconform-invoice-checker",
+        "task_id": "c7bee7d6-ae06-4caf-9fc1-842d6f6a510a",
+        "declared_files": [
+          "beaconform-checker.html",
+          "beaconform-checker.css",
+          "beaconform-checker.js"
+        ],
+        "present_files": 3,
+        "files": {
+          "beaconform-checker.html": 5599,
+          "beaconform-checker.css": 14716,
+          "beaconform-checker.js": 24268
+        },
+        "extras": [
+          "contract-version/beaconform-checker.html",
+          "contract-version/selftest.py"
+        ],
+        "kernel_files": [
+          "deliverable.zip",
+          "deliverable.zip.manifest.json"
+        ],
+        "bytes": 44583,
+        "total": 1.0,
+        "passed": true,
+        "scores": {
+          "contract": 1.0,
+          "structure": 1.0,
+          "substance": 1.0,
+          "fidelity": 1.0,
+          "completeness": 1.0,
+          "constraints": 1.0
+        },
+        "gates": {
+          "contract": true,
+          "structure": true,
+          "substance": true,
+          "fidelity": true,
+          "constraints": true
+        },
+        "failed_gates": [],
+        "issues": [],
+        "words": 4980
+      }
+    },
+    {
+      "id": "nimbusdesk-saas",
+      "title": "Build NimbusDesk, a small customer-support SaaS",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the job did not ship before the 3600s timeout; last state: working"
+      ],
+      "words": 0,
+      "state": "working",
+      "thread_id": "5d3a2d093cd8",
+      "task_id": "fd7ad791-0836-466e-affc-c612544f1597",
+      "timed_out": true,
+      "attached": false,
+      "grade": "HARD",
+      "on_disk": {
+        "brief_id": "nimbusdesk-saas",
+        "task_id": "fd7ad791-0836-466e-affc-c612544f1597",
+        "declared_files": [
+          "nimbusdesk-app.html",
+          "nimbusdesk-app.css",
+          "nimbusdesk-app.js",
+          "nimbusdesk-schema.sql",
+          "nimbusdesk-api.md",
+          "nimbusdesk-readme.md"
+        ],
+        "present_files": 6,
+        "files": {
+          "nimbusdesk-app.html": 6892,
+          "nimbusdesk-app.css": 6608,
+          "nimbusdesk-app.js": 17556,
+          "nimbusdesk-schema.sql": 11000,
+          "nimbusdesk-api.md": 14638,
+          "nimbusdesk-readme.md": 5674
+        },
+        "extras": [
+          "__pycache__/build_package.cpython-312.pyc",
+          "build_package.py",
+          "nimbusdesk-verification.md"
+        ],
+        "kernel_files": [
+          ".revisions/build_package.v-1.py",
+          ".revisions/nimbusdesk-app.v-1.html",
+          ".revisions/nimbusdesk-schema.candidate-1.sql",
+          "deliverable.zip",
+          "deliverable.zip.manifest.json"
+        ],
+        "bytes": 62368,
+        "total": 1.0,
+        "passed": true,
+        "scores": {
+          "contract": 1.0,
+          "structure": 1.0,
+          "substance": 1.0,
+          "fidelity": 1.0,
+          "completeness": 1.0,
+          "constraints": 1.0
+        },
+        "gates": {
+          "contract": true,
+          "structure": true,
+          "substance": true,
+          "fidelity": true,
+          "constraints": true
+        },
+        "failed_gates": [],
+        "issues": [],
+        "words": 8090
+      }
+    }
+  ],
+  "note": "the difficulty ladder: three graded briefs run live, one at a time, through the real product path (POST /api/v2/threads -> dispatch -> the company -> the deliverable -> QC -> the package -> the score). Every row carries BOTH numbers: the runner's number, which scores a job only once it has SHIPPED, and the on-disk number, which scores what the company actually produced."
+}

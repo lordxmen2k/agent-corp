@@ -3985,6 +3985,173 @@ the 4 fail on the pre-fix tree** (`7bb6084`), and all three are
 | the response carries the queue wait | FAIL: the response has no `queued_seconds` | pass |
 | the model's own time is still charged | pass | pass |
 
+## The difficulty ladder -- three graded briefs, run live -- 2026-11-24
+
+**A BENCHMARK THAT ONLY MEASURES WHETHER THE ANSWER IS CORRECT CANNOT
+MEASURE WHETHER THE COMPANY CAN DO THE WORK.** Thirty-eight briefs, and not
+one of them asked for a product. So three were added -- a **SIMPLE** one
+file job, a **MEDIUM** three file tool with real arithmetic, and a **HARD**
+six file SaaS with a schema and two documents -- and they were run through
+the **real product path**, one at a time: `POST /api/v2/threads` ->
+dispatch -> the company -> the deliverable -> the QC -> the package -> the
+score. The report is `evals/live-report-difficulty-ladder.json`, and the
+long form is [11.18] in the spec.
+
+**THE THREE BRIEFS ARE IN THE PERMANENT SET.** They carry the same contract
+as the rest: a rubric checkable without a model, a reference deliverable
+that scores **1.000**, and a defect that **breaks a gate** (0.667, 0.700
+and 0.700), so each can still fail. CI's fixture gate now proves all
+forty-one are satisfiable, and `scripts/eval_benchmark.py --strict` proves
+all forty-one can still fail.
+
+**THE REFERENCE DELIVERABLES ARE EXECUTED, NOT JUST READ.** A rubric that
+checks for strings scores a reference whose arithmetic is wrong. So the two
+references with logic were **run** -- their own JavaScript, against a DOM
+stub, in Node -- and their arithmetic asserted: 1,200.00 + 300.00 =
+1,500.00, tax at 8.25% is 123.75, the total is 1,623.75, a total that
+disagrees by more than a cent reads as a **Mismatch** naming both figures,
+and a malformed invoice number is refused in plain words. Team at five seats
+is $145.00, Scale at twenty is $1,980.00, Starter is $0.00, a reload keeps
+the data. The SQL schema was **executed against an in-memory SQLite
+database** and took a row through each of its three tables. **61 checks, 0
+failures.**
+
+**THE LADDER FOUND THREE BRIEFS THAT GATED ON SOMETHING THEIR PROSE NEVER
+SAID, AND EVERY ONE OF THEM WAS FIXED BEFORE IT WAS MEASURED AGAIN.**
+
+| brief | what the rubric wanted | what the brief said | the cost |
+|---|---|---|---|
+| `ridgeline-standfirst` | 120 words | nothing | a good, complete, on-brief standfirst of **114 words was FAILED** |
+| `nimbusdesk-saas` | the literal `audit_log` | "three tables" | a table called `audit_entries` would have been failed for a spelling the brief never gave |
+| `nimbusdesk-saas` | the literal `/api/customers` | "names the endpoints" | a document that said so, and explained why, was failed for not guessing a prefix |
+
+The first pass of the SIMPLE brief scored **0.9925** and was **FAILED** on
+the substance gate for those 114 words. The brief now states the floor.
+**The second pass shipped and scored 1.000**, in 4.2 minutes, 244 words,
+and the first pass is kept under its own name
+(`evals/live-report-difficulty-ladder-firstpass.json`) so the two are never
+confused.
+
+**THE MEDIUM BRIEF DEADLOCKED, AND NOTHING IN THE PRODUCT NOTICED.** The
+job sat at `coo_assigned` for **four minutes and forty-three seconds**: the
+COO woke, its model call answered **200 OK**, and its turn **never ended**
+-- there is no `turn ended` line for that COO anywhere in the company's log
+and no traceback, because the agent loop logs both when they happen. The
+auto-deliver watchdog said *"no subtasks and no workspace files; skipping"*
+every fifteen seconds, and the stall watchdog never fired because its rule
+is about a piece that is `running`, and **no piece was ever created**.
+
+**THE CUSTOMER'S OWN `resume` RECOVERED IT IN TWENTY SECONDS.**
+`POST /api/v2/threads/{id}/resume` -- the route a customer uses for a job
+that stopped -- put the task `coo_assigned -> in_progress`, and the
+**Programmer**, alive and idle the whole time, wrote the files. The QC then
+passed the HTML and the JS and **failed the CSS for a real cross-file
+defect**: the JavaScript writes `data-state="good"` while the stylesheet
+keyed its colour rules to `[data-state="ok"]`, so **a passing invoice's
+field messages never turned green**. A rubric that checks for the string
+`8.25` would never have found that; the reviewer did, in one pass, and
+named the fix.
+
+**THE PLAN INVENTED A CONTRACT THE CUSTOMER NEVER GAVE, AND THE REVIEWER
+ENFORCED IT AGAINST THE WORKER.** The brief specifies no ids and no class
+names at all. The COO's plan invented twenty-eight of them and told the
+Designer to use them *"EXACTLY"* and *"do not rename any listed one"* --
+and the QC failed the HTML for not honouring a contract the customer never
+gave, with a fix that renamed the worker's own ids. The HTML was on disk
+**before** the plan existed. **The piece count went from three to twelve,
+and the HTML and the JavaScript were rewritten after they had already
+passed QC.** A requirement that appears after the work, from a plan the
+customer never saw, and is enforced as if it were the customer's, is not a
+contract -- it is a second brief, written by the company, and enforced
+against the company.
+
+**THE HARD BRIEF RAN THE REVIEW LOOP FOR AN HOUR, WITH TWENTY-FIVE PIECES
+FOR SIX FILES.** The MEDIUM job went from three pieces to twelve; the HARD
+job's piece count reached **twenty-five**. One of those pieces was not a
+file at all -- it was dispatched to the Engineer as *"REPORT ONLY. Do not
+create, edit, write or delete any file in the job folder"*, because the
+`read_file` shim truncates at roughly 8 KB and the worker could not see the
+tail of its own stylesheet. **The kernel solved a real problem and paid for
+it with a piece.**
+
+**AND THE WORKER'S FILE WAS CUT OFF IN THE MIDDLE.** The Programmer wrote
+`nimbusdesk-app.js` and it ended with **four unclosed brackets**. The
+whole-file reader saw it at once -- *"declared file nimbusdesk-app.js is on
+disk but is not a whole file ... it ends with 4 unclosed bracket(s)"* -- and
+the auto-deliver watchdog logged *"task d7cab996 is missing the declared
+file(s) ['nimbusdesk-app.js']; skipping"*. **The file was on disk. The
+wording was imprecise and the decision was correct:** a truncated file is
+not the deliverable, and shipping it would have shipped JavaScript that
+cannot parse. The ask was capped -- *"Programmer asked 3 time(s) ... and the
+worker never produced them -- failing the piece instead of asking again"* --
+and the cap ended in a STATE. The kernel refused the QC-rejected bytes
+again: *"hand-off on disk REFUSED ... the version the QC REJECTED (content
+hash `b51f580df1cf0b8ffd22875cae9de9c4`)"*.
+
+**THE RUNNER'S NUMBER AND THE ON-DISK NUMBER ARE DIFFERENT NUMBERS, AND
+BOTH ARE STATED.** The runner scores a job only once it has **SHIPPED**, so
+a job that never closes scores 0.000 and says why; the on-disk diagnostic
+scores what the company actually produced, with the same rubric. The MEDIUM
+job: **0.000** from the runner, **1.000** on disk -- all three declared
+files, 44,583 bytes against a 4,500-byte floor, plus two undeclared extras
+the worker shipped for itself. The HARD job's first pass: **0.000** from the
+runner, **0.700** on disk -- six files and 93,042 bytes, with the one
+failing gate being the unstated `/api` prefix above.
+
+**THE SIX BRIEFS THAT PREDATE THE LADDER AND DISAGREE WITH THEIR OWN
+RUBRICS ARE NAMED, NOT FIXED.** `bolt-brand-voice` (prose 300, rubric
+400), `reconcile-wallet-docs` (300 against 400), `pawpal-emails` (300
+against 350), `tico-logo` (no word count against 400),
+`miratent-translation` (none against 100) and `neuragreet-system-spec`
+(none against 800). Their prose is what the shipped reports measured --
+`neuragreet-system-spec` is in seven of them, the FINAL one among them --
+so the fix belongs to a release that re-measures them. **They are listed,
+with the number that has to move, in
+`evals/tests/test_the_brief_says_what_its_rubric_gates_on.py`, which fails
+if the list grows, if a brief is fixed and the list is not updated, or if
+any other brief breaks the rule.** That test **fails on the tree before
+this release**, on assertions, naming `ridgeline-standfirst` and
+`nimbusdesk-saas`.
+
+**THE HARD BRIEF WAS RUN AGAIN WITH THE CORRECTED BRIEF, AND IT FOUND TWO
+MORE CHECKS THAT WERE STRICTER THAN THE BRIEF.** The re-run produced the
+same six files -- and its API document says `GET /api/customers`,
+`POST /api/customers` and `PATCH /api/customers`, so the third unstated
+rule was the cause and not the worker. The job still did not close: the
+piece count reached **twenty-five for six files** and the job was still
+`working` at the timeout. The first scoring of those bytes was **0.550**,
+and **both** failing gates were the benchmark's, not the company's:
+
+| the gate | what it said | whose fault |
+|---|---|---|
+| `fidelity` | *"contains banned phrase: 'placeholder'"* | the benchmark's |
+| `constraints` | *"nimbusdesk-readme.md must match '(?i)localStorage'"* | the benchmark's |
+
+The fidelity gate read an HTML attribute -- `<input ... placeholder="Acme
+Support">` -- as an unfilled template. The set already says how that is
+handled: the **lumigreet** brief, whose deliverable is a real app, does NOT
+ban `placeholder`, and neither does the **Programmer's role card**
+(`[TODO, FIXME, NotImplementedError]`). The word is banned for prose, where
+it means an unfilled field, and not for markup, where it is an attribute
+NAME; the kernel's always-on template-slot rule is untouched. The
+constraints gate demanded the camelCase token `localStorage` in a README
+whose requirement was to say *where the data is kept*, and the worker's
+README says *"the browser's local storage"*. **Neither change moves a bar
+the brief set; both move a check toward the brief.** The same bytes,
+re-scored, are **1.000** -- and **the runner's number did not move, and it
+is the one that matters most: the job still did not ship.** The worker also
+shipped **three files the brief never named**, one of them a package
+builder -- and the kernel builds the package.
+
+**THE MEASUREMENT TOOLING LOST ITS OWN EVIDENCE, AND THAT IS PART OF THE
+MEASUREMENT.** The company log is truncated when its runtime restarts, so
+the byte offset the driver took pointed past the end of the file and two of
+the three windows came back **zero bytes** -- which reads as "nothing
+happened" when thirty megabytes happened. The driver now falls back to the
+tail of the log and says so in the first line of the file it writes. **A
+missing measurement is not a zero, and a missing window is not an empty
+job.**
+
 ## The final run -- v2.2.343 -- v2.2.344 -- 2026-11-24
 
 **THE FINAL RUN WAS TAKEN. IT FOUND FOUR DEADLOCKS, AND ALL FOUR ARE THE SAME

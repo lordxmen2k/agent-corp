@@ -1,0 +1,210 @@
+/* Beacon & Form — invoice checker.
+   The tool runs from the filesystem: no build step, no web fonts, no calls
+   out of the page. */
+
+:root {
+  --ink: #1d2327;
+  --ink-soft: #55636b;
+  --paper: #fbfaf7;
+  --panel: #ffffff;
+  --rule: #d8d4cb;
+  --accent: #1f5f4b;
+  --accent-soft: #e6f0eb;
+  --warn: #8a3a12;
+  --warn-soft: #fbeee5;
+  --measure: 42rem;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 2rem 1rem 4rem;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.sheet {
+  max-width: var(--measure);
+  margin: 0 auto;
+}
+
+.sheet__head h1 {
+  margin: 0 0 0.4rem;
+  font-size: 1.9rem;
+  letter-spacing: -0.01em;
+}
+
+.sheet__lede {
+  margin: 0 0 2rem;
+  color: var(--ink-soft);
+}
+
+.form {
+  display: grid;
+  gap: 1.1rem;
+  padding: 1.4rem;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+}
+
+.field {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.field--wide {
+  grid-column: 1 / -1;
+}
+
+label {
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+input,
+textarea {
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+
+textarea {
+  resize: vertical;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 0.92rem;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+button:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.field__hint {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+}
+
+.actions {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+button {
+  padding: 0.6rem 1.1rem;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.button--quiet {
+  background: transparent;
+  border-color: var(--rule);
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+.results {
+  margin-top: 1.6rem;
+  padding: 1.4rem;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+}
+
+.results h2 {
+  margin: 0 0 0.8rem;
+  font-size: 1.1rem;
+}
+
+.verdict {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.verdict--bad {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.totals {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.totals caption {
+  text-align: left;
+  font-weight: 600;
+  padding-bottom: 0.4rem;
+}
+
+.totals th,
+.totals td {
+  padding: 0.45rem 0.2rem;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+}
+
+.totals td {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.totals__grand th,
+.totals__grand td {
+  border-bottom: none;
+  border-top: 2px solid var(--rule);
+  font-weight: 700;
+}
+
+.mismatch {
+  margin: 0.9rem 0 0;
+  padding: 0.6rem 0.8rem;
+  border-radius: 6px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.mismatch:empty {
+  display: none;
+}
+
+@media (max-width: 34rem) {
+  body {
+    padding: 1rem 0.75rem 3rem;
+  }
+
+  .form,
+  .results {
+    padding: 1rem;
+  }
+
+  .actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

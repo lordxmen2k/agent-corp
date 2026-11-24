@@ -119,7 +119,7 @@ CONSTRAINT_KEYS = (
 # ---- briefs -------------------------------------------------------------
 
 def load_briefs(path: Path | str | None = None) -> list[dict[str, Any]]:
-    """The eval set: 38 briefs, every one of them able to fail."""
+    """The eval set: 41 briefs, every one of them able to fail."""
     p = Path(path) if path else BRIEFS_PATH
     data = json.loads(p.read_text(encoding="utf-8"))
     briefs = data["briefs"] if isinstance(data, dict) else data

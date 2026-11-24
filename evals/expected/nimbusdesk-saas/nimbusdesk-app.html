@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NimbusDesk</title>
+<link rel="stylesheet" href="nimbusdesk-app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar__brand">
+    <span class="topbar__mark">N</span>
+    <span class="topbar__name">NimbusDesk</span>
+  </div>
+  <p class="topbar__tagline">Customer support, on one screen.</p>
+</header>
+
+<main class="wrap">
+
+  <section class="plans" aria-labelledby="plans-heading">
+    <h2 id="plans-heading">Subscription plans</h2>
+    <ul class="plans__list">
+      <li class="plan" data-plan="Starter">
+        <h3>Starter</h3>
+        <p class="plan__price">$0</p>
+        <p class="plan__detail">1 seat. A shared inbox and nothing else.</p>
+      </li>
+      <li class="plan" data-plan="Team">
+        <h3>Team</h3>
+        <p class="plan__price">$29</p>
+        <p class="plan__detail">$29 a seat a month, 5 seats included.</p>
+      </li>
+      <li class="plan" data-plan="Scale">
+        <h3>Scale</h3>
+        <p class="plan__price">$99</p>
+        <p class="plan__detail">$99 a seat a month, 20 seats included.</p>
+      </li>
+    </ul>
+  </section>
+
+  <section class="panel" aria-labelledby="add-heading">
+    <h2 id="add-heading">Add a customer</h2>
+    <form id="customer-form" class="customer-form" novalidate>
+      <div class="field">
+        <label for="customer-name">Name</label>
+        <input id="customer-name" name="name" type="text" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="customer-email">Email</label>
+        <input id="customer-email" name="email" type="email" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="customer-plan">Subscription</label>
+        <select id="customer-plan" name="plan">
+          <option value="Starter">Starter</option>
+          <option value="Team">Team</option>
+          <option value="Scale">Scale</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="customer-seats">Seats</label>
+        <input id="customer-seats" name="seats" type="number" min="1" value="1"
+               inputmode="numeric">
+      </div>
+      <div class="field field--wide">
+        <button type="submit" id="add-button">Add customer</button>
+        <span id="form-error" class="form-error"></span>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel" aria-labelledby="customers-heading">
+    <h2 id="customers-heading">Customers</h2>
+    <p class="panel__note" id="customers-summary">No customers yet.</p>
+    <table class="customers" id="customers-table">
+      <caption>Active customers</caption>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Email</th>
+          <th scope="col">Subscription</th>
+          <th scope="col">Seats</th>
+          <th scope="col">Monthly</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="customers-body">
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel" aria-labelledby="archived-heading">
+    <h2 id="archived-heading">Archived customers</h2>
+    <p class="panel__note" id="archived-summary">Nothing archived yet.</p>
+    <table class="customers" id="archived-table">
+      <caption>Archived customers</caption>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Email</th>
+          <th scope="col">Subscription</th>
+          <th scope="col">Archived</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="archived-body">
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel" aria-labelledby="audit-heading">
+    <h2 id="audit-heading">Audit log</h2>
+    <p class="panel__note">
+      Every add and every archive is written here with the time it happened.
+    </p>
+    <ol class="audit" id="audit-list">
+    </ol>
+  </section>
+
+  <section class="panel panel--quiet" aria-labelledby="data-heading">
+    <h2 id="data-heading">Data</h2>
+    <p class="panel__note">
+      Customers, subscriptions and the audit log live in this browser, so a
+      reload keeps them.
+    </p>
+    <div class="actions">
+      <button type="button" id="reset-button" class="button--quiet">
+        Reset the data
+      </button>
+    </div>
+  </section>
+
+</main>
+<script src="nimbusdesk-app.js"></script>
+</body>
+</html>

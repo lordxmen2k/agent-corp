@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beacon &amp; Form — invoice checker</title>
+<link rel="stylesheet" href="beaconform-checker.css">
+</head>
+<body>
+<main class="sheet">
+  <header class="sheet__head">
+    <h1>Invoice checker</h1>
+    <p class="sheet__lede">
+      Type an invoice header and its line items. The checker tells you
+      whether the invoice number is well formed, works out the subtotal, the
+      tax and the total, and says so when the total you were given does not
+      agree with the one the lines add up to.
+    </p>
+  </header>
+
+  <form id="invoice-form" class="form" novalidate>
+    <div class="field">
+      <label for="invoice-number">Invoice number</label>
+      <input id="invoice-number" name="invoice-number" type="text"
+             autocomplete="off" spellcheck="false">
+      <p class="field__hint" id="invoice-number-hint">
+        The format is INV-YYYY-NNNN: four digits for the year, then four
+        digits for the number.
+      </p>
+    </div>
+
+    <div class="field">
+      <label for="customer">Customer</label>
+      <input id="customer" name="customer" type="text" autocomplete="off">
+    </div>
+
+    <div class="field">
+      <label for="tax-rate">Tax rate, per cent</label>
+      <input id="tax-rate" name="tax-rate" type="text" inputmode="decimal"
+             value="8.25" autocomplete="off">
+      <p class="field__hint" id="tax-rate-hint">
+        The rate Beacon &amp; Form charges on every invoice. It is 8.25 per
+        cent by default.
+      </p>
+    </div>
+
+    <div class="field field--wide">
+      <label for="line-items">Line items</label>
+      <p class="field__hint" id="line-items-hint">
+        One item per line, as: description, amount. For example:
+        Design retainer, 1200.00
+      </p>
+      <textarea id="line-items" name="line-items" rows="7" spellcheck="false"
+                aria-describedby="line-items-hint"></textarea>
+    </div>
+
+    <div class="field field--wide">
+      <label for="stated-total">Total as it was sent to the customer</label>
+      <input id="stated-total" name="stated-total" type="text"
+             inputmode="decimal" autocomplete="off">
+    </div>
+
+    <div class="actions">
+      <button type="submit" id="check-button">Check the invoice</button>
+      <button type="reset" id="clear-button" class="button--quiet">Clear</button>
+    </div>
+  </form>
+
+  <section id="results" class="results" aria-live="polite">
+    <h2>What the checker found</h2>
+    <p id="number-verdict" class="verdict">No invoice number has been checked yet.</p>
+    <table id="totals" class="totals">
+      <caption>Totals</caption>
+      <tbody>
+        <tr>
+          <th scope="row">Subtotal</th>
+          <td id="subtotal">&mdash;</td>
+        </tr>
+        <tr>
+          <th scope="row">Tax at <span id="tax-rate-shown">8.25</span> per cent</th>
+          <td id="tax">&mdash;</td>
+        </tr>
+        <tr class="totals__grand">
+          <th scope="row">Total</th>
+          <td id="total">&mdash;</td>
+        </tr>
+      </tbody>
+    </table>
+    <p id="mismatch" class="mismatch"></p>
+  </section>
+</main>
+<script src="beaconform-checker.js"></script>
+</body>
+</html>

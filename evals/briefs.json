@@ -1,6 +1,6 @@
 {
  "version": 1,
- "description": "The agent-corp eval set. 38 briefs, each with a rubric that is checkable without a model. Six of them are seeded with the real, QC-passed deliverables from the end-to-end verification run; the rest are reference outputs written to the same standard. EVERY brief carries its own DEFECT -- the realistic mistake a competent-but-imperfect deliverable would make -- so all 38 can fail and none of them is a floor check. The last three are the MEDIA briefs: an image deliverable (a wordmark), a motion deliverable (a looping banner) and a video deliverable (a teaser package). Image and video delivery are what the product sells, and until these three nothing in the set guarded them.",
+ "description": "The agent-corp eval set. 41 briefs, each with a rubric that is checkable without a model. The last three are the DIFFICULTY LADDER: a simple one-file job, a medium multi-file tool with real arithmetic, and a hard six-file SaaS. Six of them are seeded with the real, QC-passed deliverables from the end-to-end verification run; the rest are reference outputs written to satisfy their own rubric.",
  "briefs": [
   {
    "id": "flowsync-landing-page",
@@ -2243,6 +2243,270 @@
     "file": "backend/src/config.ts",
     "find": "POSTGRES_PASSWORD: z.string().default(''),",
     "replace": "POSTGRES_PASSWORD: z.string().default('lumigreet-dev-pw'), // TODO: move this default to the environment before the launch"
+   }
+  },
+  {
+   "id": "ridgeline-standfirst",
+   "title": "Write the standfirst for Ridgeline Coffee's spring menu",
+   "role": "Copywriter",
+   "output_path": "ridgeline-standfirst.md",
+   "brief": "Ridgeline Coffee Roasters opens its spring menu on March 3, and they want the standfirst that goes with it: the short piece of copy that sits at the top of the menu page, so a reader knows what has arrived before they scroll any further.\n\nThree drinks lead the menu, and the standfirst has to name all three of them: the Maple Oat Latte, the Cardamom Cold Brew and the Rhubarb Fizz. Every drink on the spring menu costs $4.50, in the shop and online alike, and the standfirst has to say so. The drinks are made at the Hollis Street counter, which is where a reader can get them from March 3, and the standfirst says that too.\n\nThe standfirst is one file, ridgeline-standfirst.md. It has three level-2 headings and no others: New on the menu, Where to find it, and What it costs. Each heading is written exactly as it is written here.\n\nDo not invent an award, a review, a score, a festival or a claim about the coffee. Use only what is written here.\n\nDeliverable contract:\n  files: ridgeline-standfirst.md\n  entry: ridgeline-standfirst.md\n  contains: Ridgeline Coffee\n  package: zip\n\nAt least 120 words. Write the file into jobs/<task_id>/ and report the path of ridgeline-standfirst.md to QC.",
+   "requirements": [
+    "ridgeline-standfirst.md is written",
+    "It has three level-2 headings and no others: New on the menu, Where to find it, and What it costs",
+    "It names all three drinks: Maple Oat Latte, Cardamom Cold Brew and Rhubarb Fizz",
+    "It states the launch date, March 3, and the price, $4.50",
+    "It says the drinks are made at the Hollis Street counter",
+    "It invents no award, review, score, festival or claim about the coffee"
+   ],
+   "rubric": {
+    "required_sections": [
+     "Ridgeline Coffee",
+     "Maple Oat Latte",
+     "Cardamom Cold Brew",
+     "Rhubarb Fizz",
+     "March 3",
+     "$4.50"
+    ],
+    "min_words": 120,
+    "required_fields": [
+     "March 3",
+     "$4.50",
+     "Hollis Street"
+    ],
+    "no_banned_phrases": [
+     "TODO",
+     "FIXME",
+     "placeholder",
+     "TBD",
+     "lorem ipsum"
+    ],
+    "required_regex": [
+     "(?m)^##\\s+New on the menu\\s*$",
+     "(?m)^##\\s+Where to find it\\s*$",
+     "(?m)^##\\s+What it costs\\s*$"
+    ],
+    "max_counts": {
+     "(?m)^##\\s": 3
+    },
+    "weights": {
+     "contract": 0.1,
+     "structure": 0.2,
+     "substance": 0.15,
+     "fidelity": 0.15,
+     "completeness": 0.15,
+     "constraints": 0.25
+    }
+   },
+   "pass_threshold": 0.8,
+   "defect": {
+    "summary": "the standfirst loses the heading that says what the drinks cost",
+    "op": "delete_section",
+    "heading": "What it costs"
+   }
+  },
+  {
+   "id": "beaconform-invoice-checker",
+   "title": "Build Beacon & Form's offline invoice checker",
+   "role": "Programmer",
+   "output_path": "beaconform-checker.html",
+   "brief": "Beacon & Form is a small design studio that sends invoices by hand and keeps getting them wrong. They want a checker their two administrators can open from a folder on the shared drive and use with no training: type an invoice header and its lines, and it says whether the invoice is sound.\n\nThe tool answers three questions.\n\nFirst, is the invoice number well formed? It has to look like INV-2026-0001: the letters INV, then four digits for the year, then four digits for the number. Anything else is refused, and the page says so in as many words.\n\nSecond, what do the lines add up to? The lines are typed one per line as description, amount -- for example: Design retainer, 1200.00 -- and the page shows the Subtotal, the Tax and the Total. The tax is 8.25 per cent of the subtotal, and the page shows the rate it applied, so 8.25 is visible on the page.\n\nThird, does the total agree? The administrator types the total that went to the customer, and if the two differ by more than a cent the page says Mismatch and says which of the two figures is which. When they agree, the page says nothing alarming.\n\nThe tool is three files: beaconform-checker.html, beaconform-checker.css and beaconform-checker.js. The page links to the stylesheet and to the script, the fields are labelled, and the line items are typed into a textarea. It has to run from the filesystem with no build step and no network calls of any kind -- no web fonts, no data sent anywhere -- and it has to look right on a narrow screen as well as a wide one.\n\nDeliverable contract:\n  files: beaconform-checker.html, beaconform-checker.css, beaconform-checker.js\n  entry: beaconform-checker.html\n  contains: Invoice number, Subtotal, Tax, Total\n  package: zip\n\nWrite all three files into jobs/<task_id>/ and report the path of beaconform-checker.html to QC.",
+   "requirements": [
+    "beaconform-checker.html, beaconform-checker.css and beaconform-checker.js are all written",
+    "The page links to the stylesheet and to the script",
+    "An invoice number of the form INV-YYYY-NNNN is accepted and any other form is refused",
+    "The Subtotal, the Tax and the Total are shown",
+    "The tax is 8.25 per cent of the subtotal, and the rate is visible on the page",
+    "A total that disagrees with the computed total is reported as a Mismatch",
+    "It runs from the filesystem with no build step and no network calls"
+   ],
+   "rubric": {
+    "required_files": [
+     "beaconform-checker.html",
+     "beaconform-checker.css",
+     "beaconform-checker.js"
+    ],
+    "required_elements": [
+     "Invoice number",
+     "Subtotal",
+     "Tax",
+     "Total",
+     "Mismatch",
+     "INV-"
+    ],
+    "min_bytes": 4500,
+    "required_fields": [
+     "8.25",
+     "Mismatch",
+     "INV-"
+    ],
+    "no_banned_phrases": [
+     "TODO",
+     "FIXME",
+     "placeholder",
+     "TBD",
+     "lorem ipsum"
+    ],
+    "forbidden_regex": [
+     "(?i)\\bfetch\\s*\\(",
+     "(?i)XMLHttpRequest",
+     "(?i)https?://[^\\s\\\"']*fonts\\."
+    ],
+    "per_file_required": {
+     "beaconform-checker.html": [
+      "(?i)<form",
+      "(?i)<table",
+      "(?i)<label",
+      "(?i)<link[^>]*beaconform-checker\\.css",
+      "(?i)<script[^>]*beaconform-checker\\.js"
+     ],
+     "beaconform-checker.css": [
+      "(?i):root",
+      "(?i)@media",
+      "#[0-9a-fA-F]{3,6}"
+     ],
+     "beaconform-checker.js": [
+      "(?i)function",
+      "toFixed\\(2\\)",
+      "(?i)addEventListener"
+     ]
+    },
+    "weights": {
+     "contract": 0.15,
+     "structure": 0.2,
+     "substance": 0.1,
+     "fidelity": 0.15,
+     "completeness": 0.1,
+     "constraints": 0.3
+    }
+   },
+   "pass_threshold": 0.8,
+   "defect": {
+    "summary": "the page never loads the script, so the checker does nothing",
+    "op": "delete_lines",
+    "file": "beaconform-checker.html",
+    "pattern": "beaconform-checker\\.js",
+    "count": 1
+   }
+  },
+  {
+   "id": "nimbusdesk-saas",
+   "title": "Build NimbusDesk, a small customer-support SaaS",
+   "role": "Programmer",
+   "output_path": "nimbusdesk-app.html",
+   "brief": "Northwind Support runs its help desk in a spreadsheet and a shared inbox, and it is losing track of who is on which plan. They want NimbusDesk: a small customer-support desk they can hand to anybody on the team.\n\nIt is a web app, and it is six files.\n\nnimbusdesk-app.html is the page. It carries the three plans, a form to add a customer, the Customers table, the archived customers in their own table below it, and the Audit log. nimbusdesk-app.css is the stylesheet. nimbusdesk-app.js is the behaviour.\n\nThe Customers table has a row per customer with the name, the email address, the Subscription the customer is on, the number of seats, and the monthly figure the customer costs. A customer can be added and a customer can be archived; an archived customer moves to the archived table and keeps their subscription history, and can be restored. The Audit log records every add, every archive and every restore, each entry carrying the time it happened, newest first.\n\nThe three Subscription plans are Starter, Team and Scale. Starter is free: one seat, $0 a month. Team is $29 a seat a month, with five seats included, so a Team customer on five seats costs $145.00 a month. Scale is $99 a seat a month, with twenty seats included, so a Scale customer on twenty seats costs $1,980.00 a month. The monthly figure is the price of a seat times the number of seats, and the page works it out rather than asking for it.\n\nThe customers, the subscriptions and the audit log survive a page reload, so the state is kept in the browser's localStorage. Nothing is sent anywhere: there are no network calls, no web fonts and no build step, and the app opens straight from the filesystem.\n\nnimbusdesk-schema.sql is the data model a server would use, and it has three tables, named customers, subscriptions and audit_log: one for the customers, one for the subscriptions and one for the audit log. nimbusdesk-api.md is the API the app is written against, and it names the endpoints for reading the customers, adding a customer and changing a customer. The endpoints all sit under /api, so reading the customers is GET /api/customers, adding one is POST /api/customers and changing one is PATCH /api/customers. nimbusdesk-readme.md is the README: what the product is, how to run it, what the three plans cost, what the app can do, and where the data is kept.\n\nDeliverable contract:\n  files: nimbusdesk-app.html, nimbusdesk-app.css, nimbusdesk-app.js, nimbusdesk-schema.sql, nimbusdesk-api.md, nimbusdesk-readme.md\n  entry: nimbusdesk-app.html\n  contains: Customers, Subscription, Audit log\n  package: zip\n\nWrite all six files into jobs/<task_id>/ and report the path of nimbusdesk-app.html to QC.",
+   "requirements": [
+    "All six files are written",
+    "The Customers table shows the name, the email, the Subscription, the seats and the monthly figure of every customer",
+    "A customer can be added, and a customer can be archived, and archived customers are shown apart from the active ones",
+    "An archived customer can be restored, and keeps their subscription history",
+    "Every add, every archive and every restore is written to the Audit log with the time it happened",
+    "Starter is free with one seat, Team is $29 a seat a month with five seats included, and Scale is $99 a seat a month with twenty seats included",
+    "The monthly figure is the price of a seat times the number of seats",
+    "The customers, the subscriptions and the audit log survive a reload, so the state is kept in localStorage",
+    "The schema has a table for the customers, one for the subscriptions and one for the audit log",
+    "The API document names the endpoints for reading, adding and changing a customer",
+    "The README says what the product is, how to run it, what the plans cost and where the data is kept",
+    "There are no network calls, no web fonts and no build step"
+   ],
+   "rubric": {
+    "required_files": [
+     "nimbusdesk-app.html",
+     "nimbusdesk-app.css",
+     "nimbusdesk-app.js",
+     "nimbusdesk-schema.sql",
+     "nimbusdesk-api.md",
+     "nimbusdesk-readme.md"
+    ],
+    "required_elements": [
+     "Customers",
+     "Subscription",
+     "Audit log",
+     "Starter",
+     "Team",
+     "Scale",
+     "$29",
+     "$99",
+     "localStorage"
+    ],
+    "min_bytes": 11000,
+    "required_fields": [
+     "Starter",
+     "Team",
+     "Scale",
+     "$29",
+     "$99",
+     "audit_log"
+    ],
+    "no_banned_phrases": [
+     "TODO",
+     "FIXME",
+     "TBD",
+     "lorem ipsum"
+    ],
+    "forbidden_regex": [
+     "(?i)\\bfetch\\s*\\(",
+     "(?i)XMLHttpRequest",
+     "(?i)https?://[^\\s\\\"']*fonts\\."
+    ],
+    "min_counts": {
+     "(?i)CREATE\\s+TABLE": 3
+    },
+    "per_file_required": {
+     "nimbusdesk-app.html": [
+      "(?i)<table",
+      "(?i)<form",
+      "(?i)<link[^>]*nimbusdesk-app\\.css",
+      "(?i)<script[^>]*nimbusdesk-app\\.js"
+     ],
+     "nimbusdesk-app.css": [
+      "(?i):root",
+      "(?i)@media",
+      "#[0-9a-fA-F]{3,6}"
+     ],
+     "nimbusdesk-app.js": [
+      "(?i)localStorage",
+      "(?i)function",
+      "(?i)addEventListener",
+      "(?i)toISOString|toLocaleString"
+     ],
+     "nimbusdesk-schema.sql": [
+      "(?i)CREATE\\s+TABLE",
+      "(?i)customers",
+      "(?i)subscriptions",
+      "(?i)audit_log"
+     ],
+     "nimbusdesk-api.md": [
+      "(?i)/api/customers",
+      "(?i)\\bGET\\b",
+      "(?i)\\bPOST\\b",
+      "(?i)\\bPATCH\\b"
+     ],
+     "nimbusdesk-readme.md": [
+      "(?i)nimbusdesk-app\\.html",
+      "(?i)local[\\s-]?storage",
+      "(?i)Starter",
+      "(?i)Team",
+      "(?i)Scale"
+     ]
+    },
+    "weights": {
+     "contract": 0.15,
+     "structure": 0.2,
+     "substance": 0.1,
+     "fidelity": 0.15,
+     "completeness": 0.1,
+     "constraints": 0.3
+    }
+   },
+   "pass_threshold": 0.8,
+   "defect": {
+    "summary": "the schema loses the table that holds the audit log",
+    "op": "replace_lines",
+    "file": "nimbusdesk-schema.sql",
+    "pattern": "(?i)CREATE\\s+TABLE\\s+audit_log",
+    "replacement": "-- the audit table was never written",
+    "count": 1
    }
   }
  ]

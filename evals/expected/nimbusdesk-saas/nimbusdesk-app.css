@@ -1,0 +1,306 @@
+/* NimbusDesk — the app's stylesheet.
+   One file, no build step, no web fonts: the whole app is three files and
+   a browser. */
+
+:root {
+  --ink: #16191d;
+  --ink-soft: #5a6470;
+  --paper: #f6f7f9;
+  --panel: #ffffff;
+  --rule: #e2e5ea;
+  --accent: #2b4c8c;
+  --accent-soft: #e8eefb;
+  --warn: #8c2f39;
+  --warn-soft: #fbeaec;
+  --good: #1f6b4f;
+  --good-soft: #e6f2ec;
+  --radius: 10px;
+  --measure: 68rem;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  align-items: baseline;
+  padding: 1rem 1.5rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+}
+
+.topbar__brand {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.topbar__mark {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+}
+
+.topbar__name {
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.topbar__tagline {
+  margin: 0;
+  color: var(--ink-soft);
+}
+
+.wrap {
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding: 1.5rem 1rem 4rem;
+}
+
+.plans {
+  margin-bottom: 1.5rem;
+}
+
+.plans h2 {
+  margin: 0 0 0.7rem;
+  font-size: 1.05rem;
+}
+
+.plans__list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan {
+  padding: 1rem;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+}
+
+.plan h3 {
+  margin: 0 0 0.2rem;
+  font-size: 1rem;
+}
+
+.plan__price {
+  margin: 0 0 0.35rem;
+  font-size: 1.6rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.plan__detail {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+.panel {
+  margin-bottom: 1.25rem;
+  padding: 1.1rem 1.2rem;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+}
+
+.panel--quiet {
+  background: transparent;
+}
+
+.panel h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.05rem;
+}
+
+.panel__note {
+  margin: 0 0 0.8rem;
+  color: var(--ink-soft);
+  font-size: 0.92rem;
+}
+
+.customer-form {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.8rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.field--wide {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+label {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+input,
+select {
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+
+input:focus-visible,
+select:focus-visible,
+button:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button {
+  padding: 0.5rem 0.95rem;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.button--quiet {
+  background: transparent;
+  border-color: var(--rule);
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+.button--small {
+  padding: 0.25rem 0.6rem;
+  font-size: 0.85rem;
+}
+
+.form-error {
+  color: var(--warn);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.form-error:empty {
+  display: none;
+}
+
+.customers {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.customers caption {
+  text-align: left;
+  font-weight: 600;
+  padding-bottom: 0.4rem;
+}
+
+.customers th,
+.customers td {
+  padding: 0.5rem 0.4rem;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.customers td:nth-child(4),
+.customers td:nth-child(5) {
+  font-variant-numeric: tabular-nums;
+}
+
+.customers tbody:empty::after {
+  content: "";
+}
+
+.tag {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tag--archived {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.audit {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+
+.audit li {
+  margin-bottom: 0.35rem;
+  font-size: 0.93rem;
+}
+
+.audit__time {
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.actions {
+  display: flex;
+  gap: 0.6rem;
+}
+
+@media (max-width: 52rem) {
+  .customer-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .plans__list {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 34rem) {
+  .wrap {
+    padding: 1rem 0.75rem 3rem;
+  }
+
+  .customer-form {
+    grid-template-columns: 1fr;
+  }
+
+  .customers th:nth-child(4),
+  .customers td:nth-child(4),
+  .customers th:nth-child(5),
+  .customers td:nth-child(5) {
+    display: none;
+  }
+}
