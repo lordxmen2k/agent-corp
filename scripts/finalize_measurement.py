@@ -551,18 +551,35 @@ RUNS: list[tuple[str, str | None]] = [
     # number to read: NO brief was scored, which is not the same as a
     # brief that scored zero.
     ("v2.2.341", None),
-    # v2.2.342: the run the documents are waiting for -- the customer's
-    # Neuragreet brief FIRST and then the same five standard ones -- on
-    # the build that carries every fix this measurement cycle found,
-    # including the five this build adds: THE GATE MUST SEE WHAT THE
+    # v2.2.342: the run that was STARTED and STOPPED, because the build it
+    # measured carried the defect the run itself found. Its first two
+    # briefs -- the customer's Neuragreet brief and the Tico Coffee roast
+    # calculator -- both scored 0.000 TIMEOUT, and the cause was NOT a
+    # provider limit: the compaction was DROPPING the reviewer's file on
+    # its way to the model, so the reviewer was asked to judge a document
+    # it was never shown (v2.2.343), and the kernel's own throttle queue
+    # was being charged to the turns' budgets, so a busy company killed
+    # its own turns. The runner was stopped after the second brief because
+    # the build it was measuring was about to change, and the other four
+    # briefs were never run: their rows are gaps, and the documents say
+    # so.
+    ("v2.2.342", "evals/live-report-stress-v2342.json"),
+    # v2.2.343 -- v2.2.344: the run the documents are waiting for -- the
+    # customer's Neuragreet brief FIRST and then the same five standard
+    # ones -- on the build that carries every fix this measurement cycle
+    # found, including the six this build adds: THE GATE MUST SEE WHAT THE
     # PLANNER SEES, A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT, THE CI
     # IS A COIN (so the gate that guards the measurement is itself a gate
-    # that can be trusted), THE PROMPT MUST FIT THE PROVIDER, and THE
-    # STATUS DECIDES FIRST.
+    # that can be trusted), THE PROMPT MUST FIT THE PROVIDER, THE STATUS
+    # DECIDES FIRST, and THE TURN'S INPUT IS NOT MEMORY plus THE KERNEL'S
+    # OWN QUEUE IS NOT THE TURN'S WORK (the last two are the defects the
+    # v2.2.342 run found: the reviewer's file was being dropped by the
+    # compaction on its way to the model, and the kernel's own queue was
+    # being charged to the turns' budgets).
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.342", "evals/live-report-stress-v2342.json"),
+    ("v2.2.343", "evals/live-report-stress-v2343.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -732,11 +749,18 @@ UNREPORTED: dict[str, dict] = {
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.342"
-FINAL_REPORT = "evals/live-report-stress-v2342.json"
+FINAL_LABEL = "v2.2.343"
+FINAL_REPORT = "evals/live-report-stress-v2343.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.342"
+#:
+#: TWO VERSIONS, ONE BUILD. v2.2.343 is the compaction (the turn's input
+#: is not memory) and v2.2.344 is the throttle queue (the kernel's own
+#: queue is not the turn's work). They ship together because the first fix
+#: makes the reviewer's request bigger, and a bigger request holds the
+#: provider's slot for longer -- so the starvation had to be fixed in the
+#: same build or the first fix would have made the contention worse.
+FINAL_BUILD = "v2.2.343 -- v2.2.344"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.

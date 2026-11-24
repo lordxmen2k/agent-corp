@@ -3812,6 +3812,179 @@ tree** (`9d9a88d`), on the assertion that the script bounds its fan-out,
 and not on an import. On the fixed tree: **202 of 202** dashboard tests
 pass.
 
+## v2.2.343 -- v2.2.344 -- 2026-11-24
+
+**THE TURN'S INPUT IS NOT MEMORY, AND THE COMPACTION MUST NOT DROP IT.**
+
+- The story, the rule and the measurement: [10.250].
+- The second half of the same run -- the kernel's own queue is not the
+  turn's work: [10.251].
+
+**TWO VERSIONS, ONE BUILD, ONE MEASUREMENT.** v2.2.343 is the
+compaction; v2.2.344 is the throttle queue. They ship together because
+the first fix makes the reviewer's request BIGGER -- the reviewer finally
+sees the file -- and a bigger request holds the provider's slot for
+longer, so the starvation had to be fixed in the same build or the first
+fix would have made the contention worse.
+
+This is the defect behind the neuragreet brief's **0.000** in the FINAL
+measurement on v2.2.342. It is not a provider limit, and it is not a bad
+draft: the file was on disk the whole time.
+
+**WHAT HAPPENED.** The kernel hands the reviewer the deliverable's TEXT in
+the request -- up to `MAX_REVIEW_EVENT_CHARS` (120,000) -- because the QC
+has no `read_file` and cannot open the disk (v2.2.15). Then, on the way to
+the model, the compaction in `_compact_context` **threw the request away**.
+
+The compaction drops the OLDEST part of the context. The oldest part was
+the request. The kernel's ceiling is 60,000 characters
+(`max_history_chars()`), and a review request is **bigger than that by
+construction**. So the compaction dropped the request and kept the spec
+blocks -- the piece's brief, the shared brief, the requirements and the
+risks.
+
+Measured on the REAL requests the neuragreet job published, taken out of
+its conversation log:
+
+| the request | its body, as published | the deliverable after the compaction |
+|---|---|---|
+| `qc_req_024` | 17,229 chars | kept |
+| `qc_req_029` | 39,528 chars | **GONE** |
+| `qc_req_036` | 70,439 chars | **GONE** |
+| `qc_req_047` | 70,576 chars | **GONE** |
+| `qc_req_063` | 70,576 chars | **GONE** |
+| `qc_req_091` | 70,895 chars | **GONE** |
+| `qc_req_153` | 101,986 chars | **GONE** |
+| `qc_req_174` | 105,266 chars | **GONE** |
+| `qc_req_314` | 82,106 chars | **GONE** |
+
+**Eight of the nine.** Every request for the piece that failed was one of
+them.
+
+And the reviewer said exactly what it had, in its own words, in the notes
+of a verdict the kernel then had to refuse:
+
+> "the QC request body carried the brief, shared brief, requirements and
+> risks, but the deliverable_content field was empty/absent, so no text of
+> the finished section is available to review"
+
+It was RIGHT. It had never seen the file. The QC did everything it should
+have: it refused to certify a document it was not shown, it refused to
+invent a defect, and it asked for the text. The kernel re-issued the
+request with the text inline (records 153 and 174) -- and the piece still
+could not settle, because the plan re-cut it and the job ran out of time.
+
+**THE RULE. THE MEMORY MAY BE DROPPED. THE INPUT MAY NOT.** The request
+that woke the agent, the piece's assignment and the job's requirement are
+the reason the turn exists. They are not memory. So:
+
+- `_build_context` records **where the turn's input starts**, and
+  `_compact_context` splits the context into the input and the memory;
+- the **memory** (the agent's own history and the bus replay) is compacted
+  against what the ceiling leaves over -- the compaction is NOT disabled;
+- the **input** is kept, always;
+- the ceiling is raised to fit the input when the provider did not say how
+  big its window is (the ceiling is a COST target; the provider's window
+  is a different fact, and the reviewer is paid to read the file);
+- and when the provider DID say -- the local server's 16,384-token window
+  -- the **file is cut, and the cut SAYS it is a cut**
+  (`tools._mark_fragment`), rather than the request being dropped whole.
+
+A reviewer that gets a fragment knows it is a fragment. A reviewer that
+gets nothing cannot rule at all.
+
+**Measured.**
+
+`agentkernel/tests/test_v2343_the_turn_input_is_not_memory.py` -- **3 of
+the 6 fail on the pre-fix tree** (`7bb6084`), and all three are
+`AssertionError`s that name the missing file:
+
+| test | pre-fix | fixed |
+|---|---|---|
+| the reviewer still has the file after the compaction | FAIL: the marker is not in the context | pass |
+| a small provider gets a cut file and not no file | FAIL: the marker is not in the context | pass |
+| the input survives the second call of the turn | FAIL: the marker is not in the context | pass |
+| a small request still works | pass | pass |
+| the spec the reviewer asked for is still there | pass | pass |
+| the memory is still compacted | pass | pass |
+
+**AND THE BOUNDARY IS LOCATED BY THE MESSAGE, NOT BY A REMEMBERED
+INDEX.** That last test was written because the FIRST version of this
+fix was wrong, and the way it was wrong is the way this defect was
+found.
+
+The compaction runs on **every model call in a turn** -- the context
+grows as the model works, and every call re-sends all of it. So the
+compaction runs again, on a context the first compaction has already
+**rebuilt**. The first version kept the boundary as an INDEX, and the
+index went stale the moment the context was rebuilt: the boundary then
+pointed at the wrong message, the request was classified as MEMORY, and
+the memory is what the compaction drops. The original defect, one call
+later.
+
+So the boundary is now the MESSAGE that opened the turn, found by
+identity -- the repair and the compaction both keep the message objects
+they carry -- and the index is only the fallback for a context this
+agent did not build.
+
+That is proved, not asserted: putting the stale index back (the first
+version of this fix, unchanged) makes the new test fail with
+
+> `AssertionError: 'DISTINCTIVE-MARKER-LINE-OF-THE-FINISHED-SECTION' not
+> found in ...`
+
+and the file is still on disk.
+
+**AND: THE KERNEL'S OWN QUEUE IS NOT THE TURN'S WORK.** (v2.2.344)
+
+- The story, the rule and the measurement: [10.251].
+
+The second half of the same run. The compaction fix above makes the
+reviewer's request BIGGER -- the reviewer finally sees the file -- and a
+bigger request holds the provider's slot for longer. So the starvation had
+to be fixed too, or the first fix would have made the contention worse.
+
+Measured over the eval company's own log, the whole v2.2.342 measurement
+window:
+
+| what the log says | how many |
+|---|---|
+| "the minimax provider is over its request rate and the throttle could not get a slot: no concurrency slot was free within 90s" | **195** |
+| "model call timeout (attempt N/4, 900s of 900s turn budget used)" | **103** |
+| the provider REFUSING (a dead key, an exhausted window, a 429) | **0** |
+
+**Every one of those 195 refusals happened inside the measurement window.**
+There were none in the nine hours before it. The provider never said no --
+so this is product-caused, exactly like the compaction defect.
+
+**WHAT IT WAS.** The throttle holds a call until the provider has room for
+it. That wait is the KERNEL's queue, and it was charged to the turn's model
+budget as if the model had been working all that time. A job with a dozen
+agents shares six slots, and the agents that lost the race paid for the
+losing with their turn's WHOLE budget. The attempt's own timeout was
+clamped by what was left of that budget, so the queue ate the timeout too,
+and the call died of a timeout it never had a chance to cause.
+
+**THE RULE. THE TURN'S BUDGET IS THE MODEL'S TIME.** The queue wait is
+REPORTED to the agent (`ModelResponse.queued_seconds`) and is NOT charged
+to the turn -- and it no longer eats the call's own timeout. The wait is
+bounded (the throttle refuses a call that cannot get a slot), so this
+cannot run away. The retry backoff is still charged, on purpose: that one
+is the kernel's own chosen delay and it is what bounds a retry storm.
+
+**Measured.**
+
+`agentkernel/tests/test_v2344_the_queue_is_not_the_turns_work.py` -- **3 of
+the 4 fail on the pre-fix tree** (`7bb6084`), and all three are
+`AssertionError`s that name the budget:
+
+| test | pre-fix | fixed |
+|---|---|---|
+| the queue wait is not charged to the turn | FAIL: `'model budget' unexpectedly found in 'the turn used its whole 1s model budget (2 attempts)'` | pass |
+| a refused call does not spend the turn's budget | FAIL: the same | pass |
+| the response carries the queue wait | FAIL: the response has no `queued_seconds` | pass |
+| the model's own time is still charged | pass | pass |
+
 ## v2.2.342 -- 2026-11-24
 
 **THE STATUS DECIDES FIRST, AND A PHRASE NEVER OVERRULES IT.**
@@ -5573,7 +5746,8 @@ still does not work. This file is the measurement in one place.
 | v2.2.339 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.340 | 0 | 0 | 0.000 | 0.000 |
 | v2.2.341 | 0 | 0 | 0.000 | 0.000 |
-| v2.2.342 | -- | -- | -- | -- |
+| v2.2.342 | 2 | 0 | 0.000 | 0.000 |
+| v2.2.343 | -- | -- | -- | -- |
 <!-- measurement:summary END -->
 
 The v2.2.154, v2.2.287 and v2.2.324 rows are here and their report
@@ -5590,12 +5764,12 @@ re-scoring that job with the same rubric on the same build gives **0.950**
 <!-- measurement:status START -->
 The v2.2.157, v2.2.159, v2.2.301, v2.2.302, v2.2.304, v2.2.305,
 v2.2.306, v2.2.314, v2.2.317, v2.2.318, v2.2.319, v2.2.320, v2.2.321,
-v2.2.322, v2.2.323, v2.2.342 rows are empty because that run has not
-been taken yet. The v2.2.342 row is the final run: the six briefs -- the
+v2.2.322, v2.2.323, v2.2.343 rows are empty because that run has not
+been taken yet. The v2.2.343 row is the final run: the six briefs -- the
 customer's Neuragreet brief FIRST and then the same five standard ones
--- on the deployed **v2.2.342** build, the build that moves on from the
-defect the run before it found. A measurement is only worth taking on
-the build that ships.
+-- on the deployed **v2.2.343 -- v2.2.344** build, the build that moves
+on from the defect the run before it found. A measurement is only worth
+taking on the build that ships.
 <!-- measurement:status END -->
 
 <!-- measurement:final START -->
@@ -5604,16 +5778,16 @@ number nobody measured is not written down.
 <!-- measurement:final END -->
 
 <!-- measurement:comparison START -->
-**All 16 runs, brief by brief.**
+**All 17 runs, brief by brief.**
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 | v2.2.297 | v2.2.303 | v2.2.313 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | - | - | 0.000 TIMEOUT |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 | - | - | - | - | - | 0.000 TIMEOUT |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 | - | - | - | - | - | 0.000 TIMEOUT |
-| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - | - | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - | - | - |
-| `neuragreet-system-spec` | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.950 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 | v2.2.297 | v2.2.303 | v2.2.313 | v2.2.342 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT | - | - | 0.000 TIMEOUT | 0.000 TIMEOUT |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT | 1.000 | 0.000 FAIL | 0.000 TIMEOUT | - | 0.000 FAIL | 1.000 | - | - | - | - | - | 0.000 TIMEOUT | - |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT | 0.000 TIMEOUT | 1.000 | - | - | - | 0.000 FAIL | 1.000 | - | - | - | - | - | 0.000 TIMEOUT | - |
+| `sablewood-logo-suite` | - | 0.700 FAIL | 0.000 TIMEOUT | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - | - | - | - |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL | 1.000 | - | - | - | - | - | 0.000 FAIL | 0.000 TIMEOUT | - | - | - | - | - | - | - |
+| `neuragreet-system-spec` | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.950 FAIL | 0.000 TIMEOUT | 0.000 TIMEOUT | 0.000 TIMEOUT |
 <!-- measurement:comparison END -->
 
 **What each run found, and what it shipped as.**

@@ -62,6 +62,21 @@ class ModelResponse:
     # reasoning chain. Per MiniMax vendor guidance, these must NOT be
     # stripped between turns.
     extra: dict[str, Any] = field(default_factory=dict)
+    # v2.2.344. THE TIME THIS CALL SPENT IN THE KERNEL'S OWN QUEUE.
+    #
+    # The throttle holds a call until the provider has room for it, and
+    # that wait is the KERNEL's queue -- not the model's work. The agent's
+    # turn budget is the model's time, so the queue wait is reported here
+    # and NOT charged to the turn.
+    #
+    # Live proof -- the neuragreet job (0c84157d) on the v2.2.342 build,
+    # 2026-11-23: 195 calls were refused by the throttle ("no concurrency
+    # slot was free within 90s") and 103 turns died with "900s of 900s turn
+    # budget used" -- while the provider refused NOTHING. The company was
+    # queueing behind ITSELF: a job with a dozen agents shares six slots,
+    # and the agents that lost the race paid for the losing with their
+    # turn's whole budget.
+    queued_seconds: float = 0.0
 
     @property
     def has_tool_calls(self) -> bool:
@@ -1841,12 +1856,19 @@ class _ThrottleSlot:
     v2.2.287. The slot carries the semaphore it took, so a release
     always goes back to the semaphore the permit came from -- even if
     the limit was changed while the call was running.
+
+    v2.2.344. The slot also carries the time the call spent WAITING for
+    the slot. That wait is the kernel's own queue, and the agent's turn
+    budget is the model's time -- so the wait is reported, not charged.
     """
 
     def __init__(self, throttle: "ProviderThrottle",
-                 semaphore: asyncio.Semaphore | None) -> None:
+                 semaphore: asyncio.Semaphore | None,
+                 waited: float = 0.0) -> None:
         self._semaphore = semaphore
         self._released = False
+        #: How long this call waited for a slot, in seconds.
+        self.waited = waited
 
     def release(self) -> None:
         """Give the concurrency slot back. Safe to call twice."""
@@ -1956,6 +1978,8 @@ class ProviderThrottle:
             return _ThrottleSlot(self, None)
         deadline = time.monotonic() + self.max_wait()
         semaphore: asyncio.Semaphore | None = None
+        # v2.2.344. How long this call stood in the kernel's own queue.
+        started = time.monotonic()
         if concurrency > 0:
             semaphore = await self._take_concurrency_slot(concurrency,
                                                           deadline)
@@ -1966,7 +1990,7 @@ class ProviderThrottle:
             if semaphore is not None:
                 semaphore.release()
             raise
-        return _ThrottleSlot(self, semaphore)
+        return _ThrottleSlot(self, semaphore, time.monotonic() - started)
 
     async def _take_concurrency_slot(self, limit: int,
                                      deadline: float) -> asyncio.Semaphore:
@@ -2613,6 +2637,14 @@ class RealModelClient:
                 # is talking to -- even when the failure came from the
                 # throttle itself.
                 throttle = PROVIDER_THROTTLES.for_provider(prov)
+                # v2.2.344. THE TIME THIS CALL SPENT IN THE KERNEL'S OWN
+                # QUEUE. It is reported to the agent -- the turn's budget
+                # is the model's time, and the queue is not the model's
+                # work -- and it is reported on BOTH paths: the call that
+                # succeeded, and the call that was refused before it ever
+                # reached the provider.
+                _queued: float | None = None
+                _queue_started = time.monotonic()
                 try:
                     # v2.2.287. THE THROTTLE GOES IN HERE, AROUND THE
                     # PROVIDER CALL AND NOT AROUND THE CHAIN.
@@ -2622,6 +2654,7 @@ class RealModelClient:
                     # throttled twice for one request, and a busy
                     # OpenAI never slows MiniMax down.
                     slot = await throttle.acquire()
+                    _queued = slot.waited
                     try:
                         if prov == "openai":
                             resp = await self._call_openai(m_id, messages, tools, temperature, max_tokens)
@@ -2637,7 +2670,21 @@ class RealModelClient:
                             raise RuntimeError(f"Unknown provider for model {m_id!r}")
                     finally:
                         slot.release()
+                    if _queued:
+                        try:
+                            resp.queued_seconds = _queued
+                        except Exception:  # noqa: BLE001
+                            pass
                 except Exception as e:
+                    if _queued is None:
+                        # The acquire itself was refused: the whole wait
+                        # was the queue, and the provider never saw the
+                        # request.
+                        _queued = time.monotonic() - _queue_started
+                    try:
+                        e.queued_seconds = _queued
+                    except Exception:  # noqa: BLE001
+                        pass
                     # v2.2.287. A RATE LIMIT IS A SIGNAL TO SLOW DOWN,
                     # NOT A HICCUP TO ANSWER IN A SECOND.
                     #

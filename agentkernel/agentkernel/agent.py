@@ -1985,6 +1985,24 @@ class Agent:
     # one of these is pointless, so the repeat guard guides the model
     # instead of ending the turn.
     _inline_draft_paths: set[str] = field(default_factory=set)
+    # v2.2.343. THE TURN'S INPUT, and where it starts in the context.
+    #
+    # The input is the request that woke the agent plus everything the
+    # kernel adds for this turn: the piece's assignment, the job's
+    # requirement, the deliverable's images and the human's answer. It
+    # is not MEMORY, and the compaction must never drop it -- the review
+    # request that carries the deliverable is exactly the message the
+    # compaction used to throw away.
+    _turn_input_start: int | None = None
+    _turn_event: Any = None
+    # v2.2.343. THE MESSAGE THAT OPENED THE TURN'S INPUT.
+    #
+    # The boundary between the memory and the input is located by THIS
+    # message, not by a remembered index: the compaction rebuilds the
+    # context on every model call, so an index goes stale and a stale
+    # boundary points at the wrong message -- which is how the review
+    # request was classified as memory and compacted away.
+    _turn_input_anchor: Any = None
     # v2.2.246: THE FILE THIS PIECE OWNS, and how it looked before the
     # turn started. A tool call that leaves the file exactly as it was
     # has delivered nothing: the turn must end with its file.
@@ -2773,6 +2791,19 @@ class Agent:
                     )
                     break
                 attempt_timeout = min(per_call_timeout, remaining)
+                # v2.2.344. WHY THE QUEUE DOES NOT STARVE THE ATTEMPT.
+                #
+                # The attempt's timeout stays clamped to what is left of
+                # the turn's budget -- that is the shipped contract
+                # (v2.2.33) and this does not touch it. The queue is not
+                # charged to the budget any more (below), so ``remaining``
+                # stays LARGE: the attempt's timeout is the full
+                # ``per_call_timeout`` (420 s), which comfortably holds a
+                # bounded queue wait (90 s) plus the call itself.
+                #
+                # The one case where the queue can still cut an attempt
+                # short is a turn that has genuinely spent its MODEL
+                # budget -- and then the turn is nearly over anyway.
                 _call_started = time.monotonic()
                 try:
                     resp = await asyncio.wait_for(
@@ -2801,6 +2832,27 @@ class Agent:
                         timeout=attempt_timeout,
                     )
                     model_time_spent += time.monotonic() - _call_started
+                    # v2.2.344. THE KERNEL'S OWN QUEUE IS NOT THE TURN'S
+                    # WORK.
+                    #
+                    # The turn's budget is the MODEL's time: it bounds
+                    # what the turn costs the provider and the wall
+                    # clock. The time the call spent in the kernel's own
+                    # throttle queue is not the model's time -- it is this
+                    # company waiting for itself.
+                    #
+                    # Live proof -- the neuragreet job (0c84157d) on the
+                    # v2.2.342 build, 2026-11-23: 195 calls were refused
+                    # by the throttle ("no concurrency slot was free
+                    # within 90s") and 103 turns died with "900s of 900s
+                    # turn budget used", while the provider refused
+                    # NOTHING. A job with a dozen agents shares six
+                    # slots, and the agents that lost the race paid for
+                    # the losing with their turn's WHOLE budget -- so the
+                    # job starved itself to death.
+                    queued = float(getattr(resp, "queued_seconds", 0.0) or 0.0)
+                    if queued > 0:
+                        model_time_spent = max(0.0, model_time_spent - queued)
                     break
                 except asyncio.TimeoutError as e:
                     model_time_spent += time.monotonic() - _call_started
@@ -2817,6 +2869,12 @@ class Agent:
                         continue
                 except Exception as e:
                     model_time_spent += time.monotonic() - _call_started
+                    # v2.2.344. The same rule on the failure path: the
+                    # queue wait is not the turn's work. A call refused by
+                    # the THROTTLE never reached the provider at all.
+                    queued = float(getattr(e, "queued_seconds", 0.0) or 0.0)
+                    if queued > 0:
+                        model_time_spent = max(0.0, model_time_spent - queued)
                     last_err = e
                     # v2.2.286. THE PROVIDER REFUSED THIS TURN.
                     #
@@ -6332,35 +6390,176 @@ class Agent:
         # exactly as it was.
         budget = context_budget.prompt_char_budget(
             self.config.preferred_model, _tools_schema_chars(tools_schema))
-        if budget:
-            limit = min(limit, budget)
-        if _history_chars(ctx) <= limit:
+        # v2.2.343. THE TURN'S INPUT IS NOT MEMORY.
+        #
+        # The compaction drops the OLDEST part of the context, and the
+        # oldest part used to be the REQUEST -- the message that woke the
+        # agent and carried the deliverable the reviewer has to judge.
+        # The kernel built that request with up to
+        # MAX_REVIEW_EVENT_CHARS (120,000) of file text and then threw it
+        # away, because the kernel's own ceiling was 60,000.
+        #
+        # Live proof -- the neuragreet job (0c84157d) on the v2.2.342
+        # build, 2026-11-23. Measured on the REAL published requests:
+        #
+        #   qc_req_036  70,439 chars -> the deliverable is GONE
+        #   qc_req_047  70,576 chars -> the deliverable is GONE
+        #   qc_req_063  70,576 chars -> the deliverable is GONE
+        #   qc_req_091  70,895 chars -> the deliverable is GONE
+        #   qc_req_153 101,986 chars -> the deliverable is GONE
+        #   qc_req_174 105,266 chars -> the deliverable is GONE
+        #
+        # Eight of the nine requests that job sent to its reviewer lost
+        # their deliverable on the way to the model. The reviewer was
+        # left with the spec blocks -- brief, shared brief, requirements,
+        # risks -- and it said exactly that, in its own words, in the
+        # notes of a verdict the kernel then had to refuse. It was RIGHT:
+        # it had never seen the file.
+        #
+        # So the input is separated from the memory. The memory (the
+        # agent's own history and the bus replay) is compacted against
+        # what is left; the input is kept, always.
+        start = self._where_the_turn_input_starts(ctx)
+        if start is None:
+            # No input was recorded in this context: it is all memory, and
+            # the ceiling applies to all of it. (v2.2.341 unchanged.)
+            if budget:
+                limit = min(limit, budget)
+            if _history_chars(ctx) <= limit:
+                return
+            compacted = _compact_history(ctx, limit)
+            ctx[:] = compacted
+            self._restate_the_assignment(ctx)
             return
-        compacted = _compact_history(ctx, limit)
-        ctx[:] = compacted
-        # v2.2.249. THE ASSIGNMENT SURVIVES THE COMPACTION.
+        memory = ctx[:start]
+        turn_input = ctx[start:]
+        input_chars = _history_chars(turn_input)
+        if budget:
+            # The provider said how big its window is. That is a HARD
+            # limit: a prompt over it is REFUSED, not trimmed by us. So
+            # the input is cut to fit -- and the cut SAYS it is a cut.
+            limit = min(limit, budget)
+            if input_chars > limit:
+                turn_input = self._trim_the_turn_input(turn_input, limit)
+                input_chars = _history_chars(turn_input)
+        else:
+            # The provider did not say. The kernel's ceiling is a COST
+            # target, and it may not be smaller than the input the kernel
+            # itself built: the review request is bigger than the ceiling
+            # by construction, and the reviewer is paid to read it.
+            limit = max(limit, input_chars)
+        memory_limit = max(0, limit - input_chars)
+        if _history_chars(memory) > memory_limit:
+            memory = _compact_history(memory, memory_limit)
+        ctx[:] = memory + turn_input
+        # v2.2.343. THE BOUNDARY MOVES WITH THE CONTEXT.
         #
-        # The compaction drops the OLDEST part of the context -- and the
-        # oldest part IS the turn's assignment: the piece's spec, the
-        # file's path and the brief. The worker then says so, in the
-        # worker's own words (the LumiGreet job 8d350c8a, a piece for
-        # prompts/first-30.md):
-        #
-        #   "Cannot complete this redo: ... the deliverable requirements
-        #    + QC feedback for prompts/first-30.md are no longer in my
-        #    context (compacted)."
-        #
-        # ...and the turn ends with no file. The v2.2.246 note lived in a
-        # tool RESULT, and the compaction drops those too.
-        #
-        # So the kernel re-states the assignment after a compaction: one
-        # file, the exact path, what to do with it. The kernel KNOWS
-        # this -- it read the piece's spec when the turn started.
-        self._restate_the_assignment(ctx)
+        # The compaction REBUILDS the context, so the index the input
+        # started at is no longer the index it starts at. The index is
+        # kept in step for the record; the boundary itself is located by
+        # the message (see ``_where_the_turn_input_starts``).
+        self._turn_input_start = len(memory)
+        # The assignment is NOT restated here: it is part of the turn's
+        # input, and the input was not compacted. (v2.2.249 said the same
+        # thing about the assignment; v2.2.343 is what makes it true.)
         # The HISTORY is the agent's memory and is compacted at the turn
         # boundary (in ``_build_context``). It is NOT rewritten here:
         # the context also carries the bus replay and the wake-up
         # event, which are not history and must not become history.
+
+    def _where_the_turn_input_starts(self, ctx: list[dict[str, Any]]) -> int | None:
+        """Where this turn's INPUT begins in the context, or ``None``.
+
+        v2.2.343. THE BOUNDARY IS LOCATED BY THE MESSAGE, NOT BY A
+        REMEMBERED INDEX.
+
+        The index is not safe, and the reason is the same shape as the
+        defect this version fixes. ``_compact_context`` runs on EVERY
+        model call in a turn (the context grows as the model works),
+        and it REBUILDS the context: the memory that survives is
+        shorter than the memory that was there, so the index the input
+        started at now points at a different message. The protocol
+        repair can also insert an answer into the memory and shift
+        everything after it.
+
+        A boundary that points at the wrong message is how the review
+        request got dropped in the first place: the request was
+        classified as MEMORY and the memory was compacted away. So the
+        boundary is the MESSAGE that opened the turn, found by identity
+        -- the repair and the compaction both keep the message objects
+        they carry.
+        """
+        anchor = getattr(self, "_turn_input_anchor", None)
+        if anchor is not None:
+            for i, m in enumerate(ctx):
+                if m is anchor:
+                    return i
+        # The anchor is gone (a context this agent did not build, or a
+        # message that was dropped): fall back to the remembered index.
+        start = getattr(self, "_turn_input_start", None)
+        if isinstance(start, int) and 0 <= start < len(ctx):
+            return start
+        return None
+
+    def _trim_the_turn_input(self, turn_input: list[dict[str, Any]],
+                             limit: int) -> list[dict[str, Any]]:
+        """Cut the deliverable text so the turn's input fits the window.
+
+        v2.2.343. A provider with a SMALL window (the local server's
+        16,384 tokens) cannot take a review request of a hundred
+        thousand characters. The old behaviour dropped the request
+        whole, which is how the reviewer ended up with no file at all.
+
+        So the request is kept and the FILE is cut -- and the cut says
+        what it is, in the file's own text, the same way a cut file
+        always has (see ``tools._mark_fragment``). A reviewer that gets a
+        fragment knows it is a fragment; a reviewer that gets nothing
+        cannot rule at all.
+        """
+        event = getattr(self, "_turn_event", None)
+        if event is None or not turn_input:
+            return turn_input
+        body = event.body if isinstance(event.body, dict) else {}
+        if not _carries_the_deliverable(body):
+            return turn_input
+        out = list(turn_input)
+        others = out[1:]
+        shell = {k: v for k, v in body.items()
+                 if k not in ("deliverable_content", "deliverable_files_content")}
+        overhead = len(json.dumps(shell, ensure_ascii=False, default=str))
+        room = max(0, limit - _history_chars(others) - overhead - 400)
+        new_body = dict(body)
+        content = body.get("deliverable_content")
+        if isinstance(content, str) and content:
+            take = min(len(content), room)
+            if take < len(content):
+                name = str(body.get("deliverable_path")
+                           or "the deliverable").split("/")[-1]
+                new_body["deliverable_content"] = tools_mod._mark_fragment(
+                    content, take, len(content), name)
+            else:
+                new_body["deliverable_content"] = content
+            room = max(0, room - len(str(new_body["deliverable_content"])))
+        files = body.get("deliverable_files_content")
+        if isinstance(files, dict) and files:
+            kept: dict[str, str] = {}
+            for rel, chunk in files.items():
+                if room <= 0:
+                    break
+                text = str(chunk)
+                take = min(len(text), room)
+                if take < len(text):
+                    kept[str(rel)] = tools_mod._mark_fragment(
+                        text, take, len(text), str(rel))
+                else:
+                    kept[str(rel)] = text
+                room = max(0, room - len(kept[str(rel)]))
+            new_body["deliverable_files_content"] = kept
+        out[0] = {"role": "user", "content": _format_event(event, new_body)}
+        # v2.2.343. The anchor follows the cut: the boundary is located
+        # by this message, and this is now a DIFFERENT message.
+        self._turn_input_anchor = out[0]
+        return out
 
     def _restate_the_assignment(self, ctx: list[dict[str, Any]]) -> None:
         """Say the assignment again, after the context lost it.
@@ -7327,6 +7526,31 @@ class Agent:
         agent can see other agents' messages, but the history list is
         what carries the model's own previous reasoning chain.
         """
+        # v2.2.343. THE TURN'S INPUT IS NOT MEMORY.
+        #
+        # Everything this method appends AFTER the event -- the event
+        # itself, the piece's assignment, the job's requirement, the
+        # deliverable's images and the human's answer -- is the INPUT of
+        # this turn. The compaction may drop MEMORY; it may never drop the
+        # input, because the input is the reason the turn exists.
+        #
+        # Live proof -- the neuragreet job (0c84157d) on the v2.2.342
+        # build, 2026-11-23: the QC request for the piece carried 70,439
+        # characters of deliverable text, the kernel's history ceiling is
+        # 60,000, and the compaction dropped the request to keep the spec
+        # blocks. The reviewer was left with "the brief, shared brief,
+        # requirements and risks" and NO file, and it said so in its own
+        # words -- correctly. The piece could not pass, and the job ran
+        # out of time.
+        #
+        # The index is recorded, not a marker on the message: a message
+        # with an extra key is a message the provider may refuse. The
+        # ANCHOR is the message itself: the boundary is located by it,
+        # because the compaction rebuilds the context and a remembered
+        # index goes stale. (See ``_where_the_turn_input_starts``.)
+        self._turn_input_start = None
+        self._turn_event = None
+        self._turn_input_anchor = None
         # Auto-set current_task_id from the event. Two cases:
         #   1) first turn after restart: ``current_task_id`` is None,
         #      so we adopt the new event's task_id.
@@ -7454,7 +7678,13 @@ class Agent:
                            f"{raw[:2000]}")
             msgs.append({"role": role, "content": content})
         # 3) the new event as the latest user message
-        msgs.append({"role": "user", "content": _format_event(event)})
+        #
+        # v2.2.343. From here on, the context is the turn's INPUT.
+        self._turn_input_start = len(msgs)
+        self._turn_event = event
+        _event_msg = {"role": "user", "content": _format_event(event)}
+        self._turn_input_anchor = _event_msg
+        msgs.append(_event_msg)
         # v2.2.228. THE ASSIGNMENT IS IN THE CONTEXT, IN FULL.
         #
         # The bus replay is capped at 2,000 chars per message -- it is
@@ -8583,7 +8813,7 @@ def event_window(body: Any) -> int:
     return MAX_EVENT_CHARS
 
 
-def _format_event(event: Message) -> str:
+def _format_event(event: Message, body: Any = None) -> str:
     # v2.2.13: do not truncate the assignment.
     #
     # The cap was 4000 chars. A worker's dispatch body carries the
@@ -8602,12 +8832,17 @@ def _format_event(event: Message) -> str:
     # exactly where the reviewer said its copy stopped. The reviewer's
     # window is sized for a deliverable; the assignment's window is
     # sized for an assignment.
-    body = json.dumps(event.body)
-    cap = event_window(event.body)
-    if len(body) > cap:
-        body = (body[:cap]
-                + f" ... [truncated {len(body) - cap} chars]")
-    return f"[{event.from_role} → {event.to_role}] {event.kind.value}: {body}"
+    #
+    # v2.2.343: ``body`` may be a TRIMMED copy of the event's body --
+    # the reviewer whose window is too small gets the file cut, and the
+    # cut is marked as a cut. The rendering is otherwise identical.
+    payload = event.body if body is None else body
+    raw = json.dumps(payload)
+    cap = event_window(payload)
+    if len(raw) > cap:
+        raw = (raw[:cap]
+               + f" ... [truncated {len(raw) - cap} chars]")
+    return f"[{event.from_role} → {event.to_role}] {event.kind.value}: {raw}"
 
 
 def _safe(o: Any) -> Any:
