@@ -1143,18 +1143,33 @@ def classify_provider_error(exc: BaseException) -> str:
         return "periodic"
     if any(phrase in blob for phrase in INVALID_KEY_PHRASES):
         return "dead_key"
-    # v2.2.341. A PROMPT THAT DOES NOT FIT IS NOT A HICCUP.
+    # v2.2.342. THE STATUS DECIDES FIRST; THE PHRASE ONLY FILLS THE GAP.
     #
-    # This comes BEFORE the status rule on purpose: llama.cpp answers
-    # HTTP 500 for a prompt that is too big, and the status rule would
-    # file that under "transient" -- four retries of the same too-big
-    # request, four times the wait, and then a turn that died with no
-    # reason anybody could see. The request is wrong, not the network.
-    if any(phrase in blob for phrase in CONTEXT_OVERFLOW_PHRASES):
-        return "permanent"
+    # Measured against a live llama.cpp server (the owner's own LM Studio
+    # server, 2026-11-24):
+    #
+    # * a prompt that genuinely does not fit comes back HTTP 400 with a
+    #   JSON body -- "request (20452 tokens) exceeds the available
+    #   context size (16384 tokens)" -- and the status rule below already
+    #   calls that permanent: the request is wrong, and repeating it
+    #   repeats the mistake;
+    # * the SAME server answers HTTP 500 with the plain-text body
+    #   "Context size has been exceeded." when its one context slot is
+    #   busy -- and the very same prompt then comes back 200. That 500 is
+    #   the server's own STATE, not the request's shape.
+    #
+    # So the phrase is evidence of WHAT the server said, never a verdict
+    # that may overrule a status. v2.2.341 put this check BEFORE the
+    # status rule, so a busy slot was filed as a fatal mistake and work
+    # that was only waiting for the server to free up was killed. The
+    # rule is now split where the CONSEQUENCES split: a 5xx is transient
+    # and worth retrying, a 4xx is permanent, and a message with no
+    # status at all falls to the phrase.
     if status is not None:
         if status in (408, 409, 429) or status >= 500:
             return "transient"
+        return "permanent"
+    if any(phrase in blob for phrase in CONTEXT_OVERFLOW_PHRASES):
         return "permanent"
     if any(phrase in blob for phrase in TRANSIENT_PHRASES):
         return "transient"

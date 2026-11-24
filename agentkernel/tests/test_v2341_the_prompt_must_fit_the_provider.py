@@ -24,8 +24,9 @@ Two rules live here.
    cloud window and is not survivable on a small local one, where the
    ceiling is reached on the very first long turn.
 
-And one diagnosis: a request that does not fit is not a hiccup. It is
-the same mistake four times.
+And one diagnosis, corrected in v2.2.342: a request that does not fit is
+not a hiccup, but only the server's own STATUS says whether it does not
+fit. See ``test_v2342_the_status_decides_first.py``.
 """
 from __future__ import annotations
 
@@ -199,13 +200,19 @@ class TestThePromptMustFitTheProvider(_Harness):
     def test_a_context_overflow_is_permanent_and_not_transient(self) -> None:
         """THE DIAGNOSIS. A request that does not fit is not a hiccup.
 
-        llama.cpp answers HTTP 500 for a prompt that is too big. The old
-        tree filed that under "transient": four retries of the same
-        too-big request, four times the wait, and then a turn that died
-        with no reason anybody could see.
+        v2.2.341 read llama.cpp's "Context size has been exceeded" as
+        permanent whatever the status was, and that was WRONG: the same
+        server sends that body with HTTP 500 when its one context slot is
+        busy, and the very same prompt then comes back 200. A busy slot
+        is the server's state and it is worth retrying.
+
+        v2.2.342 splits the rule where the CONSEQUENCES split -- the
+        STATUS decides, and the phrase only fills the gap when there is
+        no status at all. The real refusal, llama.cpp's own 400 body, is
+        still permanent; see
+        ``test_v2342_the_status_decides_first.py``.
         """
-        exc = Exception("Error code: 500 - Context size has been exceeded. "
-                        "Increase the context size or enable context shift")
+        exc = Exception("Context size has been exceeded.")
         self.assertEqual(classify_provider_error(exc), "permanent")
 
     def test_a_plain_500_is_still_transient(self) -> None:

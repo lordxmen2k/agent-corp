@@ -542,17 +542,27 @@ RUNS: list[tuple[str, str | None]] = [
     # file and no number to read: NO brief was scored, which is not the
     # same as a brief that scored zero.
     ("v2.2.340", None),
-    # v2.2.341: the run the documents are waiting for -- the customer's
+    # v2.2.341: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start. The local-model
+    # experiment kept producing evidence, and the evidence contradicted
+    # v2.2.341's own error classification -- a 500 "Context size has been
+    # exceeded" from a BUSY server is transient, not permanent (v2.2.342).
+    # Its report was never written, so there is no report file and no
+    # number to read: NO brief was scored, which is not the same as a
+    # brief that scored zero.
+    ("v2.2.341", None),
+    # v2.2.342: the run the documents are waiting for -- the customer's
     # Neuragreet brief FIRST and then the same five standard ones -- on
     # the build that carries every fix this measurement cycle found,
-    # including the four this build adds: THE GATE MUST SEE WHAT THE
+    # including the five this build adds: THE GATE MUST SEE WHAT THE
     # PLANNER SEES, A VERDICT THAT NAMES NO DEFECT IS NOT A VERDICT, THE CI
     # IS A COIN (so the gate that guards the measurement is itself a gate
-    # that can be trusted), and THE PROMPT MUST FIT THE PROVIDER.
+    # that can be trusted), THE PROMPT MUST FIT THE PROVIDER, and THE
+    # STATUS DECIDES FIRST.
     #
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
-    ("v2.2.341", "evals/live-report-stress-v2341.json"),
+    ("v2.2.342", "evals/live-report-stress-v2342.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
@@ -710,14 +720,23 @@ UNREPORTED: dict[str, dict] = {
     # so there is no report file and no number to read: NO brief was
     # scored, which is not the same as a brief that scored zero.
     "v2.2.340": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
+    # v2.2.341: the run that was NEVER TAKEN, because the build it would
+    # have measured changed before it could start. The local-model
+    # experiment kept producing evidence, and the evidence contradicted
+    # v2.2.341's own error classification -- a 500 "Context size has been
+    # exceeded" from a BUSY server is transient, not permanent (v2.2.342).
+    # The report was never written, so there is no report file and no
+    # number to read: NO brief was scored, which is not the same as a
+    # brief that scored zero.
+    "v2.2.341": {"briefs": 0, "passed": 0, "mean": 0.0, "spread": 0.0},
 }
 
 #: The run the documents are waiting for.
-FINAL_LABEL = "v2.2.341"
-FINAL_REPORT = "evals/live-report-stress-v2341.json"
+FINAL_LABEL = "v2.2.342"
+FINAL_REPORT = "evals/live-report-stress-v2342.json"
 
 #: The build the final run measures.
-FINAL_BUILD = "v2.2.341"
+FINAL_BUILD = "v2.2.342"
 
 #: The provider's refusal, verbatim. It is the reason the final run has not
 #: been taken yet, and it is quoted rather than paraphrased.

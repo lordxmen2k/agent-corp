@@ -14853,6 +14853,85 @@ something.
 tree** (`9d9a88d`), on the assertion that the script bounds its fan-out,
 and not on an import. On the fixed tree: 202 of 202 dashboard tests pass.
 
+### 10.249 THE STATUS DECIDES FIRST, AND A PHRASE NEVER OVERRULES IT (v2.2.342)
+
+**Problem. v2.2.341 SHIPPED A CLASSIFICATION THE LIVE SERVER CONTRADICTED
+WITHIN THE HOUR.**
+
+v2.2.341 read any message containing "Context size has been exceeded" as
+`permanent`, and it did so BEFORE the status rule ran. The reason was the local
+server's own words. The reason it is WRONG is the same server.
+
+The server is llama.cpp launched as
+`--ctx-size 16384 --parallel 4 --kv-unified`: **four slots sharing ONE
+16,384-token context**. A request that fits when the server is idle does not
+fit when a neighbour is holding part of that context -- and the server says so
+with the same words it uses for a prompt that genuinely does not fit.
+
+Measured, live, against the owner's server:
+
+| what was sent | what came back |
+|---|---|
+| 67,200 chars (20,452 tokens), alone | HTTP **400**, JSON `request (20452 tokens) exceeds the available context size (16384 tokens)` |
+| 53,760 chars (16,372 tokens), alone | HTTP **200**, `in=16372 out=12` -- the answer was cut off at 12 tokens |
+| 18,240 chars (3,472 tokens), alone | HTTP **200** in 3.1 s |
+| 13,650 / 20,774 / 18,246 chars, alone | HTTP **200** |
+| **52,800 chars, while slot 1 was decoding** | HTTP **500**, `Context size has been exceeded.` in 2.0 s |
+
+The **400** is the genuine refusal. The status rule has always called a 400
+`permanent` -- the request is wrong, and repeating it repeats the mistake.
+
+The **500** with the plain-text body `Context size has been exceeded.` is the
+server's shared context being partly used by a neighbour -- and the very same
+request comes back 200 the moment the neighbour is gone.
+
+**AND IT SHOWED UP IN PRODUCTION, IN THIS PRODUCT, ON THIS RUN.** The local
+company's Programmer wrote its files into a request that the server refused
+with that 500. v2.2.341 filed the refusal as `permanent`, so the turn ended
+with *"the provider refused the request as invalid (Error code: 500 - Context
+size has been exceeded.); retrying it would repeat the mistake"* -- and the
+programmer wrote nothing. The kernel was right about the words and wrong about
+the consequence: the words were the server's, and the consequence belonged to
+the server's state, not to the request.
+
+**THE RULE. A PHRASE IS EVIDENCE OF WHAT A SERVER SAID. IT IS NOT A VERDICT,
+AND A VERDICT MAY NOT OVERRULE THE STATUS THE SERVER ACTUALLY SENT.**
+
+- a **4xx** is `permanent` -- the request is wrong;
+- a **5xx** is `transient` -- the server is busy, and it will answer in a
+  moment, so the request is worth retrying;
+- **no status at all** falls to the phrase, and the phrase is `permanent`.
+
+**WHERE THE RULE IS SPLIT, AND WHY.** This is the same lesson as
+[10.246](#10246-a-verdict-that-names-no-defect-is-not-a-verdict-and-a-verdict-on-a-dead-branch-does-not-bring-it-back-v22339):
+when a second contract lands on a function that already has one, split the
+rule where the CONSEQUENCES split -- not where the error text differs. Here the
+two facts are about different things: the STATUS is a fact about the
+request's fate, and the PHRASE is a fact about the server's words. v2.2.341
+merged them, so a busy slot became a fatal mistake.
+
+**THE CONSEQUENCE IS THE WHOLE DIFFERENCE.** v2.2.341 made a busy slot fatal
+and killed work that was only waiting for the server to free up. The kernel's
+own throttle says the same thing in its own words -- *"the custom provider is
+over its request rate and the throttle could not get a slot: no concurrency
+slot was free within 90s"* -- and it retries, because that is exactly what it
+is.
+
+**Measured.**
+
+`agentkernel/tests/test_v2342_the_status_decides_first.py` -- **1 of the 7
+fails on the pre-fix tree** (`f4b12a9`), and it is an `AssertionError`:
+
+| test | pre-fix | fixed |
+|---|---|---|
+| a busy slot 500 is transient | FAIL: `'permanent' != 'transient'` | pass |
+| a real overflow 400 is still permanent | pass | pass |
+| a plain 500 is still transient | pass | pass |
+| the phrase with no status is permanent | pass | pass |
+| a rate limit is still transient | pass | pass |
+| a refused key is still dead | pass | pass |
+| an empty plan is still periodic | pass | pass |
+
 ### 10.248 THE PROMPT MUST FIT THE PROVIDER, AND THE ROLE PROMPT IS NOT CONTEXT (v2.2.341)
 
 **Problem. THE PRODUCT COULD NOT FINISH A JOB ON THE OWNER'S LOCAL MODEL.**
@@ -14913,13 +14992,20 @@ reached; it is not survivable on a 16k local one, where it is reached on the
 first long turn. The system message now comes out of the compaction and
 comes back in front of whatever survives.
 
-**A REQUEST THAT DOES NOT FIT IS NOT A HICCUP.** llama.cpp answers HTTP 500
-for a too-big prompt, and the old classifier filed that under `transient`:
-four retries of the same too-big request, four times the wait, and then a
-turn that died with no reason anybody could see. It is now `permanent` --
-the request is wrong, not the network -- so the turn ends with a nameable
-reason instead of a stall. A plain 500 with no other reason is still
-transient, because a plain 500 IS a hiccup.
+**A REQUEST THAT DOES NOT FIT IS NOT A HICCUP -- BUT THE STATUS SAYS WHETHER IT
+DOES NOT FIT.** llama.cpp answers HTTP 500 for a too-big prompt, and the old
+classifier filed that under `transient`: four retries of the same too-big
+request, four times the wait, and then a turn that died with no reason anybody
+could see. v2.2.341 made the phrase `permanent` -- the request is wrong, not
+the network -- so the turn ends with a nameable reason instead of a stall. A
+plain 500 with no other reason is still transient, because a plain 500 IS a
+hiccup.
+
+**v2.2.342 CORRECTED THE LAST PARAGRAPH.** The phrase is evidence of what the
+server said, not a verdict: the same server sends that body with HTTP 500 when
+its one context slot is *busy*, and the very same prompt then comes back 200.
+A 4xx overflow stays `permanent`; a 5xx is `transient`. See
+[10.249](#10249-the-status-decides-first-and-a-phrase-never-overrules-it-v22342).
 
 **Measured.**
 
@@ -15996,7 +16082,7 @@ are one bug, five times, measures the bug and nothing else.
 <!-- measurement:status START -->
 #### The final run: PENDING the build that ships
 
-The final run is six briefs on the deployed **v2.2.341** build -- the
+The final run is six briefs on the deployed **v2.2.342** build -- the
 build whose job list is sorted BY DATE AND TIME, NEWEST FIRST (and whose
 NULL pins sort with the unpinned ones), whose list can be searched and
 sorted either way, whose every shipped job carries a README, whose
@@ -16302,7 +16388,8 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.338**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.339**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.340**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.341**: not taken yet.
+* **v2.2.341**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.342**: not taken yet.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is
