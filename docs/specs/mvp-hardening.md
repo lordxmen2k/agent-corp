@@ -16250,8 +16250,524 @@ That is [10.166], and it is the defect that had to be fixed before the
 measurement could mean anything at all: a benchmark whose five zeros
 are one bug, five times, measures the bug and nothing else.
 
+### 11.17 The measurement: the final run on v2.2.343 -- v2.2.344
+
+**TWO ATTEMPTS WERE KILLED BY THE HOST, AND BOTH OF THEIR REPORTS ARE KEPT
+UNDER THEIR OWN NAMES.**
+
+The final run was to be taken on the deployed **v2.2.343 -- v2.2.344** build:
+six briefs, the customer's Neuragreet brief FIRST and then the same five
+standard ones, 2400 s each, one at a time.
+
+It took three attempts, and the first two were not the product's fault.
+
+| attempt | what killed it | the report it left |
+|---|---|---|
+| #1 | **C: ran out of space.** Docker's data VHD is 200.81 GB and is NOT sparse, so the WSL2 VM could not write and froze and restarted every four minutes. | `evals/live-report-stress-v2343-interrupted.json` -- one TIMEOUT and five `Remote end closed connection without response` |
+| #2 | **The host could not reach the control plane.** Docker's published-port forward was dead after the VM's restart loop: the TCP connection was accepted and then closed with **zero bytes**, and nginx -- which logged nothing -- never saw the request. From inside its own container the control plane answered HTTP 200 and the dashboard reached it with a 401. | `evals/live-report-stress-v2343-port-forward-down.json` -- six `Remote end closed connection without response` |
+| #3 | **nothing yet -- this is the run** | `evals/live-report-stress-v2343.json` |
+
+Both of the first two are under their OWN names and are their own rows in
+the table below. The second one had to be preserved under a different name
+for a second reason: the final run writes to
+`evals/live-report-stress-v2343.json`, and an all-zero report left sitting
+at the final run's own path would be read as the measurement of the build
+that ships.
+
+**THE HOST PATH WAS FIXED BY RE-REGISTERING THE FORWARD, NOT BY FIXING THE
+PRODUCT.** `docker compose up -d --force-recreate --no-deps dashboard`
+re-created the dashboard container, which re-registered the published port.
+The control plane and all three companies were untouched.
+
+**AND THE PRODUCT SURVIVED THE HOST.** The control plane rebooted at 05:46:52
+container time and the supervisor respawned all three companies on its own
+(`supervisor: respawned=3 already_running=0 skipped=8 stopped=1`). The
+customer's delivered job was still `delivered` with its 30 files whole.
+
+**WHAT THE RUN FOUND -- AND IT IS NOT A PROVIDER PROBLEM AND NOT A
+COMPACTION PROBLEM.**
+
+The v2.2.342 run's two defects are gone. Over the whole v2.2.343 -- v2.2.344
+measurement window -- from the FIRST attempt's start (06:23:47 container
+time) to the end of the run, measured on the eval company's own log, read as
+TEXT because the log holds binary data and a shell filter lies about it:
+
+| what the log says | v2.2.342 | v2.2.343 -- v2.2.344 |
+|---|---|---|
+| the QC request reached the model with an EMPTY `deliverable_content` | **8 of 9** | **0** -- two requests carried 30,165 and 51,343 chars |
+| "the minimax provider is over its request rate and the throttle could not get a slot" | **195** | **23** |
+| "model call timeout (attempt N/4, 900s of 900s turn budget used)" | **103** | **0** |
+| the provider REFUSING (a dead key, an exhausted window, a 429) | 0 | **0** |
+| "the plan was rolled back" | -- | **4** -- three on the neuragreet job, one on the drip-arcade job, which shipped anyway |
+
+**Twenty-three refusals and ZERO dead turns.** That is [10.251] working: the
+queue wait is no longer charged to the turn's budget, so a call that had to
+wait for a slot still waited and still answered. The v2.2.342 figures are that
+run's own window; the v2.2.343 figures cover **all three attempts and all
+six briefs**, so the comparison is if anything generous to the old build.
+
+**AND THE REVIEWER REALLY SAW THE FILE.** The v2.2.342 defect was the
+reviewer being asked to judge a document it was never shown. On this build
+the neuragreet job's QC request carried the deliverable's own text --
+*"## 4. System Architecture & Component Model"* and *"## 7. Token Economics &
+Compute Model"*, 30,165 and 51,343 characters. And the QC did REAL WORK on
+it: it refused three pieces for `contains unfilled template slot(s):
+[OWNER BRIEF], [IM...`, one for `DEFECT (length only)`, one for `MISSING
+TOKEN LIFECYCLE TABLE`, and one for `DEFECT (regression, not just length)`.
+Two sections then PASSED with concrete notes.
+
+**SO THE ZERO IS NOT THE REVIEWER. IT IS TWO PIECES OWNING THE SAME FILE.**
+
+The neuragreet job wrote five real files (18,968 B to 51,527 B) and the
+kernel built `deliverable.zip` (56,437 B) with its manifest. Then the job
+could not close, and the reason is in the job's own piece records.
+
+**THE PLAN ROLLED BACK THREE TIMES.** The log says it verbatim:
+
+```
+06:39:36 submit_plan: rolled back 3 subtask(s) -- dependency 'section-01-overview' could not be resolved
+06:41:59 submit_plan: rolled back 3 subtask(s) -- dependency 'section-04-05-architecture' could not be resolved
+07:03:44 submit_plan: rolled back 1 subtask(s) -- dependency 'section-01-overview' could not be resolved
+```
+
+and every piece a rollback supersedes carries the note on its own history:
+
+> `the plan was rolled back: a dependency could not be resolved`
+
+**THE COUNTS COME FROM THE PIECES, NOT FROM THE STORY.** The neuragreet job
+has 26 pieces. **Seven** of them carry that note, in three groups -- three
+pieces, three pieces and one piece, at the three timestamps above. That is
+what "rolled back" means: the plan named a dependency the job cannot resolve,
+so the pieces that depended on it are superseded and the work starts again.
+
+**AND THE ROLLBACK LEFT A FILE WITH TWO OWNERS.** A revision piece
+supersedes the piece it replaces. When the plan was rolled back and
+re-submitted, a NEW revision was created against the ORIGINAL -- and the
+revision from the round before was not superseded by it. So the same file
+was owned by two live pieces at once:
+
+| the file | the original | the two live revisions, BOTH superseding the original |
+|---|---|---|
+| `section-04-05-architecture.md` | `f70a8c8c` | `b1375a88` (round 2) **and** `c1f493bc` (round 3) |
+| `section-09-13-ops-risk.md` | `8765d789` | `384c452f` (round 2) **and** `fcdd8bb9` (round 3) |
+
+**AND THE JOB'S OWN PIECES SHOW THAT TWO IS AN UNDERCOUNT.** Read off the
+pieces -- every revision of each file, and what became of it:
+
+| the file | the original | every revision of it | live at the end |
+|---|---|---|---|
+| `section-04-05-architecture.md` | `f70a8c8c` | `b1375a88`, `c2bb1de2`, `c1f493bc`, `d3b2f98e` (of `c1f493bc`), `873d8e98` | **none** -- all superseded |
+| `section-09-13-ops-risk.md` | `8765d789` | `384c452f`, `2c90dbf9`, `7e838b76`, `c3d2a44d`, `fcdd8bb9` | `fcdd8bb9` **passed** |
+| `section-01-overview.md` | `c24fc6cb` | `6f7fa81a` | `6f7fa81a` **passed** |
+
+**FIVE revisions of one file, and five pieces of another.** The job's 26
+pieces ended as **24 superseded and 2 passed**. The work was almost entirely
+done and almost entirely redone.
+
+**THE CONTRACT THIS BREAKS.** The repo's rule is that the plan reconcile
+gives every file exactly ONE owner, and that a piece that is not over still
+owns its file. Two owners is not a bookkeeping detail: the auto-deliver
+gate refuses to ship a job that "has a subtask QC has not ruled on yet",
+and the duplicate waits on a file the other duplicate owns, so the gate
+never opens. The job sat in `qc_review` for 1,982 s with nobody acting.
+
+**AND THE WATCHDOG MADE IT WORSE.** The stall watchdog re-dispatched the
+file that "was never handed to the QC" -- which created ANOTHER revision of
+a section that already had one (`d3b2f98e` supersedes `c1f493bc`), and then
+another (`873d8e98` supersedes `f70a8c8c`). It also re-dispatched pieces
+that had **already PASSED**, and the kernel had to say so out loud:
+
+> `Redispatch was stale. On-disk section-01-overview.md is the revised version`
+>
+> `Re-dispatch of an already-closed piece: section-09-13-ops-risk.md shipped a...`
+
+**AND THE CAP ENDED IN A STALL, NOT IN A STATE.**
+
+> `force-progress: QC on task 35e0fffe has already been taken over 3 time(s) -- the kernel stops taking over`
+>
+> `force-progress: Integrator on task 35e0fffe has already been taken over 3 time(s) -- the kernel stops taking over`
+
+The repo's rule is that every retry/watchdog/guidance loop needs a cap, and
+that the cap must end in a STATE. This cap correctly stopped the FORCING
+and left the job in `qc_review` for ever. A cap that ends in a stall is not
+a cap that ends in a state.
+
+**THE SECOND DEFECT THE RUN FOUND: RETIRING A JOB DOES NOT EMPTY THE
+INBOXES.**
+
+When the operator retired the stuck job, its state went to `retired` and
+the harness stopped dispatching its pieces -- but the messages it had
+already posted were still in the agents' queues, and the terminal check
+runs on the **TASK** id. An event that carries only a **PIECE** id is never
+checked against the piece's parent task, so the CEO picked up a piece of
+the retired job and ran a REAL turn on it, with real model calls, while the
+next brief's job sat at `submitted` for eight minutes:
+
+```
+07:11:34 agent CEO: switching current_task_id None -> fcdd8bb9-3b20-4975-a289-65b2abbba02c (new event)
+07:11:34 run[CEO]: dropping event for terminal task 5ca1f39f (state=retired)   <- the TASK id: dropped
+07:20:20 submitted-wakeup: nudged CEO for task 31f665dd (stuck in submitted)
+```
+
+The second line is the rule and the first is the hole: the kernel drops a
+terminal task's event and does NOT drop a terminal task's PIECE's event.
+
+**THE MEASUREMENT WAS FIXED; THE DEFECTS ARE NOT SHIPPED.** The stalled
+company was given a clean set of inboxes by restarting the eval runtime's
+process, which the supervisor respawns and which re-reads the jobs from
+disk (the retired job stays retired; the live job is resumed). The two
+defects above are **NOT** fixed in this build, and this section does not
+claim they are: a fix needs an image rebuild, a rebuild interrupts a
+measurement, and a measurement is only worth taking on the build that
+ships. They are the next release's work, and the rule they must implement
+is:
+
+> **A FILE HAS EXACTLY ONE OWNER, EVEN AFTER A ROLLBACK.** A revision
+> supersedes the piece it replaces; when a plan is rolled back and
+> re-submitted, the pieces that were already superseded by an EARLIER
+> revision of the same file must be superseded by the new one too -- or the
+> new one must not be created. And a piece whose file is already owned by a
+> live piece is not a new owner.
+>
+> **A CAP MUST END IN A STATE.** The force-progress cap and the stall
+> watchdog must not stop with the job still in `qc_review` and nobody
+> acting. The cap's last resort has to be a terminal state for the job,
+> with the reason.
+>
+> **A TERMINAL JOB'S WORK MUST NOT RUN.** An event that names a piece of a
+> terminal job is dropped exactly like an event that names the terminal job
+> itself, and a terminal job's messages leave the agents' queues.
+
+**AND A NOTE ON WHAT I DID TO THE MEASUREMENT, BECAUSE A NUMBER NOBODY
+MEASURED MUST NOT BE WRITTEN DOWN.** While retiring the stuck job, the
+operator cancelled the WRONG thread: the newest live thread in the eval
+company was the NEXT brief's, not the stuck one. That brief and the one
+after it wrote part reports reading `the job did not ship (state:
+cancelled)`. **Both part reports were deleted and both briefs were
+re-taken.** Their zeros were the operator's, not the product's. The
+neuragreet part report STAYS: its zero is real, and it has a cause.
+
+**AND THE SECOND BRIEF FOUND A DIFFERENT DEADLOCK, AND IT IS THE SAME
+SHAPE.**
+
+The Tico Coffee brew calculator (`31f665dd`) wrote all five of its files --
+`index.html` (8,093 B), `styles.css` (17,833 B), `app.js` (9,362 B),
+`copy-deck.md` (7,540 B) -- the kernel built `deliverable.zip` (12,104 B) with
+its manifest, and two pieces PASSED with real notes (`app.js implements the
+METHOD block exactly (15/15/18 g dose, 1:15 / 1:2 ratios, ...)`). It scored
+**0.000** as well, and for a different reason.
+
+**THE REVIEW WORKED.** The QC refused the stylesheet for a real, specific
+defect:
+
+> `styles.css misses one explicit requirement: "every hex value documented in
+> the header comment". Two hex values used in the file are absent from the
+> documented palette - #F4E7D3 (the body radial-gradient stop in section 2)
+> and #7A3411 (.btn--primary:hover fill in section 6)`
+
+That is a review worth having.
+
+**AND THEN THE JOB DEADLOCKED ON ITSELF.** The log says it plainly:
+
+```
+07:29:58 qc hand-off refused: the deliverable is not consistent yet -- the
+         stylesheet has a rule for 'result__tip' but nothing in the page uses
+         that class, so the rule applies to nothing
+07:30:02 qc hand-off refused: ... (the same)
+07:30:02 hand-off on disk: Programmer's piece cabb8042 is on disk and the
+         model never handed it over -- handing it to the QC
+07:30:14 qc hand-off refused: ... (the same)
+07:31:09 qc_fail for task 31f665dd is DEFERRED: 1 piece(s) are still working;
+         the re-plan ask waits for them
+```
+
+**THE CIRCLE.** The Programmer wrote `index.html` and stopped without handing
+it over, so the kernel's on-disk rescue picked it up -- and the hand-off was
+REFUSED three times by a cross-file consistency gate, because the stylesheet
+declares a class (`result__tip`) that the page does not use. So the piece
+`cabb8042` stayed **`running`**. And a piece that is still `running` makes
+the kernel **DEFER the re-plan ask** that the stylesheet's rejection needs --
+`qc_fail ... is DEFERRED: 1 piece(s) are still working; the re-plan ask waits
+for them`.
+
+So the piece that is `running` is waiting for a re-plan, and the re-plan is
+waiting for the piece. The COO then tried to plan the stylesheet revision
+by hand and was **refused** -- and refused again as a repeat (`the same
+action was refused twice (submit_plan ...)`), and the kernel's own fallback
+(`the PLAN DID NOT GO THROUGH (submit_plan failed), so the kernel is planning
+the job itself`) did not get the job moving either. The stall watchdog
+re-asked the COO (`task 31f665dd has been in qc_review for 1089s with nobody
+acting -- re-asking COO`) and the force-progress cap spent itself.
+
+**THE RULE THAT IS MISSING. A REFUSED HAND-OFF MUST NOT LEAVE A PIECE
+`running` FOR EVER.** It has to end in a STATE: the piece is handed over
+with the inconsistency noted, or the piece is re-opened for work with the
+reason attached, or the job fails with a nameable reason. Today the refusal
+is a dead end, and a dead end is not a state.
+
+**THE FIRST TWO DEADLOCKS END THE SAME WAY.** Brief 1's job and brief 2's job both
+sat in `qc_review` with the work DONE -- the files on disk, the package
+built, the reviewer's verdict recorded -- and neither could say so. The
+difference is only the reason the wheels stopped turning: a file with two
+owners, or a piece whose hand-off was refused.
+
+**AND HERE IS THE NUMBER THAT MATTERS MOST: THE PRODUCT CAN BUILD A 1.000
+DELIVERABLE AND STILL SCORE 0.000.**
+
+The live runner deliberately does NOT score a job that never shipped:
+
+> *"The result is only scored once the job has SHIPPED. The deliverable
+> file appears as soon as the worker writes it, which is before the QC has
+> ruled on it; scoring then would measure a draft."*
+
+That is right, and the report's number is right: a job that does not deliver
+scores 0.000, and the issue says which. But it means the report alone cannot
+tell a reader whether the WORK was bad or the DELIVERY was. So the files
+that were on disk were scored separately, with the same rubric, as a
+diagnostic -- and it is NOT the report's number:
+
+| brief | the report's number | the deliverable ON DISK | what that says |
+|---|---|---|---|
+| `ticoshop-roast-calculator` | **0.000** | **1.000** | **the work was perfect and the DELIVERY failed** |
+| `neuragreet-system-spec` | **0.000** | **0.700** | the work was genuinely incomplete -- three of the brief's fourteen sections never landed, and the files still carried `[OWNER BRIEF]`, `[SME REVIEW REQUIRED: security]`, `[IMPLEMENTATION STEP 1.7]` |
+| `sablewood-logo-suite` | **0.000** | **0.470** | the work was incomplete AND the delivery was blocked -- only `sablewood-mark.svg` (1,205 B) of the four declared files was ever written, which is exactly what the QC refused it for |
+| `grayling-settlement-reconciliation` | **0.000** | **0.000** | nothing at all was written -- the job folder holds the conversation and no deliverable file, because the Programmer never got past its own first tool call |
+
+So the zeros are NOT the same finding, and the table above is what
+tells them apart. The brew calculator is a **product** failure with nothing
+wrong with the deliverable: five files, a package, two pieces passed with
+real notes, and a job that could not say so. The neuragreet brief is a
+**brief** failure: it asks for fourteen sections and about 400 KB, only three
+sections landed inside the budget, and 2400 s is not a lot for that. The
+sablewood brief is **both**: the work was short (one of four files) *and*
+the delivery was blocked -- so its 0.470 is the honest score of what the
+customer would have received if the package had shipped. And Grayling is
+**neither of the worker's fault nor a brief that is too big**: it is a job
+whose only two files -- `grayling-settlement.csv` and
+`grayling-settlement-memo.md` -- were never started, because the one worker
+who owned the first of them was swallowed by a loop-breaker that returned
+around the code that would have re-dispatched it.
+
+**THE BENCHMARK IS MEASURING THE RIGHT THING, AND THAT IS WHY IT IS
+HARD.** A product that writes beautifully and cannot close its own job
+scores zero. That is the correct score for a delivery product, and it is
+also the reason the deadlock fixes are the next release's work rather
+than a nice-to-have.
+
+**AND THE THIRD BRIEF FOUND THE SAME RULE AGAIN, AT A THIRD POINT IN THE
+PIPELINE.**
+
+The Sablewood logo suite (`c74c21ef`) wrote `sablewood-mark.svg` (1,205 B),
+built the package, and went to `qc_review` -- and the QC refused the primary
+mark piece for a real and precise reason:
+
+> `Incomplete set: the deliverable manifest contains ONLY sablewood-mark.svg
+> (1205 bytes) -- two of the three files this subtask assigns were never
+> written. (1) MISSING .../sablewood-favicon.svg: write a real 64x64 SVG
+> (width="64" height="64" viewBox="0 0 64 64", xmlns declared) carrying the
+> leaf on its own with NO <text> element of any kind, ground rect
+> fill="#C8A165", ...`
+
+That is a review worth having. The COO re-planned, and the kernel inferred
+the revision:
+
+```
+submit_plan: inferred a revision of subtask 26ffbb06 (the plan reuses its output_path)
+plan-reconcile: task c74c21ef -- superseded 3 orphan piece(s): 22944738, 261045f5, c03dc29b
+plan-reconcile: task c74c21ef -- KEPT 3 orphan piece(s) that own a declared file nobody else owns: 26ffbb06, 8472a51c, 93db8de9
+auto-deliver: task c74c21ef has READY/BLOCKED subtask; skipping
+```
+
+**THE REVISION NEVER BECAME A PIECE.** `26ffbb06` stayed `failed`, and the
+plan's newest spec was folded into a DIFFERENT piece
+(`reused subtask 35c4e0a5 now carries the plan's newest spec (qc_feedback 0
+chars)`). Six pieces sat `blocked` on the failed one -- the reversed variant,
+the usage notes, the favicon, the coherence check -- and the auto-deliver
+gate refused to ship a job with a blocked piece. Forever.
+
+**AND THE RECONCILE IS THE REASON, AND IT SAYS SO.** The reconcile
+superseded the three pieces that had no declared file and KEPT the three
+that did -- including the one that had **failed**. It kept the piece that
+cannot pass because it owns a file, and dropped the ones that could have
+moved the job on.
+
+**AND THE FOURTH BRIEF FOUND THE SAME RULE AGAIN, AT A FOURTH PLACE: THE
+LOOP-BREAKER'S OWN EARLY RETURN.**
+
+The Grayling settlement (`1a6ef5b1`) is the brief that the earlier runs kept
+timing out **without ever starting** -- and this time it started. The CEO
+quoted it, the CFO quoted it, the COO was asked to plan it, and the COO's own
+plan did not go through:
+
+```
+08:50:44 task-flow: task 1a6ef5b1 quoted -> sales_review (by CFO)
+08:50:44 task-flow: task 1a6ef5b1 sales_review -> coo_assigned (by kernel)
+08:52:00 task-flow: task 1a6ef5b1 coo_assigned -> in_progress (by harness)
+08:52:00 force-progress: COO on task 1a6ef5b1 -- the PLAN DID NOT GO THROUGH
+         (submit_plan failed), so the kernel is planning the job itself
+08:52:00 put: msg.id=a7be900e to=Programmer qsize_before=0
+```
+
+**AND THE KERNEL'S OWN FALLBACK IS THE ONE THAT DID NOT WORK IN BRIEF 2
+EITHER** -- the COO's plan is refused, the kernel plans the job itself, and
+the job still finds a way to stop. That is the second time this exact
+fallback has been the answer.
+
+Three pieces: the **Programmer** owns `grayling-settlement.csv` and depends on
+nothing; the **Report Writer** owns the scratch draft `work/memo-draft.md`
+and waits for the Programmer; the **Integrator** owns
+`grayling-settlement-memo.md` and waits for both. **The Programmer never
+wrote its file.** The log says exactly why:
+
+```
+08:52:08 piece file not written: refusing run_python for Programmer (piece
+         4be7bd06) -- the file is jobs/1a6ef5b1-.../grayling-settlement.csv
+         and a script cannot produce it
+08:52:29 piece file not written: refusing run_python for Programmer (piece
+         4be7bd06) -- ... (the same)
+08:52:29 turn ended after stop reason: the worker ran scripts instead of
+         writing its file, after the kernel refused them once (Programmer)
+08:52:29 piece not done: Programmer produced nothing for piece 4be7bd06 --
+         re-dispatching it (attempt 1/2)
+```
+
+**THE FIRST TURN ENDED IN A STATE.** The v2.2.255 rule ended the turn after the
+model had a whole response in which it could read *"a script cannot produce
+your file"* and write the file instead -- and it did not. And the v2.2.133
+rule then did exactly what it exists to do: the piece still owed work, so it
+was re-dispatched, and the attempt was recorded **on the piece**, where it
+survives the turn. The piece's own record still carries it today:
+`attempts [1]` -- one re-dispatch, of a budget of two.
+
+**THE SECOND TURN ENDED IN NOTHING AT ALL.**
+
+```
+08:52:31 POST https://api.minimax.io/v1/chat/completions "200 OK"
+08:52:57 v3 stuck-on-errors: Programmer got 4 consecutive error results.
+         Breaking the loop so the next wakeup can drive a different action.
+```
+
+and then, for the remaining thirty-seven minutes, nothing at all. No second
+re-dispatch. No failure. No wakeup. Every agent's inbox was empty
+(`inbox timeout (qsize=0)`), the piece stayed `running`, the two pieces
+behind it stayed `blocked`, and the auto-deliver watchdog said the same
+thing every fifteen seconds:
+
+```
+auto-deliver: task 1a6ef5b1 has a subtask QC has not ruled on yet; skipping
+```
+
+**AND THE LOG MESSAGE PROMISES SOMETHING THE CODE DOES NOT DO.** It says the
+loop is broken *"so the next wakeup can drive a different action"*. There was
+no next wakeup. The guard is this (`agentkernel/agentkernel/agent.py`):
+
+```python
+if len(self._consecutive_errors) >= 4 and all(self._consecutive_errors[-4:]):
+    log.warning(
+        "v3 stuck-on-errors: %s got 4 consecutive error results. "
+        "Breaking the loop so the next wakeup can drive a different action.",
+        self.config.role,
+    )
+    self._set_state("waiting", "v3 stuck-on-errors: 4 consecutive error results")
+    return _ActResult(
+        new_messages=new_messages,
+        task_complete=False,
+        made_progress=made_progress,
+    )
+```
+
+**THAT `return` IS THE DEFECT.** It returns from `think_and_act` -- and the
+code that ends a piece in a state, the v2.2.133 recovery that re-dispatches
+an unfinished piece and **fails it when the cap is reached**, lives LATER IN
+THE SAME FUNCTION:
+
+```python
+# v2.2.133: THE TURN ENDED AND THE PIECE IS STILL OWING WORK.
+if (self.config.role in self._DELIVERABLE_ROLES
+        and self.current_subtask_id):
+    _piece = await self._piece_owes_work()
+    ...
+    _what = await self._redispatch_unfinished_piece(_piece, new_messages)
+```
+
+Both are inside `think_and_act` (which starts at line 2453): the guard's
+early `return` is at line 3936 and the recovery is at line 4787. **The guard
+returns before the recovery can run.** So the re-dispatch budget -- which was
+sitting at *attempt 1 of 2* -- was never spent, and the piece that owns a
+declared file was left `running` with a third of its rescue budget unspent.
+
+**AND THE GUARD FIRED ON THREE OF THE FOUR DEADLOCKED JOBS.** Counted over the
+whole measurement window, the guard broke exactly three turns:
+
+```
+07:08:06 v3 stuck-on-errors: Report Writer got 4 consecutive error results.
+08:30:30 v3 stuck-on-errors: COO got 4 consecutive error results.
+08:52:57 v3 stuck-on-errors: Programmer got 4 consecutive error results.
+```
+
+| the job | the guard fired on | was it the proximate cause? |
+|---|---|---|
+| `neuragreet-system-spec` (35e0fffe) | the **Report Writer**, 07:08:06 | **no** -- the job's timeout was at 07:04, so the break is a LATE SYMPTOM of a deadlock (the two owners) that was already established |
+| `sablewood-logo-suite` (c74c21ef) | the **COO**, 08:30:30 | **yes** -- the COO was trying to RECOVER the job, and it was refused twice for reading `sablewood-favicon.svg` **from another job's folder** (*"the file is not in this job's folder"*), so the guard killed the turn that would have fixed it |
+| `grayling-settlement-reconciliation` (1a6ef5b1) | the **Programmer**, 08:52:57 | **yes, and provably** -- the piece was left `running` with `attempts [1]` of 2 |
+
+**THE REPO ALREADY KNOWS THIS SHAPE. IT IS THE RULE v2.2.28 WROTE.** The stall
+watchdog's own comment says so (`agentkernel/agentkernel/stall.py`):
+
+> *"A worker can drop its assignment (the stuck-on-errors guard used to
+> swallow it) and the subtask stays 'running' forever: the job can neither
+> finish nor fail."*
+
+So there IS a rescue for this exact shape: a task in `in_progress` with a
+`running` piece that has no `deliverable_path` is a stall, and the watchdog
+re-dispatches it. **And IT MISSED BY THREE MINUTES.** The rule fires at
+`running_stall_seconds = 2400` after the job entered `in_progress`
+(08:52:00) -- that is **09:32:00** container time. The runner's own budget
+was 2400 s from the moment the brief started (08:49:04) -- that is
+**09:29:04**. The rescue was three minutes away when the measurement gave
+up. And no other watchdog covers the gap: the auto-deliver watchdog only
+reports "has a subtask QC has not ruled on yet", and the stall watchdog's
+general threshold is a different rule for a different phase.
+
+**THE RESCUE IS STRUCTURALLY UNABLE TO ARRIVE INSIDE A BRIEF'S BUDGET.** A
+watchdog threshold of 2400 s and a brief budget of 2400 s means a deadlock
+that begins at the start of a brief can NEVER be rescued inside that brief.
+That is a fact about the product's watchdog and the benchmark's budget, and
+both have to move.
+
+**FOUR BRIEFS, FOUR DIFFERENT PLACES IN THE PIPELINE, ONE RULE.**
+
+| brief | the dead end | why it never ended |
+|---|---|---|
+| `neuragreet-system-spec` | a file with **two owners** after a plan rollback | the gate waits for every piece, and a duplicate waits on a file the other duplicate owns |
+| `ticoshop-roast-calculator` | a **refused hand-off** left a piece `running` | a piece that is still `running` makes the kernel **defer** the re-plan that would fix it -- and the piece waits for the re-plan |
+| `sablewood-logo-suite` | a **failed piece that owns a declared file** was KEPT by the reconcile | everything that waits on it waits on a piece that can never pass |
+| `grayling-settlement-reconciliation` | the **loop-breaker's early `return`** | it returns before the piece's own recovery can run, and the watchdog that would have rescued it fires three minutes after the budget is spent |
+
+**THE RULE, AND IT IS ONE RULE: A DEAD END MUST END IN A STATE.** A file has
+exactly one owner. A refused hand-off ends in a state. A failed piece that
+owns a declared file is SUPERSEDED by its revision -- the reconcile must not
+keep a piece that has already failed. A guard that ends a turn must not
+return around the code that ends the piece. And a cap must end in a state:
+the force-progress cap stopped the forcing and left the job in `qc_review` for
+ever, which is a stall and not a state.
+
+**AND THE FOURTH ONE IS THE SAME RULE AT A NEW LEVEL, SO THE RULE HAS A
+GENERAL FORM.** Every one of the four is a path that *ends* without changing
+the state of the thing that is stuck:
+
+| the path | what it ends | what it must end |
+|---|---|---|
+| the plan reconcile | a file with two owners | one owner |
+| the hand-over gate | a piece `running` | the piece handed over, re-opened, or failed |
+| the reconcile's orphan rule | a failed piece that still owns a file | the file's revision |
+| the stuck-on-errors guard | a turn, with the piece untouched | the piece re-dispatched or failed |
+
+**A PATH THAT ENDS WITHOUT CHANGING THE STATE OF THE STUCK THING IS A DEAD
+END.** That is the one sentence all four defects obey.
+
 <!-- measurement:status START -->
-#### The final run: PENDING the build that ships
+#### The final run: taken on 2026-11-24
 
 The final run is six briefs on the deployed **v2.2.343 -- v2.2.344**
 build -- the build whose job list is sorted BY DATE AND TIME, NEWEST
@@ -16301,43 +16817,21 @@ disk and that nobody has asked to change is DELIVERED and is not planned
 again, and whose ONE list says that a piece that is not over still owns
 its file.
 
-It has not been taken yet. The run before it was BLOCKED: MiniMax's
-Token Plan window closed at 02:54 UTC on 2026-11-22 and the four briefs
-it had measured all came back 'last state: parked'. Those four zeros are
-recorded in the v2.2.313 row as the provider's doing and not the
-product's. Every run after that one was never taken, and each for the
-same reason: the CUSTOMER'S OWN JOB -- still running on the build that
-run would have measured -- found another defect (a contract closed over
-the customer's words only; a file that stops mid-line; a nested job tree
-inside the package; a plan that took work in flight; a packer and a
-verifier reading two different trees; a reviewer that was shown no file
-at all; a file that is not whole winning every comparison; a kernel that
-told a worker to read the file and then refused the read; a PNG failed
-by a prose check; a keep-the-best rule that kept the bytes the QC had
-refused; and a redo brief that carried a verdict about another file),
-and the fix batch replaced the build before the runner could start. The
-build this run measures is the one that carries every fix this
-measurement cycle found -- and a measurement is only worth taking on the
-build that ships.
-
-A provider's limit is PERIODIC: the key comes back on its own when the
-window resets, the kernel parks a job that hits it (v2.2.145) and
-resumes it by itself, and no fix is owed to the product for it. This
-window reopened at 05:02 UTC on 2026-11-22.
-
-    Error code: 402 - The Token Plan usage limit has been reached.
-    To avoid interruption, please upgrade your plan or buy credits and
-    turn on auto consumption.
+It was taken on 2026-11-24 against the deployed **v2.2.343 -- v2.2.344**
+build: 6 briefs, 2 passed, mean 0.333, spread 1.000. What it found is in
+the findings below.
 <!-- measurement:status END -->
 
 The command that takes the run is:
 
-    C:\Python314\python.exe scripts\run_eval_spread.py --engine company \
-      --base-url http://127.0.0.1:8080 \
-      --brief ticoshop-roast-calculator --brief ticoshop-drip-arcade \
-      --brief saltcreek-teaser-package --brief sablewood-logo-suite \
-      --brief grayling-settlement-reconciliation \
-      --timeout 2400 --report evals/live-report-stress-v2161.json
+    C:\Python314\python.exe scripts\run_final_measurement.py
+
+It runs the six briefs ONE AT A TIME -- the customer's Neuragreet brief
+FIRST and then the same five standard ones -- with a 2400 s timeout each,
+and every brief leaves its own part report under `evals/_parts/`. The
+merged report is rewritten after EVERY brief, and a brief whose part
+report already exists is not run again, so a run that stops keeps what it
+finished. The merged report is `evals/live-report-stress-v2343.json`.
 
 and the numbers go back into this section and into the CHANGELOG with:
 
@@ -16350,8 +16844,16 @@ leave two copies of a table behind. The prose -- including what the run
 found -- is hand-written, and the writer never touches it.
 
 <!-- measurement:final START -->
-The final run has not been taken yet, so there is no table to print. A
-number nobody measured is not written down.
+| brief | score | what happened |
+|---|---|---|
+| `neuragreet-system-spec` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working |
+| `ticoshop-roast-calculator` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working |
+| `ticoshop-drip-arcade` | **1.000** | shipped |
+| `saltcreek-teaser-package` | **1.000** | shipped |
+| `sablewood-logo-suite` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working |
+| `grayling-settlement-reconciliation` | **0.000 TIMEOUT** | the job did not ship before the 2400s timeout; last state: working |
+
+**6 briefs, 2 passed, mean 0.333, spread 1.000.**
 <!-- measurement:final END -->
 
 <!-- measurement:findings START -->
@@ -16496,16 +16998,16 @@ that ships: the run that closes the release is taken on the deployed
 <!-- measurement:findings END -->
 
 <!-- measurement:comparison START -->
-#### All 17 runs, side by side
+#### All 20 runs, side by side
 
-| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 | v2.2.297 | v2.2.303 | v2.2.313 | v2.2.342 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) |
-| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 TIMEOUT (1 issue) | - |
-| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 TIMEOUT (1 issue) | - |
-| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | - | - |
-| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | - | - |
-| `neuragreet-system-spec` | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.950 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) |
+| brief | v2.2.145 | v2.2.146 | v2.2.148 | v2.2.152 | v2.2.153 | v2.2.155 | v2.2.156 | v2.2.158 | v2.2.160 | v2.2.161 | v2.2.165 | v2.2.170 | v2.2.171 | v2.2.297 | v2.2.303 | v2.2.313 | v2.2.342 | v2.2.343 | v2.2.343a (host disk) | v2.2.343b (port forward) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ticoshop-roast-calculator` | 0.000 TIMEOUT (1 issue) | 1.000 | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 FAIL (1 issue) |
+| `ticoshop-drip-arcade` | - | 1.000 | 1.000 | 0.000 TIMEOUT (1 issue) | 1.000 | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 TIMEOUT (1 issue) | - | 1.000 | 0.000 FAIL (1 issue) | 0.000 FAIL (1 issue) |
+| `saltcreek-teaser-package` | - | 1.000 | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 1.000 | - | - | - | 0.000 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 TIMEOUT (1 issue) | - | 1.000 | 0.000 FAIL (1 issue) | 0.000 FAIL (1 issue) |
+| `sablewood-logo-suite` | - | 0.700 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | - | - | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 FAIL (1 issue) |
+| `grayling-settlement-reconciliation` | - | 0.700 FAIL (1 issue) | 1.000 | - | - | - | - | - | 0.000 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | - | - | - | - | - | - | - | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) | 0.000 FAIL (1 issue) |
+| `neuragreet-system-spec` | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.950 FAIL (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 TIMEOUT (1 issue) | 0.000 FAIL (1 issue) |
 <!-- measurement:comparison END -->
 
 <!-- measurement:runs START -->
@@ -16561,7 +17063,9 @@ that ships: the run that closes the release is taken on the deployed
 * **v2.2.340**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.341**: 0 briefs, 0 passed, mean 0.000, spread 0.000.
 * **v2.2.342**: 2 briefs, 0 passed, mean 0.000, spread 0.000.
-* **v2.2.343**: not taken yet.
+* **v2.2.343**: 6 briefs, 2 passed, mean 0.333, spread 1.000.
+* **v2.2.343a (host disk)**: 6 briefs, 0 passed, mean 0.000, spread 0.000.
+* **v2.2.343b (port forward)**: 6 briefs, 0 passed, mean 0.000, spread 0.000.
 <!-- measurement:runs END -->
 
 #### What those zeros are, and what the 0.950 is

@@ -1,0 +1,138 @@
+{
+  "summary": {
+    "briefs": 6,
+    "passed": 0,
+    "pass_rate": 0.0,
+    "mean_total": 0.0,
+    "dimensions": {
+      "contract": 0.0,
+      "structure": 0.0,
+      "substance": 0.0,
+      "fidelity": 0.0,
+      "completeness": 0.0,
+      "constraints": 0.0
+    }
+  },
+  "results": [
+    {
+      "id": "neuragreet-system-spec",
+      "title": "Neuragreet: Project Overview & System Specification",
+      "role": "Writer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the run failed: Remote end closed connection without response"
+      ],
+      "words": 0
+    },
+    {
+      "id": "ticoshop-roast-calculator",
+      "title": "Build the Tico Coffee brew calculator (an interactive web app)",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the run failed: Remote end closed connection without response"
+      ],
+      "words": 0
+    },
+    {
+      "id": "ticoshop-drip-arcade",
+      "title": "Build Drip Dash, a browser arcade game for Tico Coffee",
+      "role": "Programmer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the run failed: Remote end closed connection without response"
+      ],
+      "words": 0
+    },
+    {
+      "id": "saltcreek-teaser-package",
+      "title": "Produce the delivery package for Salt Creek Brewing Co.'s teaser video",
+      "role": "Designer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the run failed: Remote end closed connection without response"
+      ],
+      "words": 0
+    },
+    {
+      "id": "sablewood-logo-suite",
+      "title": "Design the Sablewood Furniture logo suite as openable SVGs",
+      "role": "Designer",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the run failed: Remote end closed connection without response"
+      ],
+      "words": 0
+    },
+    {
+      "id": "grayling-settlement-reconciliation",
+      "title": "Reconcile Grayling Market's March settlement statement",
+      "role": "Reconciler",
+      "scores": {
+        "contract": 0.0,
+        "structure": 0.0,
+        "substance": 0.0,
+        "fidelity": 0.0,
+        "completeness": 0.0,
+        "constraints": 0.0
+      },
+      "total": 0.0,
+      "threshold": 0.8,
+      "passed": false,
+      "issues": [
+        "the run failed: Remote end closed connection without response"
+      ],
+      "words": 0
+    }
+  ]
+}

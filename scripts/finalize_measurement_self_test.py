@@ -306,6 +306,13 @@ def check_the_writer_reads_the_numbers_the_runner_writes() -> None:
 
     The old check above did not catch it: its synthetic report was in the
     OLD shape, which is the one the writer already understood.
+
+    The row is picked by its EXACT cell -- ``| v2.2.343 |`` -- and not by a
+    prefix. The runs table now carries two other rows for the SAME build
+    (the two attempts the host killed), and a prefix match would pick the
+    wrong row the moment a label began with the final label's text. The
+    count is checked too, so a duplicated label is a failure and not a
+    silently wrong row.
     """
     print("8. the writer reads the numbers the runner writes")
     with tempfile.TemporaryDirectory() as raw:
@@ -315,12 +322,13 @@ def check_the_writer_reads_the_numbers_the_runner_writes() -> None:
             table = fm.final_table(fm.final_data())
             status = fm.status_text(fm.final_data(), "2026-11-12", True)
             rows = [ln for ln in fm.summary_table().splitlines()
-                    if ln.startswith("| %s " % fm.FINAL_LABEL)]
+                    if ln.startswith("| %s |" % fm.FINAL_LABEL)]
         finally:
             _restore()
     check("the mean is the report's mean_total", "mean 0.750" in table, table)
     check("the spread is the spread of the scores",
           "spread 0.500" in table, table)
+    check("the final label names exactly ONE row", len(rows) == 1, str(rows))
     check("the summary row carries the mean",
           bool(rows) and "0.750" in rows[0], str(rows))
     check("the summary row is not a zero",

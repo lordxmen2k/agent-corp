@@ -580,6 +580,31 @@ RUNS: list[tuple[str, str | None]] = [
     # The report does not exist yet: the run has not been taken. The row
     # is a GAP and the documents say so.
     ("v2.2.343", "evals/live-report-stress-v2343.json"),
+    # v2.2.343a: the FIRST attempt at the final run, on the same build. It
+    # was killed by the HOST, not by the product: C: ran out of space (the
+    # Docker data VHD is 200 GB and NOT sparse), the WSL2 VM froze and
+    # restarted every four minutes, and the six briefs came back as one
+    # TIMEOUT and five "Remote end closed connection without response".
+    #
+    # The zeros here are INFRASTRUCTURE zeros. The run is kept because the
+    # alternative -- a report that cannot tell the two apart -- is not a
+    # report, and the brief-by-brief table has to be able to say WHICH
+    # failure produced a zero.
+    ("v2.2.343a (host disk)", "evals/live-report-stress-v2343-interrupted.json"),
+    # v2.2.343b: the SECOND attempt at the final run, on the same build. It
+    # failed in SECONDS, and again for a reason that was not the product's:
+    # the Docker port-forward for the dashboard's published port was dead
+    # after the WSL VM's restart loop, so the host's connection was
+    # accepted and then closed with zero bytes -- nginx never saw the
+    # request. Every brief came back "Remote end closed connection
+    # without response".
+    #
+    # The run is kept for the same reason, and its report is under its OWN
+    # name: the final run writes to the v2.2.343 path, and an all-zero
+    # report left at the final run's own path would be read as the
+    # measurement of the build that ships.
+    ("v2.2.343b (port forward)",
+     "evals/live-report-stress-v2343-port-forward-down.json"),
 ]
 
 #: The runs whose report the runner never wrote: the run was stopped
