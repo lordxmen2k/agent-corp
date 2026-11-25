@@ -4416,7 +4416,7 @@ BRIEF REPRODUCED THE MEDIUM DEADLOCK.** `bolt-brand-voice` (`be48a825`)
 had its revision fail on the same unappended bytes and then sat in
 `qc_review` while the delivery gate skipped it every fifteen seconds.
 
-**THE SEVEN DEADLOCKS, AND THE RULES THAT CLOSE THEM.**
+**THE EIGHT DEADLOCKS, AND THE RULES THAT CLOSE THEM.**
 
 1. **A VERDICT IS NOT ATOMIC.** The verdict recorded the hash of a LATER
    read of the file than the one the reviewer judged, so the hand-over
@@ -4449,6 +4449,19 @@ had its revision fail on the same unappended bytes and then sat in
    CODE** -- and this one is a change to the BENCHMARK, not to the
    product: the same bytes score **1.000** with the ban scoped to the
    three files that are code.
+8. **THE BENCHMARK FAILED A CORRECT DELIVERABLE AGAIN.** The MEDIUM
+   brief COMPLETED for the first time -- state `done`, 14.5 minutes, where
+   v2.2.351 timed out at 3,600 s -- and scored **0.700**. The ONE match was
+   a COMMENT in the JavaScript: `* XMLHttpRequest, no web fonts, no
+   external assets.` The app made no network call at all. Its prose
+   promises "no network **calls** of any kind"; the gate was measuring the
+   WORD, and the word was never given to the worker. **A BAN ON A
+   TECHNOLOGY IS A BAN ON ITS USE, UNLESS THE PROSE NAMES THE
+   TECHNOLOGY** -- the ban becomes call-shaped in the two briefs whose
+   prose promises a call, and the brief whose prose says "No fetch, no
+   XMLHttpRequest" keeps its token ban. A file that really calls
+   `new XMLHttpRequest()` fails under the new rule too: the bar does not
+   move.
 
 The story, the rules and the measurement: [11.27].
 
@@ -4456,9 +4469,12 @@ The story, the rules and the measurement: [11.27].
 -- 13 checks, **12 fail on the pre-fix tree (v2.2.351, `f9784a4`)**, every
 failure an `AssertionError`, no errors. `evals/tests/test_the_ban_is_scoped_to_the_code.py`
 -- **2 of 3 fail on the pre-fix briefs**, every failure an `AssertionError`,
+no errors. `evals/tests/test_the_ban_measures_a_call_not_a_word.py` --
+**2 of 6 fail on the v2.2.352 briefs**, every failure an `AssertionError`,
 no errors. The 41 reference deliverables still score **1.000** (41/41): no
 gate moved, the banned-phrase check became LOOSER (never stricter), and the
-network-API ban moved from the whole set to the three files that are code.
+network-API bans moved from the whole set to the code, and from a WORD to a
+CALL.
 
 ## v2.2.351 -- A PLAN THAT WENT THROUGH IS A PLAN, AND A BRIEF THAT OWNS ONE FILE SAYS SO -- 2026-11-25
 

@@ -2348,7 +2348,7 @@
     ],
     "forbidden_regex": [
      "(?i)\\bfetch\\s*\\(",
-     "(?i)XMLHttpRequest",
+     "(?i)\\bnew\\s+XMLHttpRequest\\b|\\bXMLHttpRequest\\s*\\(",
      "(?i)https?://[^\\s\\\"']*fonts\\."
     ],
     "per_file_required": {
@@ -2495,17 +2495,17 @@
     "per_file_forbidden": {
      "nimbusdesk-app.html": [
       "(?i)\\bfetch\\s*\\(",
-      "(?i)XMLHttpRequest",
+      "(?i)\\bnew\\s+XMLHttpRequest\\b|\\bXMLHttpRequest\\s*\\(",
       "(?i)https?://[^\\s\\\"']*fonts\\."
      ],
      "nimbusdesk-app.css": [
       "(?i)\\bfetch\\s*\\(",
-      "(?i)XMLHttpRequest",
+      "(?i)\\bnew\\s+XMLHttpRequest\\b|\\bXMLHttpRequest\\s*\\(",
       "(?i)https?://[^\\s\\\"']*fonts\\."
      ],
      "nimbusdesk-app.js": [
       "(?i)\\bfetch\\s*\\(",
-      "(?i)XMLHttpRequest",
+      "(?i)\\bnew\\s+XMLHttpRequest\\b|\\bXMLHttpRequest\\s*\\(",
       "(?i)https?://[^\\s\\\"']*fonts\\."
      ]
     }

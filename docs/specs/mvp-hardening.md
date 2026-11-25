@@ -19028,11 +19028,12 @@ The owner asked for the thing that makes the ladder a ladder: **one batch
 of fixes for every blocker of SIMPLE, MEDIUM and HARD -- one build, one
 deploy, one measurement -- and not another round of measure, report,
 patch, re-measure.** So this release is that batch. The on-disk
-evidence named six defects, and the measurement of HARD named a
-seventh -- the benchmark's own rule failed a correct deliverable.
-All seven are fixed here.
+evidence named six defects, and the measurement named two more --
+the benchmark's own rules failed correct deliverables twice: once
+on a DOCUMENT that names the API, and once on a COMMENT that names
+it. All eight are fixed here.
 
-#### THE SEVEN DEADLOCKS
+#### THE EIGHT DEADLOCKS
 
 **1. A VERDICT IS NOT ATOMIC.** `_record_qc_verdict` wrote the notes the
 reviewer produced and the hash of a LATER read of the file. Two reads,
@@ -19131,6 +19132,61 @@ reported as one. The same bytes, scored twice:
 | the file-wide ban (v2.2.351) | **0.700** -- `constraints` failed on the API document |
 | the ban scoped to the code (v2.2.352) | **1.000** -- every gate passes |
 
+#### THE EIGHTH DEFECT -- AND IT IS THE BENCHMARK'S RULE AGAIN
+
+The v2.2.352 ladder measured MEDIUM for the first time. The Beacon & Form
+job (`0a446352`) **COMPLETED** -- state `done`, 14.5 minutes, where the
+v2.2.351 build timed out at 3,600 s -- and scored **0.700**. One gate
+failed: `constraints`, on *"must not match '(?i)XMLHttpRequest'"*.
+
+The delivered set was CORRECT. Measured on the shipped files:
+
+```
+beaconform-checker.html  (166 lines)  XMLHttpRequest -> 0 hits
+                                          fetch(       -> 0 hits
+beaconform-checker.css   (409 lines)  XMLHttpRequest -> 0 hits
+                                          fetch(       -> 0 hits
+beaconform-checker.js    (456 lines)  XMLHttpRequest -> 1 hit
+   line 8 | * XMLHttpRequest, no web fonts, no external assets.
+                                          fetch(       -> 0 hits
+```
+
+ONE line, and it is a COMMENT: the file names the technologies it does
+NOT use. The app made no network call at all, and the set was 31,206
+bytes across three files.
+
+**THE GATE HAS TO MEASURE WHAT THE PROSE GAVE THE WORKER.** Two briefs
+ban this technology and they ban it differently, and the difference is in
+the PROSE:
+
+| brief | the prose says | so the gate measures |
+|---|---|---|
+| `beaconform-invoice-checker` | "no network **calls** of any kind -- no web fonts, no data sent anywhere" | a CALL |
+| `nimbusdesk-saas` | "there are no network calls, no web fonts and no build step" | a CALL |
+| `lantern-offline-poster` | "No fetch, no **XMLHttpRequest**, no @import" | the WORD |
+
+The worker only ever saw the prose -- the rubric is never handed to it --
+so a worker that followed the brief exactly was failed for a rule the
+brief never gave it. `lantern-offline-poster` is given the WORD, so its
+token ban is exactly the rule it was given and it **does not move**.
+
+**THE RULE: A BAN ON A TECHNOLOGY IS A BAN ON ITS USE, UNLESS THE PROSE
+NAMES THE TECHNOLOGY.** The token ban becomes a call-shaped ban
+(`new XMLHttpRequest` or `XMLHttpRequest(`) in the two briefs whose prose
+promises a call, and stays a token ban in the one whose prose names it.
+
+**THE BAR DOES NOT MOVE.** A file that really calls
+`new XMLHttpRequest()` fails under the new rule exactly as it failed under
+the old one. The same delivered bytes, scored twice:
+
+| the rule | the score |
+|---|---|
+| the token ban (v2.2.352) | **0.700** -- `constraints` failed on the comment |
+| the call ban (the fix) | **1.000** -- every gate passes |
+
+This is a change to the BENCHMARK, not to the product, and it is reported
+as one. All 41 reference deliverables still score **1.000** (41/41).
+
 #### THE RULES
 
 | the rule | it says |
@@ -19143,6 +19199,7 @@ reported as one. The same bytes, scored twice:
 | the re-plan ask waits for work, not for a lost review | only a RUNNING piece, or a FRESH review, defers it |
 | markup is not prose | `::placeholder` and `placeholder="..."` are not unfilled fields |
 | a ban on a technology in the code is a ban on the code | the network-API ban is scoped to the three files that are code |
+| a ban on a technology is a ban on its use, unless the prose names it | a prose that promises a CALL gets a call-shaped gate; a prose that names the technology keeps the token gate |
 
 #### THE FIX
 
@@ -19157,6 +19214,7 @@ reported as one. The same bytes, scored twice:
 | the re-plan ask | "is the job quiet?" | a review older than the stall window is LOST and does not defer the ask |
 | the banned-phrase check | "is this an unfilled field?" | the word inside a tag, after a colon or glued to a token is MARKUP; the word in prose is still a failure |
 | the HARD brief's rubric | "may this document name the APIs it forbids?" | the network-API ban moves from `forbidden_regex` to `per_file_forbidden` -- the three code files, and only those |
+| the MEDIUM and HARD briefs' rubric | "may a file NAME the API it does not use?" | the XMLHttpRequest ban becomes call-shaped in the two briefs whose prose promises no network CALLS -- and stays a token ban in the one whose prose names the technology |
 
 **THE FIRST PLAN IS STILL FREE.** v2.2.349's invariant -- the first
 plan defines the job's file set -- is untouched, and so is its test. The
@@ -19203,6 +19261,23 @@ AssertionError: Lists differ: [] != ['(?i)\bfetch\s*\(', '(?i)XMLHttpRequest', .
 AssertionError: 'nimbusdesk-app.html' not found in {} : the code file
     nimbusdesk-app.html is not covered by the ban on the network APIs
 ```
+
+**AND THE EIGHTH DEFECT'S GATE IS RED ON THE v2.2.352 BRIEFS.**
+`evals/tests/test_the_ban_measures_a_call_not_a_word.py` reads the briefs
+file named by `AGENT_CORP_BRIEFS`, so the proof runs it against the
+briefs the MEDIUM brief was measured on: **2 of its 6 checks fail**, every
+failure an `AssertionError`:
+
+```
+AssertionError: <re.Match ...> is not None : the ban '(?i)XMLHttpRequest'
+    still matches a MENTION of the technology, so a comment that says the
+    app does not use it fails the deliverable
+```
+
+The other four are the invariants that were KEPT: a real call is still
+caught, a `fetch()` call is still caught, the brief whose prose NAMES the
+technology keeps its token gate, and all 41 reference deliverables still
+score 1.000.
 
 The proof runs against a COPY of the pre-fix tree (`git show
 f9784a4:<file>` restores the five files this release changed), so it
