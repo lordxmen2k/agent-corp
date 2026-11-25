@@ -1,12 +1,14 @@
 """THE RELEASE'S MEASUREMENT: the review loop, on the build that ships.
 
 v2.2.345 changed the review loop and the six briefs whose prose disagreed
-with their own rubric; v2.2.347 closed the review loop's dead ends; and
+with their own rubric; v2.2.347 closed the review loop's dead ends;
 v2.2.348 gave every finding an owner, so a piece is not held hostage to
-a defect in a file it does not own. This script owns the NUMBERS of that
-release's measurement and nothing else: it reads the runner's part files
-and the on-disk captures and writes the report. The prose around them is
-written by hand.
+a defect in a file it does not own; and v2.2.349 made the re-plan cap end
+in a state that STICKS and fixed the job's file set, so a plan may not
+claim a file the brief does not declare. This script owns the NUMBERS of
+that release's measurement and nothing else: it reads the runner's part
+files and the on-disk captures and writes the report. The prose around
+them is written by hand.
 
     python scripts/finalize_review_loop.py
 
@@ -53,12 +55,14 @@ PARTS = REPO / "evals" / "_parts"
 ON_DISK = PARTS / "on-disk.json"
 #: The report's name says the BUILD it was taken on, so a number from
 #: one build is never read as a number from another. This measurement was
-#: taken on v2.2.348 -- the build that carries the review-loop fixes
+#: taken on v2.2.349 -- the build that carries the review-loop fixes
 #: (v2.2.345), the chain fix (v2.2.346), the dead-end fixes (v2.2.347:
 #: the bounded no-op recovery, the self-dependency and the running
-#: orphan) and the ownership fix (v2.2.348: the hand-off's problems and
-#: the rewrite allowlist are the piece's own).
-REPORT = REPO / "evals" / "live-report-review-loop-v2348.json"
+#: orphan), the ownership fix (v2.2.348: the hand-off's problems and
+#: the rewrite allowlist are the piece's own) and the two fixes of
+#: v2.2.349 (the re-plan cap ends in a state that STICKS, and a plan
+#: item may not claim a file the brief does not declare).
+REPORT = REPO / "evals" / "live-report-review-loop-v2349.json"
 
 #: The nine briefs of this release's measurement, in the order they were run.
 MEASURED = [
@@ -74,7 +78,7 @@ MEASURED = [
 ]
 
 NOTE = (
-    "the review loop, measured on the build that ships (v2.2.348): the "
+    "the review loop, measured on the build that ships (v2.2.349): the "
     "difficulty ladder -- three graded briefs -- plus the six briefs "
     "whose prose did not say what their own rubric gates on. Every brief "
     "was run live, one at a time, through the real product path "

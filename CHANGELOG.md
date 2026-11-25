@@ -4291,6 +4291,38 @@ fed each other.
   that owns a folder, a file the job already owns and every DECLARED file
   are all still allowed.
 
+**AND THE MEASUREMENT FOUND A SECOND BRIEF DEFECT: TWENTY-THREE BRIEFS
+GATED ON SHAPES THEIR OWN PROSE NEVER SHOWED.** `reconcile-wallet-docs`
+scored 0.750 and said "must match '(?m)^### ' at least 4 time(s), found 0".
+The brief asks for six level-2 sections -- and says so -- and for "at
+least 4 edge cases"; the rubric gates on four `### ` headings. The worker
+wrote exactly what it was told and was failed for it. **A WORKER THAT
+FOLLOWS THE BRIEF EXACTLY MUST NOT BE FAILED FOR BREAKING A RULE THE
+BRIEF NEVER GAVE IT.**
+
+The v2.2.345 gate checked the WORD FLOORS. It never checked the SHAPE
+gates -- the `required_regex` patterns, the `min_counts` shapes and the
+plain-substring sections -- and those are exactly the gates a worker can
+comply with and still fail. The rule is now GENERAL: every gate a rubric
+enforces must be satisfiable from the brief's own prose, and **TWENTY-THREE
+BRIEFS NOW SAY IT**: `reconcile-wallet-docs` shows its level-3 edge-case
+headings, `pawpal-emails` and `northstar-course-outline` show their bold
+labels, `ledgerline-tax-workflow`'s own example used a HYPHEN where its
+gate wants an EM DASH, `tico-logo`'s landing page said "the accented
+spelling, exactly as written" and then wrote it UNACCENTED,
+`harborlight-wordmark` forbade inventing a second typeface without ever
+naming one, and `meridian-api-reference` said "Rate Limits must state the
+limit" without stating a limit. One gate is left alone on purpose:
+`grayling-settlement-reconciliation` gates on the fee and the net, and
+those are COMPUTED from the statement the brief ships -- stating them
+would hand the worker its own answer -- so `COMPUTED` in the test names
+it, with its reason.
+
+The gate is RED on the old briefs, on an `AssertionError`, and all 41
+reference deliverables still score 1.000 -- because the fix moves the
+PROSE toward the rubric and never the other way round. The long form is
+[11.24] in the spec.
+
 **Measured.** `agentkernel/tests/test_v2349_the_cap_ends_in_a_state.py` --
 9 checks, **4 of them fail on the pre-fix tree (v2.2.348)**, every failure
 an `AssertionError`.

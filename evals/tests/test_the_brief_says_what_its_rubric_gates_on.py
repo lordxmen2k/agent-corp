@@ -81,6 +81,60 @@ WORD_RE = re.compile(r"(\d[\d,]*)\s*[-–—]?\s*words?\b", re.IGNORECASE)
 #: test fails until the list says so.
 KNOWN: dict[str, str] = {}
 
+#: THE GATES A BRIEF MAKES THE WORKER COMPUTE.
+#:
+#: v2.2.349. The general gate -- every gate a rubric enforces
+#: must be satisfiable from the brief's own prose -- has ONE
+#: kind of exception, and it is not an exception at all: a
+#: value the brief makes the worker CALCULATE from the data it
+#: ships. ``grayling-settlement-reconciliation`` gates on the
+#: fee (739) and the net (147471); both are 50 bps of each
+#: settlement's gross, taken on that settlement alone, and
+#: stating them in the prose would hand the worker its own
+#: answer. The brief states the RULE and the data; the worker
+#: does the arithmetic and is judged on the arithmetic.
+#:
+#: The list is EXACT: a brief that breaks the general gate goes
+#: on it and this test fails until the list says so, and a
+#: brief that is fixed comes off it and this test fails until
+#: the list says so. A computed gate that grows by accident is
+#: a gate that stops being one.
+COMPUTED: dict[str, str] = {
+    "grayling-settlement-reconciliation": (
+        "the fee (739) and the net (147471) are COMPUTED from "
+        "the statement the brief ships -- 50 bps of each "
+        "settlement's gross, taken on that settlement alone "
+        "-- and stating them would hand the worker its own "
+        "answer"),
+}
+
+#: THE GATES A BRIEF MAKES THE WORKER COMPUTE.
+#:
+#: v2.2.349. The general gate -- every gate a rubric enforces
+#: must be satisfiable from the brief's own prose -- has ONE
+#: kind of exception, and it is not an exception at all: a
+#: value the brief makes the worker CALCULATE from the data it
+#: ships. ``grayling-settlement-reconciliation`` gates on the
+#: fee (739) and the net (147471); both are 50 bps of each
+#: settlement's gross, taken on that settlement alone, and
+#: stating them in the prose would hand the worker its own
+#: answer. The brief states the RULE and the data; the worker
+#: does the arithmetic and is judged on the arithmetic.
+#:
+#: The list is EXACT: a brief that breaks the general gate goes
+#: on it and this test fails until the list says so, and a
+#: brief that is fixed comes off it and this test fails until
+#: the list says so. A computed gate that grows by accident is
+#: a gate that stops being one.
+COMPUTED: dict[str, str] = {
+    "grayling-settlement-reconciliation": (
+        "the fee (739) and the net (147471) are COMPUTED from "
+        "the statement the brief ships -- 50 bps of each "
+        "settlement's gross, taken on that settlement alone "
+        "-- and stating them would hand the worker its own "
+        "answer"),
+}
+
 #: The ladder's briefs, and the facts their rubrics gate on.
 LADDER_FACTS = {
     "ridgeline-standfirst": ["120 words"],
@@ -102,6 +156,130 @@ def _floor_stated(prose: str) -> int:
         except ValueError:
             continue
     return best
+
+
+def _unanchored(pattern: str) -> str:
+    """Drop the LINE anchors of a gate, and nothing else.
+
+    A ``^`` inside a CHARACTER CLASS is not an anchor:
+    ``[^^*]`` is "any character that is not an asterisk", and a
+    stripper that removes every ``^`` turns it into "an
+    asterisk" -- which matches nothing else -- and then reports a
+    brief that satisfies its gate as one that does not. That is
+    not a theoretical worry: it is exactly what a first version
+    of this checker did.
+    """
+    p = str(pattern)
+    p = re.sub(r"(\(\?[aimsux]+\))\^", r"\1", p)
+    p = re.sub(r"^\^", "", p)
+    p = re.sub(r"\$$", "", p)
+    return p
+
+
+def _gates(brief: dict) -> list[tuple[str, str]]:
+    """Every gate the brief's own rubric enforces."""
+    rub = brief.get("rubric") or {}
+    out: list[tuple[str, str]] = []
+    for pat in rub.get("required_regex") or []:
+        out.append(("required_regex", str(pat)))
+    for pat in (rub.get("min_counts") or {}):
+        out.append(("min_counts", str(pat)))
+    for kind in ("required_sections", "required_elements",
+                 "required_fields"):
+        for item in rub.get(kind) or []:
+            out.append((kind, str(item)))
+    return out
+
+
+def _missing(brief: dict) -> list[str]:
+    """The gates the brief's prose does NOT satisfy.
+
+    A plain-substring gate is checked the way the rubric checks
+    it: a case-insensitive substring of the prose. A pattern gate
+    is checked by running it against the prose with the line
+    anchors removed -- because the question is not "does this
+    pattern match the prose" but "does the prose contain a form
+    that SATISFIES this gate". A brief that shows the shape
+    somewhere else in its text is a brief that showed it.
+    """
+    prose = _prose(brief)
+    low = prose.lower()
+    out: list[str] = []
+    for kind, pat in _gates(brief):
+        if kind in ("required_sections", "required_elements",
+                     "required_fields"):
+            if pat.lower() not in low:
+                out.append("%s %r" % (kind, pat))
+            continue
+        try:
+            if not re.search(_unanchored(pat), prose, re.M):
+                out.append("%s %r" % (kind, pat))
+        except re.error as exc:
+            out.append("%s %r does not compile: %s"
+                       % (kind, pat, exc))
+    return out
+
+
+def _unanchored(pattern: str) -> str:
+    """Drop the LINE anchors of a gate, and nothing else.
+
+    A ``^`` inside a CHARACTER CLASS is not an anchor:
+    ``[^^*]`` is "any character that is not an asterisk", and a
+    stripper that removes every ``^`` turns it into "an
+    asterisk" -- which matches nothing else -- and then reports a
+    brief that satisfies its gate as one that does not. That is
+    not a theoretical worry: it is exactly what a first version
+    of this checker did.
+    """
+    p = str(pattern)
+    p = re.sub(r"(\(\?[aimsux]+\))\^", r"\1", p)
+    p = re.sub(r"^\^", "", p)
+    p = re.sub(r"\$$", "", p)
+    return p
+
+
+def _gates(brief: dict) -> list[tuple[str, str]]:
+    """Every gate the brief's own rubric enforces."""
+    rub = brief.get("rubric") or {}
+    out: list[tuple[str, str]] = []
+    for pat in rub.get("required_regex") or []:
+        out.append(("required_regex", str(pat)))
+    for pat in (rub.get("min_counts") or {}):
+        out.append(("min_counts", str(pat)))
+    for kind in ("required_sections", "required_elements",
+                 "required_fields"):
+        for item in rub.get(kind) or []:
+            out.append((kind, str(item)))
+    return out
+
+
+def _missing(brief: dict) -> list[str]:
+    """The gates the brief's prose does NOT satisfy.
+
+    A plain-substring gate is checked the way the rubric checks
+    it: a case-insensitive substring of the prose. A pattern gate
+    is checked by running it against the prose with the line
+    anchors removed -- because the question is not "does this
+    pattern match the prose" but "does the prose contain a form
+    that SATISFIES this gate". A brief that shows the shape
+    somewhere else in its text is a brief that showed it.
+    """
+    prose = _prose(brief)
+    low = prose.lower()
+    out: list[str] = []
+    for kind, pat in _gates(brief):
+        if kind in ("required_sections", "required_elements",
+                     "required_fields"):
+            if pat.lower() not in low:
+                out.append("%s %r" % (kind, pat))
+            continue
+        try:
+            if not re.search(_unanchored(pat), prose, re.M):
+                out.append("%s %r" % (kind, pat))
+        except re.error as exc:
+            out.append("%s %r does not compile: %s"
+                       % (kind, pat, exc))
+    return out
 
 
 class TheBriefSaysWhatItsRubricGatesOn(unittest.TestCase):
@@ -163,6 +341,49 @@ class TheBriefSaysWhatItsRubricGatesOn(unittest.TestCase):
                     "%s declares %r but never names it in the brief, so the "
                     "worker is never told to write it"
                     % (brief["id"], name))
+
+    def test_every_gate_is_stated_in_the_brief_that_enforces_it(self):
+        """THE GENERAL GATE. A worker that follows the brief
+        exactly must not be failed for breaking a rule the brief
+        never gave it.
+
+        v2.2.345 checked the word floors and three hardcoded ladder
+        facts. It never checked the SHAPE gates, and the shape
+        gates are where the measurement caught one:
+        ``reconcile-wallet-docs`` gates on four ``### `` headings
+        and its prose asked for six ``##`` sections -- and the
+        worker wrote exactly what it was told and was failed for
+        it (0.750, "must match '(?m)^### ' at least 4 time(s),
+        found 0").
+        """
+        offenders: dict[str, list[str]] = {}
+        for brief in rubric.load_briefs():
+            missing = _missing(brief)
+            if missing:
+                offenders[brief["id"]] = missing
+        for brief_id, missing in sorted(offenders.items()):
+            if brief_id in COMPUTED:
+                continue
+            self.fail(
+                "the brief does not say what its rubric gates on: "
+                "%s -- %s" % (brief_id, "; ".join(missing)))
+
+    def test_the_computed_list_is_exact(self):
+        """A computed gate that grows by accident is not a gate.
+
+        The list holds the briefs whose gates are COMPUTED rather
+        than stated. A brief that breaks the general gate goes on
+        it; a brief that is fixed comes off it. Either way the list
+        has to be right.
+        """
+        offenders = {b["id"] for b in rubric.load_briefs()
+                     if _missing(b)}
+        self.assertEqual(
+            offenders, set(COMPUTED),
+            "the set of briefs whose prose disagrees with their "
+            "rubric has moved. Update COMPUTED with the name and "
+            "the reason, and fix the brief if it should have been "
+            "fixed.")
 
     def test_a_brief_that_ships_markup_does_not_ban_an_attribute_name(self):
         """``placeholder`` is an HTML ATTRIBUTE, not only an unfilled field.

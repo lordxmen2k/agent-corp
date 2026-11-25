@@ -18604,3 +18604,99 @@ What is allowed, and why:
 | a file the job already owns may be claimed again (kept as an invariant) | green | green |
 | a declared file may always be planned (kept as an invariant) | green | green |
 | the customer's resume still starts a new attempt (kept as an invariant) | green | green |
+
+### 11.24 THE BRIEF SAYS WHAT ITS RUBRIC GATES ON
+
+**THE MEASUREMENT FOUND A SECOND BRIEF DEFECT, AND IT WAS THE SAME
+CLASS.** `reconcile-wallet-docs` scored 0.750 and said:
+
+```
+must match '(?m)^### ' at least 4 time(s), found 0
+```
+
+The brief asks for six level-2 sections -- and says so, in the prose:
+"REQUIRED SECTIONS (use these exact markdown headers): ## Signature ##
+Parameters ## Returns ## Raises ## Worked Example ## Edge Cases" -- and
+asks for "at least 4 edge cases". The rubric gates on four `### ` headings.
+The worker wrote exactly what it was told, and was failed for it. **A
+WORKER THAT FOLLOWS THE BRIEF EXACTLY MUST NOT BE FAILED FOR BREAKING A
+RULE THE BRIEF NEVER GAVE IT.**
+
+**WHAT v2.2.345 GATED, AND WHAT IT DID NOT.** The v2.2.345 gate
+(`evals/tests/test_the_brief_says_what_its_rubric_gates_on.py`) checked the
+WORD FLOORS -- every brief states a count at least as high as the floor
+its rubric enforces -- and three hardcoded ladder facts. It never checked
+the SHAPE gates: the `required_regex` patterns, the `min_counts` shapes,
+and the plain-substring `required_sections` / `required_elements` /
+`required_fields`. Those are exactly the gates a worker can comply with
+and still fail, because the brief showed the fact in one shape and the
+rubric asked for another.
+
+**THE RULE, NOW GENERAL.** Every gate a rubric enforces must be
+SATISFIABLE FROM THE BRIEF'S OWN PROSE. A plain-substring gate is checked
+the way the rubric checks it -- a case-insensitive substring. A pattern
+gate is checked by running the pattern against the prose with the LINE
+ANCHORS removed: the question is not "does this pattern match the prose"
+but "does the prose contain a form that SATISFIES this gate".
+
+**TWENTY-THREE BRIEFS WERE FIXED.** Their prose now says the shape. The
+ones the measurement caught, and what they said:
+
+| brief | the gate | what the prose said | what it says now |
+| --- | --- | --- | --- |
+| `reconcile-wallet-docs` | four `### ` headings | six `##` sections and "at least 4 edge cases" | the edge cases are level-3 headings, and it shows them |
+| `pawpal-emails` | `**Subject:**` x3 | "labelled 'Subject:', 'Preheader:' and 'CTA:'" | the labels are bold markdown, and it shows them |
+| `northstar-course-outline` | `**Topic:**`, `**Objectives:**`, `**Exercise:**` | "'Objectives:' line", "'Exercise:' line" | the three labels are bold, and it shows them |
+| `ledgerline-tax-workflow` | `N. **Name** - the ` with an EM DASH | the example used a HYPHEN | the example uses the em dash the gate wants |
+| `ticoshop-landing-page` | `Volcán Valley` | "the accented spelling, exactly as written" -- written UNACCENTED | the accented spelling, three times |
+| `harborlight-wordmark` | `Georgia` | "do not invent a second typeface" -- and never named one | the wordmark is set in Georgia |
+| `meridian-api-reference` | `600 per minute`, `Retry-After`, `### `, `GET `, `POST `, `https://` | "Rate Limits must state the limit" -- and gave no limit | the base URL, the limit, the header and the heading shape |
+| `bluewave-api-client` | `import bluewave`, `def send(`, `Bearer`, the error-table row | "a `send` method", "an `import` example", "the bearer token" | the code, the header and the table row, shown |
+| `sunlit-social-calendar` | `**Monday` .. `**Friday` | "each with the day name" | the day names in bold, shown |
+| `nimbusdesk-saas` | `CREATE TABLE` x3 | "it has three tables" | three CREATE TABLE statements |
+| `atlas-integration-guide` | `You will see:` | "what the operator will see" | the bold label, shown |
+| `juniper-release-notes` | `row_id`, `N. **...**` | "the internal row id column" | the column is named row_id |
+| `lantern-offline-poster` | a `font-family:` declaration | "give the font-family a stack" | the declaration, shown |
+| `harborlight-wordmark` / `fennwick-motion-banner` | `viewBox`, `<animate`, `repeatCount` | "it declares its canvas size" | the attributes, named |
+| `wrenclaw-contract-review` | `### C1`, `**Recommendation:**` | "headed C1 through C6", "the Recommendation section" | the headings and the bold label, shown |
+| `pinegrove-incident-runbook` | `N. ` steps | "five numbered steps" | the steps, shown |
+| `kestrel-scope-proposal` | `N. ` sections | "a line that starts with a number and a full stop" | the sections, shown |
+| `tico-logo`'s landing page | `Volcán Valley` | unaccented, three times | accented, three times |
+| `ticoshop-drip-arcade` | `requestAnimationFrame` | "the game is drawn on a canvas element" | the board is redrawn with requestAnimationFrame |
+| `verdant-health-captions` | a `#` hashtag line | "a hashtag line that starts with '#'" | the hashtag line, shown |
+
+**THE ONE EXCEPTION, AND WHY IT IS NOT ONE.** `grayling-settlement-
+reconciliation` gates on `739` and `147471`. Those are COMPUTED from the
+statement the brief ships: the fee is 50 bps of each settlement's gross,
+taken on that settlement alone, and the net is the gross less the fee.
+Stating them in the prose would hand the worker its own answer. The brief
+states the RULE and the data; the worker does the arithmetic and is
+judged on the arithmetic. So it stays, and `COMPUTED` in the test names
+it -- with its reason, so the list cannot grow by accident and cannot be
+forgotten.
+
+**THE GATE IS RED ON THE OLD BRIEFS.** The same test, against the
+briefs.json of `HEAD` before this change, fails on an `AssertionError`:
+
+```
+AssertionError: the brief does not say what its rubric gates on:
+atlas-integration-guide -- min_counts 'You will see:';
+min_counts '(?m)^\*\*'
+```
+
+**A LESSON FROM THE CHECKER THAT CHECKS THE CHECKER.** The first
+version of the checker removed EVERY `^` from a pattern to strip its line
+anchors -- and `[^^*]` is a CHARACTER CLASS, whose `^` is not an anchor.
+The stripper turned `[^^*]+` into `[*]+`, which matches nothing but
+asterisks, and reported two briefs that satisfied their gates as ones
+that did not. **A `^` INSIDE A CHARACTER CLASS IS NOT AN ANCHOR.** The
+checker now removes only the `^` that opens the pattern or follows an
+inline-flag group, and the `$` that closes it.
+
+### 11.24.1 MEASURED
+
+`evals/tests/test_the_brief_says_what_its_rubric_gates_on.py` -- 8 checks.
+The two new ones -- the general gate and the exactness of `COMPUTED` --
+**fail on the pre-fix briefs on an `AssertionError`**, and pass on the
+fixed briefs. All 41 reference deliverables still score 1.000, because
+the fix moves the PROSE toward the rubric and never the other way round.
