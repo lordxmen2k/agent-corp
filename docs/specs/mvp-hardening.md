@@ -18456,3 +18456,151 @@ PIECE owns.
 | the set decision does not tell the script piece about the stylesheet | RED | GREEN |
 | the piece that owns the set is still refused (kept as an invariant) | green | green |
 | the piece that owns the set is still told (kept as an invariant) | green | green |
+
+## 11.23 v2.2.349 -- THE CAP ENDS IN A STATE, AND THE FILE SET IS FIXED
+
+### 11.23.1 THE MEASUREMENT, AND WHAT IT FOUND
+
+The nine-brief ladder was re-measured on the v2.2.348 build -- the build
+that ships. The first three briefs are the difficulty ladder:
+
+| brief | difficulty | score | what happened |
+| --- | --- | --- | --- |
+| `ridgeline-standfirst` | SIMPLE (one file) | **1.000** | shipped in two minutes |
+| `beaconform-invoice-checker` | MEDIUM (three files) | **0.700** | **DELIVERED** -- the `constraints` gate failed |
+| `nimbusdesk-saas` | HARD (six files) | **0.000** | the job did not ship before the 3600 s timeout; last state: `working` |
+
+MEDIUM went from 0.000 (v2.2.346) to 0.000 (v2.2.347) to **0.700 and
+delivered** (v2.2.348). The review loop moved. It did not finish.
+
+HARD did not move at all, and the reason was not the model. The NimbusDesk
+job (`9a17eb2c`) reached **31 pieces for a six-file deliverable** and
+**twelve files on disk**, and the runner retired it on timeout with the
+job still in `working`. Two defects are in that, and they fed each other.
+
+### 11.23.2 THE CAP ENDED IN A STATE THAT DID NOT STAY
+
+The delivery gate asks the COO to re-plan a job whose piece failed, and
+the ask is counted (v2.2.290). At the cap the job FAILS with the truth
+-- "the cap ends in a state". The company's own log on the deployed
+v2.2.348 build says exactly that, and then says the opposite, fifteen
+seconds later:
+
+    13:32:12  auto-deliver: task 9a17eb2c has a FAILED piece; asked the
+              COO to re-plan it (ask 1 of 3)
+    13:45:47  auto-deliver: task 9a17eb2c has a FAILED piece; asked the
+              COO to re-plan it (ask 2 of 3)
+    13:50:47  auto-deliver: task 9a17eb2c has a FAILED piece; asked the
+              COO to re-plan it (ask 3 of 3)
+    13:51:02  the resume of 9a17eb2c starts a new attempt: the re-plan
+              asks are counted from zero again
+    13:51:05  stall watchdog: task 9a17eb2c could not be planned by the
+              crew, so the kernel planned the replacement itself -- the
+              job resumes in place
+
+**The cap ended in a state and the kernel undid it in the same breath.**
+`_fail_stalled_task` gives a job up on purpose (v2.2.180), and its way of
+giving up is to *resume the job in place*: the kernel plans the
+replacement itself and the job carries on. That resume calls
+`_start_a_new_attempt` (v2.2.299), which zeroes the re-plan counter.
+
+v2.2.299 was written for the CUSTOMER's resume: "a revive is a new
+attempt". The customer's resume is a decision -- the control plane's
+`/api/tasks/<id>/resume` calls `_resume_the_job_in_place` directly. But
+the kernel's own revive is a LOOP, and the loop resets the cap that is
+meant to end it. So the cap could be spent again, and again, and the job
+never reached a terminal state at all.
+
+From 13:51:22 to the runner's timeout at 14:17:58 the company logged
+
+    auto-deliver: task 9a17eb2c has FAILED subtask; skipping
+
+every fifteen seconds -- 176 times across the job, and every fifteen
+seconds of the last twenty-seven minutes of it -- with every bot idle and
+no way out. The job was not slow. It was stuck, and the thing that stuck
+it was the mechanism that was supposed to free it.
+
+**THE RULE: THE CAP ENDS IN A STATE THAT STICKS. THE CUSTOMER'S RESUME IS
+A DECISION; THE KERNEL'S OWN REVIVE IS A LOOP, AND A LOOP DOES NOT GET TO
+RESET THE CAP THAT ENDS IT.**
+
+### 11.23.3 THE PLAN RENAMED THREE OF THE SIX FILES
+
+The brief declares six files, in a `Deliverable contract:` block the
+kernel already reads with one reader (`brief.contract_for`):
+
+    files: nimbusdesk-app.html, nimbusdesk-app.css, nimbusdesk-app.js,
+           nimbusdesk-schema.sql, nimbusdesk-api.md, nimbusdesk-readme.md
+
+The first plan named those six files. The COO then re-planned three of
+them under NEW names -- `nimbusdesk-schema-r2.sql`,
+`nimbusdesk-readme-r2.md` and `nimbusdesk-api-r2.md` -- and the kernel
+created the pieces at its word. A third re-plan added
+`nimbusdesk-app-js-r2.js`, `nimbusdesk-app-html-r2.html` and
+`nimbusdesk-app-css-r2.css`.
+
+**Every later FIX landed on the renamed file.** The six files the brief
+asked for kept their broken content: `nimbusdesk-app.html` was still the
+209-byte truncated fragment it had been since 11:53, and the reviewer's
+notes on the package said "the shipped package still carries the
+ruled-out seat rule in the canonical files, ships five extra files, and
+the entry point is a stub". The job's file set grew from six files to
+twelve, and the job reached 31 pieces.
+
+The kernel had a rule for a related thing and it was not this one.
+`_plan_items_for_files_that_are_not_owed` (v2.2.337) drops a plan item
+whose file is whole on disk and that nobody has asked to change. It does
+not drop a plan item for a file the brief never asked for.
+
+**THE RULE: THE JOB'S FILE SET IS FIXED. A REVISION REWRITES A FILE IN
+PLACE.**
+
+### 11.23.4 THE FIX
+
+**1. THE CAP ENDS IN A STATE THAT STICKS.** `_fail_stalled_task` reads a
+terminal marker, and `_fail_a_job_that_cannot_be_replanned` -- the one
+caller that KNOWS the cap was spent -- sets it for the duration of the
+call. The kernel then does not resume the job in place: the job is
+FAILED and stays failed. The customer's resume is untouched, because it
+calls `_resume_the_job_in_place` directly and never goes near this path.
+
+The marker is deliberately OUT OF BAND rather than a new parameter on
+`_fail_stalled_task`: the method is borrowed by tests that replace it
+with a stub of a fixed signature, and a borrowed method must not demand
+a signature the borrower does not have.
+
+**2. A PLAN ITEM MAY NOT CLAIM A FILE THE BRIEF DOES NOT DECLARE.**
+`_drop_items_that_claim_an_undeclared_file` reads the brief's contract
+with the same reader the QC and the ship gate use, and drops the plan
+items that claim a file outside it. The offending ITEM is dropped and
+the rest of the plan is created -- a plan is atomic, and refusing the
+whole plan would throw away the items that were RIGHT with it. The
+dropped item is named in the result, so the correction is visible.
+
+What is allowed, and why:
+
+| allowed | why |
+| --- | --- |
+| a file the brief DECLARES | the contract is the authority |
+| a file the job ALREADY OWNS | a handover note or a check sheet is the job's own business |
+| the FINAL piece | the packaging piece writes its own report; the kernel builds the package |
+| a piece that owns a FOLDER | there is no file to be wrong about |
+| the FIRST plan of a job | the first plan is what the job's file set IS |
+
+### 11.23.5 MEASURED
+
+`agentkernel/tests/test_v2349_the_cap_ends_in_a_state.py` -- 9 checks,
+**4 of them fail on the pre-fix tree (v2.2.348)**, every failure an
+`AssertionError`:
+
+| check | pre-fix | fixed |
+| --- | --- | --- |
+| a plan may not rename a declared file, and the rest of the plan survives it | FAIL: `alpha-r2.html` unexpectedly found | pass |
+| a plan that renames every piece is refused with the correction | FAIL: `None is not true` | pass |
+| a job that spent its cap ends in a state | FAIL: `qc_review` != `failed` | pass |
+| the kernel does not revive the job it gave up on | FAIL: `1 != 0` | pass |
+| the first plan may name a file the brief does not declare (kept as an invariant) | green | green |
+| the packaging piece may write a report of its own (kept as an invariant) | green | green |
+| a file the job already owns may be claimed again (kept as an invariant) | green | green |
+| a declared file may always be planned (kept as an invariant) | green | green |
+| the customer's resume still starts a new attempt (kept as an invariant) | green | green |

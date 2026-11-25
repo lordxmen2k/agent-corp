@@ -5779,6 +5779,135 @@ def _inherit_the_replaced_piece_path(ctx: Any, task_id: str,
     return spec
 
 
+def _drop_items_that_claim_an_undeclared_file(
+        ctx: Any, task_id: str,
+        items: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """Drop the plan items that claim a file this brief does not ask for.
+
+    v2.2.349. THE JOB'S FILE SET IS FIXED. A REVISION REWRITES A FILE IN
+    PLACE.
+
+    WHY THIS EXISTS
+
+    Live proof -- the NimbusDesk eval job (9a17eb2c), measured on the
+    deployed v2.2.348 build, 2026-11-25. The brief declares six files::
+
+        Deliverable contract:
+          files: nimbusdesk-app.html, nimbusdesk-app.css,
+                 nimbusdesk-app.js, nimbusdesk-schema.sql,
+                 nimbusdesk-api.md, nimbusdesk-readme.md
+
+    The first plan named those six files. Then the COO re-planned three
+    of them under NEW names -- ``nimbusdesk-schema-r2.sql``,
+    ``nimbusdesk-readme-r2.md`` and ``nimbusdesk-api-r2.md`` -- and the
+    kernel took the plan at its word. Every later FIX landed on the
+    RENAMED file, so the six files the brief asked for kept their broken
+    content, the job's file set grew to twelve files, and the reviewer
+    failed the package for "five extra files" while the files it was
+    asked about were the ones that never got fixed. The job reached 31
+    pieces for six files.
+
+    So the kernel holds the line it already drew everywhere else: the
+    brief's contract (ONE reader, ``brief.contract_for``) says what the
+    job owes, and a plan may not add a file to a job that is already
+    planned.
+
+    WHY THE ITEM IS DROPPED AND NOT THE PLAN
+
+    A plan is atomic -- one call creates every subtask -- and refusing
+    the whole plan would throw away the items that were RIGHT with it.
+    The live Beacon & Form eval job (6bd44cc9) planned a side file of
+    its own (``entry-page-check.md``) alongside the three files the
+    brief declared, and the plan that carried the fix for the declared
+    script was the plan that carried it. So the offending ITEM is
+    dropped, the rest of the plan is created, and the dropped item is
+    named in the result -- a correction, not a dead end.
+
+    WHAT IS ALLOWED
+
+    * a file the brief DECLARES -- the contract is the authority, and a
+      plan may always add a declared file it has not got yet;
+    * a file the job ALREADY OWNS -- the job's own bookkeeping file (a
+      handover note, a check sheet) is the job's business;
+    * the FINAL piece -- the packaging piece writes its own report, and
+      the kernel builds the package itself;
+    * a piece that owns a FOLDER -- there is no file to be wrong about;
+    * the FIRST plan of a job -- the first plan is what the job's file
+      set IS.
+    """
+    if not items:
+        return items, [], []
+    try:
+        parent = ctx.tasks.get(str(task_id or ""))
+        parent_spec = getattr(parent, "spec", None) or {}
+    except Exception:  # noqa: BLE001
+        parent_spec = {}
+    try:
+        from . import brief as brief_contract
+        contract = brief_contract.contract_for(parent_spec) or {}
+    except Exception:  # noqa: BLE001
+        contract = {}
+    declared = [str(n).strip() for n in (contract.get("required_files") or [])
+                if str(n or "").strip()]
+    if not declared:
+        # The brief declares no file set: the kernel has no contract to
+        # hold the plan to, and it does not invent one.
+        return items, [], []
+    try:
+        subs = list(ctx.tasks.all_subtasks(parent_id=str(task_id or "")))
+    except Exception:  # noqa: BLE001
+        subs = []
+    if not subs:
+        # The FIRST plan of a job: the file set is what this plan says it
+        # is. The contract is checked at the ship's gate.
+        return items, [], declared
+    from .paths import job_relative_name
+    wanted = {n.lower() for n in declared}
+    owned: set[str] = set()
+    for sub in subs:
+        spec = getattr(sub, "spec", None) or {}
+        path = piece_output_path(
+            spec, str(getattr(sub, "deliverable_path", "") or ""))
+        if not path:
+            continue
+        name = job_relative_name(str(path), str(task_id or ""))
+        if name:
+            owned.add(name.lower())
+    kept: list[dict[str, Any]] = []
+    dropped: list[dict[str, Any]] = []
+    for item in items:
+        ispec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+        out = piece_output_path(ispec, str(item.get("output_path") or ""))
+        if not out:
+            kept.append(item)
+            continue
+        base = str(out).replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if not base or "." not in base:
+            # A piece that owns a FOLDER owns no single file.
+            kept.append(item)
+            continue
+        if item.get("final"):
+            # The packaging piece writes its own report, and the kernel
+            # builds the package itself.
+            kept.append(item)
+            continue
+        name = job_relative_name(str(out), str(task_id or "")) or base
+        key = name.lower()
+        if key in wanted or key in owned:
+            kept.append(item)
+            continue
+        dropped.append({"title": str(item.get("title") or ""),
+                        "output_path": str(out),
+                        "reason": "the brief does not declare this file"})
+    for item in dropped:
+        log.warning(
+            "submit_plan: dropped the piece %r -- it claims %s, which this "
+            "brief does not declare (the brief declares: %s)",
+            item.get("title"), item.get("output_path"), ", ".join(declared))
+    return kept, dropped, declared
+
+
 def _what_the_job_still_needs(ctx: Any, task_id: str) -> dict[str, Any]:
     """WHAT THE JOB STILL NEEDS. ONE reader.
 
@@ -6911,6 +7040,42 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             item["assigned_to"] = canonical
         valid_items.append(item)
 
+    # v2.2.349. A PLAN ITEM MAY NOT CLAIM A FILE THE BRIEF DOES NOT
+    # DECLARE.
+    #
+    # The offending ITEM is dropped and the rest of the plan is created --
+    # see ``_drop_items_that_claim_an_undeclared_file`` for why the item
+    # and not the plan.
+    valid_items, dropped_items, declared_files = (
+        _drop_items_that_claim_an_undeclared_file(ctx, task_id, valid_items))
+    if dropped_items:
+        try:
+            ctx.bus.crutch_counters["undeclared_file_dropped"] = (
+                int(ctx.bus.crutch_counters.get("undeclared_file_dropped", 0))
+                + len(dropped_items))
+        except Exception:  # noqa: BLE001
+            pass
+        if not valid_items:
+            # Every piece of the plan claimed a file the brief does not
+            # declare. The plan is a CORRECTION, not a dead end: it says
+            # what the brief asks for, so the COO can re-plan in one more
+            # turn.
+            return {
+                "error": (
+                    "the plan was refused: every piece of it claims a file "
+                    "this brief does not declare, so NOTHING was started. "
+                    "The brief declares: %s. Write one piece per declared "
+                    "file, and rewrite a file IN PLACE when a piece is "
+                    "revised (the same output_path) -- a revision does not "
+                    "create a new file name."
+                    % ", ".join(declared_files)
+                ),
+                "refused": "every_piece_claimed_an_undeclared_file",
+                "correctable": True,
+                "declared_files": list(declared_files),
+                "dropped_items": dropped_items,
+            }
+
     # v2.2.46: refuse a plan that assigns work to a role with no agent.
     #
     # A plan is atomic -- one call creates every subtask -- so the
@@ -7790,6 +7955,9 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         # here. A plan must not claim it dispatched work it did not
         # dispatch.
         "refused": refused,
+        # v2.2.349. The pieces that claimed a file this brief does not
+        # declare, named so the COO can see the correction.
+        "dropped_items": dropped_items,
         "plan_locked": True,
         # v2.2.304. The plan is complete only when the brief is covered.
         "plan_complete": plan_complete,

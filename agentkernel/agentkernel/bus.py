@@ -2990,6 +2990,18 @@ class MessageBus:
                                  tries: int, because: str = "") -> None:
         """Give up on a job nobody is working on, and say so.
 
+        v2.2.349. A failure can be TERMINAL: "this job is finished for
+        now, and the kernel must not bring it back by itself". It is the
+        state the re-plan cap (v2.2.290) ends in, and the one thing that
+        cap was missing: a state that STICKS.
+
+        The caller says so out of band -- it adds the job to
+        ``bus._terminal_failures`` for the duration of the call -- because
+        the caller is the one that knows WHY the job is being given up
+        on, and a borrowed method must not demand a signature the
+        borrower does not have. See
+        ``_fail_a_job_that_cannot_be_replanned``.
+
         v2.2.42. The stall watchdog could re-ask a worker forever. A
         worker that cannot produce its file -- a role whose turn keeps
         dying, a brief the role cannot serve -- left the job hanging
@@ -3161,7 +3173,45 @@ class MessageBus:
         # it for the force-progress rescue (``_replacement_rescue_plan``),
         # and it is the SAME plan, through the SAME submit_plan, that the
         # COO would have submitted.
-        if await self._resume_the_job_in_place(task_id, store):
+        # v2.2.349. THE CAP ENDS IN A STATE THAT STICKS.
+        #
+        # The re-plan cap (v2.2.290) ends in a STATE: the job FAILS with
+        # the truth, because a job that cannot ship must not spin for
+        # ever. But the fail path then RESUMED the job in place
+        # (v2.2.180) -- and the resume resets the re-plan counter
+        # (v2.2.299), so the cap could be spent again, and again, and the
+        # job never reached a terminal state at all.
+        #
+        # Live proof -- the NimbusDesk eval job (9a17eb2c), measured on the
+        # deployed v2.2.348 build, 2026-11-25. The gate asked the COO to
+        # re-plan three times ("ask 1 of 3" ... "ask 3 of 3"), the cap
+        # failed the job at 13:51:02 -- and the SAME tick resumed it::
+        #
+        #     13:50:47  asked the COO to re-plan it (ask 3 of 3)
+        #     13:51:02  the resume of 9a17eb2c starts a new attempt: the
+        #                re-plan asks are counted from zero again
+        #
+        # The job then sat in qc_review for the remaining twenty-seven
+        # minutes of its hour, logging "auto-deliver: task 9a17eb2c has
+        # FAILED subtask; skipping" every fifteen seconds, and the
+        # measurement retired it on timeout instead of the job ending in a
+        # state.
+        #
+        # So the job that SPENT ITS CAP is not resumed by the kernel. The
+        # CUSTOMER's resume is a different thing: it is a decision, it
+        # goes through ``_resume_the_job_in_place`` directly (the control
+        # plane's /api/tasks/<id>/resume), and it starts a new attempt on
+        # purpose. The kernel's own revive is a loop, and a loop does not
+        # get to reset the cap that ends it.
+        _terminal = False
+        try:
+            _terminal_failures = getattr(self, "_terminal_failures", None)
+            _terminal = bool(_terminal_failures) and (
+                str(task_id) in _terminal_failures)
+        except Exception:  # noqa: BLE001
+            _terminal = False
+        if (not _terminal) and await self._resume_the_job_in_place(
+                task_id, store):
             # The counter is NOT charged: it counts the jobs the watchdog
             # gave up on, and this job was not given up on.
             log.warning("stall watchdog: task %s could not be planned by the "
@@ -3503,6 +3553,22 @@ class MessageBus:
             first = sorted(feedback.items())[:2]
             reason += " -- " + "; ".join(
                 "%s: %s" % (sid[:8], str(note)[:200]) for sid, note in first)
+        # v2.2.349. THE CAP ENDS IN A STATE THAT STICKS. The job that
+        # spent its re-plan cap is FAILED and stays failed: the kernel
+        # does not resume it in place, because the resume resets the
+        # counter and the cap could then be spent for ever.
+        #
+        # The flag is set for the duration of the call and no longer: the
+        # job's own state carries the rest of it, and a job that is
+        # FAILED is not revived by anything.
+        try:
+            _failures = getattr(self, "_terminal_failures", None)
+            if _failures is None:
+                _failures = set()
+                self._terminal_failures = _failures
+            _failures.add(str(task_id))
+        except Exception:  # noqa: BLE001
+            _failures = None
         try:
             await self._fail_stalled_task(
                 task_id, "COO", int(self._replan_asked.get(task_id, 0)),
@@ -3510,6 +3576,12 @@ class MessageBus:
         except Exception:  # noqa: BLE001
             log.exception("auto-deliver: could not fail the un-replannable "
                           "job %s", task_id[:8])
+        finally:
+            try:
+                if _failures is not None:
+                    _failures.discard(str(task_id))
+            except Exception:  # noqa: BLE001
+                pass
 
     def _blocked_by_dead_dependency(self, task_id: str) -> list[tuple[str, str]]:
         """The pieces that are blocked on a dependency that cannot pass.
@@ -4946,6 +5018,13 @@ class MessageBus:
             # reason: an unregistered counter is dropped by the loader and
             # its count resets on every restart.
             "plan_dropped_for_a_file_that_is_not_owed": 0,
+            # v2.2.349: a plan that claimed a file this brief does not
+            # DECLARE had that item DROPPED -- the COO renamed three of the
+            # six declared files and every later fix landed on the renamed
+            # file. REGISTERED here for the same reason: an unregistered
+            # counter is dropped by the loader and its count resets on
+            # every restart.
+            "undeclared_file_dropped": 0,
             # v2.2.339: a verdict that arrived on a piece that had ALREADY
             # been replaced. It is recorded, and the piece stays replaced.
             "verdict_on_a_dead_branch": 0,

@@ -223,6 +223,9 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.337: a plan that tried to plan work for a file that OWES
             # NO WORK had that item dropped.
             "plan_dropped_for_a_file_that_is_not_owed",
+            # v2.2.349: a plan that claimed a file this brief does not
+            # declare had that item dropped.
+            "undeclared_file_dropped",
             # v2.2.339: a QC verdict that arrived on a piece that had
             # ALREADY been replaced. It is recorded; the piece stays
             # replaced.

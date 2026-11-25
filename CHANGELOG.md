@@ -4249,6 +4249,52 @@ failure an `AssertionError`. The other two are the invariants that were
 KEPT: the piece that owns the set is still refused for the set's
 problems, and still told about them.
 
+
+
+## v2.2.349 -- THE CAP ENDS IN A STATE, AND THE FILE SET IS FIXED -- 2026-11-25
+
+**THE LADDER MEASURED THE v2.2.348 BUILD: SIMPLE 1.000, MEDIUM 0.700 AND
+DELIVERED, HARD 0.000 -- AND HARD DID NOT MOVE BECAUSE THE PRODUCT WAS
+STUCK.** The NimbusDesk job (`9a17eb2c`) reached **31 pieces for a six-file
+deliverable** and twelve files on disk, and the runner retired it on
+timeout with the job still in `working`. Two defects are in that, and they
+fed each other.
+
+- **THE CAP ENDED IN A STATE AND THE KERNEL UNDID IT IN THE SAME BREATH.**
+  The delivery gate asked the COO to re-plan three times ("ask 1 of 3" ...
+  "ask 3 of 3" at 13:32:12, 13:45:47 and 13:50:47), the cap failed the
+  job -- and fifteen seconds later the log says "the resume of 9a17eb2c
+  starts a new attempt: the re-plan asks are counted from zero again".
+  `_fail_stalled_task` gives a job up by RESUMING IT IN PLACE (v2.2.180),
+  and that resume zeroes the re-plan counter (v2.2.299). v2.2.299 was
+  written for the CUSTOMER's resume, which is a decision; the kernel's own
+  revive is a loop, and the loop reset the cap that was meant to end it.
+  From 13:51:22 to the runner's timeout at 14:17:58 the company logged
+  "auto-deliver: task 9a17eb2c has FAILED subtask; skipping" every
+  fifteen seconds with every bot idle. **The cap now ends in a state that
+  STICKS: the job that spent its cap is FAILED and stays failed, and the
+  customer's resume -- which goes through `_resume_the_job_in_place`
+  directly -- still starts a new attempt.**
+
+- **THE PLAN RENAMED THREE OF THE SIX FILES, AND THE KERNEL TOOK IT.** The
+  brief declares six files in its `Deliverable contract:` block, and the
+  first plan named them. The COO then re-planned three of them as
+  `nimbusdesk-schema-r2.sql`, `nimbusdesk-readme-r2.md` and
+  `nimbusdesk-api-r2.md`, and the kernel created the pieces at its word.
+  Every later FIX landed on the renamed file, so the six files the brief
+  asked for kept their broken content -- `nimbusdesk-app.html` was still
+  the 209-byte truncated fragment it had been since 11:53 -- and the
+  reviewer failed the package for "five extra files". **A plan item may
+  not claim a file the brief does not declare: the offending ITEM is
+  dropped, the rest of the plan is created, and the dropped item is named
+  in the result.** The first plan of a job, the packaging piece, a piece
+  that owns a folder, a file the job already owns and every DECLARED file
+  are all still allowed.
+
+**Measured.** `agentkernel/tests/test_v2349_the_cap_ends_in_a_state.py` --
+9 checks, **4 of them fail on the pre-fix tree (v2.2.348)**, every failure
+an `AssertionError`.
+
 ## The difficulty ladder -- three graded briefs, run live -- 2026-11-24
 
 **A BENCHMARK THAT ONLY MEASURES WHETHER THE ANSWER IS CORRECT CANNOT
