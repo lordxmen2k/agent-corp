@@ -4393,6 +4393,97 @@ blocks.
 failure an `AssertionError` and no errors. The long form is [11.25] in the
 spec.
 
+## v2.2.351 -- A PLAN THAT WENT THROUGH IS A PLAN, AND A BRIEF THAT OWNS ONE FILE SAYS SO -- 2026-11-25
+
+**THE MEASUREMENT FOUND A FOURTH AND A FIFTH DEFECT, AND BOTH WERE THE
+KERNEL'S OWN STATE.** The Bolt brand-voice eval job (`18b30851`),
+measured on the v2.2.349 build that ships, 2026-11-25. The brief asks
+for ONE file. The job reached **EIGHT pieces**, six of them owning the
+same file, and it ended on the re-plan cap: "the job could not be
+completed: 2 piece(s) of it failed and the plan was never replaced after
+3 request(s) to the COO". The cap was spent on the kernel's own
+mistakes.
+
+**THE FOURTH DEFECT: THE KERNEL PLANNED THE JOB TWICE.** The kernel
+REMEMBERS that a `submit_plan` failed, so a planner whose plan did not
+go through can be rescued instead of leaving the job an orphan
+(v2.2.139). That rule is right. But the flag recorded "a `submit_plan`
+call in THIS turn FAILED" and the force-progress gate read it as "the
+job's plan did not go through" -- two different facts, and only the
+second is the one the gate needs. **Nothing ever cleared the flag.**
+
+The log says both things in the SAME MILLISECOND:
+
+```
+17:32:51,087 INFO  turn ended after stop reason: submit_plan succeeded
+                   (COO)
+17:32:51,087 WARN  force-progress: COO on task 18b30851 -- the PLAN DID
+                   NOT GO THROUGH (submit_plan failed), so the kernel is
+                   planning the job itself
+```
+
+The plan HAD gone through. A `submit_plan` had failed earlier in the
+same turn, the flag was set, and the kernel planned the job a SECOND
+time -- on a job that already had a plan. The same contradiction is in
+the NimbusDesk job's log (`bfbd7daa`, 16:40:51,109).
+
+**AND THE RESCUE IS FOR THE ORPHAN.** A job whose pieces are still
+working is not an orphan -- it is a job in progress -- and planning it
+again gives its files a second owner. The Bolt job had three pieces in
+flight when the kernel re-planned it.
+
+**THE FIFTH DEFECT: TWENTY-FIVE BRIEFS DECLARED NO FILE SET AT ALL.**
+The kernel builds a job's file set by PARSING the brief's own contract
+block. A brief with no block -- and whose prose names the file only as a
+path, which the heuristic scan does not read as a file name -- gives the
+kernel **no file set at all**, and then the kernel holds nothing:
+
+```
+declared = [contract.get("required_files") or []]
+if not declared:
+    # The brief declares no file set: the kernel has no contract to
+    # hold the plan to, and it does not invent one.
+    return items, [], []
+```
+
+**TWENTY-FIVE of the forty-one briefs declared no file set** -- every
+document brief but one. And the one that DID declare one
+(`ridgeline-standfirst`) is **the only document brief that scored
+1.000**. A brief that does not say what file it owes gives the COO
+nothing to be held to, and the COO splits one file into three.
+
+**THE RULES.** A plan that went through IS a plan. A job that is already
+being worked on is NOT planned again. A brief that owns one file says
+so.
+
+**THE FIX.** ONE writer for the plan's state: the flag now tracks the
+LATEST outcome, so a plan that goes through clears it (and so does an
+idempotent `already_submitted`). ONE reader for the door:
+`paths.pieces_still_working` -- a piece that is not over owns its file
+(v2.2.337), and a piece that owns a folder owns no file a worker can
+produce (v2.2.350), so neither counts -- and the rescue door asks the
+JOB, not one tool call. Three log lines instead of one for two
+situations, so the line says what the kernel is about to do. And
+twenty-five briefs carry the contract block, naming their own file.
+
+**THE RUBRIC DID NOT MOVE.** The rubric reads `rubric.required_files`
+and `output_path`, never the prose -- so no gate moved, and all 41
+reference deliverables still score **1.000** (41/41).
+
+**THE FIRST PLAN IS STILL FREE.** v2.2.349 holds every plan after the
+first to the brief's contract, and its first plan defines the job's file
+set. That is a shipped, tested invariant and this release does not
+touch it.
+
+**Measured.** `agentkernel/tests/test_v2351_a_plan_that_went_through_is_a_plan.py`
+-- 7 checks, **5 of them fail on the pre-fix tree (v2.2.350)**, every
+failure an `AssertionError` and no errors. The same gate in
+`evals/tests/test_the_brief_says_what_its_rubric_gates_on.py` fails on
+the pre-fix briefs, on an `AssertionError`, with twenty-five offenders.
+The long form is [11.26] in the spec.
+
+CI: python scripts/ci_run.py -- every step green.
+
 ## The difficulty ladder -- three graded briefs, run live -- 2026-11-24
 
 **A BENCHMARK THAT ONLY MEASURES WHETHER THE ANSWER IS CORRECT CANNOT

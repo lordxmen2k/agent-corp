@@ -56,6 +56,7 @@ assertions: ``ridgeline-standfirst`` had no word count in its prose, and
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 import unittest
@@ -118,6 +119,18 @@ LADDER_FACTS = {
 
 def _prose(brief: dict) -> str:
     return str(brief.get("brief") or "")
+
+
+def _briefs_path() -> Path:
+    """The briefs file this gate reads.
+
+    The RED proof points ``AGENT_CORP_BRIEFS`` at the PRE-FIX briefs, so
+    this same test file fails on the old briefs, on an assertion.
+    """
+    override = os.environ.get("AGENT_CORP_BRIEFS")
+    if override:
+        return Path(override)
+    return REPO / "evals" / "briefs.json"
 
 
 def _floor_stated(prose: str) -> int:
@@ -333,6 +346,66 @@ class TheBriefSaysWhatItsRubricGatesOn(unittest.TestCase):
                 "%s bans the word 'placeholder', so a deliverable that "
                 "ships markup with a FILLED placeholder attribute is failed "
                 "for using the attribute" % brief_id)
+
+    def test_every_brief_declares_the_file_it_owes(self) -> None:
+        """v2.2.351. A BRIEF THAT OWNS ONE FILE SAYS SO.
+
+        THE DEFECT
+
+        The kernel builds a job's file set by PARSING the brief's own
+        contract block (``brief.declared_contract``). A brief with no
+        block -- and whose prose names the file only as a path
+        (``jobs/<task_id>/bolt-brand-voice.md``, which the heuristic scan
+        does not read as a file name) -- gives the kernel NO file set at
+        all. And then the kernel holds nothing::
+
+            declared = [contract.get("required_files") or []]
+            if not declared:
+                # The brief declares no file set: the kernel has no
+                # contract to hold the plan to, and it does not invent one.
+                return items, [], []
+
+        TWENTY-FIVE of the forty-one briefs declared no file set -- every
+        document brief but one. The one that DID declare one
+        (``ridgeline-standfirst``) is the only document brief that scored
+        1.000.
+
+        Live proof -- the Bolt brand-voice eval job (18b30851), measured
+        on the deployed v2.2.349 build, 2026-11-25: the brief asks for ONE
+        file, and the job reached EIGHT pieces, six of them owning the
+        same file. The last QC verdict said the deliverable was
+        "byte-identical to the version QC already rejected", because the
+        fixes went to the other files.
+
+        THE RULE. Every brief declares the file it owes, and the file it
+        owes is the one its ``output_path`` names.
+
+        The brief's own rubric is NOT moved: the rubric reads
+        ``rubric.required_files`` and ``output_path``, never the prose, so
+        no gate moves and the reference deliverables still score 1.000.
+        """
+        from agentkernel.brief import declared_contract
+
+        offenders: dict[str, str] = {}
+        for brief in rubric.load_briefs(_briefs_path()):
+            prose = _prose(brief)
+            contract = declared_contract(prose)
+            files = [str(n).strip()
+                     for n in (contract.get("required_files") or [])
+                     if str(n).strip()]
+            if not files:
+                offenders[brief["id"]] = (
+                    "the brief declares no file set, so the kernel has no "
+                    "contract to hold the plan to")
+                continue
+            wanted = str(brief.get("output_path") or "").strip()
+            if wanted and wanted not in files:
+                offenders[brief["id"]] = (
+                    "the brief declares %s but the job owes %s"
+                    % (", ".join(files), wanted))
+        for brief_id, why in sorted(offenders.items()):
+            self.fail("the brief does not declare the file it owes: "
+                      "%s -- %s" % (brief_id, why))
 
     def test_the_readme_check_accepts_the_spelling_the_brief_allows(self):
         """A check that demands ONE spelling is a spelling check.

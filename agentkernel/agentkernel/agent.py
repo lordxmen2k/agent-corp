@@ -3826,15 +3826,48 @@ class Agent:
                     # go through, and the force-progress gate treats it
                     # as a stuck planner: the job gets its default plan
                     # instead of an orphan.
-                    if (tc.name == "submit_plan"
-                            and isinstance(out, dict)
-                            and out.get("error")):
-                        self._submit_plan_failed = True
-                        try:
-                            self.bus.crutch_counters["submit_plan_failed"] = (
-                                self.bus.crutch_counters.get("submit_plan_failed", 0) + 1)
-                        except Exception:  # noqa: BLE001
-                            pass
+                    #
+                    # v2.2.351. AND THE REMEMBERING IS OF THE LATEST
+                    # OUTCOME, NOT OF THE FIRST FAILURE.
+                    #
+                    # The flag used to record "a submit_plan call in THIS
+                    # turn FAILED" and the force-progress gate read it as
+                    # "the job's plan did not go through". Those are two
+                    # different facts, and only the second one is the one
+                    # the gate needs.
+                    #
+                    # Live proof -- the Bolt brand-voice eval job
+                    # (18b30851), measured on the deployed v2.2.349 build,
+                    # 2026-11-25. The SAME MILLISECOND::
+                    #
+                    #   17:32:51,087 INFO  turn ended after stop reason:
+                    #                      submit_plan succeeded (COO)
+                    #   17:32:51,087 WARN  force-progress: COO on task
+                    #                      18b30851 -- the PLAN DID NOT GO
+                    #                      THROUGH (submit_plan failed), so
+                    #                      the kernel is planning the job
+                    #                      itself
+                    #
+                    # The plan HAD gone through. A submit_plan call had
+                    # failed earlier in the same turn, the flag was set,
+                    # and NOTHING ever cleared it -- so the kernel planned
+                    # the job a SECOND time, on a job that already had a
+                    # plan, and the job reached EIGHT pieces for ONE
+                    # file.
+                    #
+                    # So a submit_plan that goes through clears the flag,
+                    # and so does an idempotent "already_submitted": the
+                    # plan went through on the earlier call.
+                    if tc.name == "submit_plan" and isinstance(out, dict):
+                        if out.get("error"):
+                            self._submit_plan_failed = True
+                            try:
+                                self.bus.crutch_counters["submit_plan_failed"] = (
+                                    self.bus.crutch_counters.get("submit_plan_failed", 0) + 1)
+                            except Exception:  # noqa: BLE001
+                                pass
+                        elif out.get("submitted") or out.get("already_submitted"):
+                            self._submit_plan_failed = False
                     # v3.8: idempotent tool returns MUST end the turn.
                     # If submit_plan / create_subtask returned
                     # `already_submitted` or `already_exists`, the model
@@ -4314,6 +4347,23 @@ class Agent:
         # ended, and nothing re-planned the job. It sat with no pieces
         # and no deliverable until the eval killed it.
         plan_failed = bool(getattr(self, "_submit_plan_failed", False))
+        # v2.2.351. IS THE JOB ALREADY BEING WORKED ON?
+        #
+        # ONE reader (``paths.pieces_still_working``): a piece that is not
+        # over owns its file (v2.2.337), and a piece that owns a FOLDER is
+        # not a worker piece at all (v2.2.350). So the count is the number
+        # of pieces that are really in flight.
+        live_pieces = 0
+        if self.current_task_id:
+            try:
+                from .paths import pieces_still_working
+                live_pieces = pieces_still_working(
+                    self.tasks, self.current_task_id,
+                    str(self.config.company_id or ""))
+            except Exception:  # noqa: BLE001
+                log.exception("could not read the pieces of %s",
+                              str(self.current_task_id or "")[:8])
+                live_pieces = 0
         gate_ready = (
             (self.current_task_id is not None
              and self._model_iters_on_task >= int(os.environ.get("AGENT_FORCE_PROGRESS_AT", "6"))
@@ -4395,16 +4445,33 @@ class Agent:
             brief = spec_dict.get("brief", t.title if t else "")
             output_path = spec_dict.get("output_path")
             assigned = spec_dict.get("assigned_to") or role
-            log.warning(
-                "force-progress: %s on task %s iterated %d times with no real "
-                "work — taking over on the agent's behalf",
-                role, self.current_task_id[:8], iters_on_this_task,
-            ) if not plan_failed else log.warning(
-                "force-progress: %s on task %s -- the PLAN DID NOT GO THROUGH "
-                "(submit_plan failed), so the kernel is planning the job "
-                "itself; taking over on the agent's behalf",
-                role, self.current_task_id[:8],
-            )
+            # v2.2.351. THE LINE SAYS WHAT THE KERNEL IS ABOUT TO DO.
+            #
+            # It used to be one message for two situations, and the
+            # "the PLAN DID NOT GO THROUGH" one was printed on the same
+            # millisecond as "submit_plan succeeded" -- so the log said
+            # two opposite things about the same plan, one millisecond
+            # apart. The line now names the case it is in.
+            if plan_failed and live_pieces:
+                log.warning(
+                    "force-progress: %s on task %s -- the plan did not go "
+                    "through, but %d piece(s) of the job are still working, "
+                    "so the kernel does not plan it again",
+                    role, self.current_task_id[:8], live_pieces,
+                )
+            elif plan_failed:
+                log.warning(
+                    "force-progress: %s on task %s -- the PLAN DID NOT GO THROUGH "
+                    "(submit_plan failed), so the kernel is planning the job "
+                    "itself; taking over on the agent's behalf",
+                    role, self.current_task_id[:8],
+                )
+            else:
+                log.warning(
+                    "force-progress: %s on task %s iterated %d times with no real "
+                    "work — taking over on the agent's behalf",
+                    role, self.current_task_id[:8], iters_on_this_task,
+                )
             self.bus.crutch_counters["force_progress_takeover"] = \
                 self.bus.crutch_counters.get("force_progress_takeover", 0) + 1
             # v2.2.136. The JOB pays for this rescue. The counter is on
@@ -4427,7 +4494,32 @@ class Agent:
             # So the charge moves to AFTER the rescue, and a rescue that
             # did not happen is not charged.
             charge_takeover = True
-            if plan_failed and role in ("CEO", "COO"):
+            if plan_failed and role in ("CEO", "COO") and live_pieces:
+                # v2.2.351. A JOB THAT IS ALREADY BEING WORKED ON IS NOT
+                # PLANNED AGAIN.
+                #
+                # The rescue below submits a NEW plan for the job. It
+                # exists for the ORPHAN: a planner whose submit_plan
+                # failed leaves the job with no pieces, and an orphan
+                # ships nothing. A job whose pieces are still working is
+                # NOT an orphan -- it is a job in progress -- and planning
+                # it again gives its files a second owner.
+                #
+                # Live proof -- the Bolt brand-voice eval job
+                # (18b30851), measured on the deployed v2.2.349 build,
+                # 2026-11-25: the kernel planned the job a second time
+                # while three of its pieces were still working, and the
+                # job reached EIGHT pieces for ONE file. The last QC
+                # verdict said the deliverable was "byte-identical to the
+                # version QC already rejected", because the fixes went to
+                # the other files.
+                charge_takeover = False
+                task_complete = False
+                self._set_state(
+                    "waiting",
+                    "force-progress: the job is still being worked on",
+                )
+            elif plan_failed and role in ("CEO", "COO"):
                 # v2.2.139. THE PLAN DID NOT GO THROUGH, so the kernel
                 # submits the job's DEFAULT plan -- the same one the COO
                 # rescue has always used (one piece, the role the spec

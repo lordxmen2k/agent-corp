@@ -18870,3 +18870,138 @@ failure an `AssertionError`, and no errors at all:
 The proof runs against a COPY of the pre-fix tree, and the runner ASSERTS
 that the kernel under test is the copy's -- so the proof cannot pass by
 importing the fixed tree.
+### 11.26 A PLAN THAT WENT THROUGH IS A PLAN, AND A BRIEF THAT OWNS ONE FILE SAYS SO (v2.2.351)
+
+**THE MEASUREMENT FOUND A FOURTH AND A FIFTH DEFECT, AND BOTH WERE THE
+KERNEL'S OWN STATE.**
+
+The Bolt brand-voice eval job (`18b30851`), measured on the v2.2.349
+build that ships, 2026-11-25. The brief asks for ONE file. The job
+reached **EIGHT pieces**, six of them owning the same file, and it ended
+on the re-plan cap: *"the job could not be completed: 2 piece(s) of it
+failed and the plan was never replaced after 3 request(s) to the COO"* --
+which is the kernel giving up with the truth, but the truth was that the
+kernel had spent the cap on its own mistakes.
+
+**THE FOURTH DEFECT: THE KERNEL PLANNED THE JOB TWICE, IN THE SAME
+MILLISECOND AS THE PLAN WENT THROUGH.**
+
+The kernel REMEMBERS that a `submit_plan` failed, so a planner whose plan
+did not go through can be rescued instead of leaving the job an orphan
+(v2.2.139). That rule is right. But the flag recorded **"a `submit_plan`
+call in THIS turn FAILED"** and the force-progress gate read it as **"the
+job's plan did not go through"**. Those are two different facts, and only
+the second one is the one the gate needs. **Nothing ever cleared the
+flag.**
+
+The log says both things at once:
+
+```
+17:32:51,087 INFO  turn ended after stop reason: submit_plan succeeded
+                   (COO)
+17:32:51,087 WARN  force-progress: COO on task 18b30851 -- the PLAN DID
+                   NOT GO THROUGH (submit_plan failed), so the kernel is
+                   planning the job itself
+```
+
+**THE SAME MILLISECOND.** The plan HAD gone through. A `submit_plan`
+call had failed earlier in the same turn, the flag was set, and the
+kernel planned the job a SECOND time -- on a job that already had a
+plan. The same contradiction is in the NimbusDesk job's log
+(`bfbd7daa`, 16:40:51,109).
+
+**AND THE RESCUE IS FOR THE ORPHAN.** A job whose pieces are still
+working is not an orphan -- it is a job in progress -- and planning it
+again gives its files a second owner. The Bolt job had three pieces in
+flight when the kernel re-planned it.
+
+**THE FIFTH DEFECT: TWENTY-FIVE BRIEFS DECLARED NO FILE SET AT ALL.**
+
+The kernel builds a job's file set by PARSING the brief's own contract
+block (`brief.declared_contract`). A brief with no block -- and whose
+prose names the file only as a path (`jobs/<task_id>/bolt-brand-voice.md`,
+which the heuristic scan does not read as a file name) -- gives the
+kernel **no file set at all**. And then the kernel holds nothing:
+
+```python
+declared = [contract.get("required_files") or []]
+if not declared:
+    # The brief declares no file set: the kernel has no contract to
+    # hold the plan to, and it does not invent one.
+    return items, [], []
+```
+
+**TWENTY-FIVE of the forty-one briefs declared no file set** -- every
+document brief but one. And the one that DID declare one
+(`ridgeline-standfirst`) is **the only document brief that scored
+1.000**. The correlation is the finding: a brief that does not say what
+file it owes gives the COO nothing to be held to, and the COO splits one
+file into three.
+
+**THE RULES**
+
+1. **A PLAN THAT WENT THROUGH IS A PLAN.** The flag tracks the LATEST
+   outcome, not the first failure.
+2. **A JOB THAT IS ALREADY BEING WORKED ON IS NOT PLANNED AGAIN.** The
+   rescue is for the orphan.
+3. **A BRIEF THAT OWNS ONE FILE SAYS SO.** Every brief declares the file
+   it owes, and the file it owes is the one its `output_path` names.
+
+**THE FIX**
+
+| the door | what it asks | what changed |
+|---|---|---|
+| the `submit_plan` writer | "did the plan go through?" | ONE writer, and it tracks the LATEST outcome: a plan that goes through clears the flag, and so does an idempotent `already_submitted` |
+| the rescue door | "is this job an orphan?" | asks the JOB, not one tool call: `paths.pieces_still_working` -- a piece that is not over owns its file (v2.2.337), and a piece that owns a folder owns no file a worker can produce (v2.2.350), so neither counts |
+| the takeover log | "what is the kernel about to do?" | three lines, one per case, instead of one line for two situations -- the old one printed "the PLAN DID NOT GO THROUGH" on the same millisecond as "submit_plan succeeded" |
+| the briefs | "what file does this job owe?" | twenty-five briefs carry the contract block, naming their own file |
+
+**A JOB WITH NO PIECES IS STILL RESCUED.** The orphan rescue is the
+reason the flag exists, and it is untouched: a planner whose plan failed
+on a job with no pieces still gets the default plan, and the job still
+pays for the rescue.
+
+**THE FIRST PLAN IS STILL FREE.** v2.2.349 holds every plan after the
+first to the brief's contract, and its first plan defines the job's file
+set -- *"a kernel that refuses the first plan refuses every job whose
+crew keeps a note of its own"*. That is a shipped, tested invariant, and
+this release does not touch it. The twenty-five briefs now give the
+kernel a contract to hold the LATER plans to, which is where the measured
+churn happened.
+
+**THE RUBRIC DID NOT MOVE.** The rubric reads `rubric.required_files`
+and `output_path`, never the prose -- so no gate moved, and all 41
+reference deliverables still score **1.000** (41/41).
+
+#### 11.26.1 MEASURED
+
+`agentkernel/tests/test_v2351_a_plan_that_went_through_is_a_plan.py` --
+7 checks, **5 of them fail on the pre-fix tree (v2.2.350)**, every
+failure an `AssertionError`, and no errors at all:
+
+| the check | pre-fix | fixed |
+|---|---|---|
+| a plan that went through is not a failed plan | FAIL: `True is not false` | pass |
+| the job is not charged for a takeover that did not happen | FAIL: `1 != 0` | pass |
+| a job that is being worked on is not planned again | FAIL: it was charged and it said it planned it | pass |
+| the reader that answers "is this job still being worked on?" exists | FAIL: `False is not true` | pass |
+| the reader counts the pieces that are really in flight | FAIL: there is no reader to test | pass |
+| a job with no pieces is still rescued | pass | pass |
+| a failed plan is still a failed plan | pass | pass |
+
+The proof runs against a COPY of the pre-fix tree, and the runner ASSERTS
+that the kernel under test is the copy's -- so the proof cannot pass by
+importing the fixed tree.
+
+**AND THE BRIEF GATE IS RED ON THE OLD BRIEFS.** The same test file --
+`evals/tests/test_the_brief_says_what_its_rubric_gates_on.py` -- reads
+the briefs file named by `AGENT_CORP_BRIEFS`, so the proof runs it
+against the pre-fix briefs:
+
+```
+AssertionError: the brief does not declare the file it owes:
+acme-pricing-page -- the brief declares no file set, so the kernel has
+no contract to hold the plan to
+```
+
+Twenty-five briefs were offenders. None of them is now.

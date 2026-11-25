@@ -2678,6 +2678,52 @@ def piece_is_not_over(state: Any) -> bool:
     return str(getattr(state, "value", state) or "").strip().lower() in PIECE_IS_NOT_OVER
 
 
+def pieces_still_working(tasks: Any, task_id: str,
+                         company_id: str = "") -> int:
+    """How many pieces of this job are STILL WORKING on it.
+
+    v2.2.351. ONE reader for the ONE list (``PIECE_IS_NOT_OVER``), plus
+    the v2.2.350 truth that a piece which owns a FOLDER is not a worker
+    piece at all.
+
+    WHY THIS EXISTS
+
+    The kernel's force-progress rescue submits a NEW plan for a job whose
+    planning did not go through. It exists for the ORPHAN: a planner
+    whose submit_plan failed leaves the job with no pieces, and an
+    orphan ships nothing. But a job whose pieces are still working is NOT
+    an orphan -- it is a job in progress -- and planning it again gives
+    its files a second owner.
+
+    Live proof -- the Bolt brand-voice eval job (18b30851), measured on
+    the deployed v2.2.349 build, 2026-11-25: the kernel planned the job a
+    second time while three of its pieces were still working, and the job
+    reached EIGHT pieces for ONE file. The last QC verdict said the
+    deliverable was "byte-identical to the version QC already rejected",
+    because the fixes went to the other files.
+
+    So the question is asked about the JOB, not about one tool call: how
+    many of its pieces are really in flight. A piece that is not over owns
+    its file (v2.2.337), and a piece that owns a folder owns no file a
+    worker can produce (v2.2.350), so neither counts.
+    """
+    try:
+        subs = list(tasks.all_subtasks(parent_id=str(task_id or "")))
+    except Exception:  # noqa: BLE001
+        return 0
+    count = 0
+    for sub in subs:
+        if not piece_is_not_over(getattr(sub, "state", None)):
+            continue
+        spec = getattr(sub, "spec", None) or {}
+        if piece_owns_a_folder(
+                spec, str(getattr(sub, "deliverable_path", "") or ""),
+                company_id=company_id, task_id=str(task_id or "")):
+            continue
+        count += 1
+    return count
+
+
 def live_piece_files(tasks: Any, task_id: str) -> dict[str, str]:
     """The files the LIVE pieces of a job own, and the piece that owns each.
 
