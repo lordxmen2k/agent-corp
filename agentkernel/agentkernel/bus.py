@@ -5070,6 +5070,13 @@ class MessageBus:
             # counter is dropped by the loader and its count resets on
             # every restart.
             "undeclared_file_dropped": 0,
+            # v2.2.353: a plan that said it was a REVISION but named a
+            # piece that does not exist ("null", ": null", "False", {}).
+            # The name was not a piece, so the plan was not a revision.
+            # REGISTERED here for the same reason: an unregistered counter
+            # is dropped by the loader and its count resets on every
+            # restart.
+            "plan_revision_of_a_name_that_is_not_a_piece": 0,
             # v2.2.339: a verdict that arrived on a piece that had ALREADY
             # been replaced. It is recorded, and the piece stays replaced.
             "verdict_on_a_dead_branch": 0,
@@ -6314,13 +6321,54 @@ class MessageBus:
         files = contract.get("required_files") or []
         if files:
             entry = str(contract.get("entry") or "")
-            text += (
-                "\n\nREQUIRED deliverable files: " + ", ".join(map(str, files))
-                + ". The deliverable is a SET OF FILES, not one document: "
-                "the worker must write every one of them, into "
-                f"jobs/{task_id}/, and report the folder."
-                + (f" The entry point is {entry}." if entry else "")
-            )
+            # v2.2.353. A JOB THAT DECLARES ONE FILE IS A DOCUMENT.
+            #
+            # The kernel used to call EVERY file-bearing job a SET, and
+            # the COO believed it: the plan split a one-file document
+            # into three pieces on three files the brief never asked for,
+            # the reviewer judged those side files against the one-file
+            # contract and failed them, and the job made eleven pieces for
+            # one file.
+            #
+            # The reader that already answers "is this job a package?" is
+            # ``tools.job_declares_a_package`` -- an entry point, or more
+            # than one file. This delegation had its OWN, weaker answer
+            # ("any file at all"), and two answers to one contract is how
+            # the two readers drifted.
+            #
+            # Live proof -- the Tico Coffee eval job (5ba89a57), measured
+            # on the v2.2.352 build, 2026-11-25: the delegation the COO
+            # read said "REQUIRED deliverable files: tico-logo.md. The
+            # deliverable is a SET OF FILES, not one document ... and
+            # report the folder."
+            try:
+                from .tools import job_declares_a_package as _a_package
+            except Exception:  # noqa: BLE001 -- a reader must never crash
+                _a_package = None
+            is_package = bool(entry) or len(files) > 1
+            if _a_package is not None:
+                try:
+                    is_package = bool(_a_package(spec))
+                except Exception:  # noqa: BLE001
+                    pass
+            if is_package:
+                text += (
+                    "\n\nREQUIRED deliverable files: " + ", ".join(map(str, files))
+                    + ". The deliverable is a SET OF FILES, not one document: "
+                    "the worker must write every one of them, into "
+                    f"jobs/{task_id}/, and report the folder."
+                    + (f" The entry point is {entry}." if entry else "")
+                )
+            else:
+                text += (
+                    "\n\nREQUIRED deliverable file: " + ", ".join(map(str, files))
+                    + ". The deliverable is ONE document, not a set of "
+                    "files: the worker writes it to "
+                    f"jobs/{task_id}/{files[0]} and reports that exact path "
+                    "to QC. Do NOT plan side files, drafts or intermediate "
+                    "documents: they are not part of the deliverable, and "
+                    "nothing asked for them."
+                )
             if contract.get("package_format"):
                 text += (
                     f" The kernel will pack them into one "

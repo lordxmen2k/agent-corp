@@ -2653,6 +2653,69 @@ def revision_redo_note(notes: str, wrote_nothing: bool = False,
     return text
 
 
+def revision_target_id(tasks: Any, task_id: str, spec: Any) -> str:
+    """The piece a spec says it replaces -- or "" when it names none.
+
+    v2.2.353. A REVISION NAMES A PIECE. IF THE NAME IS NOT A PIECE, IT IS
+    NOT A REVISION.
+
+    WHY THIS EXISTS
+
+    Every reader of ``spec.revision_of`` did the same thing::
+
+        rev = str(spec.get("revision_of") or "")
+
+    and then treated a TRUTHY value as a piece id. The value comes from
+    the MODEL, and the model writes "null" when it means "no revision" --
+    and it writes it as the STRING "null", as ": null", as "False", and
+    once as the empty DICT {}. Every one of those is truthy to
+    ``str(...)``, so every one of them said "this piece replaces
+    something", and the kernel acted on it:
+
+    * the plan was accepted as a REVISION plan, and a revision plan is
+      exempt from the plan lock (``tools.py``, ``is_revision``);
+    * the pin was skipped, so the piece kept whatever path the model
+      invented (``tools.py``, ``_pin_deliverable_filename``);
+    * the inheritance looked for a piece to inherit from and found none
+      (``tools.py``, ``_inherit_the_replaced_piece_path``);
+    * the worker was told it had a rejection to answer (``paths.py``,
+      ``piece_redo_notes``).
+
+    None of that was true: there was no piece to replace.
+
+    So the name is checked ONCE, here: a name that does not name a piece
+    OF THIS JOB is not a revision, and the reader says so by returning
+    "".
+
+    Live proof -- the Beacon & Form eval job (0a446352) and the
+    NimbusDesk eval job (318b03cc), measured on the v2.2.352 build,
+    2026-11-25: EVERY piece of the Beacon & Form job carried
+    ``revision_of: "null"``, and four of the NimbusDesk job's pieces
+    carried ``": null"``. Both jobs were planned as revisions of pieces
+    that do not exist.
+    """
+    if not isinstance(spec, dict):
+        return ""
+    raw = spec.get("revision_of")
+    if not isinstance(raw, str):
+        # A dict, a list, a number: not the id of a piece.
+        return ""
+    name = raw.strip()
+    if not name or tasks is None:
+        return ""
+    try:
+        sub = tasks.get_subtask(name)
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        return ""
+    if sub is None:
+        return ""
+    parent = str(getattr(sub, "parent_id", "") or "")
+    if parent and str(task_id or "") and parent != str(task_id):
+        # A piece of ANOTHER job is not a piece of this one.
+        return ""
+    return name
+
+
 #: v2.2.337. THE STATES OF A PIECE THAT IS NOT OVER.
 #:
 #: A piece that is not over still OWNS its file: it is either working on it

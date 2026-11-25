@@ -76,8 +76,11 @@ ON_DISK = PARTS / "on-disk.json"
 #: v2.2.352 (a verdict is atomic; a revision owns the file it revises;
 #: the inheritance runs first and overrides; a lost review ends; the
 #: re-plan ask waits for work and not for a lost review; markup is not
-#: prose; and a ban on a technology in the code is a ban on the code).
-REPORT = REPO / "evals" / "live-report-review-loop-v2352.json"
+#: prose; and a ban on a technology in the code is a ban on the code) and
+#: the three of v2.2.353 (a revision names a PIECE; a gate on a fact
+#: measures the fact and not one spelling of it; and a job that declares
+#: ONE file is a document, so it owns one file).
+REPORT = REPO / "evals" / "live-report-review-loop-v2353.json"
 
 #: The nine briefs of this release's measurement, in the order they were run.
 MEASURED = [
@@ -93,7 +96,7 @@ MEASURED = [
 ]
 
 NOTE = (
-    "the review loop, measured on the build that ships (v2.2.352): the "
+    "the review loop, measured on the build that ships (v2.2.353): the "
     "difficulty ladder -- three graded briefs -- plus the six briefs "
     "whose prose did not say what their own rubric gates on. Every brief "
     "was run live, one at a time, through the real product path "

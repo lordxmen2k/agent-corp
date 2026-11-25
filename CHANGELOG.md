@@ -4393,6 +4393,71 @@ blocks.
 failure an `AssertionError` and no errors. The long form is [11.25] in the
 spec.
 
+## v2.2.353 -- A REVISION NAMES A PIECE, AND A JOB THAT DECLARES ONE FILE IS A DOCUMENT -- 2026-11-25
+
+**THE OWNER ASKED FOR ONE BATCH OF FIXES INSTEAD OF ANOTHER ROUND OF
+MEASURE, REPORT, PATCH, RE-MEASURE, AND THIS IS THAT BATCH.** The
+nine-brief ladder on the v2.2.352 build measured nine jobs; three of the
+nine were wrong in ways the product could fix, and all three are fixed
+here, in one build, one deploy and one measurement.
+
+**THE NINTH DEFECT -- A REVISION NAMED A PIECE THAT DID NOT EXIST.**
+`spec.revision_of` arrives from the model, and the model writes "null"
+when it means "no revision" -- as the STRING `"null"`, as `": null"`, as
+`"False"`, and once as the empty dict `{}`. Every reader did
+`str(spec.get("revision_of") or "")` and treated a truthy value as a
+piece id, so a plan with no revision at all was accepted as a REVISION
+plan (and a revision plan is exempt from the plan lock), the pin was
+skipped, and the piece was told it had a rejection to answer. The live
+table carries it: five of the five Beacon & Form pieces carried
+`"null"`, four of the NimbusDesk pieces carried `": null"`, four of the
+Bolt pieces carried `"False"`. **A REVISION NAMES A PIECE. IF THE NAME
+IS NOT A PIECE, IT IS NOT A REVISION.** The name is checked ONCE, where
+the plan enters the kernel, and a name that does not name a piece of
+this job becomes `""`.
+
+**THE TENTH DEFECT -- A GATE MEASURED ONE SPELLING OF A FACT.** The Bolt
+brand-voice job COMPLETED and scored 0.750, and the guide it failed
+carried every one of the ten facts the brief gave it ("The window is 30
+days", "Two-year warranty on the frame and fork", "The warranty is two
+years"). The gate wanted the strings `30-day` and `two-year`, and the
+gate was case-sensitive while the brief's own substring checks are
+case-insensitive. **A GATE ON A FACT MUST MEASURE THE FACT, NOT ONE
+SPELLING OF IT.** Fifteen prose gates move (case-insensitive, hyphen or
+space) and twenty-four token gates do not -- the code identifiers, the
+HTTP header, the URL, the CSS declaration, the exact heading and the
+exact line are the brief's spelling, and they stay. The ironclad defect
+is case-insensitive too, so a defect that changes a fact changes it in
+EVERY spelling. **This is a change to the BENCHMARK, and it is reported
+as one.** The bar does not move: all 41 references still score 1.000 and
+all 41 defects still break a gate.
+
+**THE ELEVENTH DEFECT -- THE KERNEL CALLED A ONE-FILE JOB A SET.** The
+Tico Coffee job timed out at 3,600 s with a PERFECT deliverable on disk
+(7,439 bytes, 1,239 words, every required section, scored 1.000 against
+the rubric) that the QC had PASSED at 23:09:49 -- and the job could not
+ship. The brief declares ONE file, and the delegation the COO read said
+"REQUIRED deliverable files: tico-logo.md. The deliverable is a SET OF
+FILES, not one document ... and report the folder". The COO believed
+it: it planned a set of three pieces on files the brief never asked for,
+the reviewer judged those side files against the one-file contract and
+failed them, and the job made ELEVEN pieces for one file. **A JOB THAT
+DECLARES ONE FILE IS A DOCUMENT**, and the delegation now asks the ONE
+reader that already knows the shape of a job; **A DOCUMENT JOB OWNS ONE
+FILE**, so the final piece's exemption -- which exists for the packaging
+piece of a SET job -- no longer smuggles in a second file
+(`tico-logo-final.md`); and a revision must name a piece.
+
+**THE TESTS.** `agentkernel/tests/test_v2353_a_document_job_owns_one_file.py`
+(9 checks) and `evals/tests/test_the_gate_measures_the_fact.py`
+(7 checks, 51 subtests). Against the v2.2.352 tree the two files give
+**27 failures and 0 errors** -- every one of them an `AssertionError`,
+and the failure message carries the old delegation's own words ("SET OF
+FILES ... report the folder"). Against the fixed tree: 16 passed, 51
+subtests passed.
+
+The long form is [11.28] in the spec.
+
 ## v2.2.352 -- A VERDICT IS ABOUT THE BYTES IT JUDGED, AND A PIECE THAT CANNOT PROGRESS MUST END -- 2026-11-25
 
 **THE LADDER MEASURED ONE JOB THAT COMPLETES, ONE THAT DOES NOT, AND ONE

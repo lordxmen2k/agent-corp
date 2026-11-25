@@ -5945,6 +5945,14 @@ def _drop_items_that_claim_an_undeclared_file(
         contract = {}
     declared = [str(n).strip() for n in (contract.get("required_files") or [])
                 if str(n or "").strip()]
+    # v2.2.353. A DOCUMENT JOB OWNS ONE FILE.
+    #
+    # A job that declares ONE file and names no entry point is a DOCUMENT:
+    # there is no set, no package, and no second file. The reader that
+    # already answers that question for the shipper is
+    # ``tools.job_declares_a_package``, and this is the same test.
+    document_job = (len(declared) == 1
+                    and not str(contract.get("entry") or "").strip())
     if not declared:
         # The brief declares no file set: the kernel has no contract to
         # hold the plan to, and it does not invent one.
@@ -5982,15 +5990,37 @@ def _drop_items_that_claim_an_undeclared_file(
             # A piece that owns a FOLDER owns no single file.
             kept.append(item)
             continue
-        if item.get("final"):
-            # The packaging piece writes its own report, and the kernel
-            # builds the package itself.
-            kept.append(item)
-            continue
         name = job_relative_name(str(out), str(task_id or "")) or base
         key = name.lower()
         if key in wanted or key in owned:
             kept.append(item)
+            continue
+        if item.get("final") and not document_job:
+            # The packaging piece writes its own report, and the kernel
+            # builds the package itself.
+            kept.append(item)
+            continue
+        if item.get("final"):
+            # v2.2.353. A DOCUMENT JOB OWNS ONE FILE.
+            #
+            # The exemption above is for the PACKAGING piece of a SET job:
+            # it writes the package's own report, which is not one of the
+            # files the customer asked for. A job that declares ONE file
+            # has no package -- its final piece is the OWNER of that one
+            # file -- so a final piece that names a DIFFERENT file is
+            # inventing a second deliverable for a job that owes one.
+            #
+            # Live proof -- the Tico Coffee eval job (5ba89a57), measured
+            # on the v2.2.352 build, 2026-11-25: the brief declares ONE
+            # file (tico-logo.md) and the plan carried a final piece for
+            # "tico-logo-final.md" -- a file the brief never asked for.
+            # The job reached ELEVEN pieces for one file, the deliverable
+            # on disk was perfect (it scores 1.000 against the rubric),
+            # and the job still could not ship.
+            dropped.append({"title": str(item.get("title") or ""),
+                            "output_path": str(out),
+                            "reason": "a job that declares one file may not "
+                                      "own another"})
             continue
         dropped.append({"title": str(item.get("title") or ""),
                         "output_path": str(out),
@@ -6879,6 +6909,63 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             "Coercing to top-level task_id=%s.", task_id, top_task_id,
         )
         task_id = top_task_id or task_id
+
+    # v2.2.353. A REVISION NAMES A PIECE. IF THE NAME IS NOT A PIECE, IT
+    # IS NOT A REVISION.
+    #
+    # The model sent "null", ": null", "False" and "{}" as the id of the
+    # piece a plan item replaces. Every reader did
+    # ``str(spec.get("revision_of") or "")`` and treated a TRUTHY value as
+    # a piece id -- so a plan with no revision at all was accepted as a
+    # REVISION plan (a revision plan is exempt from the plan lock), the
+    # pin was skipped, the inheritance found no piece to inherit from,
+    # and the worker was told it had a rejection to answer. None of that
+    # was true: there was no piece to replace.
+    #
+    # So the name is checked ONCE, here, where the plan enters the
+    # kernel, and a name that is not a piece of this job becomes "".
+    #
+    # Live proof -- the Beacon & Form eval job (0a446352) and the
+    # NimbusDesk eval job (318b03cc), measured on the v2.2.352 build,
+    # 2026-11-25: EVERY piece of the Beacon & Form job carried
+    # revision_of "null", and four of the NimbusDesk job's pieces carried
+    # ": null". Both jobs were planned as revisions of pieces that do not
+    # exist.
+    _revision_names_fixed = 0
+    try:
+        from .paths import revision_target_id as _revision_target_id
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        log.exception("submit_plan: could not load the revision reader")
+        _revision_target_id = None
+    if _revision_target_id is not None:
+        for _item in (plan_items or []):
+            if not isinstance(_item, dict):
+                continue
+            _ispec = _item.get("spec")
+            if not isinstance(_ispec, dict) or "revision_of" not in _ispec:
+                continue
+            _raw = _ispec.get("revision_of")
+            _named = _revision_target_id(ctx.tasks, str(task_id or ""), _ispec)
+            if _named:
+                _ispec["revision_of"] = _named
+                continue
+            if str(_raw or "").strip():
+                _ispec["revision_of"] = ""
+                _revision_names_fixed += 1
+                log.warning(
+                    "submit_plan: the plan item %r names %r as the piece it "
+                    "replaces, and that is not a piece of this job -- so it "
+                    "is not a revision",
+                    str(_item.get("title") or "")[:48], _raw)
+        if _revision_names_fixed:
+            try:
+                ctx.bus.crutch_counters[
+                    "plan_revision_of_a_name_that_is_not_a_piece"] = (
+                        ctx.bus.crutch_counters.get(
+                            "plan_revision_of_a_name_that_is_not_a_piece", 0)
+                        + _revision_names_fixed)
+            except Exception:  # noqa: BLE001
+                pass
 
     # v2.2.21: is this plan a REVISION?
     #

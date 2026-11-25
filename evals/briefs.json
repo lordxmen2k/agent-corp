@@ -117,9 +117,9 @@
      "\\$1,200",
      "\\$0\\.08",
      "\\$250",
-     "30-day",
-     "two-year",
-     "one business day",
+     "(?i)30[-\\s]days?",
+     "(?i)two[-\\s]years?",
+     "(?i)one[-\\s]business[-\\s]days?",
      "boltbike\\.co/test-ride"
     ]
    },
@@ -221,9 +221,9 @@
      "constraints": 0.25
     },
     "required_regex": [
-     "50 bps",
+     "(?i)50\\s+bps",
      "0\\.5%",
-     "per transaction",
+     "(?i)per[-\\s]+transaction",
      "missing_txs",
      "mismatch",
      "delta_cents"
@@ -544,19 +544,19 @@
      "constraints": 0.25
     },
     "required_regex": [
-     "eleven",
-     "four stages",
-     "three and\\s+four weeks",
-     "shared spreadsheet",
-     "fleet system",
-     "daily status meeting"
+     "(?i)eleven",
+     "(?i)four\\s+stages",
+     "(?i)three\\s+and\\s+four\\s+weeks",
+     "(?i)shared\\s+spreadsheet",
+     "(?i)fleet\\s+system",
+     "(?i)daily\\s+status\\s+meeting"
     ]
    },
    "pass_threshold": 0.8,
    "defect": {
     "summary": "the case study says nine steps instead of eleven",
     "op": "replace_lines",
-    "pattern": "eleven",
+    "pattern": "(?i)eleven",
     "replacement": "nine",
     "count": 9
    }
@@ -874,7 +874,7 @@
      "(?m)^### `": 4
     },
     "required_regex": [
-     "600 per minute",
+     "(?i)600\\s+per\\s+minute",
      "Retry-After"
     ]
    },
@@ -976,11 +976,11 @@
      "constraints": 0.25
     },
     "required_regex": [
-     "paused and resumed",
+     "(?i)paused[-\\s]+and[-\\s]+resumed",
      "row_id",
      "invoice\\.paid",
-     "half-up",
-     "40 percent"
+     "(?i)half[-\\s]up",
+     "(?i)40\\s+percent"
     ],
     "min_counts": {
      "(?m)^\\d+\\. \\*\\*": 6

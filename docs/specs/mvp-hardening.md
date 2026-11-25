@@ -19282,3 +19282,199 @@ score 1.000.
 The proof runs against a COPY of the pre-fix tree (`git show
 f9784a4:<file>` restores the five files this release changed), so it
 cannot pass by importing the fixed tree.
+## 11.28 v2.2.353 -- A REVISION NAMES A PIECE, AND A JOB THAT DECLARES ONE FILE IS A DOCUMENT
+
+**THE OWNER ASKED FOR ONE BATCH, AND THIS IS IT.** The nine-brief ladder
+on the v2.2.352 build measured nine jobs, and three of the nine were
+wrong in ways the product could fix -- so all three are fixed here, in
+one build, one deploy and one measurement. Nothing in this release is a
+report of a problem: every part of it is a rule the product now keeps.
+
+The three defects have one shape between them: **THE KERNEL BELIEVED
+SOMETHING THAT WAS NOT TRUE, AND THE WORKER WAS TOLD IT.**
+
+* the ninth: a plan said it replaced a piece, and there was no such piece;
+* the tenth: a rubric said a fact had to be written one particular way,
+  and the worker wrote it another way;
+* the eleventh: the kernel told the planner the job was a set of files,
+  and the job was one document.
+
+### 11.28.1 THE NINTH DEFECT: A REVISION NAMED A PIECE THAT DID NOT EXIST
+
+`spec.revision_of` is the id of the piece a plan item replaces. It
+arrives from the MODEL, and the model writes "null" when it means "no
+revision" -- and it writes it as the STRING `"null"`, as `": null"`, as
+`"False"`, and once as the empty dict `{}`.
+
+Every reader of the field did the same thing::
+
+    rev = str(spec.get("revision_of") or "")
+
+and then treated a TRUTHY value as a piece id. Every one of those
+spellings is truthy to `str(...)`, so every one of them said "this piece
+replaces something", and the kernel acted on it in five places at once:
+
+* the plan was accepted as a **REVISION plan**, and a revision plan is
+  exempt from the plan lock (`tools.py`, `is_revision`) -- so a plan with
+  no revision at all could re-plan a job that was already planned;
+* the **pin was skipped**, so the piece kept whatever path the model
+  invented (`tools.py`, `_pin_deliverable_filename`);
+* the **inheritance** looked for a piece to inherit from and found none
+  (`tools.py`, `_inherit_the_replaced_piece_path`);
+* the piece was told it had a **rejection to answer** (`paths.py`,
+  `piece_redo_notes`);
+* the piece recorded that it **superseded** something (`tools.py`).
+
+**THE MEASUREMENT.** The piece census of the v2.2.352 ladder found the
+value in the live table, not in a log:
+
+| job | pieces | the fake `revision_of` |
+| --- | --- | --- |
+| `beaconform-invoice-checker` (`0a446352`) | 5 | **all five** carried `"null"` |
+| `nimbusdesk-saas` (`318b03cc`) | 12 | four carried `": null"` |
+| `bolt-brand-voice` (`008ce9e4`) | 8 | four carried `"False"` |
+
+So a plan said it was replacing a piece of a job, and the piece it named
+was never there.
+
+**THE RULE: A REVISION NAMES A PIECE. IF THE NAME IS NOT A PIECE, IT IS
+NOT A REVISION.**
+
+The name is checked ONCE, where the plan enters the kernel
+(`tools.py`, `_submit_plan`, before the plan is judged a revision), and a
+name that does not name a piece OF THIS JOB becomes `""`. The reader is
+`paths.revision_target_id`, next to the other file readers, so the five
+doors that ask the question cannot disagree about the answer.
+
+### 11.28.2 THE TENTH DEFECT: A GATE MEASURED ONE SPELLING OF A FACT
+
+The Bolt brand-voice job (`008ce9e4`) COMPLETED on the v2.2.352 build
+and scored **0.750**. One gate failed -- `constraints` -- and the guide
+it failed carried every one of the ten facts the brief gave it:
+
+```
+line 31  The window is 30 days, in-ride...
+line 43  Two-year warranty on the frame and fork...
+line 61  The return window is 30 days...
+line 63  The warranty is two years on the frame and fork...
+```
+
+The gate wanted the strings `30-day` and `two-year`. The gate was
+CASE-SENSITIVE, and so was its spelling of the phrase -- while the
+brief's own substring checks (`required_elements`, `required_sections`)
+are case-INsensitive. Two answers to one fact, and a correct deliverable
+was failed for the difference.
+
+**THE RULE: A GATE ON A FACT MUST MEASURE THE FACT, NOT ONE SPELLING OF
+IT.** And the eighth defect's rule says which kind of gate this is: a
+gate must enforce what the prose gave the worker.
+
+* a gate on a **FACT STATED IN PROSE** -- a duration, a number written
+  in words, a phrase. The capitalisation is the writer's choice, and a
+  phrase may be hyphenated or spaced. The gate measures the fact.
+* a gate on a **TOKEN THE BRIEF SPELLS OUT** -- a code identifier, an
+  HTTP header, a URL, a CSS declaration, an exact heading, a line that
+  must read a certain way. There the SPELLING IS THE CONTRACT, so the
+  gate stays case-sensitive.
+
+So **fifteen prose gates move** and **twenty-four token gates do
+NOT**:
+
+```
+bolt-brand-voice        30-day        ->  (?i)30[-\s]days?
+                         two-year      ->  (?i)two[-\s]years?
+                         one business day -> (?i)one[-\s]business[-\s]days?
+reconcile-wallet-docs   50 bps        ->  (?i)50\s+bps
+                         per transaction -> (?i)per[-\s]+transaction
+ironclad-case-study     eleven, four stages, three and four weeks,
+                         shared spreadsheet, fleet system,
+                         daily status meeting   -> all (?i)
+meridian-api-reference  600 per minute -> (?i)600\s+per\s+minute
+juniper-release-notes   paused and resumed -> (?i)paused[-\s]+and[-\s]+resumed
+                         half-up       ->  (?i)half[-\s]up
+                         40 percent    ->  (?i)40\s+percent
+```
+
+and these stay exactly as they were, because the brief spells them out:
+`class BlueWaveClient`, `def send(`, `import bluewave`,
+`https://api.bluewave.test`, `Bearer` (the client code is given
+verbatim); `missing_txs`, `delta_cents` (the status values are given);
+`row_id`, `invoice.paid` (named); `Retry-After` (the header is named);
+`font-family: ... sans-serif` (the declaration is given);
+`Chosen: Reading A` (the line must read that way); the three `ridgeline`
+headings (the brief says "use these exact markdown headers").
+
+**AND A DEFECT THAT CHANGES A FACT MUST CHANGE IT IN EVERY SPELLING.**
+The ironclad defect says *"the case study says nine steps instead of
+eleven"*, and its pattern matched only the lowercase `eleven` -- the
+capitalised `Eleven steps` survived it. With the case-sensitive gate
+that did not matter (five other occurrences had gone); with a
+case-insensitive gate it would have left the brief unable to fail. So
+the DEFECT's pattern is case-insensitive too, and the brief now fails on
+every spelling.
+
+**THE BAR DOES NOT MOVE.** All 41 reference deliverables still score
+1.000, and all 41 defects still break a gate. A guide that says "45
+days" still fails.
+
+### 11.28.3 THE ELEVENTH DEFECT: THE KERNEL CALLED A ONE-FILE JOB A SET
+
+The Tico Coffee job (`5ba89a57`) timed out at 3,600 s on the v2.2.352
+build and scored **0.000**. The deliverable was on disk, and it was
+PERFECT:
+
+```
+jobs/5ba89a57-0624-4f60-aca8-8deb15ab15e9/tico-logo.md
+7,439 bytes, 1,239 words, all five required sections
+scored 1.000 against the rubric, gate by gate
+```
+
+The QC passed it at 23:09:49, and the job could not ship.
+
+**WHY.** The brief declares ONE file:
+
+```
+Deliverable contract:
+  files: tico-logo.md
+```
+
+and the delegation the COO read said:
+
+```
+REQUIRED deliverable files: tico-logo.md. The deliverable is a SET OF
+FILES, not one document: the worker must write every one of them, into
+jobs/5ba89a57-.../, and report the folder.
+```
+
+The COO believed the kernel. It planned a SET -- two Designer pieces on
+side files the brief never asked for (`tico-mark.md`,
+`tico-palette-type.md`) and a final "integrated" piece on `tico-logo.md`
+-- and the reviewer then judged those side files against the ONE-FILE
+contract and failed them ("missing required section: 'palette'"). The
+job made **ELEVEN pieces for one file**.
+
+Three rules close it, and all three are in the kernel:
+
+1. **A JOB THAT DECLARES ONE FILE IS A DOCUMENT.** The delegation asks
+   the ONE reader that already knows the shape of a job --
+   `tools.job_declares_a_package`: an entry point, or more than one
+   file. The delegation had its OWN, weaker answer ("any file at all"),
+   and two answers to one contract is how the two readers drifted. A
+   document job's delegation now says *ONE document*, names the file and
+   the path, and tells the planner not to plan side files.
+2. **A DOCUMENT JOB OWNS ONE FILE.** The rule that says a plan may not
+   add a file the brief never declared (v2.2.349) exempts the FINAL
+   piece, because the packaging piece of a SET job writes the package's
+   own report. The exemption was unconditional, so a final piece could
+   also name a file outside the set -- and the Tico plan carried a final
+   piece for `tico-logo-final.md`, which the brief never asked for. The
+   exemption now applies to a SET job only: a document job's final piece
+   is the OWNER of that one file.
+3. **A REVISION NAMES A PIECE.** (11.28.1.) The Tico plans carried
+   `revision_of: {}` -- a dict -- and were accepted as revision plans,
+   which is exempt from the plan lock.
+
+### 11.28.4 MEASURED
+
+_(written by the measurement run; see `evals/live-report-review-loop-v2353.json`)_
+
