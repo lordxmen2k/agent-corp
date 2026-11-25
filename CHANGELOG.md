@@ -4203,6 +4203,52 @@ measurement was.
 5 checks, **4 of them fail on the pre-fix tree (v2.2.346)**, every
 failure an `AssertionError`.
 
+## v2.2.348 -- THE FINDING HAS AN OWNER -- 2026-11-25
+
+**THE LADDER MEASURED THE v2.2.347 BUILD, AND THE MEDIUM BRIEF SCORED
+0.000 AGAIN -- FOR A DIFFERENT REASON.** The SIMPLE brief scored 1.000.
+
+The job was `9e63195d` -- Beacon & Form's offline invoice checker, three
+declared files -- and it got much further than the one before it: the
+plan was cut off by the provider and the kernel took the job over, the
+stylesheet PASSED the QC, the page FAILED it, the COO re-planned, and
+**the re-plan was accepted** (in v2.2.346 the same re-plan was refused).
+Then the hand-over stopped the job cold.
+
+**ONE RULE, TWO READERS.** The kernel asks whether a deliverable hangs
+together on TWO paths. The bus path (v2.2.174) scopes the answer to the
+files the PIECE owns; the auto hand-off path (v2.2.68) took EVERY error
+in the set. So the rule the kernel already has -- "a finding that names
+a file is that file's problem" -- was applied on one path and not on the
+other.
+
+The two dead rules were in the STYLESHEET, whose piece had already
+PASSED; the piece being handed over was the SCRIPT's. The script's
+worker was asked to fix a stylesheet it did not own, so it could not,
+so the hand-off was refused for ever, so the piece stayed `running`, so
+the delivery gate never opened. **A WORKER THAT CANNOT DO WHAT IT WAS
+TOLD WILL NOT DO IT** -- asking the wrong worker is the same dead end
+as asking nobody.
+
+**THE FIX, IN THREE PARTS -- THREE DOORS, ONE RULE.** The hand-off's
+problems are now the piece's problems, read with the SAME reader the bus
+reads -- so a piece is not held hostage to a defect in another file, and
+the reviewer stays the judge of the set. The ONE decision
+(`set_completion_action`), which is what refuses the worker's OWN
+hand-over -- the second refusal in the live log, nine seconds after the
+first -- answers for the piece as well. And a worker may not rewrite a
+file its piece does not own: the write-once exception listed the WHOLE
+declared set, and the proof is in the package -- the page as packaged at
+11:46:57 used `app-footer` and `app-title`, and the page a worker that
+did not own it rewrote at 11:52:55 uses neither, while the stylesheet
+still styles both. The set got DISAGREEER.
+
+**Measured.** `agentkernel/tests/test_v2348_the_finding_has_an_owner.py` --
+5 checks, **3 of them fail on the pre-fix tree (v2.2.347)**, every
+failure an `AssertionError`. The other two are the invariants that were
+KEPT: the piece that owns the set is still refused for the set's
+problems, and still told about them.
+
 ## The difficulty ladder -- three graded briefs, run live -- 2026-11-24
 
 **A BENCHMARK THAT ONLY MEASURES WHETHER THE ANSWER IS CORRECT CANNOT

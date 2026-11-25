@@ -18346,3 +18346,113 @@ measurement did not support them:
 | a recovery that publishes nothing ends the job in a state | RED | GREEN |
 | a running orphan the plan does not name is dropped | RED | GREEN |
 | a turn that ended with the file on disk hands it to the QC (kept as an invariant) | green | green |
+
+## 11.22 v2.2.348 -- THE FINDING HAS AN OWNER
+
+### 11.22.1 THE MEASUREMENT, AND WHAT IT FOUND
+
+The nine-brief ladder was re-measured on the v2.2.347 build -- the build
+that ships. The SIMPLE brief scored **1.000** and passed. The MEDIUM
+brief scored **0.000** and timed out at 3600 s, and it timed out for a
+DIFFERENT reason than the one v2.2.347 was written for.
+
+The job it ran was `9e63195d` -- Beacon & Form's offline invoice checker,
+the same brief, and a brief that declares **three** files. The hour
+(container clock):
+
+| time | what happened |
+| --- | --- |
+| 11:41:12 | the job goes `submitted -> quoting` |
+| 11:41:47 | the CFO quotes it; the COO is assigned |
+| 11:43:32 | the COO's plan arrives CUT OFF by the provider -- 64 characters of JSON -- and the kernel refuses it ("they did not arrive as JSON") |
+| 11:43:55 | the kernel takes the job over and plans it itself: four pieces for three files |
+| 11:46:57 | the stylesheet piece PASSES the QC (5,706 bytes) |
+| 11:49:17 | the COO re-plans after the page fails, and **the re-plan is ACCEPTED** -- in v2.2.346 this same re-plan was REFUSED |
+| 11:50:42 | the script piece writes its file (15,729 bytes) |
+| 11:52:55 | the kernel's own consistency check refuses the SCRIPT's hand-off -- "the stylesheet has a rule for 'app-footer' but nothing in the page uses that class" -- and asks the SCRIPT's worker to fix it |
+| 11:53:05 | the same refusal, the same ask. The script piece stays `running` |
+| 12:41 | the runner gives up. The job shipped nothing |
+
+**THE TWO DEADLOCKS ARE NOT THE SAME DEADLOCK.** The v2.2.346 job died in
+the review loop's own recovery: the watchdog detected the stall
+twenty-six times and published nothing. v2.2.347 closed that, and this
+job got much further -- it planned, it worked, the page was reviewed and
+failed, the COO re-planned, and the re-plan was accepted. Then it died
+on the hand-over.
+
+### 11.22.2 THE DEFECT: ONE RULE, TWO READERS
+
+The kernel asks whether a deliverable hangs together, and it asks the
+question on TWO paths:
+
+* the BUS path (v2.2.174) scopes the answer to the files the PIECE owns,
+  with `problems_for_owned_files`;
+* the AUTO HAND-OFF path (v2.2.68) takes EVERY error in the set and
+  refuses the hand-over on it.
+
+So the rule the kernel already has -- **a finding that names a file is
+that file's problem** -- was applied on one path and not on the other.
+One rule, two readers, and they disagreed.
+
+The disagreement was not academic. The two dead rules were in the
+STYLESHEET, whose piece had already PASSED, and the piece being handed
+over was the SCRIPT's. The script's worker was asked to fix a stylesheet
+it did not own, and it could not: the script did not change, the
+hand-off was refused for the same reason for ever, and the piece stayed
+`running` -- so the delivery gate ("a subtask QC has not ruled on yet")
+never opened. The job could neither finish nor fail.
+
+**A WORKER THAT CANNOT DO WHAT IT WAS TOLD WILL NOT DO IT.** Asking the
+wrong worker is the same dead end as asking nobody: a path that ends
+without changing the state of the stuck thing is a dead end.
+
+### 11.22.3 THE FIX: THREE DOORS, ONE RULE
+
+The kernel refuses a hand-over in three places, and all three asked the
+same question the same wrong way. The live job was refused on TWO of
+them, nine seconds apart:
+
+    11:52:55  auto hand-off: subtask 1b670bc6 is not consistent yet
+    11:53:05  qc hand-off refused: the deliverable is not consistent yet
+
+**1. THE HAND-OFF'S PROBLEMS ARE THE PIECE'S PROBLEMS.** The auto
+hand-off reads the same reader the bus reads (`piece_owned_files` +
+`problems_for_owned_files`). A piece that owns one file of the set is not
+held hostage to a defect in another file: the REVIEWER is the judge of
+the set, and the reviewer has the whole package. The piece that ships
+the set -- the one whose path is the job FOLDER -- still owns the set,
+so the set's problems are still its problems. That rule (v2.2.68,
+v2.2.186) is untouched, and the test keeps it.
+
+**2. THE ONE DECISION ANSWERS FOR THE PIECE.** The second refusal --
+the worker's own `send_message(to="QC")` -- asks the same question
+through the ONE decision (`set_completion_action`), and that decision
+took every error in the set too. It is made FOR THE PIECE (v2.2.148):
+the missing files are already the piece's, and now the problems are as
+well. A decision that answers for the job and a decision that answers
+for the piece are two decisions, and only one of them can be the ONE.
+
+**2. A WORKER MAY NOT REWRITE A FILE IT DOES NOT OWN.** The write-once
+exception exists for the rejected draft -- "fix this and write the file
+again" -- and it listed the WHOLE declared set. The proof is in the
+package: the page as packaged at 11:46:57 (4,003 bytes) used
+`app-footer` and `app-title`; the page now on disk (4,368 bytes,
+rewritten at 11:52:55 by the worker of the SCRIPT's piece) uses neither,
+and the stylesheet still styles both. A worker that did not own the page
+rewrote it, dropped the classes the stylesheet styles, and made the set
+DISAGREEER rather than agreeer. The exception now lists the files the
+PIECE owns.
+
+### 11.22.4 MEASURED
+
+`agentkernel/tests/test_v2348_the_finding_has_an_owner.py` -- 5 checks,
+**3 of them fail on the pre-fix tree (v2.2.347)**, every failure an
+`AssertionError`:
+
+| check | pre-fix | fixed |
+| --- | --- | --- |
+| a dead rule in another file does not refuse this piece's hand-over | RED | GREEN |
+| a worker may not rewrite a file its piece does not own | RED | GREEN |
+| the set decision does not tell the script piece about the stylesheet | RED | GREEN |
+| the piece that owns the set is still refused (kept as an invariant) | green | green |
+| the piece that owns the set is still told (kept as an invariant) | green | green |

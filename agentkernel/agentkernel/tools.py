@@ -9627,6 +9627,32 @@ def _declared_set_is_complete(ctx: Any, parent_id: str,
         return False
 
 
+def _problems_this_piece_owns(ctx: Any, parent_id: str,
+                              spec: dict[str, Any], sub: Any,
+                              findings: list[Any]) -> list[str]:
+    """The problems in the files THIS PIECE owns.
+
+    v2.2.348. ONE reader for "is this a problem of THIS piece": the same
+    one the bus uses (``piece_owned_files`` + ``problems_for_owned_files``),
+    so the two paths for "does this deliverable hang together?" cannot
+    disagree about the answer.
+
+    Live proof -- the Beacon & Form eval job (``9e63195d``), measured on
+    the build that ships, 2026-11-25: the script's hand-off was refused
+    for ever over two dead rules in the STYLESHEET, whose piece had
+    already passed. The script's worker was asked to fix a file it did
+    not own, and the job could neither finish nor fail.
+    """
+    try:
+        owned = piece_owned_files(ctx, parent_id, spec, sub)
+        declared = _declared_file_names(ctx, parent_id, spec)
+        return problems_for_owned_files(findings, owned, declared)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the owned files of %s",
+                      str(parent_id)[:8])
+        return []
+
+
 def _web_consistency_findings(ctx: Any, parent_id: str,
                                spec: dict[str, Any]) -> list[Any]:
     """Does this deliverable hang together?
@@ -9750,7 +9776,31 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, A
     # an incomplete set (v2.2.58). The worker is told what is wrong and
     # fixes it; the job does not fail because of it.
     findings = _web_consistency_findings(ctx, parent_id, spec)
-    problems = [f.detail for f in findings if f.severity == "error"]
+    # v2.2.348. THE PROBLEMS THAT BLOCK THIS PIECE ARE THE PIECE'S OWN.
+    #
+    # Live proof -- the Beacon & Form eval job (9e63195d), measured on
+    # the build that ships, 2026-11-25. The job declared THREE files. The
+    # stylesheet's piece PASSED at 11:46:57; the script's piece wrote its
+    # file at 11:50:42; and at 11:52:55 the kernel's own consistency check
+    # refused the SCRIPT's hand-off with "the stylesheet has a rule for
+    # 'app-footer' but nothing in the page uses that class" -- and asked
+    # the SCRIPT's worker to fix a defect in the STYLESHEET.
+    #
+    # The script's worker cannot fix it by changing the script. The
+    # hand-off was refused for ever, the piece stayed `running`, and the
+    # delivery gate ("a subtask QC has not ruled on yet") never opened:
+    # the job could neither finish nor fail, and it shipped nothing.
+    #
+    # The kernel already has the rule -- "a finding that names a file is
+    # that file's problem" (v2.2.174) -- and the BUS path applies it.
+    # The AUTO HAND-OFF path did not: it took every error in the set. ONE
+    # rule, TWO readers, and they disagreed.
+    #
+    # So the same reader answers here. A piece that owns one file of the
+    # set is not held hostage to a defect in another one: the REVIEWER is
+    # the judge of the set, and the reviewer has the whole package.
+    problems = _problems_this_piece_owns(ctx, parent_id, spec, subtask,
+                                         findings)
     if problems:
         log.info("auto hand-off: subtask %s is not consistent yet -- %s",
                  sub_id[:8], "; ".join(problems[:4]))
@@ -9768,7 +9818,16 @@ async def _auto_hand_off_to_qc(ctx: Any, sub: Any, rel_path: str) -> dict[str, A
             if _rejected is None:
                 _rejected = set()
                 ctx.turn_draft_rejected = _rejected
-            for name in _declared_set_files(ctx, parent_id, spec):
+            # v2.2.348. A WORKER MAY NOT REWRITE A FILE IT DOES NOT OWN.
+            #
+            # The exception lists the files the worker may write again, and
+            # it listed the WHOLE declared set -- so the script's worker
+            # rewrote the PAGE (another piece's file) and made the set
+            # disagreeer rather than agreeer. The live job's page grew from
+            # 4,003 to 4,368 bytes under a worker that did not own it.
+            #
+            # The piece owns its files: the same reader (v2.2.174).
+            for name in piece_owned_files(ctx, parent_id, spec, subtask):
                 _rejected.add(f"jobs/{parent_id}/{name}")
         except Exception:  # noqa: BLE001
             log.exception("could not allow a rewrite of %s", sub_id[:8])
@@ -10837,6 +10896,7 @@ def set_completion_action(company_id: str, task_id: str,
             if path and path not in paths:
                 paths.append(path)
         return ("missing", paths)
+    _findings: list[Any] = []
     try:
         _findings, problems, _judged = _deliverable_consistency(
             ctx, parent_id, spec)
@@ -10844,7 +10904,31 @@ def set_completion_action(company_id: str, task_id: str,
         log.exception("could not check the deliverable of %s",
                       parent_id[:8])
         problems = []
-    problems = [str(p) for p in problems]
+    # v2.2.348. THE PROBLEMS ARE THE PIECE'S PROBLEMS.
+    #
+    # Live proof -- the Beacon & Form eval job (9e63195d), measured on the
+    # build that ships, 2026-11-25. The job declared three files; the
+    # stylesheet's piece had PASSED, and the script's piece was refused a
+    # hand-over for ever over two dead rules in the STYLESHEET -- a file
+    # the script's worker did not own and could not fix. The piece stayed
+    # `running`, the delivery gate never opened, and the job could neither
+    # finish nor fail.
+    #
+    # The decision is made FOR THE PIECE (v2.2.148), so the missing files
+    # are already the piece's. The problems are now scoped the same way,
+    # with the SAME reader the bus uses (v2.2.174): a finding that names
+    # a file is that file's problem.
+    if sub is not None:
+        try:
+            owned = piece_owned_files(ctx, parent_id, spec, sub)
+            declared = _declared_file_names(ctx, parent_id, spec)
+            problems = problems_for_owned_files(_findings, owned, declared)
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the owned files of %s",
+                          parent_id[:8])
+            problems = [str(p) for p in problems]
+    else:
+        problems = [str(p) for p in problems]
     if problems:
         return ("inconsistent", problems)
     return ("ok", [])
