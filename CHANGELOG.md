@@ -4318,6 +4318,23 @@ those are COMPUTED from the statement the brief ships -- stating them
 would hand the worker its own answer -- so `COMPUTED` in the test names
 it, with its reason.
 
+**AND A THIRD CLASS OF THE SAME THING: THE PER-FILE GATES, AND THE
+`placeholder` BAN.** `beaconform-invoice-checker` scored 0.550 with
+"beaconform-checker.html must match '(?i)<table'" and
+"beaconform-checker.js must match 'toFixed\(2\)'" -- and the brief says
+neither. `per_file_required` is a set of per-FILE regex gates, and the
+general gate above did not read them. Eight briefs now say their shapes
+(the table, the form, the `:root` block, the `@media` query, the hex
+colour, the two decimals, the `viewBox`, the `## Shot 1` headings, the
+price list's rows -- and every price is ASSERTED to be in that brief's
+own prose before it is written). The same brief also banned the word
+`placeholder`, and its deliverable is an HTML page with a textarea, so
+the fidelity gate failed the page for using a FILLED attribute whose
+whole purpose is to hold the example text. The v2.2.345 test already
+stated that rule for the two other briefs that ship markup; this was the
+third, and the test names it now. The long form is [11.24.2] in the
+spec.
+
 The gate is RED on the old briefs, on an `AssertionError`, and all 41
 reference deliverables still score 1.000 -- because the fix moves the
 PROSE toward the rubric and never the other way round. The long form is

@@ -18700,3 +18700,64 @@ The two new ones -- the general gate and the exactness of `COMPUTED` --
 **fail on the pre-fix briefs on an `AssertionError`**, and pass on the
 fixed briefs. All 41 reference deliverables still score 1.000, because
 the fix moves the PROSE toward the rubric and never the other way round.
+
+### 11.24.2 THE PER-FILE GATES, AND THE `placeholder` BAN
+
+**THE MEASUREMENT FOUND A THIRD CLASS, AND IT WAS THE SAME CLASS.**
+`beaconform-invoice-checker` scored 0.550 and said:
+
+```
+beaconform-checker.html must match '(?i)<table';
+beaconform-checker.js must match 'toFixed\(2\)'
+```
+
+The brief says the page "shows the Subtotal, the Tax and the Total" and
+that the tax is 8.25 per cent. It never says the results go in a TABLE
+and never says the amounts carry two decimals. The worker wrote a good
+page that did exactly what it was told, and was failed for a shape the
+brief never showed.
+
+`per_file_required` is a set of per-FILE regex gates -- the html must
+match `<table`, the css must match `:root`, the js must match
+`toFixed\(2\)`. **THE GENERAL GATE OF 11.24 DID NOT READ THEM.** It read
+`required_regex`, `min_counts` and the plain substrings, and stopped
+there. So the gate was extended, and eight briefs were fixed:
+
+| brief | the gates the prose never showed |
+| --- | --- |
+| `beaconform-invoice-checker` | the `<form>`, the `<table>`, the `<label>`, the `<link>` to the css, the `<script>` to the js, `:root`, `@media`, a hex colour, `function`, `toFixed(2)`, `addEventListener` |
+| `nimbusdesk-saas` | the `<table>`, the `<form>`, the `<link>`, the `<script>`, `:root`, `@media`, a hex colour, `function`, `addEventListener`, `toISOString()` |
+| `bar-sol-menu-pack` | the price list's rows -- `Cortado,2.60` and the other five |
+| `northgate-migration-pack` | `## Pre-flight`, `## Cutover`, `## Rollback` |
+| `saltcreek-teaser-package` | `## Shot 1` through `## Shot 6` |
+| `harborlight-wordmark` | `viewBox="0 0 512 512"`, the SVG namespace, `<text>` |
+| `fennwick-motion-banner` | `viewBox="0 0 960 540"`, the namespace, `dur="2s"`, `repeatCount="indefinite"` |
+| `sablewood-logo-suite` | `viewBox="0 0 512 512"` twice, `viewBox="0 0 64 64"`, `<text>` |
+
+**THE PRICES ARE NOT INVENTED.** Every price the `bar-sol-menu-pack` fix
+writes is taken from that brief's own rubric, and the patch ASSERTS that
+the brief's own prose says the same price before it writes a line of it.
+
+**AND THE `placeholder` BAN.** The same brief banned the word
+`placeholder`, and its deliverable is an HTML page with a textarea --
+and `placeholder="..."` is a FILLED attribute whose whole purpose is to
+hold example text. The fidelity gate failed the deliverable for using
+the attribute: "contains banned phrase: 'placeholder'".
+
+The v2.2.345 test already states this rule for the two other briefs that
+ship markup (`nimbusdesk-saas` and `lumigreet-web-app`), and the word is
+banned for PROSE, where it means an unfilled field, and not for markup.
+`beaconform-invoice-checker` was the third one, and the test now names
+it. **A KNOWN PROBLEM IS A PROBLEM UNTIL IT IS NAMED, AND A RULE THAT
+NAMES TWO CASES OUT OF THREE IS NOT A RULE.**
+
+**THE GATE IS RED ON THE OLD BRIEFS, THREE CHECKS NOW.**
+
+```
+FAILED ...::test_a_brief_that_ships_markup_does_not_ban_an_attribute_name
+FAILED ...::test_every_gate_is_stated_in_the_brief_that_enforces_it
+FAILED ...::test_the_computed_list_is_exact
+3 failed, 5 passed
+```
+
+All 41 reference deliverables still score 1.000.

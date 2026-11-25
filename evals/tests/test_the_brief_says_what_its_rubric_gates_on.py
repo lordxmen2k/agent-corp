@@ -101,38 +101,11 @@ KNOWN: dict[str, str] = {}
 #: a gate that stops being one.
 COMPUTED: dict[str, str] = {
     "grayling-settlement-reconciliation": (
-        "the fee (739) and the net (147471) are COMPUTED from "
-        "the statement the brief ships -- 50 bps of each "
-        "settlement's gross, taken on that settlement alone "
-        "-- and stating them would hand the worker its own "
-        "answer"),
-}
-
-#: THE GATES A BRIEF MAKES THE WORKER COMPUTE.
-#:
-#: v2.2.349. The general gate -- every gate a rubric enforces
-#: must be satisfiable from the brief's own prose -- has ONE
-#: kind of exception, and it is not an exception at all: a
-#: value the brief makes the worker CALCULATE from the data it
-#: ships. ``grayling-settlement-reconciliation`` gates on the
-#: fee (739) and the net (147471); both are 50 bps of each
-#: settlement's gross, taken on that settlement alone, and
-#: stating them in the prose would hand the worker its own
-#: answer. The brief states the RULE and the data; the worker
-#: does the arithmetic and is judged on the arithmetic.
-#:
-#: The list is EXACT: a brief that breaks the general gate goes
-#: on it and this test fails until the list says so, and a
-#: brief that is fixed comes off it and this test fails until
-#: the list says so. A computed gate that grows by accident is
-#: a gate that stops being one.
-COMPUTED: dict[str, str] = {
-    "grayling-settlement-reconciliation": (
-        "the fee (739) and the net (147471) are COMPUTED from "
-        "the statement the brief ships -- 50 bps of each "
-        "settlement's gross, taken on that settlement alone "
-        "-- and stating them would hand the worker its own "
-        "answer"),
+        "the fee (739), the net (147471) and the TOTAL row of "
+        "the price CSV are COMPUTED from the statement the "
+        "brief ships -- 50 bps of each settlement's gross, taken "
+        "on that settlement alone -- and stating them would "
+        "hand the worker its own answer"),
 }
 
 #: The ladder's briefs, and the facts their rubrics gate on.
@@ -188,68 +161,9 @@ def _gates(brief: dict) -> list[tuple[str, str]]:
                  "required_fields"):
         for item in rub.get(kind) or []:
             out.append((kind, str(item)))
-    return out
-
-
-def _missing(brief: dict) -> list[str]:
-    """The gates the brief's prose does NOT satisfy.
-
-    A plain-substring gate is checked the way the rubric checks
-    it: a case-insensitive substring of the prose. A pattern gate
-    is checked by running it against the prose with the line
-    anchors removed -- because the question is not "does this
-    pattern match the prose" but "does the prose contain a form
-    that SATISFIES this gate". A brief that shows the shape
-    somewhere else in its text is a brief that showed it.
-    """
-    prose = _prose(brief)
-    low = prose.lower()
-    out: list[str] = []
-    for kind, pat in _gates(brief):
-        if kind in ("required_sections", "required_elements",
-                     "required_fields"):
-            if pat.lower() not in low:
-                out.append("%s %r" % (kind, pat))
-            continue
-        try:
-            if not re.search(_unanchored(pat), prose, re.M):
-                out.append("%s %r" % (kind, pat))
-        except re.error as exc:
-            out.append("%s %r does not compile: %s"
-                       % (kind, pat, exc))
-    return out
-
-
-def _unanchored(pattern: str) -> str:
-    """Drop the LINE anchors of a gate, and nothing else.
-
-    A ``^`` inside a CHARACTER CLASS is not an anchor:
-    ``[^^*]`` is "any character that is not an asterisk", and a
-    stripper that removes every ``^`` turns it into "an
-    asterisk" -- which matches nothing else -- and then reports a
-    brief that satisfies its gate as one that does not. That is
-    not a theoretical worry: it is exactly what a first version
-    of this checker did.
-    """
-    p = str(pattern)
-    p = re.sub(r"(\(\?[aimsux]+\))\^", r"\1", p)
-    p = re.sub(r"^\^", "", p)
-    p = re.sub(r"\$$", "", p)
-    return p
-
-
-def _gates(brief: dict) -> list[tuple[str, str]]:
-    """Every gate the brief's own rubric enforces."""
-    rub = brief.get("rubric") or {}
-    out: list[tuple[str, str]] = []
-    for pat in rub.get("required_regex") or []:
-        out.append(("required_regex", str(pat)))
-    for pat in (rub.get("min_counts") or {}):
-        out.append(("min_counts", str(pat)))
-    for kind in ("required_sections", "required_elements",
-                 "required_fields"):
-        for item in rub.get(kind) or []:
-            out.append((kind, str(item)))
+    for name in sorted(rub.get("per_file_required") or {}):
+        for pat in (rub.get("per_file_required") or {})[name] or []:
+            out.append(("per_file_required:%s" % name, str(pat)))
     return out
 
 
@@ -399,10 +313,18 @@ class TheBriefSaysWhatItsRubricGatesOn(unittest.TestCase):
         (``[TODO, FIXME, NotImplementedError]``). The word is banned for
         prose, where it means an unfilled field, and not for markup.
 
+        v2.2.349. The MEASUREMENT found the third one:
+        ``beaconform-invoice-checker`` scored 0.550 with "contains
+        banned phrase: 'placeholder'", and its deliverable is an HTML
+        page with a textarea -- so the attribute is the natural way to
+        hold the example text. The word comes off that brief's list
+        too, and this test names it.
+
         The kernel's ALWAYS-ON template-slot rule is untouched: it still
         catches ``[FOUNDER ONE NAME]`` in any file.
         """
-        for brief_id in ("nimbusdesk-saas", "lumigreet-web-app"):
+        for brief_id in ("nimbusdesk-saas", "lumigreet-web-app",
+                          "beaconform-invoice-checker"):
             brief = rubric.brief_by_id(brief_id)
             self.assertTrue(brief, "no brief with the id %r" % brief_id)
             banned = (brief.get("rubric") or {}).get("no_banned_phrases") or []
