@@ -44,6 +44,18 @@ log = logging.getLogger("agent-corp.migrate-v2")
 # 4,303 times. A chain must not carry a link that can never answer --
 # when the earlier links fail, the chain walked into it and died there
 # instead of reaching a model that works.
+#
+# v2.2.346. WHY it could never answer is now known: priority is a
+# SERVICE TIER of "MiniMax-M3", not a model, so the provider never had
+# one to serve. The kernel now resolves the decoration -- the link's id
+# says which TIER is wanted, and the model on the wire is the one the
+# provider serves -- so the link WORKS wherever it appears, including in
+# the running company's chain, which carries it.
+#
+# The seed keeps the three plain models: every link in it is a model the
+# provider serves, which is the rule this file has always enforced. The
+# tier is a choice about a link that has to be reached at all, and the
+# seed has links that answer.
 _TEXT_CHAIN = [
     {"model_id": "MiniMax-M3", "prefer": "auto", "max_thinking_tokens": 8192},
     {"model_id": "MiniMax-M3.1-Flash", "prefer": "auto", "max_thinking_tokens": 8192},

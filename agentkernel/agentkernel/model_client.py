@@ -3106,11 +3106,47 @@ class RealModelClient:
             kwargs["tools"] = tools
         return kwargs
 
+    @staticmethod
+    def _minimax_wire_model(model: str) -> tuple[str, bool]:
+        """The model id MiniMax is asked for, and whether the link wants
+        the priority tier.
+
+        v2.2.346. MiniMax serves ``MiniMax-M3`` at two service tiers. The
+        priority tier is a REQUEST PARAMETER (``service_tier: priority``,
+        1.5x the standard rate), not a model: asking for
+        ``model=MiniMax-M3-priority`` comes back HTTP 400 "unknown model".
+
+        The chain's convention -- an id that says "priority" means the
+        priority tier -- is KEPT: the convention is about the LINK, and the
+        decoration is a property of the link, not of the model the vendor
+        serves. So the decoration is stripped before the id goes on the
+        wire, and the tier it means is kept.
+        """
+        name = str(model or "")
+        if "priority" not in name.lower():
+            return name, False
+        if name.lower().endswith("-priority"):
+            name = name[: -len("-priority")]
+        return name, True
+
     def _minimax_kwargs(self, model, messages, tools, temperature,
                          max_tokens, *, thinking_mode: str = "auto",
                          role: str = "") -> dict[str, Any]:
+        # v2.2.346. THE DECORATED ID MUST NOT GO ON THE WIRE.
+        #
+        # "priority" names a SERVICE TIER. MiniMax serves ``MiniMax-M3``,
+        # and the tier is a request parameter. Live, on the deployed build,
+        # 2026-11-25, the eval company's own log:
+        #
+        #     provider does not serve model MiniMax-M3-priority:
+        #     Error code: 400 - invalid params, unknown model
+        #     'minimax-m3-priority' (2013)
+        #
+        # So the link's decoration is resolved HERE, and the model that
+        # goes on the wire is the one the provider serves.
+        wire_model, priority_tier = self._minimax_wire_model(model)
         kwargs: dict[str, Any] = {
-            "model": model,
+            "model": wire_model,
             "messages": messages,
             "temperature": temperature,
             "top_p": 0.95,
@@ -3119,16 +3155,8 @@ class RealModelClient:
         # Decide whether this model supports thinking and whether we want
         # to enable it. Models without reasoning_supported (e.g. M2.x)
         # MUST NOT receive the extra_body — the vendor returns 400.
-        supports_thinking = self._model_supports_reasoning(model)
-        want_thinking = self._resolve_thinking_mode(thinking_mode, model)
-        # v2.1.11: MiniMax-M3-priority model id implies a priority
-        # service tier that bumps the API RPM. Without this the
-        # standard tier is rate-limited and 6 sequential orchestrator
-        # jobs back up into 429-stall territory. We forward service_tier
-        # in extra_body so the vendor queue-prioritizes them.
-        if "priority" in model:
-            kwargs["extra_body"] = kwargs.get("extra_body", {})
-            kwargs["extra_body"]["service_tier"] = "priority"
+        supports_thinking = self._model_supports_reasoning(wire_model)
+        want_thinking = self._resolve_thinking_mode(thinking_mode, wire_model)
         # v2.1.12: MiniMax-M3.1-Flash accepts an `effort` parameter
         # ("low" | "medium" | "high" | "xhigh" | "max") to tune
         # thinking depth. Orchestrator roles (CEO/CFO/Sales/COO/QC)
@@ -3138,7 +3166,7 @@ class RealModelClient:
         # The agent passes its config.role as `role`; we use that to
         # pick the default effort. AGENT_THINKING_EFFORT env var is the
         # per-process override.
-        if "M3.1-Flash" in model or "M3.1" in model:
+        if "M3.1-Flash" in wire_model or "M3.1" in wire_model:
             role_lower = (role or "").lower()
             # v2.1.14: workers default to medium so the model actually
             # writes a file rather than reading messages for an entire
@@ -3170,6 +3198,22 @@ class RealModelClient:
                 "thinking": {"type": t},
                 "reasoning_split": True,
             }
+        # v2.1.11: a link that names the priority tier gets that tier, so
+        # the vendor queue-prioritizes it. Without this the standard tier
+        # is rate-limited and 6 sequential orchestrator jobs back up into
+        # 429-stall territory. We forward service_tier in extra_body.
+        #
+        # v2.2.346: the tier comes from the LINK, and the model on the
+        # wire is the one the provider serves.
+        #
+        # AND THE TIER IS SET LAST. The thinking block above REPLACES
+        # extra_body wholesale, so a tier set before it was silently
+        # thrown away. That is why the M3 links never got the priority
+        # admission this rule was written to buy them: the rule ran, and
+        # then the next line undid it.
+        if priority_tier:
+            kwargs["extra_body"] = kwargs.get("extra_body", {})
+            kwargs["extra_body"]["service_tier"] = "priority"
         if tools:
             kwargs["tools"] = tools
         return kwargs

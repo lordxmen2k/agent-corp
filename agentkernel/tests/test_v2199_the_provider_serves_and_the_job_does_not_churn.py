@@ -354,5 +354,63 @@ class TestTheGiveUpPathHasABackoff(unittest.TestCase):
                              % len(watcher.gave_up))
 
 
+# ------------------------------------------------ v2.2.346 the priority tier
+class TestThePriorityTierIsAParameterAndNotAModel(unittest.TestCase):
+    """v2.2.346. "PRIORITY" IS A SERVICE TIER, NOT A MODEL.
+
+    The chain's convention -- an id that says "priority" means the
+    priority tier -- is right, and the kernel already forwards
+    ``service_tier: priority`` for it. But the DECORATED id was also what
+    went on the wire, and MiniMax does not serve a model by that name.
+
+    Live, on the deployed build, 2026-11-25, the eval company's log:
+
+        provider does not serve model MiniMax-M3-priority:
+        Error code: 400 - invalid params, unknown model
+        'minimax-m3-priority' (2013)
+
+    MiniMax's own pricing page says it plainly: the priority tier is a
+    REQUEST PARAMETER for ``MiniMax-M3`` (``service_tier: priority``, 1.5x
+    the standard rate). There is no model called ``MiniMax-M3-priority``.
+
+    The chain has that link as its THIRD fallback in every bot, so every
+    chain that reaches its third link spends a request to be told the
+    model does not exist -- and the link that was supposed to buy faster
+    admission when the standard tier is slow buys nothing.
+    """
+
+    def _kwargs(self, model: str, thinking_mode: str = "auto") -> dict:
+        client = RealModelClient()
+        return client._minimax_kwargs(
+            model, [{"role": "user", "content": "hi"}], None, 1.0, 16000,
+            thinking_mode=thinking_mode, role="Engineer")
+
+    def test_the_priority_link_asks_for_the_model_the_provider_serves(self):
+        self.assertEqual(self._kwargs("MiniMax-M3-priority")["model"],
+                         "MiniMax-M3")
+
+    def test_the_priority_link_still_asks_for_the_priority_tier(self):
+        extra = self._kwargs("MiniMax-M3-priority").get("extra_body") or {}
+        self.assertEqual(extra.get("service_tier"), "priority")
+
+    def test_a_plain_model_is_untouched(self):
+        kwargs = self._kwargs("MiniMax-M3")
+        self.assertEqual(kwargs["model"], "MiniMax-M3")
+        self.assertNotIn("service_tier", kwargs.get("extra_body") or {})
+
+    def test_no_model_on_the_wire_is_named_after_a_tier(self):
+        for model in ("MiniMax-M3-priority", "MiniMax-M3.1-Flash-priority",
+                      "MiniMax-M3", "MiniMax-M3.1-Flash"):
+            self.assertFalse(
+                self._kwargs(model)["model"].lower().endswith("-priority"),
+                "%s was put on the wire as a model the provider does not "
+                "serve" % model)
+
+    def test_the_priority_link_still_thinks(self):
+        """The tier must not cost the link its reasoning."""
+        extra = self._kwargs("MiniMax-M3-priority").get("extra_body") or {}
+        self.assertEqual((extra.get("thinking") or {}).get("type"), "adaptive")
+
+
 if __name__ == "__main__":
     unittest.main()

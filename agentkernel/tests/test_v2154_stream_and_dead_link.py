@@ -28,6 +28,14 @@ Two defects, one version, both found LIVE on the deployed product.
    the rest of the run, and tells the operator ONCE. The catalog stops
    advertising models the provider does not serve.
 
+   v2.2.346. WHY that link could never answer is now known: priority is
+   a SERVICE TIER of ``MiniMax-M3``, not a model, so the provider never
+   had one to serve. The kernel now resolves the decoration and asks for
+   the model the provider serves -- so a chain entry that says
+   ``MiniMax-M3-priority`` is a WORKING link again. The DEAD LINK
+   machinery is still what this file is about, and it is still tested --
+   with a model id that is genuinely not served.
+
 The fault is injected at the TRANSPORT, exactly like
 ``test_provider_faults``: the real SDK, the real model client, the
 real HTTP stack. Nothing above the socket is faked.
@@ -416,13 +424,24 @@ class TestTheChatPathRidesTheStream(_V2154TestBase):
 class TestAnUnservedModelIsADeadLink(_V2154TestBase):
     """A link the provider does not serve is skipped, not walked into."""
 
+    #: A model the provider does NOT serve.
+    #:
+    #: v2.2.346. This fixture used to name ``MiniMax-M3-priority``, which
+    #: was true of the provider's ANSWER and false of the reason:
+    #: priority is a SERVICE TIER of ``MiniMax-M3``, not a model, so the
+    #: kernel no longer puts that id on the wire at all. A fixture that
+    #: names a link the kernel will never ask exercises nothing. The DEAD
+    #: LINK machinery -- ask it once, then never ask it again, and tell
+    #: the operator once -- is still what this class is about.
+    UNSERVED_MODEL = "MiniMax-M3-long"
+
     @staticmethod
     def _unserved() -> dict[str, Any]:
         """The provider's own answer for a model it does not serve."""
         return {
             "error": {
                 "message": ("invalid params, unknown model "
-                            "'minimax-m3-priority' (2013)"),
+                            "'minimax-m3-long' (2013)"),
                 "type": "invalid_request_error",
                 "code": 2013,
             },
@@ -432,7 +451,7 @@ class TestAnUnservedModelIsADeadLink(_V2154TestBase):
         def handler(body, request, mod):
             model = str(body.get("model") or "")
             asked.append(model)
-            if model == "MiniMax-M3-priority":
+            if model == self.UNSERVED_MODEL:
                 # The provider does not serve this model id.
                 return mod.Response(400, json=self._unserved(),
                                     request=request)
@@ -468,24 +487,24 @@ class TestAnUnservedModelIsADeadLink(_V2154TestBase):
         """
         asked: list[str] = []
         chain = [
-            {"model_id": "MiniMax-M3-priority", "prefer": "auto"},
+            {"model_id": self.UNSERVED_MODEL, "prefer": "auto"},
             {"model_id": "MiniMax-M3.1-Flash", "prefer": "auto"},
         ]
         with _provider(self._handler(asked)), _no_sdk_retries():
             asyncio.run(self._call("MiniMax-M3", chain=chain))
             asyncio.run(self._call("MiniMax-M3", chain=chain))
 
-        priority_asks = [m for m in asked if "priority" in m]
+        unserved_asks = [m for m in asked if m == self.UNSERVED_MODEL]
         self.assertEqual(
-            len(priority_asks), 1,
-            f"the unserved model was asked {len(priority_asks)} times",
+            len(unserved_asks), 1,
+            f"the unserved model was asked {len(unserved_asks)} times",
         )
 
     def test_the_chain_still_answers_from_the_next_model(self) -> None:
         """The old case: a dead link must not cost the answer."""
         asked: list[str] = []
         chain = [
-            {"model_id": "MiniMax-M3-priority", "prefer": "auto"},
+            {"model_id": self.UNSERVED_MODEL, "prefer": "auto"},
             {"model_id": "MiniMax-M3.1-Flash", "prefer": "auto"},
         ]
         with _provider(self._handler(asked)), _no_sdk_retries():
@@ -507,7 +526,7 @@ class TestAnUnservedModelIsADeadLink(_V2154TestBase):
 
         asked: list[str] = []
         chain = [
-            {"model_id": "MiniMax-M3-priority", "prefer": "auto"},
+            {"model_id": self.UNSERVED_MODEL, "prefer": "auto"},
             {"model_id": "MiniMax-M3.1-Flash", "prefer": "auto"},
         ]
         with _provider(self._handler(asked)), _no_sdk_retries():

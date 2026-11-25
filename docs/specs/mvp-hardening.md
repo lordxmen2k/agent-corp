@@ -18130,3 +18130,92 @@ The three that pass on both trees are the ones that must not change: a
 piece that owns a file still owns it, a worker that started five seconds
 ago is not a dropped worker, and a plan that covers the brief AND names a
 shippable piece is still complete.
+
+### 11.20 The priority tier is a parameter, not a model (2026-11-25)
+
+**THE CHAIN SPENT A REQUEST TO BE TOLD A MODEL DOES NOT EXIST.** Measured
+on the v2.2.345 build, running the difficulty ladder: the eval company's
+own log, at 07:12:05.
+
+    provider does not serve model MiniMax-M3-priority: Error code: 400 -
+    invalid params, unknown model 'minimax-m3-priority' (2013)
+
+**PRIORITY IS NOT A MODEL.** MiniMax's own pricing page says it plainly:
+the priority tier is a REQUEST PARAMETER for `MiniMax-M3` -- set
+`service_tier` to `priority` and it costs 1.5x the standard rate. There
+is no model called `MiniMax-M3-priority`.
+
+So the kernel had two things wrong, and they compounded.
+
+- **THE DECORATED ID WENT ON THE WIRE.** The chain's convention -- an id
+  that says "priority" means the priority tier -- is right, and the
+  kernel already forwarded `service_tier: priority` for it. But the id
+  that went to the provider was the decorated one, so the provider was
+  asked for a model it does not serve and answered 400.
+- **THE TIER WAS THROWN AWAY AFTER IT WAS SET.** The thinking block
+  REPLACES `extra_body` wholesale, and it ran after the tier was set, so
+  the tier was silently discarded for every model that thinks. **The M3
+  links never got the priority admission the v2.1.11 rule was written to
+  buy them.** The rule ran, and the next line undid it.
+
+The chain has that link as its THIRD fallback in every bot, so every
+chain that reaches its third link spends a request to be told the model
+does not exist -- and the link that was supposed to buy faster admission
+when the standard tier is slow bought nothing.
+
+The fix keeps the convention and resolves it in ONE place: the link's
+decoration says which TIER is wanted, and the model that goes on the wire
+is the one the provider serves. The tier is set LAST, after the thinking
+block, because a rule that a later line undoes is not a rule.
+
+#### 11.20.1 What the measurement found, and what it did not
+
+The ladder's MEDIUM brief stalled on that run, and the stall was NOT the
+chain. The COO's planning turn was handed the job at 06:57:44 and the
+provider did not answer for thirteen minutes; the turn's 900 s model
+budget was spent, the turn died with no plan, and the job sat in
+`coo_assigned` with no pieces at all.
+
+The chain reached the broken link at 07:12:05 -- one minute before the
+budget was gone -- so a WORKING priority fallback would have had a minute
+to answer in. **The chain defect cost a request; the provider's silence
+cost the brief.** The two are separate facts and the report states both.
+
+What that run did show is that the recovery WORKS: the stall watchdog
+re-asked the COO at 07:16:01 -- "task f91f8974 has been in coo_assigned
+for 1097s with nobody acting -- re-asking COO" -- which is the path a
+turn dying on its budget is supposed to take.
+
+#### 11.20.2 Measured
+
+`agentkernel/tests/test_v2199_the_provider_serves_and_the_job_does_not_churn.py`
+-- **5 new checks, 3 of them fail on the pre-fix tree (v2.2.345), on the
+assertion and not on an import**:
+
+| test | pre-fix | fixed |
+|---|---|---|
+| the priority link asks for the model the provider serves | FAIL: the wire says `MiniMax-M3-priority` | pass |
+| the priority link still asks for the priority tier | FAIL: `service_tier` is None | pass |
+| no model on the wire is named after a tier | FAIL: the wire ends in `-priority` | pass |
+| a plain model is untouched | pass | pass |
+| the priority link still thinks | pass | pass |
+
+#### 11.20.3 The dead-link test had to change its example, and that is the point
+
+The DEAD LINK machinery -- ask an unserved model ONCE, then never ask it
+again, and tell the operator ONCE -- was tested with
+`MiniMax-M3-priority` as its example of a model the provider does not
+serve. After v2.2.346 the kernel never puts that id on the wire, so the
+fixture exercised nothing: the fake provider was asked for a model the
+kernel no longer asks for, and the machinery it was written to prove was
+never reached.
+
+**A FIXTURE THAT NAMES A LINK THE KERNEL WILL NEVER ASK EXERCISES
+NOTHING.** So the example is now `MiniMax-M3-long` -- a model id that is
+genuinely not served -- and the machinery is still tested, with the same
+assertions: asked once, never again, and the operator told once.
+
+The SEEDED chain is unchanged, and that is deliberate too: every link in
+it is a model the provider serves, which is the rule that file has always
+enforced. The RUNNING company's chain carries the priority link, and
+after this fix that link answers.

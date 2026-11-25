@@ -4093,6 +4093,63 @@ it assumed the report always lives inside the repo. A script whose exit code
 lies about a write that already happened is a broken script. That is fixed, and
 the fix stays covered by the test that found it.
 
+## v2.2.346 -- THE PRIORITY TIER IS A PARAMETER, NOT A MODEL -- 2026-11-25
+
+**THE CHAIN SPENT A REQUEST TO BE TOLD A MODEL DOES NOT EXIST.** Found by
+the difficulty ladder, on the v2.2.345 build: the eval company's own log
+says
+
+    provider does not serve model MiniMax-M3-priority: Error code: 400 -
+    invalid params, unknown model 'minimax-m3-priority' (2013)
+
+**PRIORITY IS NOT A MODEL.** MiniMax's pricing page says it plainly: the
+priority tier is a REQUEST PARAMETER for `MiniMax-M3` -- set
+`service_tier` to `priority`, it costs 1.5x the standard rate. There is
+no model called `MiniMax-M3-priority`.
+
+The kernel had two things wrong and they compounded. **The decorated id
+went on the wire**, so the provider was asked for a model it does not
+serve. And **the tier was thrown away after it was set**: the thinking
+block REPLACES `extra_body` wholesale and runs after the tier is written,
+so the M3 links never got the priority admission the v2.1.11 rule was
+written to buy them. The rule ran, and the next line undid it.
+
+Every bot's chain has that link as its THIRD fallback, so every chain that
+reaches its third link spends a request to be told the model does not
+exist -- and the link that was supposed to buy faster admission when the
+standard tier is slow bought nothing.
+
+The fix keeps the convention and resolves it in ONE place: the link's
+decoration says which TIER is wanted, and the model that goes on the wire
+is the one the provider serves. The tier is set LAST, after the thinking
+block, because a rule that a later line undoes is not a rule.
+
+**Measured.** `agentkernel/tests/test_v2199_the_provider_serves_and_the_job_does_not_churn.py`
+-- 5 new checks, **3 of them fail on the pre-fix tree (v2.2.345)**, every
+failure an `AssertionError`: the wire asked for `MiniMax-M3-priority`, the
+wire ended in `-priority`, and `service_tier` was `None` where it should
+have been `priority`.
+
+**AND THE DEAD-LINK TEST HAD TO CHANGE ITS EXAMPLE -- WHICH IS THE POINT.**
+The dead-link machinery was tested with `MiniMax-M3-priority` as its
+example of a model the provider does not serve. After this fix the kernel
+never puts that id on the wire, so the fixture exercised nothing: the fake
+provider was asked for a model the kernel no longer asks for. The example
+is now `MiniMax-M3-long` -- a model id that is genuinely not served -- and
+the machinery is still tested with the same assertions. The SEEDED chain
+is unchanged on purpose: every link in it is a model the provider serves.
+
+**AND THE LADDER'S MEDIUM BRIEF STILL STALLED -- FOR A DIFFERENT REASON.**
+The COO's planning turn was handed the job at 06:57:44 and the provider
+did not answer for thirteen minutes; the turn's 900 s budget was spent and
+the job sat in `coo_assigned` with no pieces. The chain reached the
+broken link one minute before the budget was gone, so a working priority
+fallback would have had a minute to answer in: **the chain defect cost a
+request, the provider's silence cost the brief.** The recovery worked --
+the stall watchdog re-asked the COO at 07:16:01, 1097 s after the job
+stalled -- and the brief was still not finished inside the runner's
+window. Both facts are in the report.
+
 ## The difficulty ladder -- three graded briefs, run live -- 2026-11-24
 
 **A BENCHMARK THAT ONLY MEASURES WHETHER THE ANSWER IS CORRECT CANNOT
