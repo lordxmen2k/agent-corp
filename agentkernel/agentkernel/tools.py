@@ -1027,10 +1027,23 @@ def piece_owned_files(ctx: Any, parent_id: str, spec: Any,
         spec, str(getattr(sub, "deliverable_path", "") or ""))
     name = job_relative_name(own_path, parent_id) if own_path else ""
     if not own_path:
-        # The kernel cannot tell what this piece owns. It said the whole
-        # set's problems before this rule existed, and a piece the kernel
-        # cannot read is the one case where guessing is the lesser risk.
-        owned.update(declared)
+        # v2.2.345. A PIECE THE KERNEL CANNOT READ OWNS NOTHING.
+        #
+        # The old rule gave the WHOLE declared set to a piece whose path
+        # the kernel could not read, on the grounds that guessing is the
+        # lesser risk. The live Beacon & Form job (``c7bee7d6``) proved
+        # it is the GREATER risk: the Designer's piece had no output
+        # path, so it owned all three declared files, so the banned-word
+        # scan found "placeholder" in the PROGRAMMER's HTML and failed
+        # the DESIGNER for it. The Designer redid the stylesheet three
+        # times for a defect it did not own, and the job's piece count
+        # went from three to thirteen.
+        #
+        # A finding that names a file is that file's problem, and the
+        # piece that SHIPS the set owns the set (v2.2.186). A piece that
+        # owns nothing is told about nothing -- which is true, and is
+        # what stops the revision loop.
+        pass
     elif own_path.endswith("/") or (name and "." not in name):
         # The piece owns the FOLDER: it owns the whole set.
         owned.update(declared)
@@ -5706,6 +5719,134 @@ def _plan_target_task(ctx: ToolContext, task_id: str) -> str:
     return target
 
 
+def _inherit_the_replaced_piece_path(ctx: Any, task_id: str,
+                                     spec: dict[str, Any]) -> dict[str, Any]:
+    """A REPLACEMENT PIECE INHERITS THE FILE OF THE PIECE IT REPLACES.
+
+    v2.2.345. A PIECE WITH NO FILE IS A PIECE THE KERNEL CANNOT HANDLE.
+
+    Live proof -- the Beacon & Form eval job (``c7bee7d6``), measured on
+    the build that ships, 2026-11-24. The COO's revision plan replaced
+    the piece ``26f95ac6`` and named it in ``spec.revision_of`` -- but it
+    did NOT repeat the output path. The kernel took the plan at its
+    word: the new piece ``bbc0e1c1`` was created with NO output path and
+    NO deliverable path.
+
+    A piece with no path is a piece that:
+
+    * OWNS NOTHING -- so the QC's whole-set checks had no owner, and the
+      piece that shipped the set had none of the set's problems;
+    * CANNOT BE HANDED OVER -- there is no file to give the reviewer, so
+      the worker can write the whole deliverable and the piece still
+      stays ``running`` for ever;
+    * IS INVISIBLE TO THE WATCHDOG -- the stall rule looks for a running
+      piece that has a file or a declared path, and this piece had
+      neither, so both gates said "nothing is happening" while the job
+      sat in ``qc_review`` for 55 minutes;
+    * BLOCKS THE SHIP -- the delivery gate refuses a job with a piece
+      QC has not ruled on, and this piece was never going to be ruled on.
+
+    So the replacement inherits the path of the piece it replaces, read
+    by the ONE reader (``paths.piece_output_path``). The plan does not
+    have to remember it, and the model cannot get it wrong.
+    """
+    if not isinstance(spec, dict):
+        return spec
+    if piece_output_path(spec):
+        return spec
+    replaced_id = str(spec.get("revision_of") or "")
+    if not replaced_id:
+        return spec
+    try:
+        replaced = ctx.tasks.get_subtask(replaced_id)
+    except Exception:  # noqa: BLE001 -- a plan must never crash
+        log.exception("submit_plan: could not read the replaced piece %s",
+                      replaced_id[:8])
+        return spec
+    if replaced is None:
+        return spec
+    path = piece_output_path(
+        getattr(replaced, "spec", None) or {},
+        str(getattr(replaced, "deliverable_path", "") or ""))
+    if not path:
+        return spec
+    spec = dict(spec)
+    spec["output_path"] = path
+    spec["inherited_output_path"] = True
+    log.info(
+        "submit_plan: the replacement piece inherits the file of the piece "
+        "it replaces (%s -> %s)", replaced_id[:8], path)
+    return spec
+
+
+def _what_the_job_still_needs(ctx: Any, task_id: str) -> dict[str, Any]:
+    """WHAT THE JOB STILL NEEDS. ONE reader.
+
+    v2.2.345. Two facts, read in ONE place:
+
+    * the files the brief DECLARES that are not on disk yet -- the ONE
+      reader is ``paths.owed_declared_files``;
+    * whether the job has a SHIPPABLE piece -- one marked ``final: true``
+      that is still live.
+
+    The second fact was not read at all, and it decides whether a job
+    can be handed over. The CEO is woken by "every final piece has
+    passed"; the delivery gate and the auto-deliver watchdog both ask
+    for the final pieces. A plan with no shippable piece produces a job
+    that can never be handed to the customer, however good the files on
+    disk are.
+
+    Live proof -- the Beacon & Form eval job (``c7bee7d6``), measured
+    2026-11-24: the reconciler dropped the job's ONLY shippable piece
+    ("dropped by the current plan") when the COO's revision plan
+    replaced it, and no plan after that carried a replacement. All three
+    declared files were on disk and all three had passed the QC -- and
+    the job sat in ``qc_review`` for 55 minutes because nothing could
+    ship it and nothing said why.
+
+    So the reader answers all three questions the plan path asks:
+    ``declared``, ``owed_files`` and ``has_shipper``.
+    """
+    out: dict[str, Any] = {
+        "declared": [],
+        "owed_files": [],
+        "has_shipper": False,
+        "shipper_title": "",
+    }
+    try:
+        from . import brief as brief_contract
+        from .paths import owed_declared_files
+        parent = ctx.tasks.get(str(task_id or ""))
+        contract = brief_contract.contract_for(
+            getattr(parent, "spec", None) or {})
+        declared = [str(x) for x in (contract.get("required_files") or [])]
+        out["declared"] = declared
+        if declared:
+            owed = [str(o.get("file") or "") for o in owed_declared_files(
+                ctx.tasks, str(task_id or ""), declared,
+                str(getattr(ctx, "company_id", "") or ""))]
+            out["owed_files"] = [f for f in owed if f]
+    except Exception:  # noqa: BLE001 -- the answer must never crash
+        log.exception("could not read what the job %s still needs",
+                      str(task_id)[:8])
+    try:
+        for s in ctx.tasks.all_subtasks(parent_id=str(task_id or "")):
+            state = str(getattr(getattr(s, "state", ""), "value",
+                                getattr(s, "state", "")) or "")
+            if state in ("superseded", "failed"):
+                # A piece that is superseded or failed cannot ship
+                # anything: it will never write another byte.
+                continue
+            if getattr(s, "final", False):
+                out["has_shipper"] = True
+                out["shipper_title"] = str(getattr(s, "title", "") or "")
+                break
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the shippable piece of %s",
+                      str(task_id)[:8])
+    return out
+
+
 def _plan_way_out(task_id: str, ctx: ToolContext) -> str:
     """THE WAY OUT of an empty plan, in the words the COO needs.
 
@@ -5729,16 +5870,9 @@ def _plan_way_out(task_id: str, ctx: ToolContext) -> str:
     * that the plan may be submitted in BATCHES, and the plan is locked
       only when it covers the brief.
     """
-    declared: list[str] = []
-    try:
-        from . import brief as brief_contract
-        parent = ctx.tasks.get(str(task_id or ""))
-        contract = brief_contract.contract_for(
-            getattr(parent, "spec", None) or {})
-        declared = [str(x) for x in (contract.get("required_files") or [])]
-    except Exception:  # noqa: BLE001 -- the refusal must never crash
-        log.exception("could not read the declared files of %s",
-                      str(task_id)[:8])
+    needs = _what_the_job_still_needs(ctx, task_id)
+    declared = list(needs.get("declared") or [])
+    owed = list(needs.get("owed_files") or [])
     if not declared:
         return ("Call submit_plan again with the pieces the brief needs -- "
                 "one piece per file, each with its own output_path. The "
@@ -5747,18 +5881,51 @@ def _plan_way_out(task_id: str, ctx: ToolContext) -> str:
                 "requirements, risks, inputs, output_path and the "
                 "shared_brief (write the shared_brief ONCE, in your first "
                 "piece -- the kernel copies it into every piece).")
+    # v2.2.345. THE REFUSAL MUST STATE THE TRUTH.
+    #
+    # The old text said "this job's brief declares N file(s) and they are
+    # still owed" -- where N was the number of files the brief DECLARED,
+    # not the number still owed. So a job whose three declared files were
+    # all on disk, and all QC-passed, was told that three files were
+    # still owed. The kernel KNOWS which files are owed (the ONE reader,
+    # ``paths.owed_declared_files``), and it was saying something else.
+    #
+    # Live proof -- the Beacon & Form eval job (``c7bee7d6``), measured
+    # 2026-11-24: the COO's closeout plan was refused with "This job's
+    # brief declares 3 file(s) and they are still owed", while all three
+    # files were on disk and had passed the QC. The COO could not guess
+    # what was actually missing, so it planned the wrong thing.
+    if owed:
+        return (
+            "This job's brief declares %d file(s) and %d of them are still "
+            "owed: %s. One piece per owed file, each with its own "
+            "output_path. The brief is ALREADY in the job, so do NOT copy "
+            "it into every piece -- the kernel gives each piece the job's "
+            "brief. Each piece's spec needs only: assignment, requirements, "
+            "risks, inputs, output_path, and the shared_brief (write the "
+            "shared_brief ONCE, in your first piece -- the kernel copies it "
+            "into every piece). You may submit the plan in BATCHES: call "
+            "submit_plan with the first batch, then call it again with the "
+            "next batch while files are still owed. The plan is locked "
+            "only when it covers the brief."
+            % (len(declared), len(owed), ", ".join(owed))
+        )
+    if not needs.get("has_shipper"):
+        return (
+            "Every file this job's brief declares is already on disk: %s. The "
+            "plan is NOT complete because it has no shippable piece -- the job "
+            "cannot be handed over without one. Call submit_plan again with a "
+            "single piece marked final: true (the Integrator's assembly piece, "
+            "or the single worker's if there is no integration). That piece "
+            "owns no file of the set, so it may come in a batch of its own."
+            % ", ".join(declared)
+        )
+    # The plan covers the brief AND names a shippable piece: there is
+    # nothing left to plan, and the note says so.
     return (
-        "This job's brief declares %d file(s) and they are still owed: one "
-        "piece per file, each with its own output_path. The brief is "
-        "ALREADY in the job, so do NOT copy it into every piece -- the "
-        "kernel gives each piece the job's brief. Each piece's spec needs "
-        "only: assignment, requirements, risks, inputs, output_path, and "
-        "the shared_brief (write the shared_brief ONCE, in your first "
-        "piece -- the kernel copies it into every piece). You may submit "
-        "the plan in BATCHES: call submit_plan with the first batch, then "
-        "call it again with the next batch while files are still owed. The "
-        "plan is locked only when it covers the brief."
-        % len(declared)
+        "This job's plan is complete: the %d file(s) the brief declares are "
+        "on disk and the plan has a shippable piece. There is nothing left "
+        "to plan. End your turn." % len(declared)
     )
 
 
@@ -5820,6 +5987,30 @@ def _refuse_locked_plan(task_id: str, ctx: ToolContext,
         # still owe files this plan does not name. Say so, so the model
         # can add them in a BATCH instead of giving up on the job.
         note += (" " + _plan_way_out(task_id, ctx))
+        # v2.2.345. A REFUSAL THAT CARRIES A WAY OUT IS A CORRECTION.
+        #
+        # The agent's turn-stop rule ends the turn when a tool returns an
+        # idempotent answer that is NOT correctable. So a refusal that
+        # says "call submit_plan again with ..." and is marked
+        # not-correctable ENDS THE TURN ON THE VERY CALL THAT CARRIES THE
+        # WAY OUT: the model never gets to act on it.
+        #
+        # Live proof -- the Beacon & Form eval job (``c7bee7d6``),
+        # measured 2026-11-24. The COO's closeout plan came back
+        # ``already_submitted: true, correctable: false`` with a note
+        # that said "the brief still owes 3 file(s): call submit_plan
+        # again with a piece for each of them". The kernel force-stopped
+        # the turn on that call, the COO never planned anything else, and
+        # the job sat there with the note unread until the run timed out.
+        #
+        # So: if the refusal names a way out, the turn must survive it.
+        # The way out exists when the job still owes files, or when the
+        # plan covers the brief but has no shippable piece -- both are
+        # facts the kernel reads, and both are read by the ONE reader.
+        needs = _what_the_job_still_needs(ctx, task_id)
+        if (needs.get("owed_files")
+                or (needs.get("declared") and not needs.get("has_shipper"))):
+            correctable = True
     return {
         "task_id": task_id,
         "already_submitted": True,
@@ -7130,11 +7321,21 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             title=item["title"],
             # v2.2.9: pin the task's declared deliverable file name onto
             # the final subtask.
-            spec=_pin_deliverable_filename(
-                item.get("spec") or {},
-                ctx.tasks.get(task_id),
+            #
+            # v2.2.345. And a REPLACEMENT inherits the file of the piece
+            # it replaces, so a piece can never be created with no path
+            # at all -- a piece with no path owns nothing, cannot be
+            # handed over, is invisible to the watchdog and blocks the
+            # ship. See ``_inherit_the_replaced_piece_path``.
+            spec=_inherit_the_replaced_piece_path(
+                ctx,
                 task_id,
-                bool(item.get("final", False)),
+                _pin_deliverable_filename(
+                    item.get("spec") or {},
+                    ctx.tasks.get(task_id),
+                    task_id,
+                    bool(item.get("final", False)),
+                ),
             ),
             final=bool(item.get("final", False)),
             depends_on=item.get("depends_on") or [],
@@ -7540,26 +7741,24 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # The plan is only COMPLETE when every file the brief declares has an
     # owner. Until then the COO's turn must go on, because a plan that
     # stops short leaves the customer a deliverable with holes in it.
-    owed_files: list[str] = []
-    try:
-        from . import brief as brief_contract
-        from .paths import owed_declared_files
-        _parent = ctx.tasks.get(str(task_id or ""))
-        _contract = brief_contract.contract_for(
-            getattr(_parent, "spec", None) or {})
-        _declared = [str(x) for x in (_contract.get("required_files") or [])]
-        if _declared:
-            # v2.2.322. The company id: a declared file whose bytes on
-            # disk are not a whole file is still owed, so the plan is not
-            # complete while one of them is broken.
-            owed_files = [str(o.get("file") or "")
-                          for o in owed_declared_files(
-                              ctx.tasks, str(task_id), _declared,
-                              str(getattr(ctx, "company_id", "") or ""))]
-    except Exception:  # noqa: BLE001 -- the answer must never crash
-        log.exception("submit_plan: could not read the owed files of %s",
-                      str(task_id)[:8])
-    plan_complete = not owed_files
+    needs = _what_the_job_still_needs(ctx, task_id)
+    owed_files = list(needs.get("owed_files") or [])
+    # v2.2.345. AND WHEN IT HAS A SHIPPABLE PIECE.
+    #
+    # "Every file has an owner" is not the same as "the job can be handed
+    # over". The CEO is woken by "every FINAL piece has passed", and the
+    # delivery gate asks for the final pieces. A plan that covers the brief
+    # but names no shippable piece produces a job that can never be handed
+    # to the customer -- and the kernel said nothing about it.
+    #
+    # Live proof -- the Beacon & Form eval job (c7bee7d6), measured
+    # 2026-11-24: the reconciler dropped the job's only shippable piece
+    # when a revision plan replaced it, and no later plan carried one. The
+    # kernel reported "plan submitted: 1 subtasks, 1 dispatched, 0 deferred,
+    # 0 refused" and "plan_complete: true", and the job sat in qc_review
+    # for 55 minutes with every file on disk and passed.
+    has_shipper = bool(needs.get("has_shipper"))
+    plan_complete = (not owed_files) and has_shipper
     result = {
         "task_id": task_id,
         "submitted": True,
@@ -7575,6 +7774,9 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         # v2.2.304. The plan is complete only when the brief is covered.
         "plan_complete": plan_complete,
         "owed_files": owed_files,
+        # v2.2.345. The two facts the plan path is judged on, named so the
+        # model can see what is missing without guessing.
+        "has_shipper": has_shipper,
         "note": (
             f"plan submitted: {len(created)} subtasks, "
             f"{len(dispatched)} dispatched, {len(deferred)} deferred, "
@@ -7582,13 +7784,23 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         ),
     }
     if not plan_complete:
-        result["note"] += (
-            " The brief still owes %d file(s): %s. Call submit_plan again "
-            "with a piece for each of them (a BATCH is accepted while "
-            "files are still owed). The shippable piece (final: true) "
-            "must come in your LAST batch."
-            % (len(owed_files), ", ".join(owed_files))
-        )
+        if owed_files:
+            result["note"] += (
+                " The brief still owes %d file(s): %s. Call submit_plan again "
+                "with a piece for each of them (a BATCH is accepted while "
+                "files are still owed). The shippable piece (final: true) "
+                "must come in your LAST batch."
+                % (len(owed_files), ", ".join(owed_files))
+            )
+        else:
+            result["note"] += (
+                " The plan covers the brief's files, but it has NO shippable "
+                "piece (final: true), so the job cannot be handed over. Call "
+                "submit_plan again with a single piece marked final: true "
+                "(the Integrator's assembly piece, or the single worker's if "
+                "there is no integration). That piece owns no file of the "
+                "set, so it may come in a batch of its own."
+            )
     # v2.2.162: when the task id was FILLED IN from the job the role is
     # planning for, the answer says so. A plan that lands on a job the
     # model did not name must not look like a plan the model chose.

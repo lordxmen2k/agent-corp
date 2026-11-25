@@ -17943,3 +17943,190 @@ rule matches **array literals and index access in real code**, and the
 real, QC-passed `lumigreet-web-app` reference alone produces eight false
 positives. Widening the scan needs the pattern taught about code first,
 and that is its own change.
+
+### 11.19 The review loop, fixed (2026-11-25)
+
+**THE LADDER MEASURED THE REVIEW LOOP, AND THE REVIEW LOOP DID NOT
+WORK.** The difficulty ladder ran three briefs -- one file, three files,
+six files -- on the shipping build, and the score was not the interesting
+part. The interesting part was what the company DID while the job was
+being reviewed:
+
+* the MEDIUM job's piece count went from **3 to 12**;
+* the HARD job's piece count reached **25** for six files;
+* the MEDIUM job sat in `qc_review` for **55 minutes** with every
+  declared file on disk and every file QC-passed, and it could not ship.
+
+The ladder's own report said the cause was "a reviewer enforcing a
+contract the customer never gave". **THE REVIEWER WAS NOT THE CAUSE. THE
+REVIEWER WAS THE VICTIM.** Every one of those pieces was driven by the
+kernel, and every one of them drove a piece that did not deserve it.
+
+So this release fixes the loop itself. Five defects, one story, all
+traced to a line of the kernel and not to a prompt.
+
+#### 11.19.1 THE ZOMBIE PIECE
+
+**A PIECE IN `running` MEANS A WORKER IS ON IT.** When the turn that was
+on it ends, that is no longer true, and the piece has to LEAVE
+`running`.
+
+Live proof -- the Beacon & Form eval job (`c7bee7d6`), measured on the
+build that ships, 2026-11-24. The Programmer's turn ran out of its 900 s
+model budget and ended -- and the piece it was working on stayed
+`running` for ever. That piece was a zombie, and every gate in the
+product agreed that the job was fine:
+
+* the **delivery gate** refuses to ship a job with a piece QC has not
+  ruled on -- and this piece was never going to be ruled on;
+* the **stall watchdog** looks for a running piece that has a file or a
+  declared path -- and this piece had neither, so the watchdog saw
+  nothing to do;
+* the job's phase was `qc_review`, so the watchdog's "a worker that never
+  produced a file" rule -- which reads the PHASE -- did not apply either.
+
+So nothing moved for 55 minutes. The run timed out with a complete,
+QC-passed deliverable on disk and a job that could not ship it. The
+company's own `/resume` route recovered it in 20 seconds, which is a
+fact about the RESCUE, not about the failure.
+
+**THE FIX.** `agent.py`: a turn that ends on the model budget now ends
+the way a NORMAL turn ends. The work is on disk -> the kernel hands it
+to the reviewer. The work is NOT on disk -> the piece is FAILED with the
+reason, and the COO is told to re-plan it. A failed piece is a piece the
+COO re-plans, and a job with a failed piece can still finish.
+
+**NOT ON EVERY TURN-END.** The provider-refusal paths leave the JOB
+parked (v2.2.145), and a parked job is resumed with its pieces intact.
+Failing a piece there would throw away the work the resume is about to
+pick up. The kernel settles the piece only where the worker is genuinely
+gone.
+
+#### 11.19.2 A REPLACEMENT INHERITS THE FILE OF THE PIECE IT REPLACES
+
+**THE PLAN DOES NOT HAVE TO REMEMBER THE PATH, AND THE MODEL CANNOT GET
+IT WRONG.** The COO's revision plan named the piece it replaced in
+`spec.revision_of` and did not repeat the output path. The kernel took
+the plan at its word: the new piece was created with NO output path and
+NO deliverable path.
+
+A piece with no path is a piece the kernel cannot handle. It:
+
+* OWNS NOTHING -- so the whole-set checks had no owner;
+* CANNOT BE HANDED OVER -- there is no file to give the reviewer;
+* IS INVISIBLE TO THE WATCHDOG -- no file, no declared path;
+* BLOCKS THE SHIP -- the delivery gate waits for a verdict on a piece
+  that can never be reviewed.
+
+**THE FIX.** `tools.py`: a replacement piece inherits the path of the
+piece it replaces, read by the ONE reader (`paths.piece_output_path`).
+
+#### 11.19.3 A PIECE WITH NO PATH OWNS NOTHING
+
+**A PIECE IS FAILED FOR ITS OWN DEFECT.** The ownership reader used to
+give the WHOLE declared set to any piece whose path the kernel could not
+read, on the grounds that guessing is the lesser risk. It is the GREATER
+risk, and the ladder proved it:
+
+* the Designer's piece ("Responsive offline stylesheet") had no output
+  path, so it owned all three declared files;
+* so the banned-word scan found `placeholder` in the **PROGRAMMER's**
+  HTML and failed the **DESIGNER** for it;
+* the Designer redid the stylesheet **three times** for a defect it did
+  not own, and the job's piece count went from three to thirteen.
+
+**THE FIX.** `tools.py`: a piece the kernel cannot read owns nothing. A
+finding that names a file is that file's problem, and the piece that
+SHIPS the set owns the set (v2.2.186). A piece that owns nothing is
+told about nothing -- which is true, and is what stops the revision
+loop.
+
+#### 11.19.4 A REFUSAL THAT CARRIES A WAY OUT MUST BE CORRECTABLE
+
+**THE TURN MUST NOT DIE ON THE CALL THAT CARRIES THE WAY OUT.** The
+agent's turn-stop rule ends the turn when a tool returns an idempotent
+answer that is NOT `correctable`. So a refusal that says *"call
+submit_plan again with ..."* and is marked not-correctable ends the turn
+on the very call that carries the way out, and the model never gets to
+act on it.
+
+Live proof -- `c7bee7d6`, again. The COO's closeout plan came back
+`already_submitted: true, correctable: false` with a note that said
+"the brief still owes 3 file(s): call submit_plan again with a piece for
+each of them". The kernel force-stopped the turn on that call, the COO
+never planned anything else, and the job sat there with the note unread
+until the run timed out.
+
+**THE FIX.** `tools.py`: the refusal's `correctable` flag now follows the
+CONSEQUENCE, not the error text. A refusal that names a way out -- files
+still owed, or a plan with no shippable piece -- is a correction, and a
+correction has to be actionable.
+
+#### 11.19.5 THE REFUSAL MUST STATE THE TRUTH
+
+**"THE BRIEF DECLARES 3 FILES AND THEY ARE STILL OWED" WAS A FALSE
+STATEMENT.** The count in that sentence was the number of files the brief
+DECLARED, not the number still owed. So a job whose three declared files
+were all on disk, and all QC-passed, was told that three files were still
+owed -- and the COO, which could not guess what was actually missing,
+planned the wrong thing.
+
+**THE FIX.** `tools.py`: the way-out text is written by ONE reader
+(`paths.owed_declared_files`), names the files that are ACTUALLY owed,
+and says plainly when there are none.
+
+#### 11.19.6 A PLAN WITHOUT A SHIPPABLE PIECE IS NOT COMPLETE
+
+**"EVERY FILE HAS AN OWNER" IS NOT "THE JOB CAN BE HANDED OVER".** The
+CEO is woken by "every FINAL piece has passed", and the delivery gate
+asks for the final pieces. A plan that covers the brief but names no
+shippable piece produces a job that can never be handed to the customer
+-- and the kernel said nothing about it.
+
+Live proof -- `c7bee7d6`, again. The reconciler dropped the job's ONLY
+shippable piece ("dropped by the current plan") when a revision plan
+replaced it, and no later plan carried one. The kernel reported *"plan
+submitted: 1 subtasks, 1 dispatched, 0 deferred, 0 refused"* and
+*"plan_complete: true"*, and the job sat in `qc_review` for 55 minutes
+with every file on disk and passed.
+
+**THE FIX.** `tools.py`: the plan's completeness now has two facts, read
+by one reader (`_what_the_job_still_needs`): the files the brief still
+owes, and whether the plan names a shippable piece. A plan that covers
+the files but ships nothing is NOT complete, and the note says exactly
+what is missing.
+
+#### 11.19.7 THE SIX BRIEFS THAT DISAGREED WITH THEIR OWN RUBRIC
+
+**THE KNOWN LIST IS EMPTY.** Six briefs in the set predated the ladder
+and still disagreed with their own rubric: `bolt-brand-voice` (300 in the
+prose, 400 in the rubric), `reconcile-wallet-docs` (300/400),
+`pawpal-emails` (300/350), `tico-logo` (none/400),
+`miratent-translation` (none/100) and `neuragreet-system-spec`
+(none/800). Every one of them is a case where a worker that followed the
+brief EXACTLY could be failed for breaking a rule the brief never gave
+it.
+
+Their prose now states the floor their rubric already enforced. **THE
+RUBRIC DID NOT MOVE** -- a correction moves a check TOWARD the brief,
+never a bar the brief set -- and the reference deliverables still score
+1.000, because they already satisfied the floors the rubrics demanded.
+The list stays in `evals/tests/test_the_brief_says_what_its_rubric_gates_on.py`
+because it is the gate: a brief that breaks the rule again goes back on
+it, and the test fails until the list says so.
+
+#### 11.19.8 Measured
+
+`agentkernel/tests/test_v2345_the_review_loop.py` -- **12 checks, 9 of
+them fail on the pre-fix tree (v2.2.344), on the assertion and not on
+an import**: the replacement does not inherit the file, the path-less
+piece still owns the whole set, the refusal still claims files on disk
+are owed and is still not correctable, the plan without a shippable
+piece is still called complete, the watchdog still cannot see the
+dropped worker, and the turn that ran out of budget still leaves its
+piece `running`.
+
+The three that pass on both trees are the ones that must not change: a
+piece that owns a file still owns it, a worker that started five seconds
+ago is not a dropped worker, and a plan that covers the brief AND names a
+shippable piece is still complete.

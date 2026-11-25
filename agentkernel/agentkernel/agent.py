@@ -2980,9 +2980,50 @@ class Agent:
                     )
                     # v2.2.267. The turn ran out of TIME, not out of
                     # ideas, and it says so.
-                    return self._end_turn_with_reason(
+                    _budget_reason = (
                         f"the turn used its whole {turn_budget:.0f}s model "
                         f"budget ({max_retries} attempts)")
+                    # v2.2.345. A TURN THAT ENDS MUST NOT LEAVE ITS PIECE
+                    # RUNNING.
+                    #
+                    # The turn ran out of TIME and returned from inside the
+                    # model loop -- so it never reached the end-of-turn
+                    # gates below (the hand-over gate, the force-progress
+                    # gate, the piece recovery). The piece it was working
+                    # on stayed `running`, and a piece in `running` means
+                    # "a worker is on it".
+                    #
+                    # Live proof -- the Beacon & Form eval job (c7bee7d6),
+                    # measured 2026-11-24: the Programmer's turn ran out
+                    # of its 900 s budget, its piece stayed `running`, and
+                    # the job sat in qc_review for 55 minutes. The
+                    # delivery gate refused to ship (a piece QC has not
+                    # ruled on) and the stall watchdog saw nothing to do
+                    # (a running piece with no file and no declared path),
+                    # so nothing moved -- with a complete, QC-passed
+                    # deliverable sitting on disk.
+                    #
+                    # So the turn ends the SAME way a normal turn ends:
+                    # the work is on disk -> the kernel hands it to the
+                    # reviewer; the work is NOT on disk -> the piece is
+                    # failed with the reason, so the COO re-plans it.
+                    try:
+                        _handed = await self._hand_off_code_deliverable(event)
+                    except Exception:  # noqa: BLE001
+                        log.exception("could not hand over the deliverable "
+                                      "of %s after the budget ran out",
+                                      str(self.current_subtask_id or "")[:8])
+                        _handed = False
+                    if not _handed:
+                        try:
+                            await self._settle_a_piece_left_running(
+                                _budget_reason, new_messages)
+                        except Exception:  # noqa: BLE001
+                            log.exception("could not settle the piece %s left "
+                                          "running by the budget",
+                                          str(self.current_subtask_id or "")[:8])
+                    return self._end_turn_with_reason(
+                        _budget_reason, new_messages=new_messages)
                 # All retries exhausted
                 self._set_state("waiting", f"model call failed after {max_retries} attempts: {last_err}")
                 await self._ping_user(f"model call failed for {self.config.role} after retries", str(last_err)[:200] if last_err else "")
@@ -4820,8 +4861,103 @@ class Agent:
             turn_outcome=str(self._turn_outcome or ""),
         )
 
+    async def _settle_a_piece_left_running(self, reason: str,
+                                           new_messages: list[Any]) -> str:
+        """A TURN THAT ENDS MUST NOT LEAVE ITS PIECE RUNNING.
+
+        v2.2.345. THE ZOMBIE PIECE.
+
+        A piece in ``running`` means "a worker is on it". When the turn
+        that was on it ends -- and does NOT hand the deliverable over --
+        that is no longer true, and the piece must LEAVE ``running``.
+        Otherwise it is a zombie: the delivery gate refuses to ship a job
+        with a piece QC has not ruled on, and the piece will never be
+        ruled on, because nobody is working on it.
+
+        Live proof -- the Beacon & Form eval job (``c7bee7d6``), measured
+        2026-11-24. The Programmer's turn ran out of its 900 s model
+        budget and ended; its piece stayed ``running``; the job sat in
+        ``qc_review`` for 55 minutes with every declared file on disk and
+        QC-passed, and the run timed out with a deliverable nobody could
+        ship.
+
+        So the piece is FAILED here, with the reason, and the COO is told
+        to re-plan it. A failed piece is a piece the COO re-plans, and a
+        job with a failed piece can still finish.
+
+        The piece is NOT failed when the hand-over owns it (it is with
+        the reviewer, or its file is already on record) -- the kernel does
+        not touch a piece that somebody else is working on.
+        """
+        from .task import SubtaskState
+        if self.config.role not in self._DELIVERABLE_ROLES:
+            return ""
+        if not self.current_subtask_id:
+            return ""
+        try:
+            piece = self.tasks.get_subtask(self.current_subtask_id)
+        except Exception:  # noqa: BLE001
+            piece = None
+        if piece is None:
+            return ""
+        try:
+            state = str(getattr(piece.state, "value", piece.state) or "")
+        except Exception:  # noqa: BLE001
+            state = ""
+        if state != "running":
+            # The hand-over owns it: the piece is with the reviewer.
+            return ""
+        if str(getattr(piece, "deliverable_path", "") or ""):
+            # The hand-over owns it: the file is already on record.
+            return ""
+        note = ("the turn ended and the deliverable was never handed over: "
+                + str(reason or "the worker stopped"))
+        try:
+            piece.transition(SubtaskState.FAILED, by="harness", note=note)
+            self.tasks.save_subtask(piece)
+        except Exception:  # noqa: BLE001
+            log.exception("could not fail the piece %s left running",
+                          str(self.current_subtask_id or "")[:8])
+            return ""
+        try:
+            self.bus.crutch_counters["piece_failed_no_handover"] = (
+                self.bus.crutch_counters.get("piece_failed_no_handover", 0) + 1)
+        except Exception:  # noqa: BLE001
+            pass
+        log.warning(
+            "piece left running by a turn that ended: %s -- failing %s so "
+            "the COO can re-plan it (%s)",
+            self.config.role, str(self.current_subtask_id or "")[:8], reason)
+        try:
+            from .message import Message, MessageKind
+            new_messages.append(Message.new(
+                from_role="HARNESS",
+                to_role="COO",
+                kind=MessageKind.REQUEST,
+                body={
+                    "text": (
+                        f"PIECE FAILED -- a new plan is needed for task "
+                        f"{self.current_task_id}. The piece "
+                        f"\"{getattr(piece, 'title', '')}\" was dispatched to "
+                        f"{getattr(piece, 'assigned_to', '')} and the worker "
+                        f"never handed the deliverable over: {note} "
+                        "Re-plan it (a fresh piece, or a role that can "
+                        "serve it)."),
+                    "task_id": self.current_task_id,
+                    "subtask_id": str(getattr(piece, "id", "")),
+                    "failed_piece": True,
+                },
+                task_id=self.current_task_id,
+                company_id=self.config.company_id,
+            ))
+        except Exception:  # noqa: BLE001
+            log.exception("could not tell the COO about the piece that "
+                          "was left running")
+        return "failed"
+
     def _end_turn_with_reason(self, reason: str,
-                              outcome: str = "") -> _ActResult:
+                              outcome: str = "",
+                              new_messages: list[Any] | None = None) -> _ActResult:
         """End this turn, and say WHY -- and what happens to the request.
 
         v2.2.267. A turn the kernel ended on purpose is not a stuck
@@ -4858,7 +4994,11 @@ class Agent:
         self._turn_stop_reason = str(reason or "")
         self._turn_outcome = str(outcome or "")
         return _ActResult(
-            new_messages=[], task_complete=False,
+            # v2.2.345. The messages the turn produced belong to the turn.
+            # The old code dropped them, so the message that explained WHY
+            # a piece was failed never reached the COO that has to re-plan
+            # it.
+            new_messages=list(new_messages or []), task_complete=False,
             turn_stop_reason=self._turn_stop_reason,
             turn_outcome=self._turn_outcome,
         )

@@ -665,6 +665,13 @@ DELIVERABLE_RISK_COUNTERS = frozenset({
     # re-dispatched the piece) and the job was STILL in trouble: this
     # is exactly the shape the risk counter is for.
     "piece_failed_no_work",
+    # v2.2.345: a piece was left RUNNING by a turn that ended without
+    # handing the deliverable over, so the kernel failed it so the COO can
+    # re-plan it. It is the same shape as "piece_failed_no_work" -- the
+    # kernel stopped a stall and the job's plan changed -- so it is an
+    # INTERVENTION, and an intervention is registered here rather than
+    # invented at the call site.
+    "piece_failed_no_handover",
     # v2.2.146: a piece was FAILED because the deliverable is a SET and
     # the kernel asked for the missing files too many times without
     # getting them. The kernel tried (it named the missing file, by
@@ -4816,6 +4823,13 @@ class MessageBus:
             # still not on disk.
             "explore_instead_of_write": 0,
             "piece_failed_no_work": 0,
+            # v2.2.345: a turn that ended (the model budget ran out) left
+            # its piece RUNNING, and a piece in "running" is a zombie: the
+            # delivery gate refuses to ship the job and the stall watchdog
+            # sees nothing to do. The kernel failed it so the COO can
+            # re-plan it. REGISTERED here: an unregistered counter is
+            # dropped by the loader and its count resets on every restart.
+            "piece_failed_no_handover": 0,
             # v2.2.173: the hand-over of the file the QC rejected was
             # refused three times and the worker never redid the work, so
             # the piece was failed and the COO was told to re-plan it. It

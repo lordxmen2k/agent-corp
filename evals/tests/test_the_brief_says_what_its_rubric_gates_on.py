@@ -31,15 +31,24 @@ WHAT IT CHECKS
    a brief that breaks the rule makes it fail with the new name in the
    message. A known problem that cannot grow and cannot be forgotten.
 
-WHY THE KNOWN LIST IS NOT EMPTY
+WHY THE KNOWN LIST IS EMPTY NOW
 
-Six briefs in the set predate the ladder and still disagree with their own
-rubric. They are listed, with the reason, in ``KNOWN``. Moving their prose
-would change what those briefs measure, and several of them are in reports
-that have already shipped -- so the fix belongs to a release that re-measures
-them, not to a release that is measuring something else. Leaving them
-unlisted would be worse than leaving them broken: the point of the list is
-that the debt is visible.
+It was not empty. Six briefs in the set predated the ladder and still
+disagreed with their own rubric: ``bolt-brand-voice`` (300 in the prose,
+400 in the rubric), ``reconcile-wallet-docs`` (300/400), ``pawpal-emails``
+(300/350), ``tico-logo`` (none/400), ``miratent-translation`` (none/100)
+and ``neuragreet-system-spec`` (none/800). Every one of them is a case
+where a worker that followed the brief EXACTLY could be failed for
+breaking a rule the brief never gave it.
+
+v2.2.345 moved their prose to the floor their rubric already enforced.
+The rubric did not move -- a correction moves a check TOWARD the brief,
+never a bar the brief set -- and the reference deliverables still score
+1.000, because they already satisfied the floors the rubrics demanded.
+
+The list stays in the file because it is the gate. A brief that breaks
+the rule again goes back on it, and this test fails until the list says
+so. An empty list is a claim, and the claim is checked.
 
 This test FAILS on the tree before the ladder's briefs were fixed, on
 assertions: ``ridgeline-standfirst`` had no word count in its prose, and
@@ -61,30 +70,16 @@ import rubric  # noqa: E402
 #: "At least 300 words." / "a ~350 word body" / "220 words or more"
 WORD_RE = re.compile(r"(\d[\d,]*)\s*[-–—]?\s*words?\b", re.IGNORECASE)
 
-#: The briefs whose prose still disagrees with their rubric, and why they are
-#: not moved here. Each entry names the number that has to move.
-KNOWN = {
-    "bolt-brand-voice":
-        "the prose says 'At least 300 words total.' and the rubric demands "
-        "400 -- the prose must say 400. Measured by live-report-all20.json.",
-    "reconcile-wallet-docs":
-        "the prose says 'At least 300 words.' and the rubric demands 400 -- "
-        "the prose must say 400. Measured by live-report-all20.json.",
-    "pawpal-emails":
-        "the prose says 'At least 300 words total across the three emails.' "
-        "and the rubric demands 350 -- the prose must say 350. Measured by "
-        "live-report-all20.json.",
-    "tico-logo":
-        "the prose states no word count at all and the rubric demands 400. "
-        "Measured by live-report-all20.json.",
-    "miratent-translation":
-        "the prose states no word count at all and the rubric demands 100. "
-        "Measured by live-report-all20.json.",
-    "neuragreet-system-spec":
-        "the prose states no word count at all and the rubric demands 800. "
-        "It is in SEVEN shipped reports, the FINAL one among them, so its "
-        "prose is the brief those reports measured.",
-}
+#: The briefs whose prose still disagrees with their rubric.
+#:
+#: v2.2.345. THE LIST IS EMPTY. The six briefs that were on it have had
+#: their prose moved to the floor their own rubric enforces -- the rubric
+#: already demanded those numbers, and the prose did not say them, so a
+#: worker that followed the brief exactly could be failed for breaking a
+#: rule it was never given. The list stays in the file because it is the
+#: gate: a brief that breaks the rule again goes back on it, and this
+#: test fails until the list says so.
+KNOWN: dict[str, str] = {}
 
 #: The ladder's briefs, and the facts their rubrics gate on.
 LADDER_FACTS = {

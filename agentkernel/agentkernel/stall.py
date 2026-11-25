@@ -408,6 +408,53 @@ def stalled_tasks(
                            if str(s.get("state")) == "running"
                            and (s.get("deliverable_path")
                                 or piece_output_path(s.get("spec") or {}))]
+                # v2.2.345. A RUNNING PIECE WITH NO FILE IS A DROPPED
+                # WORKER -- AND IN THIS PHASE NOTHING ELSE COVERS IT.
+                #
+                # The rule below ("a running piece that HAS a file means
+                # the worker wrote it and never handed it over") left the
+                # other case alone ON PURPOSE, because "the in_progress
+                # rule already covers it". It does not: that rule reads
+                # the PHASE, and a job whose phase has moved on to
+                # qc_review is covered by nothing at all.
+                #
+                # Live proof -- the Beacon & Form eval job (c7bee7d6),
+                # measured 2026-11-24: the job sat in qc_review with one
+                # piece `running`, with no deliverable path and no declared
+                # path. The delivery gate refused to ship (a piece QC has
+                # not ruled on) and this detector saw nothing to do, so
+                # the job sat for 55 minutes with a complete, QC-passed
+                # deliverable on disk and nobody able to ship it.
+                #
+                # So: a running piece with NO file and NO declared path is
+                # a worker that dropped its assignment. It is re-asked,
+                # measured by its OWN age (v2.2.201), so a worker that
+                # started a moment ago is never disturbed.
+                dropped = [s for s in parent_subs
+                           if str(s.get("state")) == "running"
+                           and not s.get("deliverable_path")
+                           and not piece_output_path(s.get("spec") or {})]
+                if dropped:
+                    _since = 0.0
+                    for s in dropped:
+                        try:
+                            _t = float(s.get("updated_at")
+                                       or s.get("created_at") or 0.0)
+                        except (TypeError, ValueError):
+                            _t = 0.0
+                        if _t:
+                            _since = max(_since, _t)
+                    _age = (now - _since) if _since else 0.0
+                    if _since and _age >= stall_seconds:
+                        out.append({
+                            "task_id": str(t.get("id") or ""),
+                            "phase": phase,
+                            "role": (str(dropped[0].get("assigned_to") or "")
+                                      or "QC"),
+                            "reason": "the worker dropped its assignment",
+                            "waited": waited,
+                            "redispatch_subtask": True,
+                        })
                 # v2.2.201. A PIECE THAT JUST STARTED IS NOT A STALL.
                 #
                 # This rule measured the age of the JOB's phase and

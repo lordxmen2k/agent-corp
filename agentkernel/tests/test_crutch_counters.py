@@ -64,6 +64,12 @@ class TestCrutchCounters(unittest.TestCase):
             "piece_correction_given",
             "piece_redispatched",
             "piece_failed_no_work",
+            # v2.2.345: a turn that ended (the model budget ran out) left
+            # its piece RUNNING, and a piece in "running" is a zombie: the
+            # delivery gate refuses to ship the job and the stall watchdog
+            # sees nothing to do. The kernel failed it so the COO can
+            # re-plan it -- the same shape as "piece_failed_no_work".
+            "piece_failed_no_handover",
             # v2.2.246: a tool call that left the piece's file exactly as
             # it was. The kernel said so in the tool result, and the turn
             # no longer counted as progress.

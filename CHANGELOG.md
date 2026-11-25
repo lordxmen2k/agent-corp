@@ -3985,6 +3985,114 @@ the 4 fail on the pre-fix tree** (`7bb6084`), and all three are
 | the response carries the queue wait | FAIL: the response has no `queued_seconds` | pass |
 | the model's own time is still charged | pass | pass |
 
+## v2.2.345 -- THE REVIEW LOOP -- 2026-11-25
+
+**THE LADDER MEASURED THE REVIEW LOOP, AND THE REVIEW LOOP DID NOT WORK.**
+The difficulty ladder ran three briefs -- one file, three files, six files --
+on the shipping build. The MEDIUM job's piece count went from **3 to 12**; the
+HARD job's reached **25** for six files; and the MEDIUM job sat in `qc_review`
+for **55 minutes** with every declared file on disk and every file QC-passed,
+and it could not ship.
+
+The ladder's report blamed a reviewer enforcing a contract the customer never
+gave. **THE REVIEWER WAS NOT THE CAUSE. THE REVIEWER WAS THE VICTIM.** Every
+one of those pieces was driven by the kernel, and every one of them drove a
+piece that did not deserve it. Five defects, one story, all traced to a line
+of the kernel and not to a prompt. The long form is [11.19] in the spec.
+
+- **A PIECE IN `running` MEANS A WORKER IS ON IT.** The Programmer's turn ran
+  out of its 900 s model budget and ended; its piece stayed `running` for
+  ever. The delivery gate refuses to ship a job with a piece QC has not ruled
+  on, and the stall watchdog looks for a running piece that has a file or a
+  declared path -- so both gates said the job was fine while nothing could
+  move. A turn that ends now ends the way a NORMAL turn ends: the work is on
+  disk -> the kernel hands it to the reviewer; the work is NOT on disk -> the
+  piece is failed with the reason and the COO is told to re-plan it. The
+  provider paths are NOT touched: a parked job is resumed with its pieces
+  intact (v2.2.145).
+- **A REPLACEMENT INHERITS THE FILE OF THE PIECE IT REPLACES.** The COO's
+  revision plan named the piece it replaced and did not repeat the output
+  path, so the new piece was created with NO path at all -- and a piece with
+  no path owns nothing, cannot be handed over, is invisible to the watchdog
+  and blocks the ship. The kernel now reads the path from the ONE reader
+  (`paths.piece_output_path`), so the model cannot get it wrong.
+- **A PIECE WITH NO PATH OWNS NOTHING.** The ownership reader used to give the
+  WHOLE declared set to any piece whose path the kernel could not read. The
+  Designer's piece had no path, so it owned all three files, so the banned
+  word in the PROGRAMMER's HTML failed the DESIGNER -- and the Designer redid
+  the stylesheet three times for a defect it did not own. A finding that
+  names a file is that file's problem; the piece that SHIPS the set owns the
+  set (v2.2.186).
+- **A REFUSAL THAT CARRIES A WAY OUT MUST BE CORRECTABLE.** The COO's closeout
+  plan came back `already_submitted: true, correctable: false` with a note
+  that said "call submit_plan again with a piece for each of them". The
+  turn-stop rule ended the turn ON THE CALL THAT CARRIED THE WAY OUT, so the
+  COO never acted on it. The flag now follows the CONSEQUENCE, not the error
+  text.
+- **THE REFUSAL MUST STATE THE TRUTH.** "This job's brief declares 3 file(s)
+  and they are still owed" was false whenever the files were on disk: the
+  count was the number DECLARED, not the number OWED. One reader now writes
+  that sentence, and it names the files that are actually owed.
+- **A PLAN WITHOUT A SHIPPABLE PIECE IS NOT COMPLETE.** The CEO is woken by
+  "every FINAL piece has passed" and the delivery gate asks for the final
+  pieces, so a plan that covers the brief and names no shippable piece
+  produces a job that can never be handed over -- and the kernel said
+  "plan_complete: true" while it happened. Completeness now has two facts,
+  read by one reader, and the note says what is missing.
+- **THE KNOWN LIST IS EMPTY.** Six briefs predated the ladder and still
+  disagreed with their own rubric -- `bolt-brand-voice` (300/400),
+  `reconcile-wallet-docs` (300/400), `pawpal-emails` (300/350), `tico-logo`
+  (none/400), `miratent-translation` (none/100) and `neuragreet-system-spec`
+  (none/800). Their prose now states the floor their rubric already
+  enforced; **the rubric did not move**, and all 41 reference deliverables
+  still score 1.000. The list stays as the gate: a brief that breaks the
+  rule again goes back on it.
+
+**Measured.**
+
+`agentkernel/tests/test_v2345_the_review_loop.py` -- **9 of the 12 fail on the
+pre-fix tree** (`8460270`), and every one of them is an `AssertionError` that
+names the defect -- not an import and not an error:
+
+| test | pre-fix | fixed |
+|---|---|---|
+| a replacement inherits the file it replaces | FAIL: the piece owns no file | pass |
+| a piece with no path owns nothing | FAIL: it owns `alpha.html` | pass |
+| a piece that owns a file still owns it | pass | pass |
+| the refusal does not claim files on disk are owed | FAIL: "they are still owed" | pass |
+| the refusal names the files actually owed | FAIL: `beta.css` is not named | pass |
+| a refusal that carries a way out is correctable | FAIL: `correctable` is False | pass |
+| a plan with no shippable piece is not complete | FAIL: `plan_complete` is True | pass |
+| the note says what the plan is missing | FAIL: no `final: true` in the note | pass |
+| a plan with a shippable piece is complete | FAIL: no `has_shipper` | pass |
+| a running piece with no file is a stall | FAIL: nothing was reported | pass |
+| a piece that just started is not a stall | pass | pass |
+| a turn that ran out of budget leaves no zombie | FAIL: the piece is still `running` | pass |
+
+The three that pass on both trees are the ones that must not change: a piece
+that owns a file still owns it, a worker that started five seconds ago is not
+a dropped worker, and a plan that covers the brief AND names a shippable piece
+is still complete.
+
+**THE MEASUREMENT IS WRITTEN BY A SCRIPT, AND THE SCRIPT HAS ITS OWN TESTS.**
+`scripts/finalize_review_loop.py` reads the runner's part files and the on-disk
+captures and writes the report. It holds the two rules this project keeps
+meeting: **A MISSING MEASUREMENT IS NOT A ZERO** -- a brief with no part file
+is a gap, and a gap is written as a gap -- and **BOTH NUMBERS TRAVEL
+TOGETHER** -- the runner's number, which scores a job only once it has
+SHIPPED, and the on-disk number, which scores what the company actually
+produced, are different numbers, and a row that states one without the other
+hides something. `evals/tests/test_finalize_review_loop.py` runs the script
+against a temp directory and reads what it wrote. Its fixture is the RUNNER's
+own row shape, so a change in what the runner writes breaks the test instead
+of quietly emptying a dimension.
+
+Its own test found a defect in the writer on the first run: the script wrote
+the report and then **crashed on the line that said where it put it**, because
+it assumed the report always lives inside the repo. A script whose exit code
+lies about a write that already happened is a broken script. That is fixed, and
+the fix stays covered by the test that found it.
+
 ## The difficulty ladder -- three graded briefs, run live -- 2026-11-24
 
 **A BENCHMARK THAT ONLY MEASURES WHETHER THE ANSWER IS CORRECT CANNOT
