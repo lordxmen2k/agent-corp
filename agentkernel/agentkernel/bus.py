@@ -32,6 +32,7 @@ from .paths import (REJECTION_STILL_OWES, _STALE_NOTES_HEAD,
                     piece_spec, reviewer_notes_only,
                     replacement_plan_payload, the_rejection_of_a_piece)
 from .budgets import max_stall_reasks as _max_stall_reasks
+from .budgets import max_stall_noops as _max_stall_noops
 # v2.2.316. THE READER OF "DO THESE NOTES NAME A DEFECT". A verdict that
 # names none is not wrapped around the kernel's own sentence: a hollow
 # verdict must not come back wearing the kernel's clothes.
@@ -2110,6 +2111,8 @@ class MessageBus:
                         await self._fail_stalled_task(task_id, role, tries)
                         continue
                     published = False
+                    _settled_before = int(self._stall_settled.get(task_id, 0)
+                                          or 0)
                     try:
                         published = await self._publish_stall_recovery(
                             task_id, role, item.get("reason", ""),
@@ -2120,21 +2123,72 @@ class MessageBus:
                     except Exception:  # noqa: BLE001
                         log.exception("stall watchdog: could not re-ask %s for %s",
                                       role, task_id[:8])
+                    _settled_after = int(self._stall_settled.get(task_id, 0)
+                                         or 0)
+                    if not published and _settled_after > _settled_before:
+                        # v2.2.347. THE RECOVERY CHANGED THE STATE OF THE
+                        # STUCK THING, SO THIS IS NOT A NO-OP.
+                        #
+                        # The piece that was running is not running any
+                        # more, so the job is no longer waiting for a
+                        # worker that is not there, and the delivery gate
+                        # can stop refusing it. The budget is NOT charged
+                        # -- a settle asks nobody anything, and the
+                        # v2.2.84 rule says a job must not pay for an ask
+                        # that asked nobody.
+                        self._stall_reasked[task_id] = _time.time()
+                        continue
                     if not published:
-                        # The watchdog DETECTED a stall and the recovery
-                        # found nothing to act on. That is a
-                        # contradiction, and it must be visible: the
-                        # log must not say it re-asked somebody when it
-                        # did not.
+                        # v2.2.347. A DETECTION THAT CANNOT ACT IS A
+                        # STALL OF ITS OWN -- AND IT MUST END IN A STATE.
+                        #
+                        # The old line continued: no backoff, no count, no
+                        # state. The watchdog detected the same stall
+                        # every thirty seconds for the rest of the job's
+                        # life, and the job could neither ship nor fail.
+                        #
+                        # Live proof -- the Beacon & Form eval job
+                        # (aaac9fdc), measured on the build that ships,
+                        # 2026-11-25: the job entered in_progress at
+                        # 08:12:02, the watchdog detected the stall at
+                        # 08:52:06, and it detected it twenty-five more
+                        # times before the runner gave up at 09:04:45.
+                        # Every one of them published nothing, and the job
+                        # ran out its hour with every declared file on
+                        # disk and no way to ship.
+                        #
+                        # The re-ask budget could not have stopped it:
+                        # that budget counts the re-asks that HAPPENED,
+                        # and a recovery that published nothing is not
+                        # one. So the detection has its OWN cap, and
+                        # reaching it ENDS THE JOB -- a failed job with a
+                        # reason is a reportable outcome, and a job that
+                        # hangs is a silent one.
+                        noops = int(self._stall_noop_count.get(task_id, 0)) + 1
+                        self._stall_noop_count[task_id] = noops
+                        # The backoff applies here too: the watchdog must
+                        # not spend the whole life of the job shouting
+                        # at a wall.
+                        self._stall_reasked[task_id] = _time.time()
+                        cap = _max_stall_noops()
                         log.warning(
                             "stall watchdog: task %s owes %s a re-ask but "
-                            "nothing was published; the budget was NOT "
-                            "charged",
-                            task_id[:8], role)
+                            "nothing was published (attempt %d of %d)",
+                            task_id[:8], role, noops, cap)
+                        if noops >= cap:
+                            await self._fail_stalled_task(
+                                task_id, role, tries,
+                                because=("the kernel could not re-ask "
+                                         "anybody: the recovery found "
+                                         "nothing to act on"))
+                            self._stall_noop_count[task_id] = 0
                         continue
                     self._stall_reasked[task_id] = _time.time()
                     self.count_crutch("stall_recovery_redelegate", task_id)
                     self._stall_reask_count[task_id] = tries + 1
+                    # v2.2.347. A recovery that ACTED resets the no-op
+                    # count: the job is moving again.
+                    self._stall_noop_count[task_id] = 0
                     # v2.2.69: persist the count. It was in memory, so a
                     # restart reset it and the cap was not a cap: a job
                     # that cannot finish was re-asked forever, and it
@@ -4002,6 +4056,54 @@ class MessageBus:
                 })
         return out
 
+    def _settle_an_orphan_piece(self, task_id: str, sub: Any) -> bool:
+        """Drop a piece the plan does not own and nobody is working on.
+
+        v2.2.347. A piece in ``running`` that the current plan does not
+        name, and that has produced no hand-over, is an orphan with
+        nobody on it. The watchdog found it -- that is why it is here --
+        and the plan filter will not let the recovery re-ask it. So the
+        kernel drops it, the way the reconciler drops the pieces a plan
+        dropped: the piece is superseded, with the reason on its
+        history.
+
+        The job is then free to ship what it has, or to fail, and the
+        delivery gate stops refusing it for a piece that nobody is
+        working on.
+        """
+        try:
+            from .task import SubtaskState
+            state = str(getattr(sub.state, "value", sub.state) or "")
+            if state != "running":
+                return False
+            was = state
+            sub.state = SubtaskState.SUPERSEDED
+            sub.updated_at = time.time()
+            history = getattr(sub, "history", None)
+            if isinstance(history, list):
+                history.append({
+                    "at": time.time(), "from": was, "to": "superseded",
+                    "by": "kernel",
+                    "note": ("dropped by the current plan: the worker "
+                             "produced no file and the plan does not own "
+                             "this piece, so nobody is working on it"),
+                })
+            store = getattr(self, "_task_store", None)
+            if store is not None:
+                store.save_subtask(sub)
+            log.warning(
+                "stall watchdog: the piece %s is running, the plan does not "
+                "name it and the worker produced no file -- dropping it so "
+                "the job is not waiting for a worker that is not there",
+                str(getattr(sub, "id", ""))[:8])
+            self._stall_settled[task_id] = (
+                int(self._stall_settled.get(task_id, 0) or 0) + 1)
+            return True
+        except Exception:  # noqa: BLE001
+            log.exception("stall watchdog: could not drop the orphan piece %s",
+                          str(getattr(sub, "id", ""))[:8])
+            return False
+
     async def _publish_stall_recovery(self, task_id: str, role: str,
                                        reason: str = "",
                                        redispatch: bool = False,
@@ -4161,6 +4263,56 @@ class MessageBus:
                 # so we keep the strict rule -- exactly as the
                 # reconciler does.
                 if plan_ids is not None and str(s.id) not in plan_ids:
+                    # v2.2.347. A PIECE THE PLAN DOES NOT OWN, THAT
+                    # NOBODY IS WORKING ON, IS AN ORPHAN -- AND IT IS
+                    # SETTLED HERE.
+                    #
+                    # The plan filter below exists to stop the watchdog
+                    # working against the locked plan: a piece the plan
+                    # does not name is left over, and re-asking it steals
+                    # a worker from the job that is actually waiting.
+                    #
+                    # But a RUNNING piece that has produced no file and
+                    # that the plan does not own is a different animal:
+                    # nobody is working on it (the watchdog is here
+                    # because of it), it has been stuck for the stall
+                    # window, and a piece in `running` blocks the
+                    # delivery gate ("a piece QC has not ruled on") for
+                    # ever. So the job can neither ship nor fail -- and
+                    # the recovery cannot re-ask it, because the plan
+                    # filter says no.
+                    #
+                    # Live proof -- the Beacon & Form eval job
+                    # (aaac9fdc), measured on the build that ships,
+                    # 2026-11-25: the Programmer's piece d6801308 was
+                    # running with no hand-over, the plan did not name
+                    # it, so the recovery published nothing -- and it
+                    # published nothing again every thirty seconds for
+                    # the last thirteen minutes of the job's hour. The
+                    # job sat in in_progress with every declared file on
+                    # disk until the runner gave up on it.
+                    #
+                    # So the piece is SETTLED: it is dropped, the way the
+                    # reconciler drops the pieces a plan dropped. The
+                    # file it may have written stays where it is; what
+                    # matters is that the job is no longer waiting for a
+                    # worker that is not there.
+                    if (_sstate == "running"
+                            and plan_cutoff
+                            and not str(getattr(s, "deliverable_path", "")
+                                       or "")):
+                        # v2.2.347. A SETTLE IS NOT A RE-ASK.
+                        #
+                        # The budget counts the re-asks that HAPPENED
+                        # (v2.2.84), and a settle asks nobody anything, so
+                        # the recovery still reports "nothing was
+                        # published" and the job is not charged. What it
+                        # DID do is change the state of the stuck thing,
+                        # and the watchdog is told that separately -- the
+                        # two facts have different consequences, so they
+                        # are two facts.
+                        self._settle_an_orphan_piece(task_id, s)
+                        continue
                     orphanable = (getattr(plan_reconcile, "ORPHANABLE", ())
                                   if plan_reconcile is not None else ())
                     if not plan_cutoff or _sstate not in orphanable:
@@ -5098,6 +5250,28 @@ class MessageBus:
         # a task. The watchdog had no cap, so a worker that could not
         # produce its file was re-asked forever and the job hung.
         self._stall_reask_count: dict[str, int] = {}
+
+        # v2.2.347. HOW MANY TIMES THE WATCHDOG DETECTED A STALL IT COULD
+        # NOT ACT ON.
+        #
+        # The re-ask budget counts the re-asks that HAPPENED, so a
+        # recovery that published nothing was never counted -- and the
+        # watchdog detected the same stall every thirty seconds for the
+        # rest of the job's life without ever reaching the cap. This
+        # counter is the cap for THAT case, and it is durable for the
+        # same reason the others are: a cap that resets on a restart is
+        # not a cap.
+        self._stall_noop_count: dict[str, int] = {}
+
+        # v2.2.347. HOW MANY TIMES A RECOVERY CHANGED THE STATE OF A
+        # STUCK PIECE WITHOUT ASKING ANYBODY ANYTHING.
+        #
+        # Two facts, two consequences: the BUDGET counts the re-asks
+        # that happened (v2.2.84), and a settle is not one; the
+        # DETECTION CAP counts the times the kernel looked and found
+        # nothing it could do, and a settle is something it could do.
+        # So the counter is separate, and the watchdog reads it.
+        self._stall_settled: dict[str, int] = {}
 
         # v2.2.290. HOW MANY TIMES THE KERNEL HAS ASKED THE COO TO
         # RE-PLAN A JOB.
@@ -6452,6 +6626,12 @@ class MessageBus:
                     self._stall_reask_count[str(task_id)] = int(tries)
                 except (TypeError, ValueError):
                     continue
+            # v2.2.347. The no-op detections survive a restart too.
+            for task_id, tries in (state.get("stall_noop_count") or {}).items():
+                try:
+                    self._stall_noop_count[str(task_id)] = int(tries)
+                except (TypeError, ValueError):
+                    continue
             # v2.2.290. The re-plan asks are durable for the same
             # reason the stall re-asks are: a cap that resets on a
             # restart is not a cap.
@@ -6508,6 +6688,10 @@ class MessageBus:
                 #
                 # A cap that a restart resets is not a cap.
                 "stall_reask_count": self._stall_reask_count,
+                # v2.2.347. The no-op detections are durable for the same
+                # reason the re-asks are: a cap that resets on a restart
+                # is not a cap.
+                "stall_noop_count": self._stall_noop_count,
             }
             tmp = self._state_path.with_suffix(".tmp")
             with open(tmp, "w", encoding="utf-8") as f:

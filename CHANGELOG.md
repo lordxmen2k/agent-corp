@@ -4150,6 +4150,59 @@ the stall watchdog re-asked the COO at 07:16:01, 1097 s after the job
 stalled -- and the brief was still not finished inside the runner's
 window. Both facts are in the report.
 
+## v2.2.347 -- THE DEAD END MUST END -- 2026-11-25
+
+**THE LADDER MEASURED THE SHIPPING BUILD, AND THE MEDIUM BRIEF SCORED
+0.000.** The job was `aaac9fdc` -- Beacon & Form's offline invoice
+checker, a brief that declares three files -- and it ran for the full
+3600 s and shipped nothing. The SIMPLE brief on the same build scored
+1.000.
+
+The hour, in order: the COO planned six pieces for five files; two of
+them failed the deterministic check; the COO's re-plan was refused; the
+kernel took the job over and planned it ITSELF, naming ONE file of
+three; and then the stall watchdog detected the same stall twenty-six
+times, published nothing every time, and the job sat there until the
+runner gave up.
+
+**THREE DEAD ENDS, AND ONE RULE.** A path that ends without changing
+the state of the stuck thing is a dead end.
+
+* **A DETECTION THAT CANNOT ACT IS NOW A STALL OF ITS OWN.** It has
+  its own counter (`AGENT_STALL_MAX_NOOPS`), it backs off like any
+  other recovery, and reaching the cap **ENDS THE JOB**. The re-ask
+  budget could not have stopped it: that budget counts the re-asks that
+  HAPPENED, and a recovery that published nothing is not one -- so the
+  loop had no cap at all, and a job that could not be recovered hung for
+  ever.
+* **A PIECE MAY NOT DEPEND ON ITSELF.** The last shipper the job had
+  carried its own id in its own `depends_on`, because the resolver falls
+  back to the whole candidate list -- which includes the piece being
+  resolved. A piece that waits for itself can never be ready.
+* **A RUNNING ORPHAN THE PLAN DOES NOT OWN IS SETTLED.** The plan
+  filter stopped the watchdog re-asking it, so the recovery published
+  nothing; and a piece in `running` blocks the delivery gate for ever.
+  The recovery now drops it, the way the reconciler drops the pieces a
+  plan dropped.
+* **AND THE SETTLE IS NOT A RE-ASK.** Two contracts meet in that one
+  place, and they are split where their CONSEQUENCES split. The settle
+  changes the STATE of the stuck piece, so the recovery still reports
+  `published=False` and the budget is NOT charged -- while the watchdog
+  counts the settle as MOVEMENT, so a job that was just unblocked does
+  not grow the no-op cap and end in a failed state.
+
+**TWO CHANGES WERE TAKEN BACK OUT.** The reconciler's guard for a
+failed piece, and settling the piece on the general end-of-turn path.
+Both were measured against the live job, and the measurement did not
+support them: the failed pieces DID carry a verdict and a hash, and the
+hand-over gate already reads the disk. A fix that cannot be proven is
+not a fix -- it is a risk. Section 11.21.3 of the spec says what the
+measurement was.
+
+**Measured.** `agentkernel/tests/test_v2347_the_dead_end_must_end.py` --
+5 checks, **4 of them fail on the pre-fix tree (v2.2.346)**, every
+failure an `AssertionError`.
+
 ## The difficulty ladder -- three graded briefs, run live -- 2026-11-24
 
 **A BENCHMARK THAT ONLY MEASURES WHETHER THE ANSWER IS CORRECT CANNOT

@@ -7398,6 +7398,26 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 return _reject_unresolvable_plan(
                     ctx, created, sub, dep, candidates)
             wanted.append(hit)
+        # v2.2.347. A PIECE MAY NOT DEPEND ON ITSELF.
+        #
+        # The resolver falls back to the whole candidate list -- which
+        # includes the piece being resolved -- so a dependency that names
+        # the piece's own title or file can resolve to the piece itself.
+        # A piece that waits for itself can never be ready: its
+        # dependency is not PASSED until the piece passes, and the piece
+        # does not start until its dependency is met. The piece waits for
+        # ever and the job waits with it.
+        #
+        # Live proof -- the Beacon & Form eval job (aaac9fdc), measured
+        # on the build that ships, 2026-11-25: the piece a242dc9c --
+        # the last shipper the job had -- carried ITSELF in its own
+        # depends_on. It was never ready, it never ran, and nothing said
+        # so.
+        if sub.id in wanted:
+            log.warning(
+                "submit_plan: the piece %s would depend on ITSELF -- the "
+                "self-dependency is dropped", sub.id[:8])
+            wanted = [d for d in wanted if d != sub.id]
         sub.depends_on = wanted
         ctx.tasks.save_subtask(sub)
 

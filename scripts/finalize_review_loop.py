@@ -49,7 +49,13 @@ import rubric  # noqa: E402
 
 PARTS = REPO / "evals" / "_parts"
 ON_DISK = PARTS / "on-disk.json"
-REPORT = REPO / "evals" / "live-report-review-loop-v2345.json"
+#: The report's name says the BUILD it was taken on, so a number from
+#: one build is never read as a number from another. This measurement was
+#: taken on v2.2.347 -- the build that carries the review-loop fixes
+#: (v2.2.345), the chain fix (v2.2.346) and the dead-end fixes
+#: (v2.2.347: the bounded no-op recovery, the self-dependency and the
+#: running orphan).
+REPORT = REPO / "evals" / "live-report-review-loop-v2347.json"
 
 #: The nine briefs of this release's measurement, in the order they were run.
 MEASURED = [
@@ -65,7 +71,7 @@ MEASURED = [
 ]
 
 NOTE = (
-    "the review loop, measured on the build that ships (v2.2.345): the "
+    "the review loop, measured on the build that ships (v2.2.347): the "
     "difficulty ladder -- three graded briefs -- plus the six briefs "
     "whose prose did not say what their own rubric gates on. Every brief "
     "was run live, one at a time, through the real product path "

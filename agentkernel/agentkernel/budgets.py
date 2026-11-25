@@ -314,6 +314,35 @@ def max_stall_reasks() -> int:
     return 3
 
 
+def max_stall_noops() -> int:
+    """How many times the stall watchdog may DETECT a stall it cannot act on.
+
+    v2.2.347. A detection that publishes NOTHING is a stall of its own.
+
+    Live proof -- the Beacon & Form eval job (``aaac9fdc``), measured on
+    the build that ships, 2026-11-25: the watchdog detected the same stall
+    every thirty seconds for the last thirteen minutes of the job's hour
+    and published nothing every time ("nothing was published; the budget
+    was NOT charged"). The job sat there until the runner gave up on it.
+
+    The re-ask budget could not stop it, and could not have: that budget
+    counts the re-asks that HAPPENED, and a recovery that published
+    nothing is not one. So the detection has its OWN cap -- and reaching
+    it ENDS THE JOB, because a job that hangs is a silent one.
+
+    Three detections that cannot act is the point where detecting stops
+    being a retry and starts being a loop. It is a policy, so it is
+    env-configurable.
+    """
+    env = os.environ.get("AGENT_STALL_MAX_NOOPS")
+    if env:
+        try:
+            return max(1, int(env))
+        except (TypeError, ValueError):
+            pass
+    return 3
+
+
 # ---- v2.2.130: the JOB's render cap ----
 #
 # A CAP THAT RESETS EACH TURN IS NOT A CAP.

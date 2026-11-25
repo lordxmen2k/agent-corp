@@ -18219,3 +18219,130 @@ The SEEDED chain is unchanged, and that is deliberate too: every link in
 it is a model the provider serves, which is the rule that file has always
 enforced. The RUNNING company's chain carries the priority link, and
 after this fix that link answers.
+## 11.21 v2.2.347 -- THE DEAD END MUST END
+
+### 11.21.1 THE MEASUREMENT, AND WHAT IT FOUND
+
+The nine-brief ladder was re-measured on the v2.2.346 build -- the build
+that ships. The SIMPLE brief scored **1.000** and passed. The MEDIUM
+brief scored **0.000** and timed out at 3600 s.
+
+The job it ran was `aaac9fdc` -- Beacon & Form's offline invoice checker,
+a brief that declares **three** files. The hour, in order (container
+clock; the container runs five hours ahead of the host):
+
+| time | what happened |
+| --- | --- |
+| 08:12:02 | the job goes `coo_assigned -> in_progress` |
+| 08:13:10 | the COO plans SIX pieces for FIVE files; two of them are files the brief never asked for |
+| 08:13:44 | the stylesheet piece fails the deterministic check (`contains banned phrase: 'placeholder'`) |
+| 08:14:49 | the second stylesheet piece fails the same way, and the kernel asks the COO to re-plan |
+| 08:20:19 | the Programmer tries to produce its file with a script and the kernel refuses it -- "a script cannot produce it" |
+| 08:25:41 | the Programmer's turn ends; its piece stays `running` |
+| 08:38:09 | the COO's re-plan is REFUSED: it drops a file a live piece owns, and the dependency that named the dropped item cannot be resolved |
+| 08:38:24 | the kernel takes the job over and plans the job ITSELF -- and the plan it builds names ONE file, for a brief that declares three |
+| 08:38:24 | the reconciler drops four orphan pieces, and with them the record of what the reviewer said about two of them |
+| 08:52:06 | the stall watchdog detects the stall for the first time -- and publishes nothing |
+| 09:04:45 | the runner gives up; the job shipped nothing, and every declared file was on disk |
+
+### 11.21.2 THREE DEAD ENDS, AND THE ONE RULE THEY SHARE
+
+**A PATH THAT ENDS WITHOUT CHANGING THE STATE OF THE STUCK THING IS A
+DEAD END.** All three defects below are that one mistake, three times.
+
+**1. THE RECOVERY PUBLISHED NOTHING, AND NOTHING BOUND THAT.** The
+watchdog detected the stall at 08:52:06 and published nothing. It
+detected it again twenty-five times, every thirty seconds, until the
+runner gave up -- and the log line said the same thing each time:
+
+    stall watchdog: task aaac9fdc owes Programmer a re-ask but nothing
+    was published; the budget was NOT charged
+
+The re-ask budget could not have stopped it, and could not have: that
+budget counts the re-asks that **happened**, and a recovery that
+published nothing is not one. So the detection had no cap, no backoff,
+and no end state. The job sat in `in_progress` for the last thirteen
+minutes of its hour doing nothing at all.
+
+Now a detection that cannot act has its OWN counter
+(`AGENT_STALL_MAX_NOOPS`, default 3), it backs off like any other
+recovery, and **reaching the cap ENDS THE JOB** -- a failed job with a
+reason is a reportable outcome, and a job that hangs is a silent one.
+
+**2. A PIECE WAITED FOR ITSELF.** The last shipper the job had,
+`a242dc9c`, carried **its own id** in its own `depends_on`. The
+dependency resolver falls back to the whole candidate list -- which
+includes the piece being resolved -- so a dependency that names the
+piece's own title resolves to the piece itself. A piece that waits for
+itself can never be ready: its dependency is not PASSED until the piece
+passes, and the piece does not start until its dependency is met. It
+waited for ever, and the job waited with it.
+
+The self-reference is now dropped, and the plan says so in the log.
+
+**3. A PIECE THE PLAN DID NOT OWN BLOCKED THE SHIP.** The Programmer's
+piece `d6801308` was `running` with no hand-over, and the current plan
+did not name it. The plan filter exists to stop the watchdog working
+against the locked plan, and it did its job -- and the consequence was
+that the recovery could not re-ask the piece, so the recovery published
+nothing (defect 1). The piece was an orphan with nobody on it, and a
+piece in `running` blocks the delivery gate ("a piece QC has not ruled
+on") for ever.
+
+So the recovery now **settles** a running orphan that the plan does not
+own and that produced no hand-over: the piece is dropped, the way the
+reconciler drops the pieces a plan dropped, and the job is free to ship
+what it has or to fail.
+
+**AND THE SETTLE IS NOT A RE-ASK.** Two contracts meet in that one
+place, and they are split where their CONSEQUENCES split. The budget's
+rule says a recovery that published nothing is not a re-ask and must not
+be charged; the detection's rule says a recovery that found nothing to
+act on must not repeat for ever. The settle changes the STATE of the
+stuck piece -- the piece stops being `running` -- so the recovery still
+reports `published=False`, the budget is NOT charged, and the new
+`stall_settled` counter tells the watchdog that the state MOVED, so the
+no-op cap does not grow.
+
+A settle reported as a re-ask would charge the budget for work it did not
+do. A settle that did not count as movement would grow the no-op cap and
+end a job that had just been unblocked. The two counters are separate on
+purpose, and the watchdog reads both.
+
+### 11.21.3 WHAT WAS TAKEN BACK OUT, AND WHY
+
+Two changes were written, measured, and **taken back out**, because the
+measurement did not support them:
+
+* **The reconciler's guard for a failed piece.** A first draft changed
+  `_rejection_still_owes` from "the QC's verdict was `fail`" to "the
+  piece FAILED, whatever failed it", on the belief that a piece failed by
+  the deterministic check never gets a verdict. The live job says
+  otherwise: BOTH pieces that failed the deterministic check carried
+  `last_verdict: fail` **and** a file hash, so the guard DID protect
+  them -- and it let them go for the right reason (the file on disk had
+  been rewritten since the rejection, so the rejection was history). A
+  change the evidence does not support is not a fix, it is a risk: that
+  guard decides whether a rejected file still owes work.
+
+* **Settling the piece on the general end-of-turn path.** The v2.2.345
+  settle ran on the model-budget path only, so a worker that simply
+  STOPPED looked like it might leave its piece `running` for ever. It
+  does not: the hand-over gate reads the disk, and a piece whose file is
+  there is handed to the QC ("hand-off on disk: ... is on disk and the
+  model never handed it over -- handing it to the QC"). The change
+  could not be proven on an assertion, so it was taken out.
+
+### 11.21.4 MEASURED
+
+`agentkernel/tests/test_v2347_the_dead_end_must_end.py` -- 5 checks,
+**4 of them fail on the pre-fix tree (v2.2.346)**, every failure an
+`AssertionError`:
+
+| check | pre-fix | fixed |
+| --- | --- | --- |
+| a piece that names itself as a dependency is not left waiting | RED | GREEN |
+| a detection that cannot act is counted and backs off | RED | GREEN |
+| a recovery that publishes nothing ends the job in a state | RED | GREEN |
+| a running orphan the plan does not name is dropped | RED | GREEN |
+| a turn that ended with the file on disk hands it to the QC (kept as an invariant) | green | green |

@@ -4838,6 +4838,19 @@ class Agent:
                     task_complete = False
                     self._set_state("waiting",
                                     "piece failed with no work: the COO must re-plan")
+            # v2.2.347. A NOTE ON WHAT IS NOT HERE.
+            #
+            # A first draft of this release also settled the piece on
+            # the general end-of-turn path, on the theory that a worker
+            # that simply stopped left its piece `running` for ever.
+            # The measurement says the kernel already handles that: the
+            # hand-over gate reads the disk, and a piece whose file is
+            # there is handed to the QC ("hand-off on disk: ... is on
+            # disk and the model never handed it over"). So the change
+            # could not be proven on an assertion -- it proved nothing --
+            # and it was taken back out.
+            #
+            # A fix that cannot be proved is not a fix. It is a risk.
 
             # v2.2.176: THE RESCUE BUDGET IS CHARGED HERE.
             #

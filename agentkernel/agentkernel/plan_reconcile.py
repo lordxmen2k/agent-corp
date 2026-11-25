@@ -238,6 +238,22 @@ def _rejection_still_owes(sub: Any, company_id: str, task_id: str) -> bool:
     except three old complaints about files that had already been
     rewritten.
     """
+    # v2.2.347. THE OLD TEST WAS RIGHT. It is kept, and it is kept
+    # DELIBERATELY.
+    #
+    # A first draft of this release changed the test to "the piece
+    # FAILED, whatever failed it", on the belief that a piece failed by
+    # the deterministic check never gets a verdict. The measurement of
+    # the live job says otherwise: both pieces that failed the
+    # deterministic check on the Beacon & Form eval job (``aaac9fdc``)
+    # carried ``last_verdict: fail`` AND a file hash, so the guard below
+    # DID protect them -- and it let them go for the right reason (the
+    # file on disk had been rewritten since the rejection, so the
+    # rejection was history).
+    #
+    # A change that the evidence does not support is not a fix, it is a
+    # risk: this guard decides whether a rejected file still owes work.
+    # So the rule stays as it was.
     if str(getattr(sub, "last_verdict", "") or "") != "fail":
         return False
     rejected = str(getattr(sub, "qc_file_hash", "") or "")
