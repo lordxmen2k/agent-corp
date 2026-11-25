@@ -26,8 +26,8 @@ from .message import Message, MessageKind
 from .paths import (REVISION_REFUSAL_RULE, failed_piece_replacements,
                     file_owes_work, job_relative_name, piece_claimed_files,
                     piece_is_exhausted, piece_is_not_over, piece_output_path,
-                    piece_output_paths, piece_spec, replacement_plan_payload,
-                    reviewer_notes_only)
+                    piece_output_paths, piece_owns_a_folder, piece_spec,
+                    replacement_plan_payload, reviewer_notes_only)
 from .task import SubtaskState, Task, TaskState
 from . import brief as brief_contract
 from . import drafts
@@ -13795,7 +13795,16 @@ async def _emit_qc_failed(task_id: str, ctx) -> None:
         return str(getattr(getattr(piece, "state", None), "value",
                            getattr(piece, "state", "")) or "")
 
-    working = [s for s in subs if _state_of(s) in ("running", "in_qc")]
+    # v2.2.350. A PIECE THAT OWNS A FOLDER IS NOT WORKING. It is a
+    # check no worker can do: it can never be handed over, so waiting
+    # for it means the re-plan is never asked for and the job hangs.
+    working = [
+        s for s in subs
+        if _state_of(s) in ("running", "in_qc")
+        and not piece_owns_a_folder(
+            s.spec if isinstance(getattr(s, "spec", None), dict) else {},
+            str(getattr(s, "deliverable_path", "") or ""),
+            str(getattr(ctx, "company_id", "") or ""), str(task_id or ""))]
     if working:
         try:
             ctx.bus.crutch_counters["qc_fail_deferred_until_quiet"] = (

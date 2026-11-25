@@ -1401,22 +1401,11 @@ def _the_path_is_a_folder(company_id: str, task_id: str, path: str) -> bool:
     separator, when it IS the job folder, or when it names a directory
     that is on disk. Everything else is a file, whatever it is called.
     """
-    rel = str(path or "").replace("\\", "/").strip()
-    if not rel:
-        return True
-    if rel.endswith("/"):
-        return True
-    job_folder = "%s/%s" % (job_paths.JOBS_DIR, str(task_id or ""))
-    if rel.rstrip("/") == job_folder:
-        return True
-    try:
-        name = job_paths.job_relative_name(rel, str(task_id or ""))
-        if not name:
-            return False
-        return job_paths.job_dir(company_id, str(task_id)).joinpath(
-            name).is_dir()
-    except Exception:  # noqa: BLE001 -- a missing volume is not a folder
-        return False
+    # v2.2.350. ONE READER. The rule is ``paths.piece_owns_a_folder``,
+    # and the bus asks the same one, so the two doors cannot disagree
+    # about which pieces own a folder.
+    return job_paths.piece_owns_a_folder(
+        {"output_path": str(path or "")}, "", company_id, task_id)
 
 
 def _replacement_rescue_plan(tasks: Any, task_id: str,
@@ -6316,6 +6305,50 @@ class Agent:
         """
         from .message import Message, MessageKind
         from .task import SubtaskState
+
+        # v2.2.350. A PIECE THAT OWNS A FOLDER IS NOT A PIECE A WORKER
+        # CAN DO, SO IT IS FAILED -- NOT RE-DISPATCHED.
+        #
+        # Live proof -- the NimbusDesk eval job (``bfbd7daa``), measured
+        # on the deployed v2.2.349 build, 2026-11-25. The plan's
+        # packaging piece owned the JOB FOLDER. The worker tried to
+        # produce it eleven times over fifty minutes, and the kernel
+        # re-dispatched the SAME impossible piece twice::
+        #
+        #     piece not done: Programmer produced nothing for piece
+        #     65d4b619 -- re-dispatching it (attempt 1/2)
+        #
+        # A path that ends without changing the state of the stuck
+        # thing is a dead end. Failing the piece ends it in a state the
+        # job can move on from, and a folder piece blocks nothing
+        # (v2.2.182).
+        try:
+            from . import paths as _job_paths
+            if _job_paths.piece_owns_a_folder(
+                    getattr(piece, "spec", None) or {},
+                    str(getattr(piece, "deliverable_path", "") or ""),
+                    str(getattr(self.config, "company_id", "") or ""),
+                    str(getattr(self, "current_task_id", "") or "")):
+                reason = (
+                    "the piece owns a FOLDER, not a file, so no worker "
+                    "can produce it (the kernel builds the package itself)")
+                piece.transition(SubtaskState.FAILED, by="harness",
+                                 note=reason)
+                self.tasks.save_subtask(piece)
+                try:
+                    self.bus.crutch_counters["piece_failed_no_work"] = (
+                        self.bus.crutch_counters.get(
+                            "piece_failed_no_work", 0) + 1)
+                except Exception:  # noqa: BLE001
+                    pass
+                log.warning(
+                    "piece failed with no work: %s cannot produce the "
+                    "folder piece %s -- failing it so the job can move on",
+                    self.config.role, str(getattr(piece, "id", ""))[:8])
+                return "failed"
+        except Exception:  # noqa: BLE001
+            log.exception("could not settle the folder piece %s",
+                          str(getattr(piece, "id", ""))[:8])
 
         done = self._piece_redispatch_count(piece)
         if done >= _PIECE_REDISPATCH_MAX:

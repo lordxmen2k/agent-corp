@@ -4344,6 +4344,55 @@ PROSE toward the rubric and never the other way round. The long form is
 9 checks, **4 of them fail on the pre-fix tree (v2.2.348)**, every failure
 an `AssertionError`.
 
+## v2.2.350 -- A PIECE THAT OWNS A FOLDER IS NOT A PIECE -- 2026-11-25
+
+**THE THIRD DEADLOCK, AND IT WAS NOT A PROMPT.** The NimbusDesk eval job
+(`bfbd7daa`), measured on the v2.2.349 build that ships, 2026-11-25. The
+file set was fixed and the churn was down, and the job still hung for the
+last four minutes of its hour and shipped nothing: the runner scored it
+**0.000** while the six declared files sat on disk, complete and correct,
+at **0.700**.
+
+**THE PLAN'S PACKAGING PIECE OWNED THE JOB FOLDER.** The kernel's own pin
+puts a packaging piece's file at `jobs/<task>/` (v2.2.302: "a packaging
+piece owns the JOB FOLDER: it is a check, not a file"). That path is a
+DIRECTORY, no worker can produce it, and the kernel refused eleven
+attempts over fifty minutes:
+
+```
+16:50:36 piece file not written: refusing run_python for Programmer
+       (piece 6c36c88c) -- the file is jobs/bfbd7daa-.../ and a script
+       cannot produce it
+```
+
+The kernel re-dispatched the same impossible piece ("piece not done:
+Programmer produced nothing for piece 65d4b619 -- re-dispatching it
+(attempt 1/2)"), and then the job HUNG: a piece that is `running` counts
+as "still working", so the QC's re-plan ask waited for a piece that can
+never be handed over.
+
+```
+17:24:50 qc_fail for task bfbd7daa is DEFERRED: 1 piece(s) are still
+       working; the re-plan ask waits for them
+```
+
+**THE RULE ALREADY EXISTED, IN TWO PLACES, AND NEITHER WAS ON THESE
+DOORS** -- and they disagreed: the bus reader used the old proxy ("the
+last segment has no dot in it"), so a piece that owned `Dockerfile` was
+read as a folder piece. **A PIECE THAT OWNS A FOLDER IS A CHECK, NOT A
+WORKER PIECE: it can never be handed over, so it must not block -- not the
+ship gate, not the re-plan ask, not the QC's fail ask -- and it must not
+be re-dispatched.** There is ONE reader now
+(`paths.piece_owns_a_folder`), and four doors ask it: the ship gate, the
+re-plan gate, the QC's fail ask, and the v2.2.133 recovery (a folder
+piece is FAILED, not re-dispatched). A real file with no extension still
+blocks.
+
+**Measured.** `agentkernel/tests/test_v2350_a_piece_that_owns_a_folder_is_not_a_piece.py`
+-- 6 checks, **4 of them fail on the pre-fix tree (v2.2.349)**, every
+failure an `AssertionError` and no errors. The long form is [11.25] in the
+spec.
+
 ## The difficulty ladder -- three graded briefs, run live -- 2026-11-24
 
 **A BENCHMARK THAT ONLY MEASURES WHETHER THE ANSWER IS CORRECT CANNOT

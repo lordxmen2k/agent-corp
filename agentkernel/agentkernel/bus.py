@@ -159,7 +159,8 @@ def _piece_file_name(sub: Any) -> str:
     return name
 
 
-def _piece_owns_a_folder(sub: Any) -> bool:
+def _piece_owns_a_folder(sub: Any, company_id: str = "",
+                         task_id: str = "") -> bool:
     """Does this piece deliver a FOLDER instead of a file?
 
     v2.2.182. A PIECE THAT OWNS A FOLDER CANNOT PASS, SO IT MUST NOT
@@ -184,20 +185,21 @@ def _piece_owns_a_folder(sub: Any) -> bool:
     piece that owns NO file at all is a CHECK, and a check still has to
     pass.)
     """
+    # v2.2.350. ONE READER. The bus used to ask the PROXY ("the last
+    # segment of the path has no dot in it"), which read ``Dockerfile``
+    # and ``infra/Caddyfile`` -- two real files -- as folder pieces.
+    from . import paths as job_paths
+
     def _get(name: str, default: Any = "") -> Any:
         if isinstance(sub, dict):
             return sub.get(name, default)
         return getattr(sub, name, default)
 
-    path = str(_get("deliverable_path", "") or "")
-    if not path:
-        spec = _get("spec", None)
-        if isinstance(spec, dict):
-            path = str(spec.get("output_path") or "")
-    if not path:
-        return False
-    name = path.rsplit("/", 1)[-1].strip()
-    return path.endswith("/") or (bool(name) and "." not in name)
+    spec = _get("spec", None)
+    spec = spec if isinstance(spec, dict) else {}
+    return job_paths.piece_owns_a_folder(
+        spec, str(_get("deliverable_path", "") or ""),
+        str(company_id or ""), str(task_id or ""))
 
 
 def _the_rejection_of_a_piece(failed: Any, task_id: str = "") -> tuple[str, str]:
@@ -1531,8 +1533,13 @@ class MessageBus:
                     # marked delivered with an unreviewed file on disk
                     # -- a false delivery. The whole point of QC is to
                     # review before the CEO ships.
+                    # v2.2.350. A PIECE THAT OWNS A FOLDER IS A CHECK,
+                    # NOT A DELIVERABLE IN FLIGHT. It can never be handed
+                    # over, so it must not hold the gate shut.
                     if any(s.get("state") in (SubtaskState.RUNNING.value,
                                               SubtaskState.IN_QC.value)
+                           and not _piece_owns_a_folder(
+                               s, cid, str(t.get("id") or ""))
                            for s in parent_subs):
                         log.info(
                             "auto-deliver: task %s has a subtask QC has not "
@@ -3491,12 +3498,18 @@ class MessageBus:
         # still owed and the job still cannot ship -- but the plan is
         # asked for when there is nothing in flight to throw away.
         try:
+            # v2.2.350. A PIECE THAT OWNS A FOLDER IS NOT WORKING. It is
+            # a check no worker can do, so the re-plan must not wait for
+            # it -- or the job waits for ever for a piece that will never
+            # be handed over.
             _working = [
                 s for s in (self._task_store.all_subtasks(parent_id=task_id)
                             if self._task_store is not None else [])
                 if str(getattr(getattr(s, "state", None), "value",
                               getattr(s, "state", "")) or "")
-                in ("running", "in_qc")]
+                in ("running", "in_qc")
+                and not _piece_owns_a_folder(
+                    s, str(self._company_id or ""), str(task_id or ""))]
         except Exception:  # noqa: BLE001
             log.exception("could not read the pieces of %s", str(task_id)[:8])
             _working = []

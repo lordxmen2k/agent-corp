@@ -3228,6 +3228,68 @@ def _ownership_sentences(spec: Any) -> list[str]:
     return out
 
 
+def piece_owns_a_folder(spec: Any, deliverable_path: str = "",
+                        company_id: str = "", task_id: str = "") -> bool:
+    """Does this piece's file name a FOLDER rather than a file?
+
+    v2.2.350. ONE reader.
+
+    THE RULE (v2.2.323): a path is a folder when it ends with a
+    separator, when it IS the job folder, or when it names a directory
+    that is on disk. Everything else is a file, whatever it is called --
+    ``Dockerfile`` and ``infra/Caddyfile`` are files, and a rule that
+    caught them dropped the pieces that would have fixed them.
+
+    WHY IT IS ONE READER, AND WHY IT LIVES HERE
+
+    The rule lived in two places -- ``agent._the_path_is_a_folder``
+    (v2.2.323) and ``bus._piece_owns_a_folder`` (v2.2.182) -- and they
+    DISAGREED. The bus one used the old PROXY ("the last segment of
+    the path has no dot in it"), so a piece that owned ``Dockerfile``
+    was read as a folder piece. Both are now this reader.
+
+    Live proof -- the NimbusDesk eval job (``bfbd7daa``), measured on
+    the deployed v2.2.349 build, 2026-11-25. The plan's packaging
+    piece owned the JOB FOLDER: ``jobs/bfbd7daa-.../``. It is a
+    directory, no worker can produce it, and the kernel refused the
+    worker's eleven attempts to write it::
+
+        piece file not written: refusing run_python for Programmer
+        (piece 6c36c88c) -- the file is jobs/bfbd7daa-.../ and a script
+        cannot produce it
+
+    The piece stayed ``running`` for fifty minutes, and a running
+    piece counts as "still working", so the QC's re-plan ask waited for
+    it for ever::
+
+        qc_fail for task bfbd7daa is DEFERRED: 1 piece(s) are still
+        working; the re-plan ask waits for them
+
+    So the reader lives here, next to the other file readers, and every
+    door asks it.
+    """
+    path = piece_output_path(spec, deliverable_path)
+    if not path:
+        return False
+    rel = str(path).replace("\\", "/").strip()
+    if not rel:
+        return False
+    if rel.endswith("/"):
+        return True
+    job = str(task_id or "").strip()
+    if job and rel.rstrip("/") == "%s/%s" % (JOBS_DIR, job):
+        return True
+    if not (company_id and job):
+        return False
+    try:
+        name = job_relative_name(rel, job)
+        if not name:
+            return False
+        return job_dir(company_id, job).joinpath(name).is_dir()
+    except Exception:  # noqa: BLE001 -- a missing volume is not a folder
+        return False
+
+
 def piece_is_a_packaging_piece(spec: Any, declared: Any) -> bool:
     """Does this piece deliver the PACKAGE instead of a file of the set?
 

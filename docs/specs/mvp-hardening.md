@@ -18761,3 +18761,112 @@ FAILED ...::test_the_computed_list_is_exact
 ```
 
 All 41 reference deliverables still score 1.000.
+
+### 11.25 A PIECE THAT OWNS A FOLDER IS NOT A PIECE (v2.2.350)
+
+**THE MEASUREMENT FOUND THE THIRD DEADLOCK, AND IT WAS NOT A PROMPT.**
+
+The NimbusDesk eval job (`bfbd7daa`), measured on the v2.2.349 build that
+ships, 2026-11-25. The file set was fixed (11.23), the churn was down, and
+the job still hung for the last four minutes of its hour and shipped
+nothing. The runner scored it **0.000**; the six declared files were on
+disk, complete and correct, at **0.700**.
+
+**THE PLAN'S PACKAGING PIECE OWNED THE JOB FOLDER.**
+
+The kernel's own pin puts a packaging piece's file at `jobs/<task>/`
+(v2.2.302: "a packaging piece owns the JOB FOLDER: it is a check, not a
+file"). That path is a **directory**. No worker can produce it, and the
+kernel refused every attempt:
+
+```
+16:50:36 piece file not written: refusing run_python for Programmer
+       (piece 6c36c88c) -- the file is jobs/bfbd7daa-.../ and a script
+       cannot produce it
+```
+
+Eleven refusals, over fifty minutes, across two pieces -- `65d4b619` and
+`6c36c88c`, one per re-plan. And the kernel re-dispatched the same
+impossible piece:
+
+```
+16:36:18 piece not done: Programmer produced nothing for piece
+       65d4b619 -- re-dispatching it (attempt 1/2)
+```
+
+**AND THEN THE JOB HUNG.** A piece that is `running` counts as "still
+working", so the QC's re-plan ask waited for a piece that can never be
+handed over:
+
+```
+17:24:50 qc_fail for task bfbd7daa is DEFERRED: 1 piece(s) are still
+       working; the re-plan ask waits for them
+```
+
+Three gates asked the same question -- "is any piece still working?" --
+and the answer was a piece nobody could do. The ship gate ("has a
+subtask QC has not ruled on yet; skipping"), the re-plan gate ("the
+re-plan ask waits for them") and the QC's fail ask all counted it. The
+job had four minutes of its hour left. It shipped nothing.
+
+**THE RULE**
+
+**A PIECE THAT OWNS A FOLDER IS A CHECK, NOT A WORKER PIECE.** It can
+never be handed over, so it must not block -- not the ship gate, not the
+re-plan ask, not the QC's fail ask. And it must not be re-dispatched: *a
+path that ends without changing the state of the stuck thing is a dead
+end*.
+
+**THE RULE ALREADY EXISTED, IN TWO PLACES, AND NEITHER WAS ON THESE
+DOORS.**
+
+| the rule | where it was | what it covered |
+|---|---|---|
+| v2.2.181 | `agent._the_path_is_a_folder` | the kernel's own REPLACEMENT plan dropped a folder item |
+| v2.2.182 | `bus._piece_owns_a_folder` | a FAILED folder piece did not block the ship gate |
+
+And they **disagreed**: the bus one used the old PROXY -- "the last
+segment of the path has no dot in it" -- so a piece that owned
+`Dockerfile` was read as a folder piece. v2.2.323 had already replaced
+that proxy with the truth (*a path is a folder when it ends with a
+separator, when it IS the job folder, or when it names a directory that
+is on disk; everything else is a file, whatever it is called*) -- in the
+agent's copy only.
+
+**THE FIX: ONE READER, FOUR DOORS.**
+
+`paths.piece_owns_a_folder` is the ONE reader now, and both old readers
+ask it:
+
+| the door | what it asks | what changed |
+|---|---|---|
+| `agent._the_path_is_a_folder` | "is this path a folder?" | delegates to the reader |
+| `bus._piece_owns_a_folder` | "does this piece own a folder?" | delegates to the reader, and the proxy bug is gone |
+| the ship gate | "has QC ruled on everything?" | a folder piece is a check, not a deliverable in flight |
+| the re-plan gate | "is the job quiet?" | a folder piece is not work |
+| the QC's fail ask | "may the re-plan be asked?" | a folder piece is not work |
+| the v2.2.133 recovery | "the worker produced nothing -- again?" | a folder piece is FAILED, not re-dispatched |
+
+**A REAL FILE WITH NO EXTENSION STILL BLOCKS.** `Dockerfile` and
+`infra/Caddyfile` are files. The fix must not let a real file's piece be
+ignored, or a defect in either could never be fixed -- which is exactly
+what the proxy did.
+
+#### 11.25.1 MEASURED
+
+`agentkernel/tests/test_v2350_a_piece_that_owns_a_folder_is_not_a_piece.py`
+-- 6 checks, **4 of them fail on the pre-fix tree (v2.2.349)**, every
+failure an `AssertionError`, and no errors at all:
+
+| the check | pre-fix | fixed |
+|---|---|---|
+| a file with no extension is not a folder | FAIL: `True is not false` | pass |
+| the job folder is a folder | pass | pass |
+| a folder piece is failed, not re-dispatched | FAIL: it re-dispatched it | pass |
+| the re-plan ask is not deferred for a folder piece | FAIL: `[] is not true` | pass |
+| the QC's fail ask is not deferred for a folder piece | FAIL: `False is not true` | pass |
+| a real file with no extension still defers the re-plan | FAIL: it did not defer | pass |
+
+The proof runs against a COPY of the pre-fix tree, and the runner ASSERTS
+that the kernel under test is the copy's -- so the proof cannot pass by
+importing the fixed tree.
