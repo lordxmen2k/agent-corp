@@ -232,6 +232,46 @@ def _prohibits_the_phrase(line: str, phrase: str) -> bool:
     return False
 
 
+def _is_a_markup_token(content: str, start: int, end: int) -> bool:
+    """Is this occurrence of a banned phrase part of a MARKUP token?
+
+    v2.2.352. THE WORD IS BANNED FOR PROSE, NOT FOR MARKUP.
+
+    "placeholder" is an HTML ATTRIBUTE NAME and a CSS PSEUDO-ELEMENT.
+    A stylesheet that styles ``::placeholder`` and a form that says
+    ``placeholder="Acme Support"`` are real work -- and the ban failed
+    them both, for the word in the middle of a token.
+
+    So an occurrence inside a tag, after a colon (a CSS pseudo, a YAML
+    or JSON key) or before an ``=`` (an attribute) is a MARKUP token and
+    not an unfilled field. The word in prose -- "the placeholder text" --
+    is still a failure.
+
+    Live proof -- the NimbusDesk eval job (f7ae2aff), measured on the
+    v2.2.351 build, 2026-11-25: the stylesheet's piece was auto-failed
+    for "contains banned phrase: 'placeholder'" because it styled
+    ``::placeholder``, and the file was correct.
+    """
+    before = content[:start]
+    after = content[end:end + 1]
+    # GLUED to the token around it: a CSS pseudo-element (``::placeholder``)
+    # or a vendor-prefixed pseudo-class (``-ms-input-placeholder``) or a
+    # quoted key (``"placeholder":``). The phrase is part of a larger
+    # token, so it is not the word.
+    #
+    # A tag CLOSER is not a glue: ``<p>Lorem ipsum</p>`` is the visible
+    # prose of the page, and the ban has to reach it.
+    if before:
+        _prev = before[-1]
+        if (not _prev.isspace() and not _prev.isalnum()
+                and _prev not in "_>"):
+            return True
+    # an attribute assignment: placeholder="..."
+    if after == "=":
+        return True
+    return False
+
+
 def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str]:
     """The text-level deterministic checks.
 
@@ -337,6 +377,15 @@ def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str
                     # work.
                     line = _line_at(content, match.start())
                     if _prohibits_the_phrase(line, str(phrase)):
+                        continue
+                    # v2.2.352. A MARKUP TOKEN IS NOT AN UNFILLED FIELD.
+                    #
+                    # "placeholder" is an HTML ATTRIBUTE NAME and a CSS
+                    # PSEUDO-ELEMENT. The word in the middle of a token
+                    # is not an unfilled template, and the check failed a
+                    # correct stylesheet for it.
+                    if _is_a_markup_token(content, match.start(),
+                                          match.end()):
                         continue
                     failures.append(f"contains banned phrase: '{phrase}'")
                     break

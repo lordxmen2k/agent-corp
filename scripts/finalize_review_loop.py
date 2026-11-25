@@ -8,10 +8,14 @@ a state that STICKS and fixed the job's file set; v2.2.350 said that a
 piece which owns a FOLDER is a check and not a worker piece; and
 v2.2.351 said that a plan which went through IS a plan, that a job which
 is already being worked on is not planned again, and that a brief which
-owes one file says so. This script owns the NUMBERS of that release's
-measurement and nothing else: it reads the runner's part files and the
-on-disk captures and writes the report. The prose around them is written
-by hand.
+owes one file says so; and v2.2.352 made a verdict atomic, stopped the
+pin from moving a revision off the file it revises, made a lost review
+end, made the re-plan ask wait for work and not for a lost review,
+stopped the banned-phrase check from failing correct markup, and scoped
+a ban on a technology in the code to the code. This script owns the
+NUMBERS of that release's measurement and nothing else: it reads the
+runner's part files and the on-disk captures and writes the report. The
+prose around them is written by hand.
 
     python scripts/finalize_review_loop.py
 
@@ -58,7 +62,7 @@ PARTS = REPO / "evals" / "_parts"
 ON_DISK = PARTS / "on-disk.json"
 #: The report's name says the BUILD it was taken on, so a number from
 #: one build is never read as a number from another. This measurement was
-#: taken on v2.2.351 -- the build that carries the review-loop fixes
+#: taken on v2.2.352 -- the build that carries the review-loop fixes
 #: (v2.2.345), the chain fix (v2.2.346), the dead-end fixes (v2.2.347:
 #: the bounded no-op recovery, the self-dependency and the running
 #: orphan), the ownership fix (v2.2.348: the hand-off's problems and
@@ -66,10 +70,14 @@ ON_DISK = PARTS / "on-disk.json"
 #: v2.2.349 (the re-plan cap ends in a state that STICKS, and a plan
 #: item may not claim a file the brief does not declare), the folder
 #: piece of v2.2.350 (a piece that owns a folder is a check, not a
-#: worker piece) and the three of v2.2.351 (a plan that went through IS
+#: worker piece), the three of v2.2.351 (a plan that went through IS
 #: a plan; a job that is already being worked on is not planned again;
-#: and every brief declares the file it owes).
-REPORT = REPO / "evals" / "live-report-review-loop-v2351.json"
+#: and every brief declares the file it owes) and the seven of
+#: v2.2.352 (a verdict is atomic; a revision owns the file it revises;
+#: the inheritance runs first and overrides; a lost review ends; the
+#: re-plan ask waits for work and not for a lost review; markup is not
+#: prose; and a ban on a technology in the code is a ban on the code).
+REPORT = REPO / "evals" / "live-report-review-loop-v2352.json"
 
 #: The nine briefs of this release's measurement, in the order they were run.
 MEASURED = [
@@ -85,7 +93,7 @@ MEASURED = [
 ]
 
 NOTE = (
-    "the review loop, measured on the build that ships (v2.2.351): the "
+    "the review loop, measured on the build that ships (v2.2.352): the "
     "difficulty ladder -- three graded briefs -- plus the six briefs "
     "whose prose did not say what their own rubric gates on. Every brief "
     "was run live, one at a time, through the real product path "

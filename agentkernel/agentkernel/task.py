@@ -291,6 +291,21 @@ class Subtask:
     # REJECTED bytes back to the reviewer because a DIFFERENT file of the
     # set moved.
     qc_file_hash: str = ""
+    # v2.2.352. THE BYTES THE REVIEWER WAS SHOWN.
+    #
+    # A verdict is about a VERSION of the file. The kernel used to
+    # record the hash of a LATER read of the file -- so the record
+    # could describe bytes the reviewer never saw, and the hand-over
+    # gate compared the file with itself and called every rewrite a
+    # no-op.
+    #
+    # Live proof -- the Bolt brand-voice eval job (18b30851), measured
+    # on the v2.2.349 build, 2026-11-25: the piece's verdict said the
+    # deliverable was "byte-identical to the version QC already rejected"
+    # (7,039 bytes) while the hash the SAME verdict recorded was the
+    # 12,513-byte file on disk.
+    qc_judged_file_hash: str = ""
+    qc_judged_content_hash: str = ""
     history: list[dict[str, Any]] = field(default_factory=list)
     # v2.2.233. THE PIECE'S NOTES ARE A FIELD.
     #

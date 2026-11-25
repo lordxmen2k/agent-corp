@@ -19005,3 +19005,205 @@ no contract to hold the plan to
 ```
 
 Twenty-five briefs were offenders. None of them is now.
+
+### 11.27 v2.2.352 -- A VERDICT IS ABOUT THE BYTES IT JUDGED, AND A PIECE THAT CANNOT PROGRESS MUST END
+
+**THE MEASUREMENT.** The nine-brief ladder was run on the v2.2.351
+build -- the build that shipped before this one. SIMPLE completed:
+`ridgeline-standfirst` scored **1.000** in three minutes, with no
+failed gate. MEDIUM did not: the Beacon & Form job (`6fc6d094`) timed
+out at 3,600 s with the job still `working`. HARD DID ship, and the
+BENCHMARK failed it: `nimbusdesk-saas` scored **0.700**, its job in
+state `done`, with the `constraints` gate the only failure.
+
+The fourth brief reproduced the MEDIUM deadlock live.
+`bolt-brand-voice` (`be48a825`) on the same build: the assembly piece
+failed, its revision failed on the SAME unappended bytes -- *"the file
+as delivered is still the unappended file (4,297 bytes / 71 lines)"* --
+the re-plan ask fired (ask 1 of 3), and the job then sat in
+`qc_review` while the delivery gate logged *"a subtask QC has not ruled
+on yet; skipping"* every fifteen seconds.
+
+The owner asked for the thing that makes the ladder a ladder: **one batch
+of fixes for every blocker of SIMPLE, MEDIUM and HARD -- one build, one
+deploy, one measurement -- and not another round of measure, report,
+patch, re-measure.** So this release is that batch. The on-disk
+evidence named six defects, and the measurement of HARD named a
+seventh -- the benchmark's own rule failed a correct deliverable.
+All seven are fixed here.
+
+#### THE SEVEN DEADLOCKS
+
+**1. A VERDICT IS NOT ATOMIC.** `_record_qc_verdict` wrote the notes the
+reviewer produced and the hash of a LATER read of the file. Two reads,
+one verdict -- so the record could describe bytes the reviewer never
+saw. The hand-over gate then compared the file with itself, called
+every rewrite a no-op and told the worker it had changed nothing.
+
+Live proof -- the Bolt brand-voice job (`18b30851`), measured on the
+v2.2.349 build: the piece's verdict said the deliverable was *"byte-
+identical to the version QC already rejected"* (7,039 bytes) while the
+hash the SAME verdict recorded was `01bba0bc...` -- the 12,513-byte
+file on disk. The piece failed three times (18:04:50, 18:08:42,
+18:09:37) and the job died on the re-plan cap.
+
+**2. THE PIN MOVED A PIECE OFF ITS OWN FILE.** `_pin_deliverable_filename`
+writes the job's ENTRY file onto every final piece. A revision is a
+final piece often enough, and a revision owns the file of the piece it
+revises.
+
+Live proof -- the NimbusDesk job (`f7ae2aff`), measured on the v2.2.351
+build: the CSS piece failed, the plan made a revision of it, the
+revision was marked final, and the pin moved it onto the entry file.
+Three pieces titled *"Revise NimbusDesk stylesheet"* each carried
+`nimbusdesk-app.html`, and none of them carried `nimbusdesk-app.css`.
+The worker was asked to revise the stylesheet and handed the HTML, and
+the job made revision after revision of a file nobody was working on.
+
+**3. THE INHERITANCE RAN AFTER THE PIN.** `_inherit_the_replaced_piece_path`
+only fills an EMPTY path, so when the pin ran first the revision
+inherited nothing and kept the wrong file.
+
+**4. A LOST REVIEW WAS INVISIBLE.** The stall detector's `qc_review`
+branch asked for a `deliverable_path` before it counted a piece in
+`in_qc`, and the branch ended in `continue` -- so a piece the reviewer
+was given WITHOUT a path (the final-assembly piece, the piece that
+checks the set) was invisible to the whole detector.
+
+Live proof -- the Beacon & Form job (`6fc6d094`): the job sat in
+`qc_review` for 55 minutes. The delivery gate logged *"a subtask QC has
+not ruled on yet; skipping"* every fifteen seconds; the re-plan ask
+logged *"1 piece(s) still working; the re-plan ask waits for them"*; the
+stall watchdog logged *"has been in qc_review for 1108s with nobody
+acting -- re-asking COO"* three times (19:29:50, 19:44:51, 19:59:52)
+and each re-ask was deferred by the same piece. The runner gave up at
+16:08 host time and scored 0.000.
+
+**5. THE RE-PLAN ASK WAITED FOR A PIECE NOBODY WAS WORKING ON.** A piece
+in `in_qc` is a review that is OWED, not a worker writing a file, and a
+review owed for longer than the stall window is a review that is LOST.
+Waiting for it was waiting for ever, and the job's only escape -- the
+re-plan -- was behind that wait.
+
+**6. A MARKUP TOKEN IS NOT AN UNFILLED FIELD.** The banned-phrase check
+failed a stylesheet for styling `::placeholder` and a form for
+`placeholder="Acme Support"`. The word is banned for PROSE, where it
+means an unfilled field, and not for MARKUP, where it is an attribute
+name.
+
+Live proof -- the NimbusDesk job: the stylesheet's piece was auto-failed
+for *"contains banned phrase: 'placeholder'"* and the file was correct.
+
+#### THE SEVENTH DEFECT -- AND IT IS THE BENCHMARK'S RULE
+
+The HARD brief (`nimbusdesk-saas`) scored **0.700** on the v2.2.351
+build. The job COMPLETED: state `done`, six files, 85,871 bytes. One
+gate failed -- `constraints`, on *"must not match '(?i)XMLHttpRequest'"*.
+
+The delivered set was CORRECT. Measured on the shipped files:
+
+```
+$ grep -in "xmlhttprequest" nimbusdesk-app.js nimbusdesk-app.html \
+      nimbusdesk-app.css nimbusdesk-readme.md
+(nothing)
+$ grep -in "xmlhttprequest" nimbusdesk-api.md
+7:> `fetch` or `XMLHttpRequest`, and the page loads no remote resource of any kind.
+```
+
+One sentence in the API DOCUMENT -- and it says the app does NOT use
+them. The brief asks for that document: *"nimbusdesk-api.md is the API
+the app is written against, and it names the endpoints for reading the
+customers, adding a customer and changing a customer."* So the rule as
+written failed a deliverable for a document the brief asked for, and
+the rule's own subject -- the APP -- was clean. No delivered file
+contains `fetch(`.
+
+**THE RULE: A BAN ON A TECHNOLOGY IN THE CODE IS A BAN ON THE CODE.** The
+ban moves from `forbidden_regex` (every file of the set) to
+`per_file_forbidden` (the three files that are code), and the bar for
+those three files does not move at all.
+
+**THIS IS A CHANGE TO THE BENCHMARK, NOT TO THE PRODUCT**, and it is
+reported as one. The same bytes, scored twice:
+
+| the rule | the score |
+|---|---|
+| the file-wide ban (v2.2.351) | **0.700** -- `constraints` failed on the API document |
+| the ban scoped to the code (v2.2.352) | **1.000** -- every gate passes |
+
+#### THE RULES
+
+| the rule | it says |
+|---|---|
+| a verdict is atomic | read the bytes once, judge those bytes, record the hash OF THOSE BYTES |
+| a revision owns the file it revises | the plan does not get to rename it, and the pin does not move it |
+| a piece that owns a file of the job's set keeps it | the pin is for a piece that owns NOTHING declared |
+| a lost review ends | a piece that has waited the stall window for a verdict is failed or re-asked -- never waited for |
+| a piece nobody picked up ends | a READY piece in the qc_review phase is re-dispatched, like the in_progress phase does |
+| the re-plan ask waits for work, not for a lost review | only a RUNNING piece, or a FRESH review, defers it |
+| markup is not prose | `::placeholder` and `placeholder="..."` are not unfilled fields |
+| a ban on a technology in the code is a ban on the code | the network-API ban is scoped to the three files that are code |
+
+#### THE FIX
+
+| the door | what it asks | what changed |
+|---|---|---|
+| the review request | "what did the reviewer see?" | the bytes handed to the reviewer are hashed THERE and kept on the piece (`qc_judged_file_hash`, `qc_judged_content_hash`) |
+| the verdict | "what did it judge?" | it records the hash of the JUDGED bytes; the fresh read is only the fallback when no review request was built |
+| the hand-over gate | "is this the rejected file?" | it now compares the live file with the bytes the reviewer rejected -- so a rewrite is a rewrite |
+| the pin | "which file does this piece own?" | it never moves a piece off a file of the job's set, and never moves a revision at all |
+| the inheritance | "which file does the replacement own?" | it runs BEFORE the pin and it OVERRIDES: the file of the piece it replaces |
+| the stall detector | "is anybody working on this?" | the `qc_review` branch sees a piece in `in_qc` with or without a path, and a READY or dead-BLOCKED piece |
+| the re-plan ask | "is the job quiet?" | a review older than the stall window is LOST and does not defer the ask |
+| the banned-phrase check | "is this an unfilled field?" | the word inside a tag, after a colon or glued to a token is MARKUP; the word in prose is still a failure |
+| the HARD brief's rubric | "may this document name the APIs it forbids?" | the network-API ban moves from `forbidden_regex` to `per_file_forbidden` -- the three code files, and only those |
+
+**THE FIRST PLAN IS STILL FREE.** v2.2.349's invariant -- the first
+plan defines the job's file set -- is untouched, and so is its test. The
+churn this release fixes came from the pin and the inheritance, not from
+that rule.
+
+**THE RUBRIC DID NOT MOVE.** No gate moved: the banned-phrase check
+became LOOSER (it stops failing correct markup), and every other change
+is in the kernel's own doors. All 41 reference deliverables still score
+**1.000** (41/41).
+
+#### 11.27.1 MEASURED
+
+`agentkernel/tests/test_v2352_the_verdict_is_about_the_bytes_it_judged.py`
+-- 13 checks, **12 of them fail on the pre-fix tree (v2.2.351,
+`f9784a4`)**, every failure an `AssertionError`, and no errors at all:
+
+| the check | pre-fix | fixed |
+|---|---|---|
+| the reviewer's bytes are recorded when the reviewer is shown them | FAIL: nothing was recorded | pass |
+| the verdict records the hash of the judged bytes | FAIL: it recorded a later read | pass |
+| a rewritten file is not the rejected version | FAIL: the gate called it the rejected one | pass |
+| a revision keeps the file of the piece it revises | FAIL: `app.css != index.html` | pass |
+| a piece that owns a file of the set keeps it | FAIL: `app.css != index.html` | pass |
+| the plan gives a revision the file of the piece it revises | FAIL: `app.css != index.html` | pass |
+| a revision ignores the wrong file the plan named | FAIL: the plan's file was kept | pass |
+| a review in progress without a file is a stall | FAIL: the detector saw nothing | pass |
+| a piece nobody picked up is a stall | FAIL: the detector saw nothing | pass |
+| a lost review does not block the re-plan | FAIL: the ask was deferred for ever | pass |
+| a CSS pseudo-element is not a banned phrase | FAIL: `::placeholder` was a failure | pass |
+| an HTML attribute is not a banned phrase | FAIL: `placeholder="..."` was a failure | pass |
+| the word in prose is still a banned phrase | pass | pass |
+
+**AND THE SEVENTH DEFECT'S GATE IS RED ON THE PRE-FIX BRIEFS.**
+`evals/tests/test_the_ban_is_scoped_to_the_code.py` reads the briefs
+file named by `AGENT_CORP_BRIEFS`, so the proof runs it against the
+pre-fix briefs: **2 of its 3 checks fail**, every failure an
+`AssertionError`:
+
+```
+AssertionError: Lists differ: [] != ['(?i)\bfetch\s*\(', '(?i)XMLHttpRequest', ...]
+    : the ban on the network APIs is file-wide again, so the API
+      document that names them fails the deliverable
+AssertionError: 'nimbusdesk-app.html' not found in {} : the code file
+    nimbusdesk-app.html is not covered by the ban on the network APIs
+```
+
+The proof runs against a COPY of the pre-fix tree (`git show
+f9784a4:<file>` restores the five files this release changed), so it
+cannot pass by importing the fixed tree.

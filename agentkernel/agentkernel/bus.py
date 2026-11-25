@@ -3502,14 +3502,46 @@ class MessageBus:
             # a check no worker can do, so the re-plan must not wait for
             # it -- or the job waits for ever for a piece that will never
             # be handed over.
-            _working = [
-                s for s in (self._task_store.all_subtasks(parent_id=task_id)
-                            if self._task_store is not None else [])
-                if str(getattr(getattr(s, "state", None), "value",
-                              getattr(s, "state", "")) or "")
-                in ("running", "in_qc")
-                and not _piece_owns_a_folder(
-                    s, str(self._company_id or ""), str(task_id or ""))]
+            # v2.2.352. A REVIEW THAT IS LOST IS NOT WORK IN PROGRESS.
+            #
+            # The ask waits for the job to be QUIET. A piece in ``in_qc``
+            # is not a worker writing a file -- it is a review that is owed
+            # -- and a review that has been owed for longer than the stall
+            # window is a review that is LOST: the reviewer is not coming.
+            # Waiting for it is waiting for ever, and the job's only
+            # escape (the re-plan) was behind that wait.
+            #
+            # Live proof -- the Beacon & Form eval job (6fc6d094),
+            # measured on the v2.2.351 build, 2026-11-25: the job sat in
+            # qc_review for 55 minutes. The delivery gate said "a subtask
+            # QC has not ruled on yet", the re-plan ask said "1 piece(s)
+            # still working", and the two of them said it for ever.
+            try:
+                from .budgets import default_stall_seconds as _stall_seconds
+                _lost_after = float(_stall_seconds())
+            except Exception:  # noqa: BLE001
+                _lost_after = 420.0
+            _now = time.time()
+            _working = []
+            for s in (self._task_store.all_subtasks(parent_id=task_id)
+                      if self._task_store is not None else []):
+                _state = str(getattr(getattr(s, "state", None), "value",
+                               getattr(s, "state", "")) or "")
+                if _state not in ("running", "in_qc"):
+                    continue
+                if _piece_owns_a_folder(
+                        s, str(getattr(self, "_company_id", "") or ""),
+                        str(task_id or "")):
+                    continue
+                if _state == "in_qc":
+                    try:
+                        _since = float(getattr(s, "updated_at", 0) or 0) or \
+                            float(getattr(s, "created_at", 0) or 0)
+                    except (TypeError, ValueError):
+                        _since = 0.0
+                    if _since and (_now - _since) >= _lost_after:
+                        continue
+                _working.append(s)
         except Exception:  # noqa: BLE001
             log.exception("could not read the pieces of %s", str(task_id)[:8])
             _working = []

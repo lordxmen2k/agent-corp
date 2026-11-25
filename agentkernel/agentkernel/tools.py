@@ -527,6 +527,35 @@ def _pin_deliverable_filename(spec: dict[str, Any], parent_task: Any,
     except Exception:  # noqa: BLE001
         log.exception("could not tell whether the final piece is a "
                       "packaging piece")
+    # v2.2.352. THE PIN DOES NOT MOVE A PIECE OFF ITS OWN FILE.
+    #
+    # The pin exists for a piece that owns NOTHING the job declared: the
+    # COO invented a name ("flowsync-landing-page.md") or wrote
+    # "deliverable.md" instead of the name the customer asked for. Two
+    # kinds of piece own something real and must keep it:
+    #
+    #  * a piece that owns a FILE OF THE JOB'S OWN SET, and
+    #  * a REVISION, whose file is the file of the piece it revises.
+    #
+    # Live proof -- the NimbusDesk eval job (f7ae2aff), measured on the
+    # v2.2.351 build, 2026-11-25. The CSS piece failed, the plan made a
+    # revision of it and marked the revision final, and the pin moved
+    # that revision onto the job's ENTRY file: "Revise NimbusDesk
+    # stylesheet" was handed the HTML, the CSS was never fixed, and the
+    # job made three revisions of a file nobody was working on.
+    declared_set: set[str] = set()
+    for _n in (contract or {}).get("required_files") or []:
+        _b = str(_n).replace("\\", "/").strip().split("/")[-1].strip()
+        if _b:
+            declared_set.add(_b)
+    if str(spec.get("revision_of") or ""):
+        # A revision rewrites the file of the piece it revises. The
+        # inheritance (v2.2.345) has already put that path here.
+        return spec
+    if current:
+        _base = current.replace("\\", "/").rstrip("/").split("/")[-1].strip()
+        if _base and _base in declared_set:
+            return spec
     spec = dict(spec)
     spec["output_path"] = wanted_path
     return spec
@@ -1577,6 +1606,36 @@ def attach_review_input(ctx: Any, body: dict[str, Any], sub: Any,
         "not part of what the customer judges. Judge the FILES listed above. "
         "Do not ask for the package to be rebuilt -- that is the kernel's "
         "work, not the worker's.")
+    # v2.2.352. THE VERDICT IS ABOUT THE BYTES THE REVIEWER WAS SHOWN.
+    #
+    # The kernel records, on the verdict, the hash of the file the
+    # reviewer judged. It used to record the hash of a LATER read of the
+    # same file -- so the record could describe bytes the reviewer never
+    # saw, and the hand-over gate compared the file with itself.
+    #
+    # Live proof -- the Bolt brand-voice eval job (18b30851), measured on
+    # the v2.2.349 build, 2026-11-25: the piece's verdict said the
+    # deliverable was "byte-identical to the version QC already rejected"
+    # (7,039 bytes) while the hash the SAME verdict recorded was the
+    # 12,513-byte file on disk. The gate then compared the file with
+    # itself, called every rewrite a no-op, and told the worker it had
+    # changed nothing -- three times, until the job died.
+    #
+    # So the bytes the reviewer is shown are hashed HERE, and the verdict
+    # records THAT.
+    try:
+        _path = str(body.get("deliverable_path") or "")
+        if not _path:
+            _path = piece_output_path(getattr(sub, "spec", None) or {}) or ""
+        if _path:
+            _file_hash = _qc_judged_file_hash(ctx, sub, _path)
+            _set_hash = _qc_judged_fingerprint(ctx, sub, _path)
+            if _file_hash or _set_hash:
+                sub.qc_judged_file_hash = _file_hash
+                sub.qc_judged_content_hash = _set_hash
+                ctx.tasks.save_subtask(sub)
+    except Exception:  # noqa: BLE001
+        log.exception("could not record the bytes the reviewer was shown")
     return body
 
 
@@ -3538,18 +3597,37 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
     sub.last_notes = notes
     if deliverable_path:
         sub.deliverable_path = deliverable_path
-    if content_hash:
-        sub.qc_content_hash = content_hash
-    # v2.2.174: the hash of the ONE file the QC judged, so the reader can
-    # ask "did the worker redo THIS file?" and not "did the SET change?".
-    try:
-        file_hash = _qc_judged_file_hash(ctx, sub, str(deliverable_path or ""))
-    except Exception:  # noqa: BLE001
-        log.exception("could not hash the judged file of %s",
-                      str(getattr(sub, "id", "") or "")[:8])
-        file_hash = ""
-    if file_hash:
-        sub.qc_file_hash = file_hash
+    # v2.2.352. THE VERDICT RECORDS THE BYTES IT JUDGED.
+    #
+    # The hash on the record is the hash of the version the reviewer was
+    # SHOWN -- not the hash of a later read of the same file. Two reads
+    # and one verdict is how a correct deliverable was refused for ever:
+    # the hand-over gate compares the file with itself, calls every
+    # rewrite a no-op, and tells the worker it changed nothing.
+    #
+    # Live proof -- the Bolt brand-voice eval job (18b30851), 2026-11-25.
+    judged_content = str(getattr(sub, "qc_judged_content_hash", "") or "")
+    judged_file = str(getattr(sub, "qc_judged_file_hash", "") or "")
+    if judged_content or judged_file:
+        if judged_content:
+            sub.qc_content_hash = judged_content
+        if judged_file:
+            sub.qc_file_hash = judged_file
+    else:
+        if content_hash:
+            sub.qc_content_hash = content_hash
+        # v2.2.174: the hash of the ONE file the QC judged, so the reader
+        # can ask "did the worker redo THIS file?" and not "did the SET
+        # change?".
+        try:
+            file_hash = _qc_judged_file_hash(ctx, sub,
+                                             str(deliverable_path or ""))
+        except Exception:  # noqa: BLE001
+            log.exception("could not hash the judged file of %s",
+                          str(getattr(sub, "id", "") or "")[:8])
+            file_hash = ""
+        if file_hash:
+            sub.qc_file_hash = file_hash
     ctx.tasks.save_subtask(sub)
     # v2.2.133: CHECKPOINT THE MOMENT THE QC RULES.
     #
@@ -5587,8 +5665,15 @@ async def _create_subtask(args: dict[str, Any], ctx: ToolContext) -> dict[str, A
     from .task import Subtask, SubtaskState
     # v2.2.9: pin the task's declared deliverable file name onto the
     # final subtask so the promised file name is the one produced.
+    # v2.2.352. THE REPLACEMENT INHERITS THE FILE BEFORE THE PIN.
+    #
+    # The pin moves a final piece onto the job's declared file, and a
+    # REVISION owns the file of the piece it revises. The inheritance
+    # only fills an EMPTY path, so when the pin ran first it wrote the
+    # ENTRY onto the revision and the revision inherited nothing.
     spec = _pin_deliverable_filename(
-        spec, ctx.tasks.get(parent_id), parent_id, final)
+        _inherit_the_replaced_piece_path(ctx, parent_id, spec),
+        ctx.tasks.get(parent_id), parent_id, final)
     # v2.2.152: THE REPLACEMENT LOOP IS CAPPED, ON THE FILE.
     #
     # Recovering from a failed piece is a LOOP: a piece fails, the job
@@ -5752,8 +5837,18 @@ def _inherit_the_replaced_piece_path(ctx: Any, task_id: str,
     """
     if not isinstance(spec, dict):
         return spec
-    if piece_output_path(spec):
-        return spec
+    # v2.2.352. A REVISION OWNS THE FILE OF THE PIECE IT REVISES.
+    #
+    # The old code only filled an EMPTY path, so a plan that named the
+    # WRONG file for a revision kept it -- and a revision that owns the
+    # job's entry file while it is told to revise the stylesheet can
+    # never finish. The file of the piece it replaces is the file it
+    # owns, and the plan does not get to rename it.
+    #
+    # Live proof -- the NimbusDesk eval job (f7ae2aff), measured on the
+    # v2.2.351 build, 2026-11-25: three pieces titled "Revise NimbusDesk
+    # stylesheet" each carried the job's ENTRY file
+    # (nimbusdesk-app.html) and none of them carried the stylesheet.
     replaced_id = str(spec.get("revision_of") or "")
     if not replaced_id:
         return spec
@@ -7492,15 +7587,23 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             # at all -- a piece with no path owns nothing, cannot be
             # handed over, is invisible to the watchdog and blocks the
             # ship. See ``_inherit_the_replaced_piece_path``.
-            spec=_inherit_the_replaced_piece_path(
-                ctx,
-                task_id,
-                _pin_deliverable_filename(
-                    item.get("spec") or {},
-                    ctx.tasks.get(task_id),
+            # v2.2.352. THE INHERITANCE FIRST, THEN THE PIN.
+            #
+            # The pin moves a final piece onto the job's declared file,
+            # and a REVISION owns the file of the piece it revises. The
+            # inheritance only fills an EMPTY path, so when the pin ran
+            # first it wrote the ENTRY onto the revision and the
+            # revision inherited nothing -- and the worker was asked to
+            # "revise the stylesheet" and handed the HTML.
+            spec=_pin_deliverable_filename(
+                _inherit_the_replaced_piece_path(
+                    ctx,
                     task_id,
-                    bool(item.get("final", False)),
+                    item.get("spec") or {},
                 ),
+                ctx.tasks.get(task_id),
+                task_id,
+                bool(item.get("final", False)),
             ),
             final=bool(item.get("final", False)),
             depends_on=item.get("depends_on") or [],

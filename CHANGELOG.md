@@ -4393,6 +4393,73 @@ blocks.
 failure an `AssertionError` and no errors. The long form is [11.25] in the
 spec.
 
+## v2.2.352 -- A VERDICT IS ABOUT THE BYTES IT JUDGED, AND A PIECE THAT CANNOT PROGRESS MUST END -- 2026-11-25
+
+**THE LADDER MEASURED ONE JOB THAT COMPLETES, ONE THAT DOES NOT, AND ONE
+THAT THE BENCHMARK ITSELF FAILED, AND THE OWNER ASKED FOR ONE BATCH OF
+FIXES INSTEAD OF ANOTHER ROUND OF MEASURE, REPORT, PATCH, RE-MEASURE.**
+So this release is that batch: the six deadlocks the on-disk evidence
+named and the seventh the measurement named -- the benchmark's own rule
+failed a correct deliverable -- all fixed at once, in one build and one
+measurement.
+
+**SIMPLE COMPLETES.** `ridgeline-standfirst` scored **1.000** on the
+v2.2.351 build in three minutes, with no failed gate. **MEDIUM DID NOT.**
+The Beacon & Form job (`6fc6d094`) timed out at 3,600 s with the job
+still `working`; the delivery gate logged *"a subtask QC has not ruled on
+yet"* every fifteen seconds and the re-plan ask logged *"1 piece(s) still
+working"* for the same piece, until the runner gave up. **HARD SHIPPED
+AND THE BENCHMARK FAILED IT.** `nimbusdesk-saas` scored **0.700**, its
+job in state `done`, six files and 85,871 bytes, with the `constraints`
+gate the only failure -- on a document the brief asked for. **THE FOURTH
+BRIEF REPRODUCED THE MEDIUM DEADLOCK.** `bolt-brand-voice` (`be48a825`)
+had its revision fail on the same unappended bytes and then sat in
+`qc_review` while the delivery gate skipped it every fifteen seconds.
+
+**THE SEVEN DEADLOCKS, AND THE RULES THAT CLOSE THEM.**
+
+1. **A VERDICT IS NOT ATOMIC.** The verdict recorded the hash of a LATER
+   read of the file than the one the reviewer judged, so the hand-over
+   gate compared the file with itself and told the worker it had changed
+   nothing -- three times, until the Bolt job (`18b30851`) died on the
+   re-plan cap. **Read the bytes once, judge those bytes, record the hash
+   OF THOSE BYTES.**
+2. **THE PIN MOVED A REVISION OFF THE FILE IT REVISES.** Three pieces
+   titled *"Revise NimbusDesk stylesheet"* each carried the job's ENTRY
+   file (`nimbusdesk-app.html`) and none carried the stylesheet.
+   **A REVISION OWNS THE FILE OF THE PIECE IT REVISES.**
+3. **THE INHERITANCE RAN AFTER THE PIN**, and it only fills an EMPTY path,
+   so it inherited nothing. **THE INHERITANCE RUNS FIRST, AND IT
+   OVERRIDES.**
+4. **A LOST REVIEW WAS INVISIBLE.** The stall detector's `qc_review`
+   branch asked for a `deliverable_path` before it counted a piece in
+   `in_qc`, and ended in `continue` -- so the piece the job was waiting
+   for was invisible. **A PIECE THAT CANNOT PROGRESS MUST END.**
+5. **THE RE-PLAN ASK WAITED FOR A PIECE NOBODY WAS WORKING ON.** A review
+   owed for longer than the stall window is LOST. **THE ASK WAITS FOR
+   WORK, NOT FOR A LOST REVIEW.**
+6. **A MARKUP TOKEN IS NOT AN UNFILLED FIELD.** A correct stylesheet was
+   auto-failed for styling `::placeholder`. **THE WORD IS BANNED FOR
+   PROSE, NOT FOR MARKUP.**
+7. **THE BENCHMARK FAILED A CORRECT DELIVERABLE.** The HARD brief scored
+   **0.700** with every gate but `constraints` passing. The app's code
+   contains no `fetch(` and no `XMLHttpRequest`; the API DOCUMENT the
+   brief asked for mentions them once, in a sentence saying the app does
+   NOT use them. **A BAN ON A TECHNOLOGY IN THE CODE IS A BAN ON THE
+   CODE** -- and this one is a change to the BENCHMARK, not to the
+   product: the same bytes score **1.000** with the ban scoped to the
+   three files that are code.
+
+The story, the rules and the measurement: [11.27].
+
+**MEASURED.** `agentkernel/tests/test_v2352_the_verdict_is_about_the_bytes_it_judged.py`
+-- 13 checks, **12 fail on the pre-fix tree (v2.2.351, `f9784a4`)**, every
+failure an `AssertionError`, no errors. `evals/tests/test_the_ban_is_scoped_to_the_code.py`
+-- **2 of 3 fail on the pre-fix briefs**, every failure an `AssertionError`,
+no errors. The 41 reference deliverables still score **1.000** (41/41): no
+gate moved, the banned-phrase check became LOOSER (never stricter), and the
+network-API ban moved from the whole set to the three files that are code.
+
 ## v2.2.351 -- A PLAN THAT WENT THROUGH IS A PLAN, AND A BRIEF THAT OWNS ONE FILE SAYS SO -- 2026-11-25
 
 **THE MEASUREMENT FOUND A FOURTH AND A FIFTH DEFECT, AND BOTH WERE THE

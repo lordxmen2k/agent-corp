@@ -116,6 +116,27 @@ def _dependencies_met(sub: dict[str, Any],
     return True
 
 
+def _owns_a_folder(sub: dict[str, Any]) -> bool:
+    """Does this piece own a FOLDER rather than a file?
+
+    v2.2.352. A piece that owns the job folder is a CHECK, not work: no
+    worker can produce a directory, so re-dispatching it spends the
+    customer's money on a piece that can only fail -- "a path that ends
+    without changing the state of the stuck thing is a dead end"
+    (v2.2.350). The reader is the ONE reader
+    (``paths.piece_owns_a_folder``).
+    """
+    try:
+        from .paths import piece_owns_a_folder
+        spec = sub.get("spec") or {}
+        path = str(sub.get("deliverable_path") or "")
+        if not path:
+            path = piece_output_path(spec) or ""
+        return bool(piece_owns_a_folder(spec, path))
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        return False
+
+
 def _has_dead_dependency(sub: dict[str, Any],
                          subs_by_id: dict[str, dict[str, Any]]) -> bool:
     """Is this piece waiting on something that can never happen?
@@ -366,9 +387,25 @@ def stalled_tasks(
             # it means nobody is doing the job.
             failed = [s for s in parent_subs
                       if str(s.get("state")) == "failed"]
+            # v2.2.352. A REVIEW IN PROGRESS IS A REVIEW, WITH OR
+            # WITHOUT A FILE.
+            #
+            # The list asked for a ``deliverable_path``, so a piece the
+            # reviewer was given WITHOUT one -- the final-assembly piece,
+            # the piece that checks the set -- was invisible to the whole
+            # detector: the branch below ends in ``continue``, so nothing
+            # else saw it either.
+            #
+            # Live proof -- the Beacon & Form eval job (6fc6d094),
+            # measured on the v2.2.351 build, 2026-11-25: the job sat in
+            # qc_review for 55 minutes with the delivery gate shut ("a
+            # subtask QC has not ruled on yet") and the re-plan ask
+            # deferred ("1 piece(s) still working"), and the runner gave
+            # up on it. The stall watchdog saw nothing to do, because the
+            # piece it was waiting for was invisible.
             reviewable = [
                 s for s in parent_subs
-                if str(s.get("state")) == "in_qc" and s.get("deliverable_path")
+                if str(s.get("state")) == "in_qc"
             ]
             if failed:
                 role = "COO"
@@ -404,6 +441,56 @@ def stalled_tasks(
                 # Live symptom: the BlueWave job sat in qc_review for
                 # hours with a 23 KB deliverable on disk that no
                 # reviewer was ever told about.
+                # v2.2.352. THE SAME TWO RULES THE in_progress PHASE
+                # HAS.
+                #
+                # A piece that is READY -- planned, dispatched, never
+                # picked up -- and a piece BLOCKED on a dependency that
+                # can never pass are jobs nobody is doing. The delivery
+                # gate skips the job for a READY or BLOCKED piece, so a
+                # job that has one can neither ship nor fail -- and this
+                # branch ended in ``continue``, so the detector never saw
+                # either case in the qc_review phase.
+                #
+                # Live proof -- the Beacon & Form eval job (6fc6d094),
+                # 2026-11-25: the last piece of the job sat in ``ready``
+                # with no deliverable path and no verdict, and nothing was
+                # ever going to pick it up.
+                subs_by_id = {str(s.get("id") or ""): s for s in subs}
+                ready = [s for s in parent_subs
+                         if str(s.get("state")) == "ready"
+                         and _dependencies_met(s, subs_by_id)
+                         and not _owns_a_folder(s)]
+                if ready:
+                    changed = phase_changed_at(t)
+                    waited = now - changed if changed else 0.0
+                    if changed and waited >= stall_seconds:
+                        out.append({
+                            "task_id": str(t.get("id") or ""),
+                            "phase": phase,
+                            "role": str(ready[0].get("assigned_to") or "") or "COO",
+                            "reason": "the subtask was never started",
+                            "waited": waited,
+                            "redispatch_subtask": True,
+                            "redispatch_ready": True,
+                        })
+                        continue
+                blocked = [s for s in parent_subs
+                           if str(s.get("state")) == "blocked"
+                           and _has_dead_dependency(s, subs_by_id)
+                           and not _owns_a_folder(s)]
+                if blocked:
+                    changed = phase_changed_at(t)
+                    waited = now - changed if changed else 0.0
+                    if changed and waited >= stall_seconds:
+                        out.append({
+                            "task_id": str(t.get("id") or ""),
+                            "phase": phase,
+                            "role": "COO",
+                            "reason": "the plan is blocked",
+                            "waited": waited,
+                        })
+                        continue
                 running = [s for s in parent_subs
                            if str(s.get("state")) == "running"
                            and (s.get("deliverable_path")

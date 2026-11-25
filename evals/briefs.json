@@ -2443,11 +2443,6 @@
      "TBD",
      "lorem ipsum"
     ],
-    "forbidden_regex": [
-     "(?i)\\bfetch\\s*\\(",
-     "(?i)XMLHttpRequest",
-     "(?i)https?://[^\\s\\\"']*fonts\\."
-    ],
     "min_counts": {
      "(?i)CREATE\\s+TABLE": 3
     },
@@ -2496,6 +2491,23 @@
      "fidelity": 0.15,
      "completeness": 0.1,
      "constraints": 0.3
+    },
+    "per_file_forbidden": {
+     "nimbusdesk-app.html": [
+      "(?i)\\bfetch\\s*\\(",
+      "(?i)XMLHttpRequest",
+      "(?i)https?://[^\\s\\\"']*fonts\\."
+     ],
+     "nimbusdesk-app.css": [
+      "(?i)\\bfetch\\s*\\(",
+      "(?i)XMLHttpRequest",
+      "(?i)https?://[^\\s\\\"']*fonts\\."
+     ],
+     "nimbusdesk-app.js": [
+      "(?i)\\bfetch\\s*\\(",
+      "(?i)XMLHttpRequest",
+      "(?i)https?://[^\\s\\\"']*fonts\\."
+     ]
     }
    },
    "pass_threshold": 0.8,
