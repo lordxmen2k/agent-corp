@@ -229,6 +229,9 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.353: a plan that said it was a revision but named a
             # piece that does not exist.
             "plan_revision_of_a_name_that_is_not_a_piece",
+            # v2.2.354: a DOCUMENT JOB HAS ONE OWNER. A plan that split a
+            # one-file document into side files had those pieces dropped.
+            "document_piece_dropped",
             # v2.2.339: a QC verdict that arrived on a piece that had
             # ALREADY been replaced. It is recorded; the piece stays
             # replaced.

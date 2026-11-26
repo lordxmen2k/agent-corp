@@ -19478,3 +19478,134 @@ Three rules close it, and all three are in the kernel:
 
 _(written by the measurement run; see `evals/live-report-review-loop-v2353.json`)_
 
+## 11.29 v2.2.354 -- A DOCUMENT JOB HAS ONE OWNER, AND A REFUSAL NAMES THE FILE
+
+**THE OWNER ASKED FOR ONE BATCH, AND THIS IS THE END OF IT.** The
+v2.2.353 batch fixed three defects. The ninth brief of the ladder -- the
+one that never came back -- was deadlocked in a shape those three did not
+close, so the shape is closed here, in the same batch discipline: one
+build, one deploy, one measurement.
+
+The two defects here have one shape between them: **THE KERNEL LET A PLAN
+DECIDE SOMETHING THE BRIEF HAD ALREADY DECIDED, AND THEN TOLD THE WORKER
+ABOUT A FILE THAT WAS NOT THE ONE THE WORKER ASKED FOR.**
+
+### 11.29.1 THE TWELFTH DEFECT: THE FIRST PLAN STILL SPLIT THE DOCUMENT
+
+The Neuragreet job (`34094845`) never came back on the v2.2.352 build. It
+sat in `qc_review` with nine pieces for one document, and it is worth
+reading exactly, because the pieces say what happened.
+
+**THE PLAN.** The brief declares ONE file:
+
+```
+Deliverable contract:
+  files: neuragreet-system-spec.md
+```
+
+and the COO's FIRST plan split it anyway:
+
+| piece | file | state |
+| --- | --- | --- |
+| `0d7c4c3c` | `part-a-concept-philosophy.md` | passed |
+| `538e3202` | `part-b-economics-security.md` | superseded |
+| `b1c99833` | `part-c-stack-vision-roadmap.md` | passed |
+| `0403061d` | `neuragreet-system-spec.md` | **blocked** |
+| `25367324` | `part-b-economics-security.md` (revision) | **running, frozen** |
+
+**WHY THE SPLIT WAS LEGAL.** The rule that says a plan may not add a file
+the brief never declared (v2.2.349) exempts the FIRST plan of a job --
+"the first plan is what the job's file set IS". That exemption is right for
+a SET: the brief names a landing page and its stylesheet, and the first
+plan says which piece writes which. But a DOCUMENT's file set is already
+fixed: the brief names the one file. v2.2.353 made the kernel DROP a plan
+item that claimed an undeclared file -- and the first plan is the one plan
+the drop never reached. So the COO split the document exactly where the
+rule was blind, and the kernel took the plan at its word.
+
+**THE DEADLOCK.** The Writer was woken for one piece and worked three in
+one turn, writing three files with three names it had invented
+(`part-b-token-security.md`, `part-c-stack-vision.md`). Each name was
+redirected onto the piece's own file, and the second and third were refused
+as "already written in this turn" -- so the content the Writer wrote for
+those names was DISCARDED. The QC then failed `part-b` (1,220 words against
+a 900-1,000 budget), the COO re-planned with a revision, and the revision's
+piece froze in `running` with nobody on it for **1,491 s**. The stall
+watchdog re-dispatched it at 00:01:01 and the re-dispatch hit a provider
+connection error (three attempts, 1 s apart). The merge piece sat `blocked`
+throughout, and the runner exited without a score.
+
+So the neuragreet row of the v2.2.352 ladder is **0.000** -- it timed out
+at 3,600 s with the job in `qc_review` and the deliverable never written --
+and the row next to it in that table is `tico-logo`, also 0.000, also
+timed out at 3,600 s. The two briefs that scored zero on that build are the
+two briefs that declare ONE file, and this paragraph is the evidence for
+why.
+
+**THE RULE: A DOCUMENT JOB'S FILE SET IS FIXED BY THE BRIEF, NOT BY THE
+FIRST PLAN. A DOCUMENT JOB HAS ONE OWNER.**
+
+* the FIRST-plan exemption no longer applies to a document job;
+* a document job's plan keeps exactly ONE piece -- the one that owns the
+  declared file. Every other piece is dropped WITH THE REASON;
+* a plan that names NO owner is REFUSED (correctable), not started with
+  nothing to do -- and the refusal says "ONE owner", in the words the rule
+  is written in;
+* a REVISION of the owner is kept: it names the piece it replaces and may
+  leave the path out, and the file it owns is the file of the piece it
+  replaces (the ONE reader, `_inherit_the_replaced_piece_path`).
+
+The question "is this job a document?" is asked ONCE, by
+`tools.job_is_a_document`, and that reader agrees with
+`tools.job_declares_a_package` -- the reader the delegation already uses --
+by asking it. A SET job is unchanged: its first plan is still what the set
+is made of.
+
+### 11.29.2 THE THIRTEENTH DEFECT: A REFUSAL THAT ANSWERS ABOUT ANOTHER FILE
+
+The same job, one turn earlier. The Writer asked for
+`part-b-token-economics-security.md`. The kernel redirected it onto the
+piece's own file -- which is right, a guessed name must not become a
+deliverable -- and then answered about THAT file:
+
+```
+jobs/34094845-.../part-c-stack-vision-roadmap.md was already written in this
+turn. Do NOT call write_file again for THIS file. The file on disk is the
+deliverable. Call update_task(task_id=<subtask_id>, status="delivered") ...
+```
+
+The worker asked about one file and was told about another. It learned
+nothing it could act on, so it wrote the same name again, and the turn
+ended on "the same action was refused twice" -- with the content it had
+written for the name it asked for **silently discarded**.
+
+**THE RULE: A REFUSAL NAMES THE FILE THE WORKER ASKED FOR, THE FILE THE
+PIECE OWNS, AND SAYS THAT THE CONTENT WAS NOT SAVED.**
+
+```
+You asked for jobs/34094845-.../part-b-token-economics-security.md: that is
+not this piece's file. This piece's file is jobs/34094845-.../part-b-
+economics-security.md, and your content for ... was NOT saved.
+```
+
+The refusal is built in two pieces and the asked-for file is added AFTER
+the "one thing to do" builder, because that builder REPLACES the note --
+which is exactly how the asked-for file used to disappear.
+
+**AND THE WORKER IS TOLD THE TRUTH ABOUT THE SHAPE.** The same turn said
+to the Writer:
+
+```
+Your deliverable is a SET of 1 files and it is not finished.
+```
+
+The kernel fixed the PLANNER's view of a one-file job (v2.2.353) and left
+the WORKER's view calling it a set. The worker is the one who has to
+produce the file, so the shape it is told about is the shape it acts on.
+It says **ONE document** now, and it hands the document over rather than
+"the set".
+
+### 11.29.3 MEASURED
+
+_(written by the measurement run; see `evals/live-report-review-loop-v2354.json`)_
+

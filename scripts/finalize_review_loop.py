@@ -79,8 +79,11 @@ ON_DISK = PARTS / "on-disk.json"
 #: prose; and a ban on a technology in the code is a ban on the code) and
 #: the three of v2.2.353 (a revision names a PIECE; a gate on a fact
 #: measures the fact and not one spelling of it; and a job that declares
-#: ONE file is a document, so it owns one file).
-REPORT = REPO / "evals" / "live-report-review-loop-v2353.json"
+#: ONE file is a document, so it owns one file) and the two of v2.2.354 (a
+#: DOCUMENT JOB HAS ONE OWNER -- the brief fixes its file set and not the
+#: first plan -- and a REFUSAL NAMES THE FILE the worker asked for, the
+#: file the piece owns, and that the content was not saved).
+REPORT = REPO / "evals" / "live-report-review-loop-v2354.json"
 
 #: The nine briefs of this release's measurement, in the order they were run.
 MEASURED = [

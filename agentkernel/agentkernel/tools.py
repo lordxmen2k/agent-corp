@@ -461,6 +461,41 @@ def job_declares_a_package(spec: Any) -> bool:
     return len(declared_deliverable_files(spec)) > 1
 
 
+def job_is_a_document(spec: Any) -> bool:
+    """True when the job owes ONE document -- one file, and no entry point.
+
+    v2.2.354. THE ONE READER OF "IS THIS A DOCUMENT".
+
+    v2.2.353 told the COO the truth -- "the deliverable is ONE document,
+    not a set of files" -- but only ASKED it to plan that way. The kernel
+    still took the first plan at its word, and the first plan of a job is
+    the one plan the file-set rule never touched. So the split survived
+    the fix that was meant to end it.
+
+    Live proof -- the Neuragreet eval job (34094845), measured on the
+    v2.2.352 build, 2026-11-25. The brief declares ONE file
+    (neuragreet-system-spec.md) and the first plan split it into three
+    side files (part-a-concept-philosophy.md, part-b-economics-security.md,
+    part-c-stack-vision-roadmap.md) plus a merge piece. The job made nine
+    pieces for one document, the reviewer judged side files against the
+    one-file contract, the Writer's piece froze with nobody on it, and the
+    merge piece sat blocked for half an hour.
+
+    So the kernel now ENFORCES what the delegation says, and the question
+    is asked HERE, once. This reader agrees with ``job_declares_a_package``
+    -- the reader the delegation uses -- by asking it, so the kernel has
+    ONE answer to "is this job a set?".
+    """
+    contract = brief_contract.contract_for(spec) or {}
+    files = [str(n).strip() for n in (contract.get("required_files") or [])
+             if str(n or "").strip()]
+    if len(files) != 1:
+        return False
+    if str(contract.get("entry") or "").strip():
+        return False
+    return not job_declares_a_package(spec)
+
+
 def _pin_deliverable_filename(spec: dict[str, Any], parent_task: Any,
                               parent_id: str, final: bool) -> dict[str, Any]:
     """Pin the task's declared deliverable file name onto a final subtask.
@@ -5945,14 +5980,13 @@ def _drop_items_that_claim_an_undeclared_file(
         contract = {}
     declared = [str(n).strip() for n in (contract.get("required_files") or [])
                 if str(n or "").strip()]
-    # v2.2.353. A DOCUMENT JOB OWNS ONE FILE.
+    # v2.2.354. A DOCUMENT JOB HAS ONE OWNER.
     #
-    # A job that declares ONE file and names no entry point is a DOCUMENT:
-    # there is no set, no package, and no second file. The reader that
-    # already answers that question for the shipper is
-    # ``tools.job_declares_a_package``, and this is the same test.
-    document_job = (len(declared) == 1
-                    and not str(contract.get("entry") or "").strip())
+    # v2.2.353 asked the COO to plan a document as one document. The
+    # kernel now ENFORCES it, and the question is asked by the ONE reader
+    # (``tools.job_is_a_document``), which agrees with the reader the
+    # delegation uses.
+    document_job = job_is_a_document(parent_spec)
     if not declared:
         # The brief declares no file set: the kernel has no contract to
         # hold the plan to, and it does not invent one.
@@ -5961,7 +5995,13 @@ def _drop_items_that_claim_an_undeclared_file(
         subs = list(ctx.tasks.all_subtasks(parent_id=str(task_id or "")))
     except Exception:  # noqa: BLE001
         subs = []
-    if not subs:
+    # v2.2.354. A DOCUMENT JOB'S FILE SET IS FIXED BY THE BRIEF.
+    #
+    # The first plan of a job defines that job's file set -- that is what
+    # this exemption is for. But a DOCUMENT's file set is already fixed:
+    # the brief names the one file. So the first plan of a document job
+    # is judged like every other plan of it, and the split cannot happen.
+    if not subs and not document_job:
         # The FIRST plan of a job: the file set is what this plan says it
         # is. The contract is checked at the ship's gate.
         return items, [], declared
@@ -5979,6 +6019,68 @@ def _drop_items_that_claim_an_undeclared_file(
             owned.add(name.lower())
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
+    # v2.2.354. A DOCUMENT JOB HAS ONE OWNER.
+    #
+    # A document job owes ONE file, so its plan keeps exactly one piece:
+    # the one that owns that file. Every other piece is dropped WITH THE
+    # REASON it was dropped, and a plan that names no owner at all is
+    # REFUSED by the caller -- not started with nothing to do.
+    if document_job:
+        want = str(declared[0]).replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+        owner = False
+        for item in items:
+            ispec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+            out = piece_output_path(ispec, str(item.get("output_path") or ""))
+            if not out:
+                # v2.2.354. A REPLACEMENT INHERITS ITS FILE.
+                #
+                # A revision names the piece it replaces and may leave the
+                # path out; the file it owns is the file of the piece it
+                # replaces. The reader is the SAME one the plan uses.
+                try:
+                    eff = _inherit_the_replaced_piece_path(
+                        ctx, str(task_id or ""), dict(ispec))
+                    out = piece_output_path(eff, "")
+                except Exception:  # noqa: BLE001 -- a plan must never crash
+                    out = ""
+                if not out:
+                    dropped.append({
+                        "title": str(item.get("title") or ""),
+                        "output_path": "",
+                        "reason": "a document job's piece owns the document",
+                    })
+                    continue
+            base = str(out).replace("\\", "/").rsplit("/", 1)[-1].strip()
+            name = (job_relative_name(str(out), str(task_id or "")) or base).lower()
+            if name != want:
+                dropped.append({
+                    "title": str(item.get("title") or ""),
+                    "output_path": str(out),
+                    "reason": "a document job owns one file",
+                })
+                continue
+            if owner:
+                dropped.append({
+                    "title": str(item.get("title") or ""),
+                    "output_path": str(out),
+                    "reason": "a document job has one owner",
+                })
+                continue
+            owner = True
+            kept.append(item)
+        for item in dropped:
+            log.warning(
+                "submit_plan: dropped the piece %r -- %s (a document job owns "
+                "one file: %s)", item.get("title"), item.get("reason"),
+                declared[0])
+        if dropped:
+            try:
+                ctx.bus.crutch_counters["document_piece_dropped"] = (
+                    int(ctx.bus.crutch_counters.get("document_piece_dropped", 0))
+                    + len(dropped))
+            except Exception:  # noqa: BLE001
+                pass
+        return kept, dropped, declared
     for item in items:
         ispec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
         out = piece_output_path(ispec, str(item.get("output_path") or ""))
@@ -7242,8 +7344,29 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             # declare. The plan is a CORRECTION, not a dead end: it says
             # what the brief asks for, so the COO can re-plan in one more
             # turn.
-            return {
-                "error": (
+            #
+            # v2.2.354. A DOCUMENT JOB IS REFUSED IN ITS OWN WORDS. The
+            # answer a document job needs is "one piece, and it owns this
+            # one file" -- not "one piece per declared file", which for a
+            # document is the same advice with a hat on.
+            try:
+                _parent_now = ctx.tasks.get(str(task_id or ""))
+                _document_now = job_is_a_document(
+                    getattr(_parent_now, "spec", None) or {})
+            except Exception:  # noqa: BLE001 -- a plan must never crash
+                _document_now = False
+            if _document_now:
+                _refusal = (
+                    "the plan was refused: this brief declares ONE file "
+                    "(%s) and no piece of the plan owns it, so NOTHING was "
+                    "started. A document job has ONE owner: a piece whose "
+                    "output_path is exactly that file. Do NOT plan side "
+                    "files, drafts or a second owner -- and a revision "
+                    "rewrites the file IN PLACE (the same output_path)."
+                    % ", ".join(declared_files)
+                )
+            else:
+                _refusal = (
                     "the plan was refused: every piece of it claims a file "
                     "this brief does not declare, so NOTHING was started. "
                     "The brief declares: %s. Write one piece per declared "
@@ -7251,7 +7374,9 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                     "revised (the same output_path) -- a revision does not "
                     "create a new file name."
                     % ", ".join(declared_files)
-                ),
+                )
+            return {
+                "error": _refusal,
                 "refused": "every_piece_claimed_an_undeclared_file",
                 "correctable": True,
                 "declared_files": list(declared_files),
@@ -8784,6 +8909,21 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         # QC. The deliverable was on disk and nobody reviewed it.
         # A non-error result with a clear instruction lets the model
         # move on to the hand-off.
+        # v2.2.354. A REFUSAL NAMES THE FILE THE WORKER ASKED FOR.
+        #
+        # The worker asked for one file and the kernel answered about
+        # another, so the worker learned nothing it could act on: it
+        # wrote the same name again and the turn ended on "the same action
+        # was refused twice".
+        #
+        # Live proof -- the Neuragreet eval job (34094845), measured on
+        # the v2.2.352 build, 2026-11-25: the Writer asked for
+        # "part-b-token-economics-security.md", the kernel redirected it
+        # onto the piece's own file and answered about THAT file, and the
+        # content the Writer wrote for the name it asked for was silently
+        # DISCARDED. The refusal has to say three things: what the worker
+        # asked for, which file is actually its own, and that its content
+        # was not saved.
         note = (
             f"{path} was already written in this turn. Do NOT call "
             "write_file again for THIS file. The file on disk is the "
@@ -8825,6 +8965,26 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
                 note = _one_thing_to_do(_state) or note
         except Exception:  # noqa: BLE001
             pass
+        # v2.2.354. THE FILE THE WORKER ASKED FOR.
+        #
+        # The note above is REPLACED by the "one thing to do" builder when
+        # the deliverable is unfinished, so the asked-for file has to be
+        # named AFTER it -- otherwise the worker never learns which name it
+        # used, and it writes the same name again.
+        #
+        # Live proof -- the Neuragreet eval job (34094845), measured on the
+        # v2.2.352 build, 2026-11-25: the Writer asked for
+        # "part-b-token-economics-security.md", the kernel redirected it
+        # onto the piece's own file and answered about THAT file, and the
+        # content the Writer wrote for the name it asked for was silently
+        # DISCARDED. The turn then ended on "the same action was refused
+        # twice".
+        if rewritten_to:
+            note = (
+                f"You asked for {rewritten_to}: that is not this piece's "
+                f"file. This piece's file is {path}, and your content for "
+                f"{rewritten_to} was NOT saved. " + note
+            )
         return {
             "path": str(p),
             "already_written": True,
@@ -11536,9 +11696,20 @@ def _one_thing_to_do(state: dict[str, Any]) -> str:
     first = paths[0]
     rest = paths[1:]
     lines: list[str] = []
+    # v2.2.354. ONE DOCUMENT IS NOT A SET OF ONE FILE.
+    #
+    # The kernel fixed the COO's view of a one-file job (v2.2.353) and left
+    # the worker's view calling it "a SET of 1 files". The worker is the
+    # one who has to produce the file, so the shape it is told about is the
+    # shape it acts on.
+    document = len(names) == 1
     if names:
-        lines.append(f"Your deliverable is a SET of {len(names)} files "
-                     "and it is not finished.")
+        if document:
+            lines.append("Your deliverable is ONE document and it is not "
+                         "finished.")
+        else:
+            lines.append(f"Your deliverable is a SET of {len(names)} files "
+                         "and it is not finished.")
     else:
         lines.append("Your deliverable is a SET of files and it is not "
                      "finished.")
@@ -11552,7 +11723,11 @@ def _one_thing_to_do(state: dict[str, Any]) -> str:
     if on_disk:
         lines.append(f"Do not write {', '.join(on_disk)} again -- it is "
                      "already written and was NOT changed.")
-    lines.append("When every file is on disk, hand the set over to the QC.")
+    if document:
+        lines.append("When it is on disk, hand it over to the QC.")
+    else:
+        lines.append("When every file is on disk, hand the set over to "
+                     "the QC.")
     return " ".join(lines)
 
 

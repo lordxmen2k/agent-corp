@@ -4393,6 +4393,67 @@ blocks.
 failure an `AssertionError` and no errors. The long form is [11.25] in the
 spec.
 
+## v2.2.354 -- A DOCUMENT JOB HAS ONE OWNER, AND A REFUSAL NAMES THE FILE -- 2026-11-25
+
+**ONE MORE BATCH, BECAUSE THE NINTH BRIEF DEADLOCKED IN A SHAPE THE LAST
+BATCH DID NOT CLOSE.** The v2.2.353 batch fixed three defects; the Neuragreet
+brief -- the one that never came back -- was deadlocked in a fourth shape,
+and the fifth shape was inside the same turn. Both are closed here.
+
+**THE TWELFTH DEFECT -- THE FIRST PLAN STILL SPLIT THE DOCUMENT.** The
+Neuragreet job (`34094845`) sat in `qc_review` with NINE pieces for one
+document on the v2.2.352 build. The brief declares ONE file
+(`neuragreet-system-spec.md`), and the COO's FIRST plan split it into three
+side files plus a merge piece. The rule that says a plan may not add a file
+the brief never declared EXEMPTS THE FIRST PLAN -- "the first plan is what
+the job's file set IS" -- and that is right for a SET (the brief names a
+page and its stylesheet, and the plan says which piece writes which) and
+wrong for a DOCUMENT (the brief already named the one file). v2.2.353 made
+the kernel drop a plan item that claimed an undeclared file, and the first
+plan is the one plan the drop never reached. **A DOCUMENT JOB'S FILE SET IS
+FIXED BY THE BRIEF, NOT BY THE FIRST PLAN, AND A DOCUMENT JOB HAS ONE
+OWNER.** The first-plan exemption no longer applies to a document job; its
+plan keeps exactly one piece -- the one that owns the declared file --
+every other piece is dropped WITH THE REASON; and a plan that names NO
+owner is REFUSED, in the words the rule is written in ("ONE owner"), not
+started with nothing to do. A revision of the owner is kept, because the
+file it owns is the file of the piece it replaces. The question is asked
+once, by `tools.job_is_a_document`, which agrees with the reader the
+delegation already uses. A SET job is unchanged.
+
+**THE THIRTEENTH DEFECT -- A REFUSAL THAT ANSWERED ABOUT ANOTHER FILE.**
+The Writer asked for `part-b-token-economics-security.md`; the kernel
+redirected it onto the piece's own file (right -- a guessed name must not
+become a deliverable) and then answered about THAT file, so the worker
+learned nothing it could act on, wrote the same name again, and the turn
+ended on "the same action was refused twice" with the content it had
+written for the name it asked for SILENTLY DISCARDED. **A REFUSAL NAMES THE
+FILE THE WORKER ASKED FOR, THE FILE THE PIECE OWNS, AND SAYS THAT THE
+CONTENT WAS NOT SAVED.** The asked-for file is added AFTER the "one thing
+to do" builder, because that builder REPLACES the note -- which is exactly
+how the asked-for file used to disappear. And the worker's own view of the
+shape is fixed: the turn that said "Your deliverable is a SET of 1 files"
+now says ONE document.
+
+**THE DEADLOCK, IN NUMBERS.** Nine pieces for one document; a Writer that
+worked three pieces in one turn and lost the content of two of them; a
+revision piece frozen in `running` with nobody on it for 1,491 s; a stall
+watchdog re-dispatch at 00:01:01 that hit a provider connection error; a
+merge piece blocked throughout; and the run timed out at 3,600 s with a
+score of 0.000. The neuragreet row of the v2.2.352 ladder is 0.000 -- the
+same shape as tico, and the two of them are the two briefs that declare ONE
+file.
+
+**THE TESTS.** `agentkernel/tests/test_v2354_a_document_job_has_one_owner.py`
+(7 checks). Against the v2.2.353 tree: **5 failures, 2 passed, 0 errors** --
+every failure an `AssertionError`, and the failure message carries the old
+kernel's own words ("Your deliverable is a SET of 1 files"). Against the
+fixed tree: 7 passed. The two that pass on both trees are the kept
+invariants: a revision of the owner is kept, and a SET job's first plan is
+still what the set is made of.
+
+The long form is [11.29] in the spec.
+
 ## v2.2.353 -- A REVISION NAMES A PIECE, AND A JOB THAT DECLARES ONE FILE IS A DOCUMENT -- 2026-11-25
 
 **THE OWNER ASKED FOR ONE BATCH OF FIXES INSTEAD OF ANOTHER ROUND OF

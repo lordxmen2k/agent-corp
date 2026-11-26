@@ -5077,6 +5077,12 @@ class MessageBus:
             # is dropped by the loader and its count resets on every
             # restart.
             "plan_revision_of_a_name_that_is_not_a_piece": 0,
+            # v2.2.354: a DOCUMENT JOB HAS ONE OWNER. A plan that split a
+            # one-file document into side files had those pieces DROPPED.
+            # REGISTERED here for the same reason: an unregistered counter
+            # is dropped by the loader and its count resets on every
+            # restart.
+            "document_piece_dropped": 0,
             # v2.2.339: a verdict that arrived on a piece that had ALREADY
             # been replaced. It is recorded, and the piece stays replaced.
             "verdict_on_a_dead_branch": 0,
