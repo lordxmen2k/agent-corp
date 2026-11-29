@@ -34,6 +34,11 @@ import {
   summarizeConnections,
   validateConnection,
 } from "../src/v2/lib/connections.ts";
+// v2.2.355: the rule for the body of a connection change is read through
+// the NAMESPACE on purpose. A named import of a rule that a tree does
+// not have would fail the BUILD -- and a build failure is not an
+// assertion, so the test could not say what is missing.
+import * as connectionsRules from "../src/v2/lib/connections.ts";
 import { api } from "../src/v2/lib/api.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -399,6 +404,55 @@ test("removing a connection is a DELETE on that provider", async () => {
       assert.equal(r.deleted, "acme");
     },
   );
+});
+
+// ---- the patch the operator sends -----------------------------------------
+
+test("the patch carries the model the connection serves", () => {
+  // v2.2.355: the local wire is the chain's fallback, and the kernel asks
+  // it for the model the operator NAMED. So the model is one of the
+  // editable fields -- an operator whose local server has moved on must be
+  // able to say what it serves, from this panel.
+  const rule = (connectionsRules as Record<string, unknown>).connectionPatch;
+  assert.equal(typeof rule, "function",
+    "the panel has no rule for the body of a connection change");
+  const patch = (rule as (draft: Record<string, unknown>) => Record<string, unknown>)({
+    label: "Local LM Studio",
+    base_url: "http://host.docker.internal:61888/v1",
+    enabled: true,
+    probe_model: "Ornith-1.5-9B-Q6_K.gguf",
+  });
+  assert.equal(patch.probe_model, "Ornith-1.5-9B-Q6_K.gguf");
+  assert.equal(patch.base_url, "http://host.docker.internal:61888/v1");
+  assert.equal(patch.enabled, true);
+  assert.equal(patch.label, "Local LM Studio");
+});
+
+test("a connection with no model named says so, rather than inventing one", () => {
+  // The kernel never guesses the model an operator's own server has
+  // loaded: a link to a model nobody named is a link nobody asked for.
+  const rule = (connectionsRules as Record<string, unknown>).connectionPatch;
+  assert.equal(typeof rule, "function",
+    "the panel has no rule for the body of a connection change");
+  const patch = (rule as (draft: Record<string, unknown>) => Record<string, unknown>)({
+    label: "MiniMax",
+    base_url: "",
+    enabled: true,
+  });
+  assert.equal(patch.probe_model, "");
+});
+
+test("a connection that is switched off is still saved as switched off", () => {
+  const rule = (connectionsRules as Record<string, unknown>).connectionPatch;
+  assert.equal(typeof rule, "function",
+    "the panel has no rule for the body of a connection change");
+  const patch = (rule as (draft: Record<string, unknown>) => Record<string, unknown>)({
+    label: "Local",
+    base_url: "http://local.test/v1",
+    enabled: false,
+    probe_model: "Ornith-1.5-9B-Q6_K.gguf",
+  });
+  assert.equal(patch.enabled, false);
 });
 
 // ---- the panel ------------------------------------------------------------

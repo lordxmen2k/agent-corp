@@ -99,6 +99,13 @@ PAIRS: list[tuple[str, str]] = [
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),
+    # v2.2.355: THE PROVIDER CONTRACT. The one reader of which provider
+    # serves a model id, and the rule that decides which links a chain
+    # may carry. The model client imports it at run time and the company
+    # runtime asks it which models it may talk to, so a module the
+    # image does not carry is a company that talks to a provider the
+    # operator switched off.
+    ("agentkernel/agentkernel/provider_chain.py", f"{KERNEL}/provider_chain.py"),
     # v2.2.341: A PROVIDER'S WINDOW. The module that reads
     # ``<PROVIDER>_CONTEXT_TOKENS`` and says how much of the window the
     # prompt may take. The agent imports it at run time, so a module the

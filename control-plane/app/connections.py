@@ -103,6 +103,18 @@ def env_base_url_for(provider: str) -> str:
     return f"{provider.upper()}_BASE_URL"
 
 
+def env_model_for(provider: str) -> str:
+    """The env var that carries the MODEL this provider serves.
+
+    v2.2.355. A connection names the model it serves (the model the
+    operator's own server has loaded). The kernel has to be told that
+    name to be able to ASK for it -- the local wire is the fallback the
+    chain walks on to, and a link to a model nobody named is a link
+    nobody asked for.
+    """
+    return f"{provider.upper()}_PROBE_MODEL"
+
+
 def validate_provider(provider: Any) -> str:
     """The provider name, checked.
 
@@ -491,4 +503,6 @@ def spawn_env() -> dict[str, str]:
             out[conn["env_key"]] = key
         if conn["base_url"]:
             out[conn["env_base_url"]] = conn["base_url"]
+        if conn["probe_model"]:
+            out[env_model_for(conn["provider"])] = conn["probe_model"]
     return out

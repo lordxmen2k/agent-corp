@@ -39,7 +39,7 @@
  * sends fewer fields, and a panel that crashes on a missing field is
  * worse than a panel that says what it knows.
  */
-import type { Connection } from "./api";
+import type { Connection, ConnectionPatch } from "./api";
 
 /** The shape of a provider the kernel can talk to. */
 export type ConnectionKind = "minimax" | "openai_compatible";
@@ -423,6 +423,29 @@ export function connectionFailure(
   return {
     title: `The control plane answered ${status}`,
     message: detail && detail.trim() ? detail.trim() : "The connections surface could not be read.",
+  };
+}
+
+/**
+ * The body of a change to one existing connection.
+ *
+ * v2.2.355: the MODEL is one of the editable fields.
+ *
+ * The local wire is the fallback the chain walks on to, and the kernel
+ * asks it for the model the operator NAMED -- so the operator has to
+ * be able to name it from this panel, without an API call and without
+ * a hand-edited file. A local server that is switched on and asked
+ * for a model it does not serve is a dead link, and a dead link is
+ * not a fallback.
+ */
+export function connectionPatch(
+  draft: Omit<ConnectionDraft, "provider">,
+): ConnectionPatch {
+  return {
+    label: (draft.label || "").trim(),
+    base_url: (draft.base_url || "").trim(),
+    enabled: draft.enabled !== false,
+    probe_model: (draft.probe_model || "").trim(),
   };
 }
 

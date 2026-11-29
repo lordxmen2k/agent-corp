@@ -4393,12 +4393,108 @@ blocks.
 failure an `AssertionError` and no errors. The long form is [11.25] in the
 spec.
 
+## v2.2.355 -- THE CHAIN FOLLOWS THE WIRING, AND A DISABLED PROVIDER IS OUT -- 2026-11-29
+
+**THE OWNER ASKED FOR THREE THINGS AND NONE OF THEM WAS TRUE OF THE
+PRODUCT.** "Start the project again, and make sure that if both local and
+cloud apis are enabled the default one, if it does not work, tries and
+loads the local one -- and also respect which one is enabled, so if only
+local is enabled that should work, or if only cloud one is enabled that
+should work. First study how everything works when it comes to the keys,
+and make the proper adjustments." The study found three defects; the
+adjustments are one rule.
+
+
+**THE STUDY.** The key path is four hops: the operator edits a CONNECTION;
+the connection becomes the company's ENVIRONMENT at spawn; the company
+reads its CHAIN from the Bot table; the kernel WALKS that chain. All four
+were read end to end on the deployed build, and the live facts were:
+
+* the `custom` connection (the local wire) was ENABLED, pointed at
+  `http://host.docker.internal:61888/v1`, and named the model
+  `Ternary-Bonsai-2-27B-Q2_0.gguf`;
+* **nothing was listening on 61888** -- the connection was refused from the
+  host and from inside the container;
+* the `llama-server` that WAS running was on port **58285**, serving
+  **Ornith-1.5-9B-Q6_K.gguf**, under a different api-key;
+* **the local model was in NO role's chain**: every Bot's chain was
+  MiniMax models, and the one Bot that did name the local model had
+  sector `local`, which no role maps to.
+
+
+**THE FOURTEENTH DEFECT -- A DISABLED CONNECTION STILL REACHED THE
+COMPANY.** The product's rule was already written down ("a DISABLED
+connection contributes nothing to the company's env -- not a key, not an
+endpoint"), and the code did not do it: `spawn_env()` can only ADD,
+because it only carries what is enabled, but the company's environment was
+INHERITED from the control plane, so the deployment's key for a provider
+the operator had switched off was in it already and nothing removed it.
+The operator switched the cloud off in the product, the product said
+"disabled", and the company went on calling MiniMax. **A DISABLED PROVIDER
+IS OUT -- NOT A KEY, NOT AN ENDPOINT, NOT THE COMPANY'S OWN KEY EITHER.**
+A provider the operator took out of the deployment is out of the
+deployment, not only out of the connection; the company's own key still
+wins among the keys that ARE wired.
+
+
+**THE FIFTEENTH DEFECT -- THE CHAIN DID NOT KNOW WHICH CONNECTIONS WERE
+ENABLED.** The chain was whatever the operator had typed into a Bot's
+`model_chain`, and it never heard which connections were enabled. So a
+link to a DISABLED provider stayed in the chain and was asked anyway (the
+call could only come back "missing key" -- the company spent a turn
+learning what the operator had already said), and **the local wire was in
+no chain at all**: "the cloud failed, so use the local model" was not a
+property of the product, it was something an operator could get by
+hand-editing every Bot's chain.
+
+
+**THE SIXTEENTH DEFECT -- THE LOCAL MODEL WAS ASKED FOR BY A NAME NOBODY
+NAMED.** Even in a chain, the local wire has to be asked for a model. The
+control plane held that name -- the connection's `probe_model` -- and
+delivered none of it, and the name it held was stale: a port that no
+longer answered, a model the server did not serve. **THE MODEL A
+CONNECTION SERVES TRAVELS WITH THE CONNECTION**, and the operator can
+name it from the panel.
+
+
+**THE RULE: THE ENVIRONMENT IS THE WIRING.** A provider is wired in a
+company exactly when its key is in that company's environment -- because
+that is what the control plane delivers for an ENABLED connection and
+withholds for a DISABLED one. So the chain a role may use is decided by
+the environment, and the three settings an operator can make are three
+answers of ONE rule: a link whose provider is not wired is DROPPED; the
+links that survive keep the operator's order, so the cloud stays FIRST;
+and the local wire is the LAST link, so when the cloud does not answer
+the chain walks on to the model the operator runs on their own machine.
+The rule lives in ONE place -- `agentkernel/agentkernel/provider_chain.py`
+-- and both the kernel's model client and the company runtime ask it. The
+prefix tables moved there with it, so `RealModelClient._classify` and the
+chain composer read the same facts instead of two copies of one list.
+
+| enabled | the chain a role may use | what the role talks to |
+|---|---|---|
+| cloud + local | the cloud links, in the operator's order, then the local link | the cloud first; the local model when the cloud does not answer |
+| local only | the local link alone | the local model |
+| cloud only | the cloud links | the cloud |
+
+
+**TESTS.** `agentkernel/tests/test_v2355_the_chain_follows_the_wiring.py`
+(13 checks), `company-image/tests/test_v2355_the_role_chain_follows_the_wiring.py`
+(4) and `control-plane/tests/test_v2355_a_disabled_provider_is_out.py`
+(7), plus three checks in the dashboard's own suite. On the old tree:
+**13 failed / 0 errors, 3 failed / 1 passed / 0 errors, 4 failed / 3 passed
+/ 0 errors, and 3 failed / 202 passed** -- every failure an ASSERTION,
+never an import error, because a test that cannot load the thing it is
+testing has to say what is missing rather than raise at collection time.
+On this tree: all green.
+
 ## v2.2.354 -- A DOCUMENT JOB HAS ONE OWNER, AND A REFUSAL NAMES THE FILE -- 2026-11-25
 
 **ONE MORE BATCH, BECAUSE THE NINTH BRIEF DEADLOCKED IN A SHAPE THE LAST
 BATCH DID NOT CLOSE.** The v2.2.353 batch fixed three defects; the Neuragreet
-brief -- the one that never came back -- was deadlocked in a fourth shape,
-and the fifth shape was inside the same turn. Both are closed here.
+brief -- the one that never shipped, and scored 0.000 for it -- was
+deadlocked in a fourth shape, and the fifth shape was inside the same turn.
+Both are closed here.
 
 **THE TWELFTH DEFECT -- THE FIRST PLAN STILL SPLIT THE DOCUMENT.** The
 Neuragreet job (`34094845`) sat in `qc_review` with NINE pieces for one

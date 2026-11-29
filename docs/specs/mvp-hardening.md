@@ -19492,9 +19492,10 @@ ABOUT A FILE THAT WAS NOT THE ONE THE WORKER ASKED FOR.**
 
 ### 11.29.1 THE TWELFTH DEFECT: THE FIRST PLAN STILL SPLIT THE DOCUMENT
 
-The Neuragreet job (`34094845`) never came back on the v2.2.352 build. It
-sat in `qc_review` with nine pieces for one document, and it is worth
-reading exactly, because the pieces say what happened.
+The Neuragreet job (`34094845`) never shipped on the v2.2.352 build. It
+sat in `qc_review` with nine pieces for one document until the 3,600 s
+timeout took the job at 0.000, and it is worth reading exactly, because the
+pieces say what happened.
 
 **THE PLAN.** The brief declares ONE file:
 
@@ -19609,3 +19610,217 @@ It says **ONE document** now, and it hands the document over rather than
 
 _(written by the measurement run; see `evals/live-report-review-loop-v2354.json`)_
 
+### 11.29.4 WHAT IS STILL OPEN, AND WHAT IS REPORTED AND NOT FIXED
+
+**A MEASUREMENT IS NOT A FIX.** The findings below are the ones this
+release's measurement did NOT close. They are written down so that the
+report and the spec say the same thing, and so a reader can tell the
+difference between "fixed, and measured" and "known, and open".
+
+1. **THE RUBRIC'S REGEX GATES ARE MEASURED, NOT COMMUNICATED.** The
+   evaluator holds `required_regex`, `forbidden_regex`, `min_counts`,
+   `max_counts` and the three `per_file_*` families
+   (`evals/rubric.py`), and it scores the deliverable against every one of
+   them. The KERNEL holds none of them -- a search of `agentkernel/` for
+   those names comes back empty -- because the evaluation hands the job a
+   title, a brief, a deliverable file name and a quality bar, and never the
+   rubric. So a worker is never told the shape of a gate it will be judged
+   by. The tenth defect fixed the gates that were *wrong* (11.28.2); this
+   one is about the gates that are *not spoken of*. **NOT FIXED.**
+
+2. **A FOLDER PIECE IN READY OR BLOCKED STILL HOLDS THE SHIP GATE SHUT.**
+   The gate already knows that a piece which owns a FOLDER is a check and
+   not a deliverable in flight -- `bus.py` excludes those from the
+   RUNNING/IN_QC test (v2.2.350) -- but the READY/BLOCKED test right below
+   it does not make the same exclusion. **NOT FIXED.**
+
+3. **A SET JOB'S FIRST PLAN STILL DEFINES ITS FILE SET.** That is the
+   rule, and it is right: the brief names a landing page and a stylesheet,
+   and the first plan says which piece writes which. The twelfth defect
+   lifted the exemption for a DOCUMENT, whose file set the brief has
+   already fixed, and only for a document. **BY DESIGN.**
+
+4. **THE PROVIDER'S LIMITS ARE PERIODIC.** A refused key is not a
+   permanent verdict: the kernel parks the job and resumes it when the
+   provider answers again, and a refusal is a provider condition, not a
+   product defect. **AN OPERATING CONDITION, NOT A DEFECT.**
+
+5. **THE HOST DISK.** Docker's data VHD is 200.81 GB and **non-sparse**
+   on C:. At the time of this release C: had **40.94 GB free** and the
+   host had **1.2 GB of free memory** (the user's own benchmark is
+   running and is left alone). The VHD has to be compacted by the
+   operator; nothing in the product can do it from inside the container.
+   **AN OPERATOR ACTION.**
+
+The rest of the history -- the three brief-defect classes, the two changes
+that were taken back out because the measurement did not support them, the
+hollow-verdict decision, the reused piece, and the QC's missed constraint
+failures -- is in the sections it was written in, and each of them says
+whether it is closed.
+
+
+
+## 11.30 v2.2.355 -- THE CHAIN FOLLOWS THE WIRING, AND A DISABLED PROVIDER IS OUT
+
+**THE OWNER ASKED FOR THREE THINGS AND NONE OF THEM WAS TRUE OF THE
+PRODUCT.** "Start the project again, and make sure that if both local
+and cloud apis are enabled the default one, if it does not work, tries
+and loads the local one -- and also respect which one is enabled, so if
+only local is enabled that should work, or if only cloud one is enabled
+that should work. First study how everything works when it comes to the
+keys, and make the proper adjustments."
+
+So this release is the STUDY and the ADJUSTMENTS. The study found three
+defects, and the adjustments are one rule.
+
+### 11.30.1 THE STUDY: WHAT THE KEYS ACTUALLY DID
+
+The key path is four hops, and it was read end to end on the deployed
+v2.2.354 build on 2026-11-29:
+
+1. **The operator edits a CONNECTION** (`control-plane/app/connections.py`).
+   Two are built in: `minimax` (the cloud) and `custom` (an
+   OpenAI-compatible endpoint -- the local wire). The key is encrypted
+   at rest and is never returned; `key_hint` is the only part of it
+   that leaves the process.
+2. **The connection becomes the company's ENVIRONMENT** at spawn
+   (`docker_ops._apply_connection_registry` -> `connections.spawn_env`).
+   An ENABLED connection contributes its key and its endpoint. The
+   company's own key (`providers.json`) beats the connection's key,
+   which beats the deployment's environment.
+3. **The company reads its CHAIN from the Bot table**
+   (`company-image/app/main.py::_bot_chain_and_thinking`): the Bot whose
+   sector matches the role, and that Bot's `model_chain`.
+4. **The kernel WALKS the chain** (`model_client.py`): the preferred
+   model first, then each link in order, and a link that fails (an
+   error, a missing key, an empty answer, a cut-off answer, an unknown
+   model, a provider that is known to be dead) moves the chain on.
+
+**THE LIVE FACTS, AS THEY STOOD:**
+
+* the `custom` connection was ENABLED, pointed at
+  `http://host.docker.internal:61888/v1`, and named the model
+  `Ternary-Bonsai-2-27B-Q2_0.gguf`;
+* **nothing was listening on 61888** -- the connection was refused from
+  the host and from inside the container;
+* the `llama-server` that WAS running on the host was on port **58285**,
+  serving **Ornith-1.5-9B-Q6_K.gguf**, under a different api-key;
+* the local model was in **NO** role's chain: every Bot's chain was
+  MiniMax models, and the one Bot that did name the local model had
+  sector `local`, which `_ROLE_SECTOR` maps to no role at all;
+* the deployment's own `MINIMAX_API_KEY` was in the control plane's
+  environment, and the company inherited it.
+
+### 11.30.2 THE FOURTEENTH DEFECT: A DISABLED CONNECTION STILL REACHED THE COMPANY
+
+The product's rule was already written down: *"a DISABLED connection
+contributes nothing to the company's env -- not a key, not an
+endpoint."* The code did not do it.
+
+`spawn_env()` can only ADD, because it only carries what is enabled.
+But the company's environment was INHERITED from the control plane --
+`env = os.environ.copy()` -- so the deployment's key for a provider the
+operator had switched off was in it before the registry was ever read.
+Nothing removed it. So the operator switched the cloud off in the
+product, the product said "disabled", and the company went on calling
+MiniMax.
+
+**A DISABLED PROVIDER IS OUT -- NOT A KEY, NOT AN ENDPOINT, NOT THE
+COMPANY'S OWN KEY EITHER.** A provider the operator took out of the
+deployment is out of the deployment, not only out of the connection.
+The company's own key still wins among the keys that ARE wired.
+
+### 11.30.3 THE FIFTEENTH DEFECT: THE CHAIN DID NOT KNOW WHICH CONNECTIONS WERE ENABLED
+
+The chain was whatever the operator had typed into a Bot's `model_chain`,
+and it never heard which connections were enabled. Two consequences, and
+both of them were live:
+
+* a link to a DISABLED provider stayed in the chain and was asked
+  anyway -- the call could only come back "missing key", so the
+  company spent a turn learning what the operator had already said;
+* **the local wire was in no chain at all**, so "the cloud failed, so
+  use the local model" was not a property of the product. It was
+  something an operator could get by hand-editing every Bot's chain.
+
+### 11.30.4 THE SIXTEENTH DEFECT: THE LOCAL MODEL WAS ASKED FOR BY A NAME NOBODY NAMED
+
+Even with the local wire in a chain, the chain has to ask it for a
+model. The control plane held that name -- the connection's
+`probe_model` -- and delivered none of it: `spawn_env()` carried the
+key and the endpoint and nothing else. And the name it held was stale:
+the connection asked for `Ternary-Bonsai-2-27B-Q2_0.gguf` on a port
+that no longer answered, while the server on the host served
+`Ornith-1.5-9B-Q6_K.gguf` on another port. **THE MODEL A CONNECTION
+SERVES TRAVELS WITH THE CONNECTION**, and the operator can name it from
+the panel.
+
+### 11.30.5 THE RULE: THE ENVIRONMENT IS THE WIRING
+
+**A provider is wired in a company exactly when its key is in that
+company's environment** -- because that is what the control plane
+delivers for an ENABLED connection and withholds for a DISABLED one.
+So the chain a role may use is decided by the environment, and the
+three settings an operator can make are three answers of ONE rule:
+
+* **a link whose provider is not wired is DROPPED** -- there is no key
+  for it, so the call could only come back "missing key";
+* **the links that survive keep the operator's order**, so the cloud
+  stays FIRST;
+* **the local wire is the LAST link** -- when the cloud does not answer,
+  the chain walks on to the model the operator runs on their own
+  machine.
+
+| enabled | the chain a role may use | what the role talks to |
+|---|---|---|
+| cloud + local | the cloud links, in the operator's order, then the local link | the cloud first; the local model when the cloud does not answer |
+| local only | the local link alone | the local model |
+| cloud only | the cloud links | the cloud |
+
+The rule lives in ONE place -- `agentkernel/agentkernel/provider_chain.py`
+-- and both the kernel's model client and the company runtime ask it.
+The prefix tables (which provider serves a model id) moved there with
+it, so `RealModelClient._classify` and the chain composer read the same
+facts instead of two copies of the same list.
+
+**THE THREE THINGS THIS CHANGES, END TO END:**
+
+* `docker_ops._apply_connection_registry` REMOVES the disabled
+  providers' variables from the company's environment -- the
+  deployment's key, the connection's key and the company's own key --
+  and the deployment's keys are now passed BEFORE the registry, so
+  nothing puts them back afterwards;
+* `connections.spawn_env` delivers the connection's model as
+  `<PROVIDER>_PROBE_MODEL`, next to its key and its endpoint;
+* the company's role chain is the chain the wiring allows, so the
+  PREFERRED model is the local model when the cloud is off.
+
+### 11.30.6 MEASURED
+
+_(written by the verification run; see the CHANGELOG for the numbers)_
+
+### 11.30.7 WHAT IS STILL OPEN
+
+1. **THE CHANGES APPLY ON THE NEXT COMPANY START.** The kernel reads
+   its credentials when its process starts, so a connection edited in
+   the panel does not reach a company that is already running. That is
+   the product's own rule ("next company start"), not a defect, but it
+   is the thing an operator has to remember.
+
+2. **THE LOCAL WIRE IS A NINTH-BILLION-PARAMETER MODEL, AND THE
+   CHAIN DOES NOT KNOW THAT.** The local model is the FALLBACK, and the
+   chain does not rank models -- it asks them in order. A local model
+   that cannot finish a turn's work will simply fail the turn. **A
+   KNOWN LIMIT, NOT A DEFECT.**
+
+3. **A CONNECTION CAN STILL POINT AT NOTHING.** The product checks that
+   a connection has an endpoint, and the operator can press "Test" to
+   see whether the provider answers -- but nothing stops a connection
+   from naming a port that is not listening or a model the endpoint
+   does not serve. The kernel's dead-link machinery turns the second
+   into "the chain moves on"; the first is a connection error on every
+   call. **THE PRODUCT TESTS THE CONNECTION; IT DOES NOT WATCH IT.**
+
+4. **THE HOST DISK AND MEMORY.** Docker's data VHD is 200.81 GB and
+   non-sparse on C:, and the host had 1.2 GB of free memory at the time
+   of this release. **AN OPERATOR ACTION.**

@@ -345,6 +345,23 @@ def _apply_connection_registry(env: dict[str, str], company_key_vars: set[str] |
     A DISABLED connection contributes nothing at all, and a connection
     with no endpoint never clears an env var the deployment already
     set.
+
+    v2.2.355. AND A DISABLED PROVIDER IS OUT -- FOR EVERYBODY.
+
+    The registry only carries what is ENABLED, so on its own it can
+    only ADD. But the company's environment was inherited from the
+    control plane, and the deployment's key for a provider the
+    operator DISABLED was in it already. "Disabled" means the operator
+    took that provider out of the wiring: a company that still held
+    the key would keep calling it, and the product would say
+    "disabled" while the cloud did the work.
+
+    So the disabled providers' variables are REMOVED -- the
+    deployment's key, the connection's key, AND the company's own key
+    for that provider. A provider the operator took out of the
+    deployment is out of the deployment, not only out of the
+    connection. The company's own key still wins among the keys that
+    ARE wired.
     """
     company_key_vars = company_key_vars or set()
     try:
@@ -360,6 +377,27 @@ def _apply_connection_registry(env: dict[str, str], company_key_vars: set[str] |
         if env_key.endswith("_API_KEY") and env_key in company_key_vars:
             continue
         env[env_key] = value
+    # v2.2.355. A DISABLED PROVIDER IS OUT. See the docstring above.
+    for provider in _disabled_connection_providers():
+        for suffix in ("_API_KEY", "_BASE_URL", "_PROBE_MODEL"):
+            env.pop(f"{provider.upper()}{suffix}", None)
+
+
+def _disabled_connection_providers() -> list[str]:
+    """The providers whose connection the operator has DISABLED.
+
+    The list of connections is the operator's own switchboard, so it
+    is the only thing that knows which providers are out. A control
+    plane that cannot read it cannot take a provider out -- and says
+    so rather than pretending the company is wired.
+    """
+    try:
+        from app.connections import list_connections
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not read the connection registry: %s", e)
+        return []
+    return [str(c.get("provider") or "") for c in list_connections()
+            if not c.get("enabled")]
 
 
 def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: int) -> ContainerInfo:
@@ -422,17 +460,23 @@ def _spawn_subprocess(company_id: str, volume: Path, network_alias: str, port: i
                     company_key_vars.add(env_var)
         except Exception as e:
             log.warning("could not load providers.json: %s", e)
-    # v2.2.158: the operator's provider connections, merged under the
-    # rule above -- the company's own key first, then the connection
-    # the operator set, then the deployment's env.
-    _apply_connection_registry(env, company_key_vars)
     # Always pass through any pre-existing API key env vars (e.g. the one the
     # control plane was launched with). This is essential for the dev / sandbox
     # case where the subprocess needs to inherit keys that weren't written to
     # providers.json because the user supplied them via env, not the dashboard.
+    #
+    # v2.2.355: this comes BEFORE the registry, and that order is the
+    # rule. The operator's connection beats the deployment's env -- that
+    # is the whole point of the feature -- and a DISABLED connection has
+    # to be able to take its provider out of the company's env, which it
+    # can only do if nothing puts the key back afterwards.
     for k, v in os.environ.items():
         if k.endswith("_API_KEY") and v and not env.get(k):
             env[k] = v
+    # v2.2.158: the operator's provider connections, merged under the
+    # rule above -- the company's own key first, then the connection
+    # the operator set, then the deployment's env.
+    _apply_connection_registry(env, company_key_vars)
     proc = subprocess.Popen(
         [sys.executable, "-m", "app.main"],
         # Start the company subprocess with cwd on its own volume so that

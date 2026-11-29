@@ -43,6 +43,7 @@ from agentkernel.meter import Meter
 # the SAME process-wide object the agents write to, because the
 # company runs its agents in this process -- and the park state is a
 # first-class task state, not a note.
+from agentkernel import provider_chain
 from agentkernel.model_client import DEAD_PROVIDERS, RealModelClient
 from agentkernel.task import TaskState
 from agentkernel.task_store import TaskStore
@@ -227,15 +228,15 @@ def _bot_rows() -> list[dict]:
         return []
 
 
-def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
-    """Return the (model_chain, thinking_mode_override) this role should use.
+def _the_bot_for_role(rows: list[dict], role: str) -> tuple[list[dict], str] | None:
+    """The Bot whose chain this role uses, and its thinking mode.
 
     v2.2.4: this previously only looked up a Bot whose id == COMPANY_ID.
     The v2 Bot ids (e.g. "3c53a415f533" for Chief of Staff) never match a
     legacy company id ("cd08aa95e7e7"), so the lookup ALWAYS missed and
     every agent fell back to the hardcoded preferred_model
-    "MiniMax-M3". The whole v2 Bot model chain — including the
-    MiniMax-M3.1-Flash primary the user asked for — never reached the
+    "MiniMax-M3". The whole v2 Bot model chain -- including the
+    MiniMax-M3.1-Flash primary the user asked for -- never reached the
     runtime. The live meter confirmed it: every call was billed to
     MiniMax-M3, not MiniMax-M3.1-Flash.
 
@@ -243,11 +244,8 @@ def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
       1. A Bot whose id == COMPANY_ID (an exact twin).
       2. A Bot whose sector matches this role's sector.
       3. The orchestrator Bot (Chief of Staff) as the generic fallback.
-      4. Empty chain + "auto".
+      4. Nothing -- None.
     """
-    rows = _bot_rows()
-    if not rows:
-        return [], "auto"
     # 1) exact twin
     for b in rows:
         if COMPANY_ID and b["id"] == COMPANY_ID:
@@ -262,7 +260,41 @@ def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
     for b in rows:
         if b["sector"] == "orchestrator" and b["enabled"]:
             return list(b["model_chain"]), b["thinking_mode_override"]
-    return [], "auto"
+    return None
+
+
+def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
+    """Return the (model_chain, thinking_mode_override) this role should use.
+
+    v2.2.355: THE CHAIN FOLLOWS THE WIRING.
+
+    The role's chain is the operator's chain, and the operator's chain
+    is a list of MODELS. The ENVIRONMENT says which providers this
+    company may talk to: the control plane delivers the key of an
+    ENABLED connection and nothing at all for a DISABLED one. So a link
+    whose provider is not wired is dropped, and the local wire is the
+    LAST link.
+
+    So the three settings an operator can make are three answers of
+    one rule:
+
+    * both enabled -- the cloud links first, the local model last;
+    * only local -- the cloud links are gone, the local model is the
+      only link, and it is what the role talks to;
+    * only cloud -- there is no local link, and the chain is the
+      cloud's.
+
+    The rule is decided in ONE place -- the kernel's provider chain --
+    and the company asks it.
+    """
+    rows = _bot_rows()
+    if not rows:
+        return [], "auto"
+    found = _the_bot_for_role(rows, role)
+    if found is None:
+        return [], "auto"
+    chain, thinking = found
+    return list(provider_chain.effective_chain(chain)), thinking
 
 
 def _chain_capabilities(rows: list[dict]) -> dict[str, list[str]]:

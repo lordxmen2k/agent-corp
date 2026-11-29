@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Protocol
 
-from . import tracing
+from . import provider_chain, tracing
 from .meter import Usage
 
 log = logging.getLogger("agentkernel.model_client")
@@ -2404,52 +2404,43 @@ class RealModelClient:
         OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY, MINIMAX_API_KEY
     """
 
-    OPENAI_PREFIXES = ("gpt-", "o1", "o3", "o4", "gpt-image", "sora", "dall-e")
-    ANTHROPIC_PREFIXES = ("claude-",)
-    GOOGLE_PREFIXES = ("gemini-", "imagen-", "veo-", "nano-")
-    # MiniMax model prefixes (case-insensitive). `minimax-` covers M-series text
-    # models; `MiniMax-H*` covers H3 video; `image-`, `music-`, `speech-`,
-    # `voice-`, `api-`, `web-` cover the rest of the catalog.
-    MINIMAX_PREFIXES = (
-        "minimax-", "hailuo", "speech-", "abab-",
-        "image-", "music-", "lyrics-",
-        "voice-", "rapid-",
-        "api-vlm", "web-search", "web_search",
-    )
-    OPENAI_COMPAT_PREFIXES = ("custom:",)  # explicit OpenAI-compat endpoint
+    # v2.2.355. THE PREFIX TABLES MOVED to ``agentkernel.provider_chain``.
+    #
+    # The chain composer -- which decides what a role may talk to -- and
+    # this client -- which does the talking -- have to agree about which
+    # provider serves a model id. Two copies of the tables would be two
+    # answers to one question, so there is ONE list and these names
+    # point at it.
+    OPENAI_PREFIXES = provider_chain.OPENAI_PREFIXES
+    ANTHROPIC_PREFIXES = provider_chain.ANTHROPIC_PREFIXES
+    GOOGLE_PREFIXES = provider_chain.GOOGLE_PREFIXES
+    MINIMAX_PREFIXES = provider_chain.MINIMAX_PREFIXES
+    OPENAI_COMPAT_PREFIXES = provider_chain.OPENAI_COMPAT_PREFIXES
 
     def __init__(self) -> None:
         self._cache_keys: dict[str, str] = {}
 
     def _key(self, provider: str) -> str | None:
+        """The provider's key, or None when there is none.
+
+        v2.2.355. The env-var map moved to ``agentkernel.provider_chain``
+        with the rest of the provider facts, so the key a provider is
+        read from and the wire it is read over are ONE contract.
+        """
         if provider in self._cache_keys:
             return self._cache_keys[provider]
-        env = {
-            "openai": "OPENAI_API_KEY",
-            "anthropic": "ANTHROPIC_API_KEY",
-            "google": "GOOGLE_API_KEY",
-            "minimax": "MINIMAX_API_KEY",
-            "custom": "CUSTOM_API_KEY",
-        }.get(provider)
-        if not env:
-            return None
-        v = os.environ.get(env)
+        v = provider_chain.key_for(provider)
         self._cache_keys[provider] = v or ""
-        return v or None
+        return v
 
     def _classify(self, model: str) -> str:
-        m = model.lower()
-        if m.startswith(self.OPENAI_PREFIXES):
-            return "openai"
-        if m.startswith(self.ANTHROPIC_PREFIXES):
-            return "anthropic"
-        if m.startswith(self.GOOGLE_PREFIXES):
-            return "google"
-        if m.startswith(self.MINIMAX_PREFIXES):
-            return "minimax"
-        if m.startswith(self.OPENAI_COMPAT_PREFIXES):
-            return "custom"
-        return "openai"  # default
+        """The provider that serves this model.
+
+        v2.2.355. ONE reader of the prefix tables: this delegates to
+        ``agentkernel.provider_chain``, which is where the chain
+        composer reads them too.
+        """
+        return provider_chain.provider_for_model(model)
 
     def _model_supports_reasoning(self, model: str) -> bool:
         """Return True if the named model has a separate reasoning pass.
@@ -2561,6 +2552,18 @@ class RealModelClient:
         # If the primary model is also the first entry in the chain, dedupe.
         if chain and chain[0].get("model_id") == model:
             chain = chain[1:]
+        # v2.2.355. THE CHAIN FOLLOWS THE WIRING.
+        #
+        # A link whose provider is not wired is DROPPED: there is no
+        # key for it, so the call could only come back "missing key",
+        # and the company would spend a turn learning what the
+        # operator already said.
+        #
+        # And the local wire is the LAST link. The cloud is asked
+        # first, because it is the better model; when the cloud does
+        # not answer, the chain walks on to the model the operator runs
+        # on their own machine.
+        chain = provider_chain.effective_chain(chain)
         last_err_resp: ModelResponse | None = None
         # The most recent failure that arrived as an EXCEPTION, across
         # the whole chain. It is handed to the caller once the chain is

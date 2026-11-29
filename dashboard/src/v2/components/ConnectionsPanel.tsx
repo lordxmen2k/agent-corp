@@ -36,6 +36,7 @@ import { api, ApiError } from "../lib/api";
 import type { ConnectionKind } from "../lib/connections";
 import {
   connectionFailure,
+  connectionPatch,
   connectionTestVerdict,
   summarizeConnections,
   validateConnection,
@@ -69,6 +70,8 @@ interface RowDraft {
   label: string;
   base_url: string;
   enabled: boolean;
+  /** v2.2.355: the model this connection serves. */
+  probe_model: string;
 }
 
 /** What a test of one connection said. */
@@ -157,6 +160,7 @@ export function ConnectionsPanel() {
             label: row.label,
             base_url: row.base_url,
             enabled: row.enabled,
+            probe_model: row.probe_model,
           };
         }
         return out;
@@ -210,22 +214,19 @@ export function ConnectionsPanel() {
         label: prev[provider]?.label ?? "",
         base_url: prev[provider]?.base_url ?? "",
         enabled: prev[provider]?.enabled ?? true,
+        probe_model: prev[provider]?.probe_model ?? "",
         ...patch,
       },
     }));
   };
 
-  /** Save the label, the base url and the enabled state. */
+  /** Save the label, the base url, the model and the enabled state. */
   const save = async (provider: string) => {
     const draft = drafts[provider];
     if (!draft) return;
     setBusy((prev) => ({ ...prev, [provider]: true }));
     try {
-      await api.patchConnection(provider, {
-        label: draft.label.trim(),
-        base_url: draft.base_url.trim(),
-        enabled: draft.enabled,
-      });
+      await api.patchConnection(provider, connectionPatch(draft));
       dirty.current[provider] = false;
       mark(provider, { ok: true, text: `Saved. It applies on the ${apply}.` });
       await load();
@@ -484,6 +485,7 @@ export function ConnectionsPanel() {
               label: row.label,
               base_url: row.base_url,
               enabled: row.enabled,
+              probe_model: row.probe_model,
             };
             const outcome = outcomes[row.provider];
             const testOutcome = tests[row.provider];
@@ -529,6 +531,18 @@ export function ConnectionsPanel() {
                       value={draft.base_url}
                       onChange={(e) => edit(row.provider, { base_url: e.target.value })}
                       placeholder="https://api.example.com/v1"
+                      className="mt-0.5 font-mono"
+                    />
+                  </label>
+                  {/* v2.2.355: the model this connection serves. The
+                      local wire is the chain's fallback, and the kernel
+                      asks it for the model the operator named here. */}
+                  <label className="block text-[11px] text-text-muted">
+                    Model
+                    <input
+                      value={draft.probe_model}
+                      onChange={(e) => edit(row.provider, { probe_model: e.target.value })}
+                      placeholder="the model this connection serves"
                       className="mt-0.5 font-mono"
                     />
                   </label>
