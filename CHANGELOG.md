@@ -4478,6 +4478,47 @@ chain composer read the same facts instead of two copies of one list.
 | cloud only | the cloud links | the cloud |
 
 
+**AND THE PROJECT DID NOT START.** The dashboard publishes on
+`127.0.0.1:8080`, and the operator's own machine already had 8080: a
+`llama-server` of theirs, serving a Qwen3-32B model, running since
+2026-11-27 under a PowerShell of their own. `docker compose up -d` could
+not bind it, so the dashboard did not come up -- the container was
+created and stopped, again and again, while everything else ran. The
+bind address was already an env var (`BIND_ADDR`) and the TLS port
+already was (`TLS_PORT`); the HTTP port was the one that was not, and it
+was the one that was in the way. **THE DASHBOARD'S PORT IS AN ENV VAR
+NOW** (`DASHBOARD_PORT`), and its default is still 8080.
+
+
+**MEASURED -- ON THE DEPLOYED BUILD, AGAINST THE REAL PROVIDERS.**
+Every number was produced by the product's own machinery: the
+connections are the product's own rows, the environment is built by
+`docker_ops`, the chain is composed by `agentkernel.provider_chain`,
+and the calls are made by `RealModelClient`. The chain composed is the
+operator's own chain, read from the Bot table the company reads.
+
+| configuration | the chain a role may use | who answered |
+|---|---|---|
+| both enabled | `MiniMax-M3.1-Flash`, `MiniMax-M3`, `MiniMax-M3-priority`, `MiniMax-M2.7`, `custom:<the local model>` | **the cloud**, 3 s |
+| only the cloud enabled | the four cloud links, and NO local link | **the cloud**, 1 s |
+| only the local enabled | `custom:<the local model>`, the cloud links GONE | **the local model**, 8 s |
+| both enabled, the cloud's endpoint dead | the whole chain | **the local model**, 6 s |
+
+The last row is the owner's ask: the cloud was asked first, its
+endpoint refused, and the chain walked on to the model on the
+operator's own machine -- with no hand-edited chain and no
+intervention.
+
+**THE SWITCH, LIVE.** The cloud connection was disabled through
+the product's own API and enabled again afterwards, and the
+company's environment -- built by the product's own delivery
+function -- lost `MINIMAX_API_KEY`, and its chain became the
+local link ALONE. So "disabled" now means the provider is OUT, all
+the way down to the company. Three live company processes, read out of `/proc` while
+they ran, every one of them carrying `MINIMAX_API_KEY`,
+`CUSTOM_API_KEY`, `CUSTOM_BASE_URL` and `CUSTOM_PROBE_MODEL`.
+
+
 **TESTS.** `agentkernel/tests/test_v2355_the_chain_follows_the_wiring.py`
 (13 checks), `company-image/tests/test_v2355_the_role_chain_follows_the_wiring.py`
 (4) and `control-plane/tests/test_v2355_a_disabled_provider_is_out.py`

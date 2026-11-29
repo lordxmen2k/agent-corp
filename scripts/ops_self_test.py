@@ -69,7 +69,13 @@ def check_compose() -> None:
         return
 
     check("the default bind address is still the loopback",
-          "${BIND_ADDR:-127.0.0.1}:8080:80" in text)
+          "${BIND_ADDR:-127.0.0.1}:${DASHBOARD_PORT:-8080}:80" in text)
+    # v2.2.355: THE DASHBOARD'S PORT IS AN ENV VAR, and its DEFAULT is
+    # still 8080. The operator's own machine may already have that port
+    # -- a local model server of theirs does -- and a dashboard that
+    # cannot bind is a dashboard that does not come up.
+    check("the default dashboard port is still 8080",
+          "${DASHBOARD_PORT:-8080}" in text)
     # Every default the bind address is given must be the loopback. The
     # comment in the compose file may MENTION 0.0.0.0 as the thing an
     # operator can deliberately choose; what must not happen is that it
@@ -92,7 +98,7 @@ def check_compose() -> None:
         ports = service.get("ports") or []
         published = [str(p) for p in ports]
         check("the dashboard publishes both ports",
-              any("8080:80" in p for p in published)
+              any(":80" in p for p in published)
               and any(":443" in p for p in published), str(published))
         volumes = [str(v) for v in (service.get("volumes") or [])]
         check("the TLS volume is mounted read-only",

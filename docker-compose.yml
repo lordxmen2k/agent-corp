@@ -78,12 +78,19 @@ services:
     # The container always listens on 443; 8443 is the default here
     # because 443 on the host needs root on Linux.
     #
+    # v2.2.355: THE PORT IS AN ENV VAR TOO, for the same reason the
+    # TLS port already is. The operator's own machine may already have
+    # 8080 -- a local model server of their own, for instance -- and a
+    # dashboard that cannot bind is a dashboard that does not come up.
+    # The default is still 8080; DASHBOARD_PORT moves it when the
+    # operator needs it moved.
+    #
     # With BIND_ADDR unset the published mapping is "127.0.0.1:8080:80"
     # for HTTP and "127.0.0.1:8443:443" for HTTPS -- the loopback, as it
     # has always been. `docker compose config` prints what it resolved
     # to, and that is the thing to check after changing it.
     ports:
-      - "${BIND_ADDR:-127.0.0.1}:8080:80"
+      - "${BIND_ADDR:-127.0.0.1}:${DASHBOARD_PORT:-8080}:80"
       - "${BIND_ADDR:-127.0.0.1}:${TLS_PORT:-8443}:443"
     volumes:
       # The ONE secrets file, mounted read-only at the same path the

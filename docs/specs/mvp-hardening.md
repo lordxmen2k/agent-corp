@@ -19711,6 +19711,18 @@ v2.2.354 build on 2026-11-29:
 * the deployment's own `MINIMAX_API_KEY` was in the control plane's
   environment, and the company inherited it.
 
+**AND THE PROJECT DID NOT START.** The dashboard publishes on
+`127.0.0.1:8080`, and the operator's own machine already had 8080: a
+`llama-server` of theirs, serving a Qwen3-32B model, running since
+2026-11-27 under a PowerShell of their own. So `docker compose up -d`
+could not bind the dashboard's port, and the dashboard did not come up
+-- the container was created and stopped, again and again, while the
+operator's product was "running" everywhere else. The bind address was
+already an env var (`BIND_ADDR`) and the TLS port already was
+(`TLS_PORT`); the HTTP port was the one that was not, and it was the
+one that was in the way. **THE DASHBOARD'S PORT IS AN ENV VAR NOW**, and
+its DEFAULT is still 8080.
+
 ### 11.30.2 THE FOURTEENTH DEFECT: A DISABLED CONNECTION STILL REACHED THE COMPANY
 
 The product's rule was already written down: *"a DISABLED connection
@@ -19797,7 +19809,63 @@ facts instead of two copies of the same list.
 
 ### 11.30.6 MEASURED
 
-_(written by the verification run; see the CHANGELOG for the numbers)_
+**ON THE DEPLOYED v2.2.355 BUILD, 2026-11-29, AGAINST THE REAL
+PROVIDERS.** Every number below was produced by the product's own
+machinery: the connections are the product's own rows, the environment
+is built by `docker_ops` (the function the control plane uses when it
+spawns a company), the chain is composed by
+`agentkernel.provider_chain` (the function the company runtime asks),
+and the calls are made by `RealModelClient` -- the client the agents
+use. The chain that is composed is the operator's own chain, read from
+the Bot table the company reads.
+
+| configuration | the chain a role may use | who answered |
+|---|---|---|
+| both enabled | `MiniMax-M3.1-Flash`, `MiniMax-M3`, `MiniMax-M3-priority`, `MiniMax-M2.7`, `custom:<the local model>` | **the cloud**, 3 s, "ready" |
+| only the cloud enabled | the four cloud links, and NO local link | **the cloud**, 1 s, "ready" |
+| only the local enabled | `custom:<the local model>`, and the cloud links are GONE | **the local model**, 8 s, "ready" |
+| both enabled, and the cloud's endpoint is dead | the whole chain | **the local model**, 6 s, "ready" |
+
+**THE LAST ROW IS THE OWNER'S ASK.** The cloud was asked first, the
+cloud's endpoint refused the connection, and the chain walked on to the
+model on the operator's own machine -- with no hand-edited chain
+anywhere and no intervention.
+
+**THE SWITCH, LIVE.** The cloud connection was disabled through the
+product's own API, the environment was built by the product's own
+delivery function, and the connection was enabled again afterwards --
+nothing else was touched, and no company was restarted:
+
+| the cloud connection | `MINIMAX_API_KEY` in the company's env | the chain a role may use |
+|---|---|---|
+| enabled | present (125 chars) | the four cloud links, then the local link |
+| **disabled** | **GONE** | **the local link alone** |
+| enabled again | present (125 chars) | the four cloud links, then the local link |
+
+So "disabled" now means the provider is OUT, all the way down to the
+company's environment -- which is what the product's own rule has said
+since v2.2.158, and what it did not do.
+
+**THE DELIVERY, END TO END.** Three live company processes were read
+out of `/proc` while they ran, and every one of them carried:
+
+* `MINIMAX_API_KEY` (125 chars),
+* `CUSTOM_API_KEY` (43 chars),
+* `CUSTOM_BASE_URL=http://host.docker.internal:58285/v1`,
+* `CUSTOM_PROBE_MODEL=<the model the operator's server serves>`.
+
+So the wiring reached real companies, and it reached them with the
+model in it.
+
+**THE LOCAL MODEL'S OWN FACTS, AS THEY STOOD.** The connection the
+operator had stored pointed at port 61888 (nothing was listening) and
+named a model the server did not serve; the server that WAS running
+was on port 58285, serving
+`Ornith-1.5-9B-Q6_K.gguf` under its own api-key. The connection now
+says so, and the product's own probe says the connection answers. The
+model the server serves is a **9B** model on a GPU the operator shares
+with their own benchmark, and a 44,000-token prompt against it took
+minutes -- which is why it is the LAST link and not the first.
 
 ### 11.30.7 WHAT IS STILL OPEN
 
