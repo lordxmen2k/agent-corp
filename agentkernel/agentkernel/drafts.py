@@ -272,6 +272,114 @@ def _is_a_markup_token(content: str, start: int, end: int) -> bool:
     return False
 
 
+#: The comment syntax of a file type, by extension.
+#:
+#: v2.2.368. THE COMMENT SYNTAX IS THE FILE TYPE'S, NOT THE CHECKER'S.
+#:
+#: A ``#`` starts a comment in Python and a colour in CSS, so the checker
+#: cannot guess: the extension decides. A file type with no entry here has
+#: no comments the checker knows about, and nothing changes for it.
+_COMMENT_SYNTAX: dict[str, tuple[str, ...]] = {
+    ".css": ("block",),
+    ".scss": ("block",),
+    ".less": ("block",),
+    ".html": ("html",),
+    ".htm": ("html",),
+    ".xml": ("html",),
+    ".svg": ("html",),
+    ".md": ("html",),
+    ".markdown": ("html",),
+    ".py": ("hash",),
+    ".sh": ("hash",),
+    ".bash": ("hash",),
+    ".yaml": ("hash",),
+    ".yml": ("hash",),
+    ".toml": ("hash",),
+    ".ini": ("hash",),
+    ".cfg": ("hash",),
+    ".rb": ("hash",),
+    ".pl": ("hash",),
+    ".php": ("block", "slash"),
+    ".js": ("block", "slash"),
+    ".mjs": ("block", "slash"),
+    ".jsx": ("block", "slash"),
+    ".ts": ("block", "slash"),
+    ".tsx": ("block", "slash"),
+    ".go": ("block", "slash"),
+    ".rs": ("block", "slash"),
+    ".java": ("block", "slash"),
+    ".c": ("block", "slash"),
+    ".h": ("block", "slash"),
+    ".cpp": ("block", "slash"),
+    ".hpp": ("block", "slash"),
+    ".cs": ("block", "slash"),
+}
+
+
+def _comment_spans(content: str, path: str) -> list[tuple[int, int]]:
+    """The source comments of this file, as (start, end) spans.
+
+    v2.2.368. A COMMENT IS NOT THE DELIVERABLE.
+
+    The banned-phrase check reads what the customer READS, and a comment
+    is not read: it is a note to whoever opens the source. So the check
+    needs to know where the comments are, and that is a property of the
+    FILE TYPE -- which is why the extension decides and not the checker.
+
+    A line comment only opens at the start of a line or after a space, so
+    a ``#`` inside a string (``"#ffffff"``) and a ``//`` inside a URL
+    (``https://``) do not swallow the rest of the line.
+    """
+    ext = os.path.splitext(str(path or ""))[1].lower()
+    syntax = _COMMENT_SYNTAX.get(ext)
+    if not syntax or not content:
+        return []
+    spans: list[tuple[int, int]] = []
+    for kind in syntax:
+        if kind == "block":
+            i = 0
+            while True:
+                a = content.find("/*", i)
+                if a < 0:
+                    break
+                b = content.find("*/", a + 2)
+                if b < 0:
+                    spans.append((a, len(content)))
+                    break
+                spans.append((a, b + 2))
+                i = b + 2
+        elif kind == "html":
+            i = 0
+            while True:
+                a = content.find("<!--", i)
+                if a < 0:
+                    break
+                b = content.find("-->", a + 4)
+                if b < 0:
+                    spans.append((a, len(content)))
+                    break
+                spans.append((a, b + 3))
+                i = b + 3
+        elif kind in ("hash", "slash"):
+            opener = "#" if kind == "hash" else "//"
+            for m in re.finditer(re.escape(opener), content):
+                a = m.start()
+                if a > 0 and not content[a - 1].isspace():
+                    # A colour in a string, a URL, a word glued to it.
+                    continue
+                eol = content.find("\n", a)
+                spans.append((a, len(content) if eol < 0 else eol))
+    return spans
+
+
+def _is_inside_a_span(spans: list[tuple[int, int]], pos: int) -> bool:
+    """Is this position inside one of these spans?"""
+    for a, b in spans:
+        if a <= pos < b:
+            return True
+    return False
+
+
 def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str]:
     """The text-level deterministic checks.
 
@@ -358,6 +466,21 @@ def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str
         else:
             text = content.lower()
         if checks.get("no_banned_phrases"):
+            # v2.2.368. A COMMENT IS NOT THE DELIVERABLE.
+            #
+            # The word in a source comment is a note to whoever opens the
+            # file, not something the customer reads -- so the ban does not
+            # reach it. The template-slot rule above is NOT touched: a file
+            # with "[FOUNDER ONE NAME]" in it, even in a comment, is still
+            # a file with an unfilled field.
+            #
+            # Live proof -- the operator's own job (48f3ba8f), measured on
+            # the deployed v2.2.367 build, 2026-11-30: the QC failed a
+            # CORRECT stylesheet for "contains banned phrase: 'placeholder'",
+            # because the word was in the file's design-notes comment
+            # ("- #symbol  placeholder  "Enter ticker, e.g. AAPL""). The
+            # same thing had happened on job cc334418.
+            comment_spans = _comment_spans(content, path)
             for phrase in checks["no_banned_phrases"]:
                 # Word boundary so "placeholder" does not match
                 # "no placeholders".
@@ -386,6 +509,8 @@ def check_text(content: str, checks: dict[str, Any], path: str = "") -> list[str
                     # correct stylesheet for it.
                     if _is_a_markup_token(content, match.start(),
                                           match.end()):
+                        continue
+                    if _is_inside_a_span(comment_spans, match.start()):
                         continue
                     failures.append(f"contains banned phrase: '{phrase}'")
                     break
