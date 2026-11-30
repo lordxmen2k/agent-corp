@@ -24,8 +24,9 @@ from .budgets import (EXT_LIMIT, EXT_MAX, HARD_CAP, MAX_REVIEW_EVENT_CHARS,
 from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
 from .paths import (REVISION_REFUSAL_RULE, failed_piece_replacements,
-                    file_owes_work, job_relative_name, piece_claimed_files,
-                    piece_is_exhausted, piece_is_not_over, piece_output_path,
+                    file_owes_work, is_an_archive_file, job_relative_name,
+                    piece_claimed_files, piece_is_exhausted,
+                    piece_is_not_over, piece_output_path,
                     piece_output_path_names_a_folder, piece_output_paths,
                     piece_owns_a_folder, piece_spec,
                     replacement_plan_payload, reviewer_notes_only)
@@ -1470,14 +1471,38 @@ def _attach_deliverable_content(body: dict[str, Any], ctx: Any) -> dict[str, Any
     if len(files) > 1:
         extra: dict[str, str] = {}
         parent_id = str(getattr(ctx, "current_task_id", "") or "")
-        primary = str(body.get("deliverable_path") or "").split("/")[-1]
+        primary_path = str(body.get("deliverable_path") or "")
+        primary = primary_path.split("/")[-1]
+        # v2.2.369. THE FILE UNDER REVIEW IS ATTACHED ONCE.
+        #
+        # The skip below compared the manifest's JOB-RELATIVE path
+        # ("data/fetcher.py") with the primary's BASE NAME ("fetcher.py"),
+        # so it never matched -- and the file under review was attached a
+        # SECOND time, among the other files of the set.
+        #
+        # Live proof -- the operator's own job (48f3ba8f), measured on the
+        # deployed v2.2.368 build, 2026-11-30: every review request the
+        # company sent carried the file under review TWICE. The bodies ran
+        # 50,083 to 79,796 characters against a provider whose whole prompt
+        # budget is 32,768 (16,384 tokens at 2.0 chars per token), and the
+        # duplicate was up to 18,704 characters of it.
+        #
+        # The key is the PATH inside the job folder -- ONE reader
+        # (``paths.job_relative_name``) -- so the file under review is
+        # skipped by the same key every other reader uses.
+        try:
+            primary_rel = job_relative_name(primary_path, parent_id) or ""
+        except Exception:  # noqa: BLE001
+            primary_rel = ""
         # The SMALLER files first, by their real size on disk: if the
         # set does not fit, the reviewer gets as many WHOLE files as
         # possible rather than one whole file and a row of fragments.
         others: list[tuple[int, str]] = []
         for entry in files:
             rel = str(entry.get("path") or "")
-            if not rel or rel == primary:
+            if not rel:
+                continue
+            if rel == primary or (primary_rel and rel == primary_rel):
                 continue
             try:
                 other = _job_folder(ctx, parent_id) / rel
@@ -6185,6 +6210,54 @@ def _drop_items_that_claim_an_undeclared_file(
                 survivors.append(item)
             items = survivors
             claims = [c for c in claims if id(c[0]) not in lost]
+    # v2.2.369. THE PACKAGE IS NOT A PIECE'S FILE.
+    #
+    # The kernel builds the package -- deliverable.zip and its manifest --
+    # at delivery, from the files the pieces wrote. So a piece that owns
+    # an ARCHIVE is asking for work the kernel has already claimed, and
+    # there is NO WAY for that piece to finish:
+    #
+    #   * ``write_file`` writes TEXT, and it refuses a file that claims to
+    #     be an archive (v2.2.318): the bytes it would write are not the
+    #     bytes the name claims to hold;
+    #   * ``run_python`` is REFUSED while the piece's own file is missing
+    #     ("a script cannot produce it"), because the kernel cannot verify
+    #     that a script produced the file.
+    #
+    # So the piece can never write its file, the QC can never certify it,
+    # and the job waits for a piece that cannot finish.
+    #
+    # Live proof -- the operator's own job (48f3ba8f), measured on the
+    # deployed v2.2.368 build, 2026-11-30. The plan gave the Integrator
+    # the piece "Integration - assemble stock_dashboard_release.zip". The
+    # worker made NO write call at all: every ``send_message`` was refused
+    # with "write the file NOW with run_python", and the worker ended by
+    # BROADCASTING a claim that the archive had been written. No archive
+    # was written. The piece could not have written one.
+    #
+    # A DECLARED archive still belongs to the customer: if the brief names
+    # a .zip of its own, that file is the customer's and a piece may own
+    # it. What the kernel builds is the PACKAGE, and the package is not a
+    # piece's file.
+    if declared:
+        _declared_archives = {str(n).strip().lower() for n in declared}
+        _no_archives: list[dict[str, Any]] = []
+        for item in items:
+            ispec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+            out = piece_output_path(ispec, str(item.get("output_path") or ""))
+            if out and is_an_archive_file(str(out)):
+                name = (job_relative_name(str(out), str(task_id or ""))
+                        or str(out).replace("\\", "/").rsplit("/", 1)[-1])
+                if name.strip().lower() not in _declared_archives:
+                    owner_drops.append({
+                        "title": str(item.get("title") or ""),
+                        "output_path": str(out),
+                        "reason": ("the kernel builds the package; %s is not a "
+                                   "piece's file" % name),
+                    })
+                    continue
+            _no_archives.append(item)
+        items = _no_archives
     if not subs and not document_job:
         # The FIRST plan of a job: the file set is what this plan says it
         # is. The contract is checked at the ship's gate.

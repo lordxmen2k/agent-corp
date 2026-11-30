@@ -466,6 +466,27 @@ def is_in_the_job_tree(rel: str) -> bool:
     return bool(parts) and parts[0] != JOBS_DIR
 
 
+#: The file names that are ARCHIVES -- a package, not a source file.
+#:
+#: v2.2.369. THE KERNEL BUILDS THE PACKAGE.
+#:
+#: The kernel packs the job folder into ONE archive at delivery, and that
+#: archive is the KERNEL's. A source file whose NAME is an archive is a
+#: different thing: a package inside a package, that the customer cannot
+#: use and the kernel will pack again on top of.
+ARCHIVE_FILE_SUFFIXES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2")
+
+
+def is_an_archive_file(name: str) -> bool:
+    """True when the name is an ARCHIVE and not a source file.
+
+    v2.2.369. ONE reader, so the plan that refuses an archive and the
+    packer that skips one cannot disagree about what an archive is.
+    """
+    text = str(name or "").strip().lower()
+    return text.endswith(ARCHIVE_FILE_SUFFIXES)
+
+
 def job_relative_name(name: str, parent_id: str = "") -> str:
     """The name of a file RELATIVE TO THE JOB FOLDER.
 

@@ -209,6 +209,26 @@ NOTES_THAT_NAME_THE_REVIEWERS_OWN_BLINDNESS = (
     "did not arrive",
     "no write_file",
     "no longer hold",
+    # v2.2.369. The reviewer was shown NOTHING and said so, in a new
+    # wording. The live job (48f3ba8f) produced this sentence on the
+    # deployed v2.2.368 build:
+    #
+    #   "FAIL: the required deliverable could not be judged because its
+    #    content was not in my request body. ... I received only partial
+    #    recon reads of the sibling files and broadcasts -- no text or
+    #    manifest for packaging/build.py. FIX: paste the full contents of
+    #    .../packaging/build.py so QC can check it against the
+    #    requirements"
+    #
+    # The kernel ACCEPTED that verdict, failed the piece, and told the
+    # WORKER to paste 18 KB of its own file into a message -- a job the
+    # worker cannot do, because the REVIEWER is the one that cannot read
+    # the disk. The file was on disk, and it was correct.
+    #
+    # So the wording joins the others: the review did not happen, and the
+    # reviewer is asked again WITH the file attached.
+    "not in my request",
+    "no text or manifest",
 )
 
 #: The words that mean the note SAYS WHAT IS WRONG with the file.
