@@ -20065,3 +20065,129 @@ running container carries v2.2.356 (`A REPLACEMENT, NOT A FALLBACK` in
 3. **THE HOST DISK AND MEMORY.** Docker's data VHD is 200.81 GB and
    non-sparse on C:, and the host had 1.2 GB of free memory at the time
    of the v2.2.355 release. **AN OPERATOR ACTION.**
+
+## 11.32 v2.2.357 -- A COMPANY THAT NEVER DECLINES
+
+### 11.32.1 THE JOB THAT WAS REFUSED
+
+Northwind Studio (`178ad5f5cb64`) was asked to build a stock dashboard
+from Yahoo Finance data: job `ab245baf-7b75-45b7-9dd6-227dc27180d5`,
+created 2026-11-30 at 00:06 host time. The company **declined** it.
+
+The timeline, read out of the company's own log:
+
+| when | what |
+|---|---|
+| 00:06:33 | the job is created (`submitted`) |
+| 00:07:29 | the CEO fans out to Sales and CFO (56 s on the local 9B model) |
+| 00:08:05 | **Sales replies RED** -- "a Yahoo Finance stock dashboard ... is outside Northwind Studio's brand-work offering and no persona here wants software/data-viz builds" |
+| 00:09:22 | the CFO quotes it ($5,500 real vs ~$3,000 virtual, 45% saved; it flags the Yahoo Finance API key, the rate limit and the provider quota) and the barrier completes |
+| 00:09:22 | the kernel auto-delegates to the COO (`coo_assigned`) |
+| 00:17:07, 00:18:38 | the COO's calls are **refused by the kernel's own throttle**: "the custom provider is over its request rate and the throttle could not get a slot: no concurrency slot was free within 90s" |
+| 00:20:30 | **the CEO declines the job** -- "out of scope for Northwind Studio ... a red Sales verdict governs" |
+
+Final state: `declined`, 0 pieces, 0 artifacts, cost 0. The company
+read the brief, priced it, and then said no.
+
+### 11.32.2 THE REFUSAL WAS THREE RULES, NOT ONE
+
+The decision to refuse was not one line of code. It was THREE rules, and
+all three had to be true for the job to die:
+
+1. **`agentkernel/prompts.py`, the Sales rule.** The verdict vocabulary is
+   `green | yellow | red`, and `red` **means** "decline": *"Use only when
+   the work is outside what the company offers, no persona would want
+   it..."*. Northwind Studio's personas said "Independent brand studio",
+   so a stock dashboard was outside what the company offered, and red was
+   the honest verdict.
+2. **`agentkernel/prompts.py`, the CEO rule.** *"On barrier_complete: If
+   Sales verdict is 'red': call update_task(task_id, status='declined',
+   note=<Sales reasoning>), send OWNER a short note with the reason, and
+   STOP."*
+3. **`agentkernel/bus.py`, the kernel's own gate.** In
+   `_force_complete_barrier`, a `red` verdict declines the task AT THE
+   KERNEL LEVEL, before the COO is ever asked to plan the work -- the
+   counter is `sales_red_decline`.
+
+So the company's SCOPE (rule 1) was the cause, and rules 2 and 3 were
+the machinery that turned it into a refusal. **Widening the personas
+alone would not have been a fix**: the contract would still be there,
+and the next brief the company did not like would be refused again.
+
+### 11.32.3 THE RULE: A COMPANY THAT NEVER DECLINES A JOB
+
+The company's standing policy is a FACT about the company, carried in
+its own config -- `company.json`:
+
+```json
+{"policy": {"never_decline": true}}
+```
+
+and the KERNEL enforces it wherever a job could be refused:
+
+| where | what it does |
+|---|---|
+| `agentkernel/company_policy.py` | **THE ONE READER.** `read_company_config(company_id)` reads the company's own `company.json`; `never_declines(config)` is the one answer. |
+| `agentkernel/prompts.py` | the CEO's decline step is REPLACED for such a company ("Sales CANNOT answer 'red' ... NEVER set status='declined'"), and Sales is told `red` is not a verdict it may return. The policy is also rendered into the company context every role reads. |
+| `agentkernel/bus.py` | the kernel's red gate no longer declines: the red is kept as a RISK, the job goes on to the COO, and the counter `sales_red_overridden` says so. |
+| `agentkernel/tools.py` | `update_task(status="declined")` is **REFUSED**, with the way out, and the counter `decline_refused` says so. **This is the guarantee**: no model can end a job by refusing it. |
+| `agentkernel/agent.py`, `bus.py` (the deadline watchdogs) | a job that ran out of time ends as **FAILED** -- it was attempted -- not DECLINED, which means "the company will not do it". |
+
+Two things are deliberately NOT changed:
+
+* **the rule is SCOPED.** A company that has not asked for it keeps the
+  CEO's decline step and Sales' red verdict. This is a per-company
+  policy, not a change of the product's mind about refusing work.
+* **the scope stays DATA.** What the company BUILDS is its personas,
+  its tagline and its type -- not a rule in the kernel. Northwind
+  Studio became **Northwind Labs**, a software-and-apps studio, because
+  a company that never declines a software brief and a company whose
+  personas say it does brand work are different companies.
+
+### 11.32.4 THE SWITCH IS THE PRODUCT'S, NOT A FILE ON A VOLUME
+
+A policy nobody can reach is a policy nobody can set. So it is a
+product surface:
+
+* **`PATCH /api/companies/{id}`** -- `{"never_decline": true}`, and the
+  company's own facts (name, tagline, type, personas, guardrails) on
+  the same route. The policy is written to BOTH places that hold it:
+  the database row (what the operator sees) and the company's
+  `company.json` (what the kernel reads at run time). If the two could
+  disagree, the switch would be a lie.
+* **`company.never_decline`** -- a column on the company row, with a
+  light migration (the live database was made before this column
+  existed).
+* **the dashboard** -- a "Never decline a job" switch on the company
+  page, next to the company's own facts.
+* **the kernel reads it LIVE.** The policy and the scope take effect on
+  the company's next turn; the company does not have to be recreated to
+  pick them up.
+
+### 11.32.5 THE TESTS
+
+`agentkernel/tests/test_v2357_a_company_that_never_declines.py` (13
+checks), `control-plane/tests/test_v2357_the_never_decline_switch.py`
+(11) and `dashboard/tests/v2-never-decline-switch.test.ts` (2).
+
+**On the old tree: 9 failed / 0 errors (kernel), 10 failed / 0 errors
+(control plane), 2 failed / 0 errors (dashboard)** -- every failure an
+ASSERTION, never an import error, because a test that cannot load the
+thing it is testing has to say what is missing rather than raise at
+collection time. On this tree: all green.
+
+### 11.32.6 WHAT IS STILL OPEN
+
+1. **THE COMPANY THAT REFUSED WAS ALSO STARVED.** The refusal was the
+   visible failure, but the job never got built even before the CEO
+   declined it: the COO's two calls were refused by the kernel's own
+   throttle, because with the cloud connection OFF the local 9B model
+   is the company's ONLY provider, the `custom` throttle allows four
+   concurrent calls, and LM Studio has exactly four slots -- three of
+   them busy with long prompts, the GPU at 96%. **THE THROTTLE WAS
+   RIGHT AND THE COMPANY WAS STARVED.** This release removes the
+   refusal; it does not add capacity.
+2. **A COMPANY THAT NEVER DECLINES CAN STILL FAIL.** "Never decline"
+   means the company always TRIES. A brief it cannot build ends as a
+   failed attempt, and the customer can see that it was tried -- which
+   is a different thing from being refused, and a more honest one.

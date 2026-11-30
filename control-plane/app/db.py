@@ -18,7 +18,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey,
-    Integer, LargeBinary, String, Text, create_engine,
+    Integer, LargeBinary, String, Text, create_engine, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, scoped_session, sessionmaker
 
@@ -64,6 +64,14 @@ class Company(Base):
     replaced_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     personas: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     guardrails: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # v2.2.357. THE COMPANY'S STANDING POLICY. True means this company
+    # never puts a job in "declined": it accepts every brief it is given.
+    #
+    # This column is the CONTROL PLANE's copy. The kernel reads the same
+    # fact from the company's own company.json, so PATCH keeps the two in
+    # step -- one company, one set of facts, no second copy to drift.
+    never_decline: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("0"))
     created_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
     updated_at: Mapped[float] = mapped_column(Float, default=lambda: datetime.now().timestamp())
 
@@ -224,6 +232,20 @@ def _run_light_migrations(_engine) -> None:
             migrate_log.info(
                 "migration v0.8.7: backfilled base_url for company %s -> %s",
                 cid, new_url,
+            )
+
+        # v2.2.357: company.never_decline. The company's standing
+        # policy. Without the column the API accepts the policy and
+        # drops it on the floor, and every request that reads the
+        # company row fails with "no such column".
+        if cols and "never_decline" not in cols:
+            conn.execute(
+                __import__("sqlalchemy").text(
+                    "ALTER TABLE company ADD COLUMN never_decline BOOLEAN DEFAULT 0"
+                )
+            )
+            migrate_log.info(
+                "migration v2.2.357: added company.never_decline column"
             )
 
         # v2.1.4: thread.pinned. The job list is paged (20 at a time)

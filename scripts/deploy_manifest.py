@@ -113,6 +113,12 @@ PAIRS: list[tuple[str, str]] = [
     # model server that refuses every long turn.
     ("agentkernel/agentkernel/context_budget.py", f"{KERNEL}/context_budget.py"),
     ("agentkernel/agentkernel/prompts.py", f"{KERNEL}/prompts.py"),
+    # v2.2.357: THE COMPANY'S STANDING POLICY. The one reader of whether
+    # a company must never decline a job, and the prompt text that policy
+    # puts in front of the agents. The kernel imports it at run time, so
+    # a module the image does not carry is a company that can still
+    # refuse a job.
+    ("agentkernel/agentkernel/company_policy.py", f"{KERNEL}/company_policy.py"),
     ("agentkernel/agentkernel/roster.py", f"{KERNEL}/roster.py"),
     ("agentkernel/agentkernel/tools.py", f"{KERNEL}/tools.py"),
     ("agentkernel/agentkernel/task_flow.py", f"{KERNEL}/task_flow.py"),

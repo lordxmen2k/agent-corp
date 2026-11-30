@@ -29,6 +29,12 @@ class TestCrutchCounters(unittest.TestCase):
             "auto_delegate",
             "planning_dedupe_block",
             "sales_red_decline",
+            # v2.2.357: the kernel OVERRODE a Sales red verdict because
+            # the company's policy forbids declining a job.
+            "sales_red_overridden",
+            # v2.2.357: the kernel REFUSED a model's update_task(declined)
+            # because the company's policy forbids declining a job.
+            "decline_refused",
             "deterministic_qc_fail",
             "deterministic_qc_check",
             "max_tool_calls_cap",

@@ -60,6 +60,10 @@ from . import task_flow
 # so every agent ran with an EMPTY company context. Same alias as
 # tools.py, so there is one name for the one resolver.
 from . import paths as job_paths
+# v2.2.357: THE COMPANY'S STANDING POLICY. The agent asks it what a
+# deadline means for a company that never declines: a job that ran out
+# of time FAILED; it was not refused.
+from . import company_policy
 
 
 log = logging.getLogger("agentkernel")
@@ -2645,8 +2649,19 @@ class Agent:
                     and cur.state not in TaskState.terminal()
                     and not task_flow.has_progress(self.tasks, cur.id)):
                 reason = f"deadline reached at {cur.deadline_at:.0f} (now={time.time():.0f})"
-                log.warning("deadline watchdog: declining %s — %s", cur.id, reason)
-                cur.transition(TaskState.DECLINED, by="deadline-watchdog", note=reason)
+                # v2.2.357. "declined" means THE COMPANY WILL NOT
+                # DO IT. A company whose policy forbids declining
+                # does not refuse a job that ran out of time -- the
+                # attempt FAILED, and the customer can see that it
+                # was tried.
+                end_state = TaskState.DECLINED
+                if company_policy.company_never_declines(
+                        self.config.company_id):
+                    end_state = TaskState.FAILED
+                    reason += ("; the company's policy forbids "
+                               "refusing a job, so the attempt failed")
+                log.warning("deadline watchdog: ending %s as %s — %s", cur.id, end_state.value, reason)
+                cur.transition(end_state, by="deadline-watchdog", note=reason)
                 self.tasks.save(cur)
                 # Send a STATUS to OWNER so they know
                 try:

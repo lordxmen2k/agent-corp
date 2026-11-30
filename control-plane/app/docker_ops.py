@@ -185,6 +185,39 @@ def write_company_config(volume: Path, config: dict[str, Any]) -> None:
     (volume / "company.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
 
 
+def patch_company_config(volume: Path, changes: dict[str, Any]) -> dict[str, Any]:
+    """v2.2.357. Change a few facts in the company's own company.json.
+
+    The file is the company's SOURCE OF TRUTH at run time: the kernel
+    reads it for the company's policy and for the scope the agents judge
+    a brief against, and the company runtime booted from it. So the
+    control plane writes the same facts here that it writes in the
+    database -- one company, one set of facts.
+
+    The write is a MERGE. A patch that changes the policy must not drop
+    the personas, the guardrails or the capabilities on the way.
+    """
+    p = volume / "company.json"
+    config: dict[str, Any] = {}
+    if p.exists():
+        try:
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                config = loaded
+        except Exception:
+            config = {}
+    for key, value in changes.items():
+        if key == "never_decline":
+            policy = config.get("policy")
+            policy = dict(policy) if isinstance(policy, dict) else {}
+            policy["never_decline"] = bool(value)
+            config["policy"] = policy
+        else:
+            config[key] = value
+    write_company_config(volume, config)
+    return config
+
+
 def write_providers(volume: Path, providers: dict[str, str]) -> None:
     # providers is {provider: api_key}
     (volume / "providers.json").write_text(json.dumps(providers, indent=2), encoding="utf-8")

@@ -4635,6 +4635,61 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## v2.2.357 -- A COMPANY THAT NEVER DECLINES -- 2026-11-30
+
+**THE OWNER'S BRIEF: "THE COMPANY NEEDS TO BUILD ANY KIND OF SOFTWARE OR
+APP IT CAN NEVER REFUSE A JOB."** And the live company had just refused
+one: Northwind Studio was asked for a stock dashboard on Yahoo Finance
+data (job `ab245baf`, 2026-11-30 00:06 host time) and DECLINED it --
+Sales said RED ("outside Northwind Studio's brand-work offering"), the
+CEO said `update_task(status="declined")`, and at 00:20:30 the job was
+dead. Zero pieces, zero artifacts.
+
+**THE REFUSAL WAS THREE RULES, NOT ONE.** Sales' verdict vocabulary
+says `red` MEANS decline. The CEO's prompt says a red verdict means
+`update_task(status="declined")` and STOP. And the kernel has its OWN
+gate (`bus._force_complete_barrier`) that declines a task on a red
+verdict before the COO is ever asked to plan the work. Widening the
+company's personas would have stopped the company WANTING to refuse;
+it would not have removed the refusal.
+
+**THE RULE: A COMPANY THAT NEVER DECLINES A JOB.** The policy is a FACT
+about the company -- `company.json` carries `policy.never_decline` --
+and the KERNEL enforces it wherever a job could be refused:
+
+  * the PROMPTS: the CEO of such a company has no decline step, and
+    Sales may not answer "red" at all;
+  * the BUS: the kernel's red gate keeps the red as a RISK and lets the
+    job go on to the COO (`sales_red_overridden`);
+  * the TOOL: `update_task(status="declined")` is REFUSED, with the way
+    out (`decline_refused`). **THIS IS THE GUARANTEE** -- no model can
+    end a job by refusing it;
+  * the DEADLINE WATCHDOG: a job that ran out of time FAILS (it was
+    attempted); it is never DECLINED, which means "the company will not
+    do it".
+
+ONE READER: `agentkernel/company_policy.py` reads the company's own
+`company.json`. The rule is SCOPED -- a company that has not asked for
+it keeps its decline step. And the SCOPE stays data: Northwind Studio
+is now **Northwind Labs**, a software-and-apps studio, because what a
+company BUILDS is its personas, not a rule in the kernel.
+
+**THE SWITCH IS THE PRODUCT'S.** `PATCH /api/companies/{id}` with
+`{"never_decline": true}` -- and the company's own name, tagline, type,
+personas and guardrails on the same route. The policy is written to
+BOTH places that hold it (the database row the operator sees, and the
+`company.json` the kernel reads at run time), because if the two could
+disagree the switch would be a lie. The dashboard carries a "Never
+decline a job" switch on the company page, and the kernel reads the
+policy LIVE -- the company does not have to be recreated to pick it up.
+
+**TESTS.** `agentkernel/tests/test_v2357_a_company_that_never_declines.py`
+(13), `control-plane/tests/test_v2357_the_never_decline_switch.py` (11),
+`dashboard/tests/v2-never-decline-switch.test.ts` (2). On the old tree:
+**9 failed / 0 errors (kernel), 10 failed / 0 errors (control plane),
+2 failed / 0 errors (dashboard)** -- every failure an ASSERTION. On this
+tree: all green.
+
 ## v2.2.354 -- A DOCUMENT JOB HAS ONE OWNER, AND A REFUSAL NAMES THE FILE -- 2026-11-25
 
 **ONE MORE BATCH, BECAUSE THE NINTH BRIEF DEADLOCKED IN A SHAPE THE LAST

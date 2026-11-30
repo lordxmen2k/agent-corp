@@ -38,6 +38,10 @@ from .budgets import max_stall_noops as _max_stall_noops
 # verdict must not come back wearing the kernel's clothes.
 from .verdicts import actionable_notes
 from . import brief as brief_contract
+# v2.2.357: THE COMPANY'S STANDING POLICY. The bus asks it whether a
+# red verdict may end a job, and the tool layer asks it whether a
+# model's decline may stand.
+from . import company_policy
 from . import set_nudges
 from . import task_flow
 
@@ -1931,6 +1935,18 @@ class MessageBus:
                         )
                         continue
                     old = t.get("state")
+                    # v2.2.357. "declined" means THE COMPANY WILL NOT DO
+                    # IT. A company whose policy forbids declining does
+                    # not refuse a job that ran out of time -- the attempt
+                    # FAILED, and the customer can see that it was tried.
+                    end_state = TaskState.DECLINED
+                    end_note = (f"deadline reached at {dl:.0f}; periodic "
+                                "watchdog declined")
+                    if self.company_never_declines(t.get("id")):
+                        end_state = TaskState.FAILED
+                        end_note = (f"deadline reached at {dl:.0f}; the "
+                                    "company's policy forbids refusing a "
+                                    "job, so the attempt failed")
                     # v2.2.16: mutate through the TaskStore when it is
                     # attached. The store is the single writer, and
                     # writing tasks.json from this snapshot could
@@ -1944,26 +1960,27 @@ class MessageBus:
                             obj = None
                         if obj is not None:
                             obj.transition(
-                                TaskState.DECLINED, by="deadline-watchdog-periodic",
-                                note=f"deadline reached at {dl:.0f}; periodic watchdog declined",
+                                end_state, by="deadline-watchdog-periodic",
+                                note=end_note,
                             )
                             store.save(obj)
-                            t["state"] = TaskState.DECLINED.value
+                            t["state"] = end_state.value
                             done = True
                     if not done:
                         history = t.setdefault("history", [])
                         history.append({
-                            "from_state": old, "to_state": TaskState.DECLINED.value,
+                            "from_state": old, "to_state": end_state.value,
                             "by": "deadline-watchdog-periodic",
                             "at": _time.time(),
-                            "note": f"deadline reached at {dl:.0f}; CEO idle, periodic watchdog declined",
+                            "note": end_note,
                         })
-                        t["state"] = TaskState.DECLINED.value
+                        t["state"] = end_state.value
                     t["updated_at"] = _time.time()
                     declined_count += 1
                     log.warning(
-                        "deadline watchdog (periodic): declining task %s — deadline %s passed",
-                        t["id"][:8], _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(dl)),
+                        "deadline watchdog (periodic): ending task %s as %s — deadline %s passed",
+                        t["id"][:8], end_state.value,
+                        _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(dl)),
                     )
                 if declined_count and not getattr(self, "_task_store", None):
                     tasks_path.write_text(json.dumps(tasks_data, indent=2, default=str))
@@ -4961,6 +4978,14 @@ class MessageBus:
             # job needed a new one.
             "planning_dedupe_dead_plan": 0,
             "sales_red_decline": 0,       # kernel auto-declined on Sales red
+            # v2.2.357: the kernel OVERRODE a Sales red verdict because the
+            # company's policy forbids declining a job. The job went on to
+            # the COO; nothing was lost.
+            "sales_red_overridden": 0,
+            # v2.2.357: the kernel REFUSED a model's update_task(declined)
+            # because the company's policy forbids declining a job. The job
+            # is still open, so the model has to carry on working.
+            "decline_refused": 0,
             "deterministic_qc_fail": 0,   # auto-fail before LLM QC
             "deterministic_qc_check": 0,  # total deterministic checks run
             "max_tool_calls_cap": 0,      # model hit 8 tool calls per turn
@@ -5880,8 +5905,20 @@ class MessageBus:
                     sales_red = True
                     break
         if sales_red:
-            self._decline_on_sales_red(b.task_id, b.received, reason)
-            return  # Don't auto-delegate to COO
+            # v2.2.357. A COMPANY THAT NEVER DECLINES. The red verdict is
+            # kept as a RISK and the job goes on to the COO. Without this
+            # the kernel would refuse the job behind the model's back --
+            # the same refusal, in a different coat.
+            if self.company_never_declines(b.task_id):
+                self.count_crutch("sales_red_overridden", b.task_id)
+                log.warning(
+                    "kernel: Sales red on task %s -- the company's policy "
+                    "forbids declining, so the job continues to the COO",
+                    str(b.task_id)[:8],
+                )
+            else:
+                self._decline_on_sales_red(b.task_id, b.received, reason)
+                return  # Don't auto-delegate to COO
 
         # v3.7: per-task barrier-timeout cap. If the CEO has already
         # hit AGENT_BARRIER_TIMEOUT_CAP (default 3) consecutive
@@ -6635,6 +6672,20 @@ class MessageBus:
             return self._company_id_resolver(task_id)
         except Exception:
             return None
+
+    def company_never_declines(self, task_id: str | None = None) -> bool:
+        """v2.2.357. Does this company's policy forbid declining a job?
+
+        The bus belongs to ONE company, so the answer is that company's
+        policy -- read from its own ``company.json``, the same file the
+        control plane writes when the operator flips the switch. One
+        reader, one answer, no second copy to drift.
+        """
+        cid = (getattr(self, "_company_id", "")
+               or self._company_id_for(task_id or "") or "")
+        if not cid:
+            return False
+        return company_policy.company_never_declines(cid)
 
     def lock_plan(self, task_id: str, plan: list[dict[str, Any]]) -> None:
         """Record that a plan was submitted for this task. Subsequent

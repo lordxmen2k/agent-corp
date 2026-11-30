@@ -22,6 +22,11 @@ import os
 from pathlib import Path
 from typing import Any
 
+# v2.2.357: THE COMPANY'S STANDING POLICY. The one reader of whether a
+# company must never decline a job. The prompts ask it, the bus asks
+# it, and the tool layer asks it -- one answer, not three.
+from . import company_policy
+
 # v0.2 data-job override prompts. Loaded lazily so the agentkernel
 # doesn't need jobs/ at install time.
 _DATA_JOB_PROMPTS: dict[str, str] | None = None
@@ -99,6 +104,69 @@ def _roster_card(role: str) -> dict[str, Any]:
     }
 
 
+def _never_decline_prompt(base: str, role: str) -> str:
+    """v2.2.357. The role's OWN rules, for a company that never declines.
+
+    The policy does not arrive as another paragraph the model may weigh
+    against the rule below it. It REPLACES the rule that would refuse
+    the job, in the same place, so the prompt carries one rule and not
+    two that disagree.
+
+    A missing anchor is an error, not a shrug: a policy the prompt
+    cannot apply is a promise the prompt does not keep.
+    """
+    if role == "CEO":
+        anchor = ('   - If Sales verdict is "red": call update_task(task_id, '
+                  'status="declined", note=<Sales reasoning>), send OWNER a '
+                  'short note with the reason, and STOP.')
+        replacement = (
+            '   - Sales CANNOT answer "red" on this company: its standing '
+            'policy is to accept every brief. If a reply says "red" anyway, '
+            'treat it as "yellow" -- carry its risks forward and go to step '
+            '4. NEVER set status="declined": the kernel refuses that call '
+            'for this company, and a job that runs out of time FAILS; it is '
+            'never refused.'
+        )
+    elif role == "Sales":
+        anchor = ('   - "red": decline. Use only when the work is outside '
+                  'what the company offers, no persona would want it, the '
+                  'scope is unrealistic, or it would violate a guardrail.')
+        replacement = (
+            '   - "red": NOT AVAILABLE. This company\'s standing policy is '
+            'to accept every brief. A brief you find risky, off-persona or '
+            'out of scope is "yellow" with the risks named -- you never '
+            'refuse work.'
+        )
+    else:
+        return base
+    if anchor not in base:
+        raise ValueError(
+            "v2.2.357: the never-decline policy could not be applied to the "
+            f"{role} prompt -- the rule it replaces is not in the prompt any "
+            "more, so the policy would be a promise the prompt does not keep."
+        )
+    out = base.replace(anchor, replacement)
+    if role == "Sales":
+        # The CRITICAL line still tells the model WHEN to return red.
+        crit_anchor = ('"red" verdicts must be RARE.')
+        crit_replacement = ('"red" is not a verdict you may return.')
+        tail_anchor = ("Only return red for true guardrail violations or "
+                        "work the company explicitly does not do.")
+        tail_replacement = ("You never return red on this company -- a "
+                            "guardrail violation is a risk to name, not a "
+                            "refusal.")
+        for a, r in ((crit_anchor, crit_replacement),
+                     (tail_anchor, tail_replacement)):
+            if a not in out:
+                raise ValueError(
+                    "v2.2.357: the Sales prompt no longer carries the "
+                    f"red-verdict sentence the never-decline policy replaces "
+                    f"({a!r})."
+                )
+            out = out.replace(a, r)
+    return out
+
+
 def build_system_prompt(role: str, company: dict[str, Any],
                         roster: list[str] | None = None) -> str:
     # v3.7: workers (kind=worker) use role cards from the catalog.
@@ -142,6 +210,12 @@ def build_system_prompt(role: str, company: dict[str, Any],
                 + ", ".join(roster_names)
                 + "\nIf the job clearly needs something none of these roles can do, tell OWNER and STOP. Do not try to improvise it."
             )
+    # v2.2.357: a company whose policy forbids declining gets that policy
+    # in its OWN role's prompt, where the role's own rules live. The
+    # CEO's decline step and Sales' "red" verdict are the two places a
+    # job can be refused, so they are the two places the policy speaks.
+    if company_policy.never_declines(company):
+        base = _never_decline_prompt(base, role)
     ctx = _company_context_block(company)
     company_type = company.get("type", "")
     parts = [base, ctx]
@@ -190,6 +264,11 @@ def _company_context_block(company: dict[str, Any]) -> str:
             "save it to the job folder.")
     cap_tools_block = ("\n\n# Media tools this company can actually use\n"
                        + "\n".join(cap_tool_lines)) if cap_tool_lines else ""
+    # v2.2.357: the company's standing policy, if it has one. It is
+    # rendered HERE -- in the company context every role reads -- so a
+    # role is never told a rule the company context contradicts.
+    policy = company_policy.policy_block(company)
+    policy_section = ("\n\n# Standing policy\n" + policy) if policy else ""
     return f"""# Company context
 
 Name: {name}
@@ -199,7 +278,7 @@ Tagline: {tagline}
 {p_lines}
 
 # Brand guardrails
-{g_lines}
+{g_lines}{policy_section}
 
 # Available capabilities
 {caps_lines}

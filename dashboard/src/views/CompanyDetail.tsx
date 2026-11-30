@@ -20,6 +20,9 @@ export function CompanyDetail() {
   // v3.1: deadline presets for the job form
   const [jobDeadlinePreset, setJobDeadlinePreset] = useState('1800')
   const [meter, setMeter] = useState<any>(null)
+  // v2.2.357. The company's standing policy, and whether a change to it
+  // is in flight.
+  const [savingPolicy, setSavingPolicy] = useState(false)
   const [tasks, setTasks] = useState<any[]>([])
   const [pings, setPings] = useState<any[]>([])
   // v0.8.16: deliverables grouped by task. by_task is keyed by task id;
@@ -153,6 +156,23 @@ export function CompanyDetail() {
     }
   }
 
+  // v2.2.357. THE COMPANY'S STANDING POLICY. A company that never
+  // declines accepts every brief it is given: the kernel refuses every
+  // path that could put a job in "declined". The switch writes the
+  // policy to the company's own config, and the kernel reads it live --
+  // the company does not have to be recreated to pick it up.
+  async function setNeverDecline(next: boolean) {
+    setSavingPolicy(true)
+    try {
+      await api.patchCompany(id, { never_decline: next })
+      await refresh()
+    } catch (e: any) {
+      alert(`Could not change the policy: ${e.message}`)
+    } finally {
+      setSavingPolicy(false)
+    }
+  }
+
   async function recreate() {
     if (!confirm(
       `Recreate this company? A new company is spawned with the same persona, ` +
@@ -208,6 +228,19 @@ export function CompanyDetail() {
             className="text-xs px-2 py-1 border border-amber-700 rounded text-amber-300 hover:border-amber-500"
             title="Spawn a fresh container with the same persona, guardrails, models, API keys, credits, and conversation log"
           >Recreate</button>
+          <label
+            className="flex items-center gap-2 text-xs text-slate-400 cursor-pointer"
+            title="This company accepts every brief it is given. The kernel refuses any path that could put a job in 'declined'."
+          >
+            <input
+              type="checkbox"
+              checked={!!company.never_decline}
+              disabled={savingPolicy}
+              onChange={e => setNeverDecline(e.target.checked)}
+              className="accent-accent"
+            />
+            Never decline a job
+          </label>
           <label className="flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
             <input
               type="checkbox"

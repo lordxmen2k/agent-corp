@@ -81,6 +81,9 @@ class CompanyCreate(BaseModel):
         "no competitor logos", "no AI provider watermarks", "factual claims must be sourced"
     ])
     roster: list[str] = Field(default_factory=list)
+    # v2.2.357. THE COMPANY'S STANDING POLICY. True means this company
+    # never puts a job in "declined": it accepts every brief it is given.
+    never_decline: bool = False
     input_files: dict[str, str] = Field(default_factory=dict)
     models: list[CompanyModelIn] = Field(default_factory=list)
     quickstart: bool = False
@@ -652,6 +655,8 @@ def _serialize_company(c: Company, detailed: bool = False) -> dict[str, Any]:
         "status": c.status,
         "personas": c.personas or [],
         "guardrails": c.guardrails or [],
+        # v2.2.357: the company's standing policy, for the switch.
+        "never_decline": bool(c.never_decline),
         "created_at": c.created_at,
         "updated_at": c.updated_at,
         "container_id": c.container_id,
@@ -736,6 +741,9 @@ async def create_company(body: CompanyCreate):
             "personas": body.personas,
             "guardrails": body.guardrails,
             "roster": body.roster or [],
+            # v2.2.357: the company's standing policy, written where the
+            # kernel reads it.
+            "policy": {"never_decline": bool(body.never_decline)},
             "capabilities": {  # populated for the agent kernel
                 cap: [m.model_id for m in models if m.capability == cap]
                 for cap in {m.capability for m in models}
@@ -800,6 +808,7 @@ async def create_company(body: CompanyCreate):
         base_url=info.base_url,
         personas=body.personas,
         guardrails=body.guardrails,
+        never_decline=bool(body.never_decline),
     )
         s.add(c)
         s.flush()
@@ -832,6 +841,72 @@ def get_company(company_id: str):
     c = s.query(Company).filter_by(id=company_id).first()
     if not c:
         raise HTTPException(404, "company not found")
+    return _serialize_company(c, detailed=True)
+
+
+@app.patch("/api/companies/{company_id}")
+def patch_company(company_id: str, body: dict[str, Any]):
+    """v2.2.357. EDIT A COMPANY.
+
+    The operator's switch for the company's standing policy, and the
+    company's own facts -- its name, its scope and its guardrails, which
+    are the facts the agents judge a brief against.
+
+    The policy is written to BOTH places that hold it: the database row
+    (what the operator sees) and the company's ``company.json`` (what
+    the kernel reads at run time). If the two could disagree, the
+    switch would be a lie.
+
+    The kernel reads company.json LIVE, so the policy and the scope take
+    effect on the company's next turn -- the running company does not
+    have to be recreated to pick them up.
+    """
+    s = get_session()
+    c = s.query(Company).filter_by(id=company_id).first()
+    if not c:
+        raise HTTPException(404, "company not found")
+    changed: dict[str, Any] = {}
+    if "never_decline" in body:
+        changed["never_decline"] = bool(body["never_decline"])
+        c.never_decline = changed["never_decline"]
+    if "name" in body:
+        name = str(body["name"] or "").strip()
+        if not name:
+            raise HTTPException(400, "name cannot be empty")
+        changed["name"] = name
+        c.name = name
+    if "tagline" in body:
+        changed["tagline"] = str(body["tagline"] or "")
+        c.tagline = changed["tagline"]
+    if "type" in body:
+        ctype = str(body["type"] or "").strip()
+        if not ctype:
+            raise HTTPException(400, "type cannot be empty")
+        changed["type"] = ctype
+        c.type = ctype
+    if "personas" in body:
+        personas = body["personas"]
+        if not isinstance(personas, list):
+            raise HTTPException(400, "personas must be a list")
+        changed["personas"] = personas
+        c.personas = personas
+    if "guardrails" in body:
+        guardrails = body["guardrails"]
+        if not isinstance(guardrails, list):
+            raise HTTPException(400, "guardrails must be a list")
+        changed["guardrails"] = [str(g) for g in guardrails]
+        c.guardrails = changed["guardrails"]
+    if not changed:
+        raise HTTPException(400, "nothing to change")
+    c.updated_at = datetime.now().timestamp()
+    s.commit()
+    # The company's own file: the kernel reads it at run time.
+    try:
+        docker_ops.patch_company_config(Path(c.volume_path), changed)
+    except Exception as e:  # noqa: BLE001
+        log.error("patch_company: could not write company.json: %s", e)
+        raise HTTPException(500, f"could not write the company's config: {e}")
+    log.info("patched company %s: %s", company_id, sorted(changed.keys()))
     return _serialize_company(c, detailed=True)
 
 
@@ -907,6 +982,8 @@ def recreate_company(company_id: str):
         "personas": old.personas or [],
         "guardrails": old.guardrails or [],
         "roster": [],  # can't recover roster cleanly
+        # v2.2.357: the standing policy comes with the company.
+        "policy": {"never_decline": bool(old.never_decline)},
     }
     docker_ops.write_company_config(new_volume, new_company_config)
 
@@ -999,6 +1076,7 @@ def recreate_company(company_id: str):
         base_url=info.base_url,
         personas=old.personas or [],
         guardrails=old.guardrails or [],
+        never_decline=bool(old.never_decline),
     )
     s.add(new)
     s.flush()

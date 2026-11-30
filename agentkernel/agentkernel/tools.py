@@ -5253,6 +5253,32 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     except ValueError:
         return {"error": f"update_task: invalid status {status!r}, must be one of: " + ", ".join(s.value for s in TaskState)}
     old = t.state
+    # v2.2.357. A COMPANY THAT NEVER DECLINES. The policy is enforced
+    # HERE, at the one tool that can end a job by refusing it -- and not
+    # only in the prompt. A prompt can be ignored; this cannot.
+    if new_state == TaskState.DECLINED:
+        try:
+            _never = bool(ctx.bus.company_never_declines(task_id))
+        except AttributeError:
+            _never = False
+        if _never:
+            try:
+                ctx.bus.count_crutch("decline_refused", task_id)
+            except Exception:  # noqa: BLE001
+                pass
+            return {
+                "error": (
+                    f"task {task_id[:8]} cannot be declined: this company's "
+                    "standing policy is to accept every brief, so a job is "
+                    "never refused. If the work looks risky, carry the risk "
+                    "forward and plan it. If it really cannot be built, the "
+                    "job FAILS -- it is not refused. Do NOT call update_task "
+                    "again to decline it."
+                ),
+                "task_id": task_id,
+                "state": old.value,
+                "refused": "never_decline",
+            }
     # v2.2.41: the PHASE is the kernel's.
     #
     # The tool no longer offers a phase as a legal status, but a model

@@ -9,6 +9,9 @@ export interface Company {
   status: string
   personas: any[]
   guardrails: string[]
+  // v2.2.357. The company's standing policy: true means it never puts a
+  // job in "declined" -- it accepts every brief it is given.
+  never_decline: boolean
   created_at: number
   updated_at: number
   container_id: string | null
@@ -82,6 +85,12 @@ export const api = {
   createCompany: (body: any) => http<Company>('/api/companies', { method: 'POST', body: JSON.stringify(body) }),
   getCompany: (id: string) => http<Company>(`/api/companies/${id}`),
   deleteCompany: (id: string) => http<{ deleted: string }>(`/api/companies/${id}`, { method: 'DELETE' }),
+  // v2.2.357. The operator's switch for the company's standing policy,
+  // and the company's own facts (name, scope, guardrails). The kernel
+  // reads the same facts from the company's own config, so the switch
+  // here is the switch there.
+  patchCompany: (id: string, patch: { never_decline?: boolean; name?: string; tagline?: string; type?: string; personas?: any[]; guardrails?: string[] }) =>
+    http<Company>(`/api/companies/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   recharge: (id: string, amount: number) => http<{ current_balance: number }>(`/api/companies/${id}/recharge`, { method: 'POST', body: JSON.stringify({ amount }) }),
   submitJob: (id: string, body: { title: string; spec: any; deadline_seconds?: number }) => http<{ task_id: string; state: string; deadline_at: number }>(`/api/companies/${id}/jobs`, { method: 'POST', body: JSON.stringify(body) }),
   retireJob: (id: string, jobId: string) => http<any>(`/api/companies/${id}/jobs/${jobId}/retire`, { method: 'POST' }),
