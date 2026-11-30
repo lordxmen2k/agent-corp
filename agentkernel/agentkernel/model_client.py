@@ -2559,11 +2559,19 @@ class RealModelClient:
         # and the company would spend a turn learning what the
         # operator already said.
         #
-        # And the local wire is the LAST link. The cloud is asked
-        # first, because it is the better model; when the cloud does
-        # not answer, the chain walks on to the model the operator runs
-        # on their own machine.
-        chain = provider_chain.effective_chain(chain)
+        # v2.2.356. AND THE LOCAL WIRE IS A REPLACEMENT, NOT A
+        # FALLBACK.
+        #
+        # The PRIMARY goes into the rule with the chain, because the
+        # primary is what the role talks to first: when the role has a
+        # wired provider -- the primary, or a link that survived -- the
+        # local wire is NOT added. While the cloud is enabled it is the
+        # only provider, and a cloud failure reaches the operator
+        # (parked on a limit that resets, ended on a refused key,
+        # retried and then failed on a transient error) instead of
+        # being answered by a quieter model on the operator's own
+        # machine.
+        chain = provider_chain.effective_chain(chain, primary=model)
         last_err_resp: ModelResponse | None = None
         # The most recent failure that arrived as an EXCEPTION, across
         # the whole chain. It is handed to the caller once the chain is

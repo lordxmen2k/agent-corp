@@ -20,9 +20,10 @@ three configurations an operator can set are three answers of ONE
 rule:
 
 * BOTH enabled -- the cloud links come first, in the order the
-  operator gave them, and the LOCAL wire is the LAST link. When the
-  cloud does not answer, the chain walks on to the model the operator
-  runs on their own machine.
+  operator gave them, and there is NO local link. While the cloud is
+  enabled it is the only provider, and a cloud failure is the
+  operator's to hear about rather than something to paper over with a
+  quieter model.
 * ONLY LOCAL enabled -- every cloud link is dropped, so the local
   model is the only link left, and it is what the role talks to.
 * ONLY CLOUD enabled -- the local wire is not wired, so there is no
@@ -37,8 +38,11 @@ THE LOCAL WIRE IS THE ``custom`` PROVIDER.
 ``custom:`` is the OpenAI-compatible endpoint an operator runs on
 their own machine (llama-server, LM Studio, vLLM, Ollama's compat
 layer). It is the SECOND wire the kernel speaks, after the cloud, and
-it is the fallback: the cloud is asked first because it is the better
-model, and the local wire answers when the cloud does not.
+it is a REPLACEMENT, not a fallback (v2.2.356): it is added to a
+chain only when that chain has no wired provider left -- which is the
+case when the operator switched the cloud OFF. A chain that already
+names it keeps the operator's own link for it, so a Bot the operator
+put the local model on keeps running on it even while the cloud is on.
 
 The model the local wire serves is named by the operator on the
 connection, and the control plane delivers that name with the rest of
@@ -178,23 +182,37 @@ def local_model(env: Mapping[str, str] | None = None) -> str:
 def effective_chain(
     entries: Sequence[Mapping[str, Any]] | None,
     env: Mapping[str, str] | None = None,
+    primary: str = "",
 ) -> list[dict[str, Any]]:
     """The chain a role may use, given the environment it runs under.
 
-    Three rules, and they are the whole contract:
+    FOUR rules, and they are the whole contract:
 
     1. a link whose provider is NOT wired is DROPPED;
     2. the links that survive keep the order the operator gave them,
        so the cloud stays FIRST;
-    3. the local wire is the LAST link: when the cloud does not
-       answer, the chain walks on to the operator's own machine.
+    3. THE LOCAL WIRE IS A REPLACEMENT, NOT A FALLBACK: it is added
+       only when the role has NO wired provider left;
+    4. the local wire is never added twice: a chain that already
+       names it keeps the operator's own link for it.
 
-    Rule 3 does not add a second local link: a chain that already
-    names the local wire keeps the operator's own link for it.
+    Rule 3 is the owner's rule (v2.2.356). While the cloud is
+    enabled, the cloud is the ONLY provider: a cloud failure is the
+    operator's to hear about -- parked on a limit that resets, ended on
+    a refused key, retried and then failed on a transient error -- and
+    it is NOT something to answer with a quieter model on the
+    operator's own machine. The local wire is added exactly when the
+    operator switched the cloud OFF and the role has nothing else to
+    talk to.
+
+    THE ROLE'S PROVIDERS ARE ITS LINKS AND ITS PRIMARY. The primary is
+    the model the client tries first, and it is attempted on its own,
+    so it counts even though it is not in the chain any more. A role
+    whose chain is empty but whose primary is a wired cloud model has
+    a provider -- and must not be handed the local wire as a backstop.
     """
     environ = os.environ if env is None else env
     out: list[dict[str, Any]] = []
-    has_local = False
     for entry in entries or []:
         if not isinstance(entry, Mapping):
             continue
@@ -204,14 +222,34 @@ def effective_chain(
         provider = provider_for_model(model_id)
         if not provider_is_wired(provider, environ):
             continue
-        if provider == LOCAL_PROVIDER:
-            has_local = True
         out.append(dict(entry))
-    if not has_local and provider_is_wired(LOCAL_PROVIDER, environ):
-        model = local_model(environ)
-        if model:
-            # The local model does not reason in the cloud's sense, and
-            # the wire does not take a thinking mode at all: "off" says
-            # so once, where the chain says it.
-            out.append({"model_id": model, "prefer": "off"})
+
+    # The role's providers: the links that survived, plus the primary
+    # the client tries first.
+    has_other = False
+    has_local = False
+    for entry in out:
+        if provider_for_model(str(entry.get("model_id") or "")) == LOCAL_PROVIDER:
+            has_local = True
+        else:
+            has_other = True
+    if primary:
+        primary_provider = provider_for_model(primary)
+        if primary_provider == LOCAL_PROVIDER:
+            has_local = True
+        elif provider_is_wired(primary_provider, environ):
+            has_other = True
+
+    if has_other or has_local:
+        return out
+    # Nothing is wired for this role: the local wire REPLACES what is
+    # not there.
+    if not provider_is_wired(LOCAL_PROVIDER, environ):
+        return out
+    model = local_model(environ)
+    if model:
+        # The local model does not reason in the cloud's sense, and
+        # the wire does not take a thinking mode at all: "off" says
+        # so once, where the chain says it.
+        out.append({"model_id": model, "prefer": "off"})
     return out

@@ -156,14 +156,14 @@ class TestTheRoleChainFollowsTheWiring(_CompanyCase):
         # The operator's chain: the cloud, and nothing else.
         self.bots.add("writer", [{"model_id": CLOUD, "prefer": "auto"}])
 
-    def test_both_enabled_the_cloud_is_first_and_the_local_is_last(self) -> None:
-        """The cloud is the better model, so it is asked first. The
-        local model is the fallback: it is the LAST link."""
+    def test_both_enabled_the_cloud_links_are_the_whole_chain(self) -> None:
+        """v2.2.356. While the cloud is enabled it is the only
+        provider, so the local wire is not in the chain at all."""
         self._wire(MINIMAX_API_KEY="cloud-key",
                    CUSTOM_API_KEY="local-key",
                    CUSTOM_BASE_URL="http://local.test/v1",
                    CUSTOM_PROBE_MODEL=LOCAL_MODEL)
-        self.assertEqual([CLOUD, LOCAL], self._chain())
+        self.assertEqual([CLOUD], self._chain())
 
     def test_only_local_the_cloud_link_is_gone(self) -> None:
         """The operator switched the cloud off. The role talks to the

@@ -4529,6 +4529,70 @@ never an import error, because a test that cannot load the thing it is
 testing has to say what is missing rather than raise at collection time.
 On this tree: all green.
 
+## v2.2.356 -- THE LOCAL WIRE IS A REPLACEMENT, NOT A FALLBACK -- 2026-11-30
+
+**THE OWNER READ THE v2.2.355 RULE AND CHANGED ONE THING ABOUT IT, ON
+PURPOSE.** "If both MiniMax and Local LM Studio are enabled, then
+MiniMax is the priority and the local will be only if MiniMax is
+explicitly disabled." And then: *"if Minimax is disabled keep it
+disabled, do not auto enable it -- we use the local model instead."*
+
+v2.2.355 shipped the opposite of that last clause: it made the local
+wire the LAST link of EVERY chain, so the local model was what
+answered whenever the cloud did not. A 9B model on the operator's own
+machine was doing the company's work -- silently, under a job that was
+billed as a cloud job -- and the v2.2.355 measurement showed it in the
+open (the cloud's endpoint dead -> the local answered in 6 s -> the
+product called it a success).
+
+
+**THE RULE: THE LOCAL WIRE IS A REPLACEMENT, NOT A FALLBACK.** It is
+added to a chain only when that chain has NO wired provider left -- no
+wired link and no wired primary. So while the cloud is enabled it is
+the ONLY provider, and a cloud failure is LOUD: the verdict travels to
+the agent, which parks the job on a limit that resets, ends it on a
+refused key, and retries and then fails on a transient error. With the
+cloud switched OFF the local wire is what the role talks to, exactly as
+before. And a chain the OPERATOR wrote that names the local model keeps
+it, so a Bot the operator put the local model on keeps running on it
+even while the cloud is on.
+
+**THE ROLE'S PROVIDERS ARE ITS LINKS AND ITS PRIMARY.** The primary is
+the model the client tries first, so it counts even though it is not in
+the chain any more: a role whose chain is empty but whose preferred
+model is a wired cloud model has a provider, and must not be handed the
+local wire as a backstop. The chain composer takes the primary as well
+as the chain -- in the kernel
+(`agentkernel.provider_chain.effective_chain`) and in the company
+(`company-image/app/main.py::_bot_chain_and_thinking`).
+
+| enabled | the chain a role may use | what the role talks to |
+|---|---|---|
+| cloud + local | the cloud links, in the operator's order -- and NO local link | the cloud, alone |
+| local only | the local link alone | the local model |
+| cloud only | the cloud links | the cloud |
+
+
+**THE LOCAL MODEL, TESTED AS THE OWNER ASKED.** LM Studio's
+`llama-server` on port 58285, serving `Ornith-1.5-9B-Q6_K.gguf`:
+from the host, a real completion in **11.7 s** with the right words and
+a `stop`; from inside the control-plane container -- the path the
+company actually uses -- the product's own machinery (the connection
+row, `docker_ops`, `provider_chain`, `RealModelClient`) answered in
+**3 s**: "ready".
+
+**THE CLOUD CONNECTION STAYS OFF.** The owner asked for that
+explicitly, so the live product runs on the local model and the
+MiniMax connection is not switched back on.
+
+
+**TESTS.** `agentkernel/tests/test_v2356_the_local_wire_is_a_replacement.py`
+(13 checks) and
+`company-image/tests/test_v2356_the_local_wire_is_a_replacement.py` (5),
+plus the two v2.2.355 checks the new rule supersedes. On the old tree:
+**6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
+every failure an ASSERTION. On this tree: all green.
+
 ## v2.2.354 -- A DOCUMENT JOB HAS ONE OWNER, AND A REFUSAL NAMES THE FILE -- 2026-11-25
 
 **ONE MORE BATCH, BECAUSE THE NINTH BRIEF DEADLOCKED IN A SHAPE THE LAST

@@ -19892,3 +19892,114 @@ minutes -- which is why it is the LAST link and not the first.
 4. **THE HOST DISK AND MEMORY.** Docker's data VHD is 200.81 GB and
    non-sparse on C:, and the host had 1.2 GB of free memory at the time
    of this release. **AN OPERATOR ACTION.**
+
+## 11.31 v2.2.356 -- THE LOCAL WIRE IS A REPLACEMENT, NOT A FALLBACK
+
+**THE OWNER READ THE v2.2.355 RULE AND CHANGED ONE THING ABOUT IT, ON
+PURPOSE.** "Did you fix the provider connection? For example, if both
+MiniMax and Local LM Studio (llama-server) are enabled, then MiniMax
+is the priority and the local will be only if MiniMax is explicitly
+disabled." And then: *"if Minimax is disabled keep it disabled, do not
+auto enable it -- we use the local model instead."*
+
+So the rule the owner asked for is NOT the rule v2.2.355 shipped, and
+this release is the difference between them.
+
+### 11.31.1 THE SEVENTEENTH DEFECT: THE LOCAL WIRE WAS A FALLBACK
+
+v2.2.355 made the local wire the LAST link of every chain. A chain is
+the list of models a role may use, and the kernel WALKS it: the
+preferred model first, then each link in order, and a link that fails
+moves the chain on. So with the local wire last, the local model was
+the thing that answered whenever the cloud did not.
+
+The owner runs a 9B model on their own machine -- a 9B model on a GPU
+they share with their own benchmark -- and it was answering the
+company's work. Silently: the job was billed as a cloud job, the
+deliverable was the 9B model's, and nobody was told. That is the
+worst kind of downgrade, because it hides itself.
+
+The v2.2.355 measurement showed it in the open: with both connections
+enabled and the cloud's endpoint dead, the chain walked on to the local
+model in 6 seconds and the product called it a success.
+
+### 11.31.2 THE RULE: THE LOCAL WIRE IS A REPLACEMENT
+
+**THE LOCAL WIRE IS ADDED TO A CHAIN ONLY WHEN THAT CHAIN HAS NO WIRED
+PROVIDER LEFT.**
+
+Not "when the cloud does not answer" -- when there is nothing ELSE.
+So:
+
+* **while the cloud is enabled, the cloud is the ONLY provider**, and a
+  cloud failure is LOUD: the verdict travels to the agent, which
+  PARKS the job on a limit that resets (v2.2.145), ENDS it on a
+  refused key (v2.2.144), and retries and then fails on a transient
+  error. The operator hears about it. Nobody else does the work.
+* **with the cloud switched OFF, the local wire is what the role talks
+  to**, exactly as before: it REPLACES the provider that is not there.
+* **a chain the OPERATOR wrote that names the local model keeps it**,
+  so a Bot the operator put the local model on keeps running on it
+  even while the cloud is on.
+
+**THE ROLE'S PROVIDERS ARE ITS LINKS AND ITS PRIMARY.** The primary is
+the model the client tries first, and it is attempted on its own, so it
+counts even though it is not in the chain any more. A role whose chain
+is empty but whose preferred model is a wired cloud model HAS a
+provider, and must not be handed the local wire as a backstop. So the
+chain composer takes the primary as well as the chain -- in the kernel
+(`agentkernel.provider_chain.effective_chain`) and in the company
+(`company-image/app/main.py::_bot_chain_and_thinking`).
+
+| enabled | the chain a role may use | what the role talks to |
+|---|---|---|
+| cloud + local | the cloud links, in the operator's order -- and NO local link | the cloud, alone |
+| local only | the local link alone | the local model |
+| cloud only | the cloud links | the cloud |
+
+**THE LOCAL MODEL'S OWN HEALTH, AS MEASURED.** The operator asked for
+it directly ("test the local to see if it's working"), against the
+server that is actually running -- LM Studio's `llama-server` on port
+58285, serving `Ornith-1.5-9B-Q6_K.gguf` under its own api-key:
+
+* from the host, the model's own OpenAI-compatible endpoint answered a
+  real completion in **11.7 s**, with the right words and a `stop`;
+* from INSIDE the control-plane container -- the path the company
+  actually uses, `http://host.docker.internal:58285/v1`, with the
+  connection's own key -- the product's own machinery (the connection
+  row -> `docker_ops._apply_connection_registry` ->
+  `agentkernel.provider_chain` -> `RealModelClient`) answered in
+  **3 s**: `finish_reason=stop`, "ready".
+
+So the local wire is alive, reachable from the container, and it is
+the wire the company talks to while the cloud connection is off.
+
+### 11.31.3 THE TESTS
+
+`agentkernel/tests/test_v2356_the_local_wire_is_a_replacement.py` (13
+checks) and `company-image/tests/test_v2356_the_local_wire_is_a_replacement.py`
+(5), plus the two v2.2.355 checks the new rule supersedes -- "the cloud
+is first and the local is last" and "the local answers when the cloud
+does not" -- which now say what is true.
+
+**On the old tree: 6 failed / 0 errors (kernel) and 3 failed / 0
+errors (company)** -- every failure an ASSERTION, never an import
+error, because a test that cannot load the thing it is testing has to
+say what is missing rather than raise at collection time. On this
+tree: all green.
+
+### 11.31.4 WHAT IS STILL OPEN
+
+1. **THE LOCAL MODEL IS A NINTH-BILLION-PARAMETER MODEL, AND NOW IT IS
+   NOT A BACKSTOP.** With the cloud off, the local model IS the company.
+   A 9B model that cannot finish a turn's work will fail that turn, and
+   the job will wait for the operator. **THE OWNER'S CHOICE, NOT A
+   DEFECT.**
+
+2. **THE CHANGES APPLY ON THE NEXT COMPANY START.** The kernel reads
+   its credentials when its process starts, so a connection edited in
+   the panel does not reach a company that is already running.
+
+3. **THE HOST DISK AND MEMORY.** Docker's data VHD is 200.81 GB and
+   non-sparse on C:, and the host had 1.2 GB of free memory at the time
+   of the v2.2.355 release. **AN OPERATOR ACTION.**

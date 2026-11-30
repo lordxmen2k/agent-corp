@@ -35,10 +35,21 @@ So the chain a role may use is decided by the environment:
   * a link whose provider is not wired is DROPPED;
   * the links that survive keep the operator's order, so the cloud
     stays FIRST;
-  * the local wire is the LAST link.
+  * the local wire is a REPLACEMENT, not a fallback (v2.2.356): it is
+    added only when the chain has no wired provider left.
 
 Those are the three settings an operator can make, and they are three
 answers of one rule.
+
+v2.2.356 CHANGED THE THIRD CLAUSE. The local wire used to be the LAST
+link of every chain, so it was always the thing that answered when the
+cloud did not -- a 9B model on the operator's own machine answering the
+company's work, silently, under a job that was billed as a cloud job.
+The owner's rule: *"the local will be only if MiniMax is explicitly
+disabled"*. So the two checks that said "the local answers" now say
+"the OPERATOR'S OWN local link answers", because that is the one case
+where the local wire is still in the chain: a Bot the operator put
+the local model on.
 
 These tests fail on the old tree. The module the rule lives in did
 not exist there, so the failure has to be an ASSERTION -- a test that
@@ -157,12 +168,15 @@ class TestTheProviderReader(_RuleCase):
 class TestTheChainFollowsTheWiring(_RuleCase):
     """The three settings an operator can make."""
 
-    def test_both_enabled_the_cloud_is_first_and_the_local_is_last(self) -> None:
+    def test_both_enabled_the_cloud_links_are_the_whole_chain(self) -> None:
+        """v2.2.356. The local wire is a REPLACEMENT, not a fallback:
+        while the cloud is wired it is not added to the chain at all,
+        so a cloud failure is the operator's to hear about."""
         rule = self._rule()
         chain = rule.effective_chain(
             [{"model_id": CLOUD}, {"model_id": CLOUD_TWO}], _both_wired())
         ids = [entry["model_id"] for entry in chain]
-        self.assertEqual([CLOUD, CLOUD_TWO, LOCAL], ids)
+        self.assertEqual([CLOUD, CLOUD_TWO], ids)
 
     def test_only_local_the_cloud_links_are_gone(self) -> None:
         """The operator switched the cloud off. The local model is the
@@ -234,9 +248,13 @@ class TestTheChainIsWalked(_RuleCase):
     def _client(self) -> RealModelClient:
         return RealModelClient()
 
-    def test_the_local_wire_answers_when_the_cloud_does_not(self) -> None:
-        """THE ASK, IN ONE TEST: both enabled, the default (cloud) fails,
-        and the local model answers."""
+    def test_an_explicit_local_link_answers_when_the_cloud_does_not(self) -> None:
+        """THE OPERATOR'S OWN LINK.
+
+        v2.2.356. The local wire is no longer the automatic fallback,
+        but a chain that NAMES it keeps it: a Bot the operator put the
+        local model on keeps running on it, even while the cloud is on.
+        """
         self._rule()
         asked: list[str] = []
 

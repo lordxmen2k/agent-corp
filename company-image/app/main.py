@@ -263,7 +263,9 @@ def _the_bot_for_role(rows: list[dict], role: str) -> tuple[list[dict], str] | N
     return None
 
 
-def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
+def _bot_chain_and_thinking(role: str,
+                             capabilities: dict | None = None
+                             ) -> tuple[list[dict], str]:
     """Return the (model_chain, thinking_mode_override) this role should use.
 
     v2.2.355: THE CHAIN FOLLOWS THE WIRING.
@@ -272,13 +274,20 @@ def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
     is a list of MODELS. The ENVIRONMENT says which providers this
     company may talk to: the control plane delivers the key of an
     ENABLED connection and nothing at all for a DISABLED one. So a link
-    whose provider is not wired is dropped, and the local wire is the
-    LAST link.
+    whose provider is not wired is dropped.
+
+    v2.2.356: AND THE LOCAL WIRE IS A REPLACEMENT, NOT A FALLBACK.
+    While the cloud is enabled it is the only provider, so the local
+    wire is not added to the chain at all; it is added only when the
+    role has no wired provider left, which is the case when the
+    operator switched the cloud OFF.
 
     So the three settings an operator can make are three answers of
     one rule:
 
-    * both enabled -- the cloud links first, the local model last;
+    * both enabled -- the cloud links, and no local link: the cloud is
+      the only provider, and its failure is the operator's to hear
+      about;
     * only local -- the cloud links are gone, the local model is the
       only link, and it is what the role talks to;
     * only cloud -- there is no local link, and the chain is the
@@ -286,6 +295,12 @@ def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
 
     The rule is decided in ONE place -- the kernel's provider chain --
     and the company asks it.
+
+    THE ROLE'S PREFERRED MODEL GOES IN WITH THE CHAIN. The preferred
+    model is what the client tries first, so it counts as one of the
+    role's providers: a role whose chain is empty but whose preferred
+    model is a wired cloud model has a provider, and must not be
+    handed the local wire as a backstop.
     """
     rows = _bot_rows()
     if not rows:
@@ -294,7 +309,8 @@ def _bot_chain_and_thinking(role: str) -> tuple[list[dict], str]:
     if found is None:
         return [], "auto"
     chain, thinking = found
-    return list(provider_chain.effective_chain(chain)), thinking
+    preferred = _default_model_for_role(role, capabilities or {})
+    return list(provider_chain.effective_chain(chain, primary=preferred)), thinking
 
 
 def _chain_capabilities(rows: list[dict]) -> dict[str, list[str]]:
@@ -420,7 +436,8 @@ async def _start_agents() -> None:
     # v2.0 Bot config: per-Bot model_chain + thinking override. v2.2.4:
     # the per-role lookup happens in the agent loop below (each role
     # resolves its own Bot), so this global call is only a fallback.
-    model_chain, thinking_mode = _bot_chain_and_thinking("CEO")
+    model_chain, thinking_mode = _bot_chain_and_thinking(
+        "CEO", s.config.get("capabilities", {}) or {})
     # v3.8.1: start the auto-deliver watchdog. If all final
     # subtasks have deliverable files on disk but the CEO is
     # too slow to call update_task(delivered), the watchdog
@@ -488,7 +505,7 @@ async def _start_agents() -> None:
         # failure, so the chain's first entry must BE the preferred model
         # — otherwise the hardcoded "MiniMax-M3" wins and the user's
         # configured primary (MiniMax-M3.1-Flash) is never used.
-        role_chain, role_thinking = _bot_chain_and_thinking(role)
+        role_chain, role_thinking = _bot_chain_and_thinking(role, config_caps)
         # v2.2.124: the model a role TALKS to is still the company's own
         # list -- a bot's chain may name a model this company's key
         # does not cover. The chain's capability decides what a role may
