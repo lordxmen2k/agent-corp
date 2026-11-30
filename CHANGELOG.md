@@ -4635,6 +4635,41 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## The final measurement -- v2.2.366 to v2.2.369 -- 2026-11-30
+
+**The job delivered: six real files, on a local 9B, in 55 minutes.**
+
+This is the index entry for [11.41]. The spec section is the long form:
+what the job asked for, what the reviewer caught, what the kernel got
+wrong on the way, and what this delivery still shows.
+
+- **The measurement.** The operator's own brief ("Create a stock
+  dashboard using yahoo finance data"), on Northwind Labs, on
+  `ornith-1.5-9b` with a 16,384-token window and one concurrent call.
+  Job `48f3ba8f` reached **delivered** 3,320 s after it was created
+  (55.3 min), auto-delivered by the kernel watchdog. The customer gets
+  `deliverable.zip` (37,267 bytes) with every file the brief named:
+  `data/fetcher.py`, `server/main.py`, `frontend/index.html`,
+  `frontend/styles.css`, `tests/test_fetcher.py`, `packaging/build.py`.
+- **What the reviewer caught.** A REAL defect, in a file that looked
+  finished: `_extract_quote` read flat keys while Yahoo's chart endpoint
+  nests them under `quoteResponse.result[0].meta`, so every live quote
+  came back `None` and the fetcher silently served its fixtures. That is
+  the product working.
+- **The four releases that got it there.** **v2.2.366** -- a piece owns
+  one file, and the brief says so. **v2.2.367** -- a file has one owner,
+  and the assignment is prose. **v2.2.368** -- a comment is not the
+  deliverable: the QC failed a CORRECT stylesheet for the word
+  "placeholder" in its design notes. **v2.2.369** -- the reviewer rules
+  on what it was shown: the file under review was attached twice in
+  every review request, and the kernel accepted a verdict on a file the
+  reviewer had never been shown.
+- **What this delivery still shows.** The package carries
+  `data/__pycache__/fetcher.cpython-312.pyc` -- 15,532 of its 37,267
+  bytes -- and the job's SHIPPER piece failed while the job shipped
+  anyway, so one file in the customer's package was never certified.
+  Both are kernel defects, and both are the next release.
+
 ## v2.2.365 -- A FACT ABOUT A MODEL IS FILED UNDER THAT MODEL -- 2026-11-30
 
 **THE MEASUREMENT THAT SETTLES THE WINDOW.** The same production request

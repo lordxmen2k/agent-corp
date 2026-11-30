@@ -21302,3 +21302,115 @@ finds there instead of writing the file it owns.
 
 Neither defect is a WINDOW problem, and neither is fixed by a bigger
 window. Both are kernel defects, and both are the next release.
+
+## 11.41 THE JOB DELIVERED
+
+### 11.41.1 THE MEASUREMENT
+
+The operator's own brief, on the operator's own company, on a local 9B
+model with a 16,384-token window and one concurrent call:
+
+    job      48f3ba8f-e02f-4f17-9d46-4a391bb33de7
+    title    Create a stock dashboard using yahoo finance data
+    company  Northwind Labs (178ad5f5cb64)
+    thread   5ee8fd5a0a22
+    model    ornith-1.5-9b, served context 16,384 tokens
+    state    delivered -- 3,320 s after the job was created (55.3 min)
+    by       auto-delivered by kernel watchdog: deliverable files exist
+
+The customer downloads ``deliverable.zip`` -- 37,267 bytes:
+
+    MANIFEST.txt                                      729
+    data/fetcher.py                                16,260
+    server/main.py                                  9,605
+    frontend/index.html                             7,051
+    frontend/styles.css                            12,350
+    tests/test_fetcher.py                          17,169
+    packaging/build.py                             18,704
+
+Every file the brief named is in the package, and every one of them is
+real content -- not a description of code:
+
+* ``data/fetcher.py`` calls Yahoo's ``/v8/finance/chart/{symbol}`` and
+  reads ``regularMarketPrice`` and ``chartPreviousClose`` out of
+  ``quoteResponse.result[0].meta``; every quote it returns carries its
+  ``symbol``;
+* ``server/main.py`` is a FastAPI app that serves ``/api/quote/{symbol}``
+  and delegates to the fetcher;
+* ``frontend/index.html`` is a 176-line single page that draws a price
+  chart on a ``<canvas>`` and fetches the quote;
+* ``tests/test_fetcher.py`` is 10 test methods against recorded fixtures;
+* ``packaging/build.py`` really builds ``stock_dashboard_release.zip``
+  with ``zipfile``;
+* ``frontend/styles.css`` is a complete stylesheet with no template slot
+  and no banned phrase.
+
+### 11.41.2 WHAT THE REVIEWER CAUGHT
+
+The reviewer did its job, and the thing it caught was worth the whole
+exercise. It failed ``data/fetcher.py`` for a defect that was REAL:
+
+    `_extract_quote` reads flat keys `payload["price"]`, but the
+    documented endpoint `/v8/finance/chart/{symbol}` nests them under
+    `quoteResponse.result[0].meta`. So every real Yahoo response yields
+    None, and fetch_quotes silently serves fixture rows instead of live
+    data -- violating "Fetches real quotes from the Yahoo Finance API."
+
+That is the whole point of the product. The file LOOKED finished, it
+answered every request, and it was fetching nothing: a reviewer that
+reads the code against the brief caught it. The Engineer's revision
+rewrote the file (13,456 -> 16,260 bytes) and the defect went with it.
+
+### 11.41.3 THE THREE ROUNDS
+
+The job was measured three times, and each round was measured honestly
+before it was retired:
+
+* **round 1** (``cc334418``) -- the plan made fifteen pieces for six
+  files; every file had two owners, and a bare-path copy of each file
+  was planned alongside the real one. That is v2.2.367's "a file has
+  one owner";
+* **round 2** (``17f01626``) -- the crew read the sibling files instead
+  of writing their own, and no piece produced a file. That is v2.2.367's
+  "the assignment is prose" and "a piece owns one file";
+* **round 3** (``48f3ba8f``) -- the plan was reconciled to eight pieces,
+  two pieces failed the QC, and the revision plan DROPPED a file the
+  brief had declared (``frontend/index.html``), which left the job with
+  no shipper and no owner for a file the customer asked for.
+
+### 11.41.4 THE FOUR RELEASES THAT GOT IT THERE
+
+* **v2.2.366** -- a piece owns ONE file, and the brief says so. The
+  plan was reconciled from fifteen pieces to the ones that own a file.
+* **v2.2.367** -- a file has ONE owner, and the assignment is prose. A
+  JSON line is not an assignment, and the assignment is paid for
+  exactly once.
+* **v2.2.368** -- a comment is not the deliverable. The QC failed a
+  CORRECT stylesheet for the word "placeholder" in its design notes.
+* **v2.2.369** -- the reviewer rules on what it was shown. The file
+  under review was attached twice in every review request, and the
+  kernel accepted a verdict on a file the reviewer had never been
+  shown.
+
+### 11.41.5 TWO THINGS THIS DELIVERY STILL SHOWS
+
+**(a) THE PACKAGE CARRIES BYTECODE.**
+``data/__pycache__/fetcher.cpython-312.pyc`` -- 15,532 of the package's
+37,267 bytes -- is in the customer's zip. The worker ran the module,
+Python wrote the cache, and the packer packed the cache. v2.2.297 and
+v2.2.301 already say that a file with a TEXT name that is not text is
+not the worker's to write again, but that rule is about what the WORKER
+is told to write. The PACKER has no rule of its own for what it packs,
+and it packs the job folder as it finds it.
+
+**(b) THE SHIPPER PIECE FAILED AND THE JOB SHIPPED ANYWAY.**
+The final piece ("Browser front end - index.html") FAILED: the set was
+incomplete when the Engineer wrote it, and the kernel failed the piece
+on that. The Engineer kept writing it, and the file that shipped (7,051
+bytes) is the work that came AFTER the failure. The watchdog shipped the
+job on "deliverable files exist", so a file the QC never certified is in
+the customer's package, and the job's own record says its shipper
+failed.
+
+Neither is a window problem, and neither is a model problem. Both are
+kernel defects, and both are the next release.
