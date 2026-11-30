@@ -299,6 +299,30 @@ def declared_names(contract: dict[str, Any] | None) -> set[str]:
     return out
 
 
+def _is_bytecode(rel: str) -> bool:
+    """True when the path is Python's COMPILED CACHE.
+
+    v2.2.370. THE PACKER PACKS THE DELIVERABLE, NOT THE JOB FOLDER.
+
+    A worker that RUNS its module makes Python write
+    ``data/__pycache__/fetcher.cpython-312.pyc``. The packer does not
+    know that file from the contract, and it packed it: 15,532 of the
+    delivered package's 37,267 bytes were the worker's own bytecode, and
+    the reviewer's request carried 15,529 characters of it.
+
+    A ``.pyc`` is a build artefact of the machine that ran the code, not
+    the code the customer asked for. It is not in the contract, and it
+    is never the deliverable.
+
+    ONE reader, so the manifest, the listing and the archive cannot
+    disagree about what a compiled cache is.
+    """
+    parts = str(rel or "").replace("\\", "/").split("/")
+    if "__pycache__" in parts:
+        return True
+    return parts[-1].lower().endswith(".pyc")
+
+
 def _is_hidden(rel: str) -> bool:
     """True when a path has a hidden part (".github/workflows/ci.yml")."""
     return any(p.startswith(".") for p in str(rel or "").split("/"))
@@ -329,6 +353,8 @@ def collect_files(root: Path, exclude: Iterable[str] = (),
         rel = path.relative_to(root).as_posix()
         parts = rel.split("/")
         if _is_hidden(rel) and rel not in declared:
+            continue
+        if _is_bytecode(rel) and rel not in declared:
             continue
         if rel in excluded or parts[0] in excluded:
             continue
@@ -405,6 +431,8 @@ def list_files(root: Path, exclude: Iterable[str] = (),
         rel = path.relative_to(root).as_posix()
         parts = rel.split("/")
         if _is_hidden(rel) and rel not in declared:
+            continue
+        if _is_bytecode(rel) and rel not in declared:
             continue
         if rel in excluded or parts[0] in excluded:
             continue
@@ -603,6 +631,8 @@ def _safe_members(root: Path, exclude: Iterable[str] = (),
         rel = path.relative_to(root).as_posix()
         parts = rel.split("/")
         if _is_hidden(rel) and rel not in declared:
+            continue
+        if _is_bytecode(rel) and rel not in declared:
             continue
         if rel in EXCLUDED_NAMES or parts[0] in EXCLUDED_NAMES:
             continue

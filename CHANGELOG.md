@@ -4635,6 +4635,32 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## v2.2.370 -- THE PACKER PACKS THE DELIVERABLE, NOT THE JOB FOLDER -- 2026-11-30
+
+**The customer's zip carries no bytecode.**
+
+Measured on the operator's own live job (48f3ba8f) -- the job that
+DELIVERED. [11.41]
+
+- **The measurement.** The delivered package is 37,267 bytes and 15,532
+  of them are `data/__pycache__/fetcher.cpython-312.pyc`. The worker ran
+  its module, Python wrote the cache, and the packer packed the cache.
+  It was in the manifest too -- seven files for six declared ones -- and
+  15,529 characters of it were in the reviewer's request, whose whole
+  budget is 32,768.
+- **The rule.** THE PACKER PACKS THE DELIVERABLE, NOT THE JOB FOLDER.
+  Python's compiled cache is left out of the manifest, out of the
+  listing and out of the archive: the three readers that decide what
+  ships, and ONE reader of what a compiled cache is, so they cannot
+  disagree. A DECLARED `.pyc` still ships (v2.2.271) -- that file would
+  be the customer's.
+- **The tests.**
+  `agentkernel/tests/test_v2370_the_packer_does_not_pack_bytecode.py`
+  (5 checks) -- **3 of 5 fail on the pre-fix tree**, on the assertion
+  and not on an import. The two that pass on both trees are the old
+  contracts: the archive and the manifest still agree, and a DECLARED
+  `.pyc` still ships.
+
 ## The final measurement -- v2.2.366 to v2.2.369 -- 2026-11-30
 
 **The job delivered: six real files, on a local 9B, in 55 minutes.**

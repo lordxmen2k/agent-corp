@@ -21403,6 +21403,12 @@ not the worker's to write again, but that rule is about what the WORKER
 is told to write. The PACKER has no rule of its own for what it packs,
 and it packs the job folder as it finds it.
 
+**This is fixed in v2.2.370: THE PACKER PACKS THE DELIVERABLE, NOT THE
+JOB FOLDER.** Python's compiled cache is left out of the manifest, out
+of the listing and out of the archive -- the three readers that decide
+what ships, and ONE reader of what a compiled cache is. A DECLARED
+``.pyc`` still ships, because that file would be the customer's.
+
 **(b) THE SHIPPER PIECE FAILED AND THE JOB SHIPPED ANYWAY.**
 The final piece ("Browser front end - index.html") FAILED: the set was
 incomplete when the Engineer wrote it, and the kernel failed the piece
@@ -21414,3 +21420,8 @@ failed.
 
 Neither is a window problem, and neither is a model problem. Both are
 kernel defects, and both are the next release.
+
+**(a) is closed by v2.2.370.** **(b) is not:** the job's shipper piece
+failed and the watchdog shipped on "deliverable files exist" anyway, so
+a file the QC never certified went to the customer. That is the next
+measurement to take, and it is not taken here.
