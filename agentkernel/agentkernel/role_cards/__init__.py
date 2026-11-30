@@ -580,9 +580,23 @@ def _coerce_output_format(value: Any) -> str:
     return "md"
 
 
-def render_roster_block(cards: list[dict[str, Any]]) -> str:
+def render_roster_block(cards: list[dict[str, Any]],
+                        compact: bool = False) -> str:
     """Render the COO's roster section listing each role the COO may
-    assign. Used in the COO prompt."""
+    assign. Used in the COO prompt.
+
+    v2.2.359. THE COMPACT ROSTER IS THE SAME ROSTER.
+
+    The full block is 4,858 characters for the seven roles the catalog
+    knows -- and it is the biggest single thing in the COO's prompt. On
+    a small local server that is the difference between a request that
+    fits and a request the server refuses.
+
+    The compact form keeps every role and what each one is FOR, in one
+    line. What it drops is the long description, the full good_for
+    list, the full not_for list and the "finished means" standard --
+    the teaching, not the roster.
+    """
     lines = []
     for card in cards:
         role = card.get("role", "?")
@@ -591,6 +605,15 @@ def render_roster_block(cards: list[dict[str, Any]]) -> str:
         not_for = card.get("not_for") or []
         output_format = _coerce_output_format(card.get("output"))
         deliverable_standard = (card.get("deliverable_standard") or "").strip().replace("\n", " ")
+        if compact:
+            bits = []
+            if good_for:
+                bits.append("good for: " + "; ".join(str(g) for g in good_for[:2]))
+            if not_for:
+                bits.append("not for: " + "; ".join(str(n) for n in not_for[:1]))
+            lines.append(f"- **{role}**: " + ("; ".join(bits) if bits
+                                               else description[:120]))
+            continue
         lines.append(f"- **{role}**: {description}")
         if good_for:
             lines.append(f"  Good for: {'; '.join(good_for)}")

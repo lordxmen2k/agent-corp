@@ -5272,6 +5272,13 @@ class MessageBus:
             # outage is already counted there, and the job is not lost --
             # it resumes when the provider answers again.
             "job_parked_periodic_limit": 0,  # a job parked on a provider limit
+            # v2.2.359: the JOB was PARKED because the provider's window
+            # could not take the request even after the prompt was
+            # trimmed to fit. It is an INTERVENTION and NOT a
+            # deliverable-risk counter: the job is not lost, and the
+            # operator can raise the window. The job is counted, not
+            # the window -- the window is the operator's business.
+            "job_parked_window_too_small": 0,  # a job parked on a window too small
             "budget_auto_extend": 0,          # the kernel granted the role extra budget
             "premature_delivery_blocked": 0,  # a model tried to deliver before the QC ruled
             "v3_phase_recovery": 0,           # the kernel recovered a role stuck in the wrong phase

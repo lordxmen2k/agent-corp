@@ -4635,6 +4635,80 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## v2.2.359 -- THE REQUEST MUST FIT THE PROVIDER, AND A JOB THAT CANNOT FIT MUST SAY SO -- 2026-11-30
+
+**THE PLANNER NEVER PLANNED. THE PROVIDER SAID WHY, IN PLAIN TEXT, FOR
+HOURS.** Northwind Labs was asked to build a stock dashboard (job
+`5804c65b`, submitted through the product's own API). The job sat in
+`coo_assigned` with 0 files on disk, 122 refused plans and 143 blocked
+plans -- and the company's only provider, the owner's own local model
+server, refused every single planner turn with this:
+
+    Engine protocol predict request returned 400: {"error":{"code":400,
+    "message":"request (4410 tokens) exceeds the available context size
+    (4096 tokens), try increasing it","type":"exceed_context_size_error",
+    "n_prompt_tokens":4410,"n_ctx":4096}}
+
+**The request was 4,410 tokens. The window was 4,096.** Measured with
+the server's own counter on the deployed build: the COO's prompt is
+3,446 tokens (14,210 characters), its tool schema another 964, and the
+CEO's whole request 2,409 -- which is why the CEO worked and the
+planner did not.
+
+**THE KERNEL BUDGETED AGAINST A SERVER THAT WAS NOT THERE.** The
+window the kernel trims to comes from the operator's setting
+(`CUSTOM_CONTEXT_TOKENS=16384`), and that setting was correct -- for
+the server the operator MEANT to use. The server actually serving the
+company has a 4,096-token window. The kernel had no way to know, so it
+sent 4,410 tokens.
+
+**AND IT CALLED THE REFUSAL AN INVALID REQUEST.** A 400 is "permanent"
+(v2.2.342: the status decides), so the turn ended with "the provider
+refused the request as invalid; retrying it would repeat the mistake",
+the auto-delegation woke the COO again fifteen seconds later, and the
+same 4,410 tokens went on the wire again. **The refusal carried
+`n_ctx: 4096` in plain text and the kernel read neither number.**
+
+**THE RULE: THE PROVIDER IS THE AUTHORITY ON ITS OWN WINDOW.**
+
+- `model_client.context_overflow_facts(exc)` reads the window and the
+  request's size out of the provider's own words. It is a SEPARATE
+  question from `classify_provider_error` -- like the rate-limit
+  question -- so the classifier's four verdicts do not change, and a
+  busy slot (HTTP 500, no size) stays a hiccup.
+- `context_budget.provider_window_tokens()` is the REAL window: the
+  smaller of what the operator set and what the provider said. The
+  operator's setting still caps it.
+- The chars-per-token the provider MEASURED (3.87 for this request) is
+  used instead of the pessimistic 2.0, because a provider that counted
+  the tokens of a real request knows more about it than a constant
+  does.
+- `prompts.build_system_prompt(..., budget_chars=...)` builds the ROLE
+  PROMPT to fit: the ROSTER is rendered COMPACT (the same roles, one
+  line each -- the full block is 4,858 characters for seven roles), and
+  if that is still not enough the sections that TEACH are dropped and
+  the prompt says which ones. **The rules are never dropped.**
+- A refusal that does not fit is REFITTED and RETRIED, not the end of
+  the turn: measured on the deployed build, the request went from
+  13,793 characters to 10,271.
+- A job whose request cannot fit even after every refit is PARKED with
+  the reason -- "the custom provider's window is 4096 tokens and this
+  job's request does not fit it" -- so it stops spinning and the
+  customer can read what is wrong.
+
+**THE PLANNER STILL NEEDS MORE ROOM THAN 4,096 TOKENS.** With the
+compact roster the COO's request is 3,297 tokens, and the answer has
+to fit in what is left -- and the answer is a plan. The operator's
+server is their call; the planner needs 8,192 or more to plan a
+multi-file app with room to answer.
+
+**TESTS.** `agentkernel/tests/test_v2359_the_request_must_fit_the_provider.py`
+(20). On the old tree: **11 failed / 0 errors** -- every failure an
+ASSERTION, and the old tree's own behaviour is in the failure output:
+the refusal read as "(0, 0)", the request was called once and never
+retried, the prompt did not shrink, the job was not parked. On this
+tree: 20 passed.
+
 ## v2.2.358 -- ONE PIECE OWNS ONE FILE, AND THE PLAN SAYS WHICH FILE -- 2026-11-30
 
 **THE JOB WAS NOT REFUSED. IT WAS ACCEPTED, PLANNED, DISPATCHED -- AND IT

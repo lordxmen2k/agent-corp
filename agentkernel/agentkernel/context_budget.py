@@ -90,6 +90,93 @@ def provider_context_tokens(model: str) -> int:
     return max(0, tokens)
 
 
+#: v2.2.359. WHAT THE PROVIDER SAID ABOUT ITS OWN WINDOW.
+#:
+#: The operator's setting (``<PROVIDER>_CONTEXT_TOKENS``) is what the
+#: operator BELIEVES the provider's window is. The provider is the
+#: authority on its own window -- and it says so, in the refusal, with a
+#: number.
+#:
+#: Live proof -- the owner's own server, 2026-11-30. The operator had
+#: ``CUSTOM_CONTEXT_TOKENS=16384`` (right for the server they meant to
+#: use) and the server actually serving the company had a 4,096-token
+#: window. The kernel trimmed to 16,384, sent 4,410 tokens, and the
+#: server refused every single planner turn for hours. The operator's
+#: setting was not wrong; it was about a DIFFERENT server.
+#:
+#: So the learned window is kept here, and the SMALLER of the two wins:
+#: a request that does not fit a 4,096-token window does not fit a
+#: 16,384-token one either.
+_LEARNED_WINDOWS: dict[str, dict[str, float]] = {}
+
+
+def remember_provider_window(model: str, window_tokens: int,
+                             request_chars: int = 0,
+                             request_tokens: int = 0) -> None:
+    """Record what the provider said about ITS OWN window.
+
+    The window is the provider's to state. The ratio is the provider's
+    to measure: it counted the tokens of a request the kernel sent, and
+    the kernel knows how many characters that request was.
+    """
+    provider = provider_of(model)
+    if not provider or int(window_tokens or 0) <= 0:
+        return
+    entry = _LEARNED_WINDOWS.setdefault(provider, {})
+    known = int(entry.get("window") or 0)
+    entry["window"] = (int(window_tokens) if not known
+                       else min(known, int(window_tokens)))
+    try:
+        chars = int(request_chars or 0)
+        tokens = int(request_tokens or 0)
+    except (TypeError, ValueError):
+        chars = tokens = 0
+    if chars > 0 and tokens > 0:
+        ratio = float(chars) / float(tokens)
+        known_ratio = float(entry.get("ratio") or 0.0)
+        # The DENSEST text seen is the safest estimate: fewer chars per
+        # token means MORE tokens for the same text.
+        entry["ratio"] = ratio if not known_ratio else min(known_ratio, ratio)
+
+
+def forget_provider_window(model: str = "") -> None:
+    """What the provider said, forgotten. For tests and for a restart."""
+    if model:
+        _LEARNED_WINDOWS.pop(provider_of(model), None)
+        return
+    _LEARNED_WINDOWS.clear()
+
+
+def provider_window_tokens(model: str) -> int:
+    """The REAL window of the provider this model lives on, in tokens.
+
+    ZERO means "nothing is known" -- and then the kernel's own behaviour
+    is exactly as it was.
+    """
+    provider = provider_of(model)
+    if not provider:
+        return 0
+    configured = provider_context_tokens(model)
+    learned = int((_LEARNED_WINDOWS.get(provider) or {}).get("window") or 0)
+    if configured and learned:
+        return min(configured, learned)
+    return learned or configured
+
+
+def provider_chars_per_token(model: str) -> float:
+    """How many characters one token is, for BUDGET purposes.
+
+    The pessimistic default until the provider has measured one for
+    itself. A provider that counted the tokens of a real request knows
+    more about that request than a constant does.
+    """
+    provider = provider_of(model)
+    learned = float((_LEARNED_WINDOWS.get(provider) or {}).get("ratio") or 0.0)
+    if learned <= 0:
+        return CHARS_PER_TOKEN
+    return max(1.0, min(learned, 8.0))
+
+
 def prompt_char_budget(model: str, tools_chars: int = 0) -> int:
     """How many CHARACTERS of context this provider can be given.
 
@@ -100,9 +187,10 @@ def prompt_char_budget(model: str, tools_chars: int = 0) -> int:
     wire with the messages and is NOT part of the message list. It has
     to come out of the same window, so it comes out of the budget.
     """
-    tokens = provider_context_tokens(model)
+    tokens = provider_window_tokens(model)
     if not tokens:
         return 0
     usable = int(tokens * PROMPT_SHARE)
-    chars = int(usable * CHARS_PER_TOKEN) - max(0, int(tools_chars))
+    chars = int(usable * provider_chars_per_token(model))
+    chars -= max(0, int(tools_chars))
     return max(0, chars)

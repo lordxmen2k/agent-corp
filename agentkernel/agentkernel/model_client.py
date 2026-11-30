@@ -1048,6 +1048,122 @@ CONTEXT_OVERFLOW_PHRASES = (
 )
 
 
+#: v2.2.359. THE PROVIDER'S OWN WORDS ABOUT THE SIZE OF ITS WINDOW.
+#:
+#: Measured on the owner's own server (2026-11-30), the refusal is:
+#:
+#:   Engine protocol predict request returned 400: {"error":{"code":400,
+#:   "message":"request (4410 tokens) exceeds the available context size
+#:   (4096 tokens), try increasing it","type":"exceed_context_size_error",
+#:   "n_prompt_tokens":4410,"n_ctx":4096}}
+#:
+#: Two NUMBERS are in there: the size of the request and the size of the
+#: window it did not fit. A refusal that carries the window's SIZE is a
+#: fact the kernel can ACT on -- the request can be made smaller. A
+#: refusal that only says "context size has been exceeded" (the same
+#: server, HTTP 500, when its one slot is busy) carries no size and no
+#: action, and it stays what v2.2.342 decided it was.
+#:
+#: The reader is a SEPARATE question from ``classify_provider_error``,
+#: exactly like ``is_rate_limit_error``: the classifier's contract is
+#: four verdicts and it does not change.
+_OVERFLOW_SIZE_PHRASES = (
+    "exceeds the available context size",
+    "exceed_context_size_error",
+    "context size has been exceeded",
+    "exceeds the context",
+    "maximum context length",
+    "context_length_exceeded",
+    "context window exceeded",
+    "context length exceeded",
+    "prompt is too long",
+    "reduce the length of the messages",
+    "too many tokens",
+    "maximum context",
+)
+
+#: The window's size, in tokens, as the provider named it.
+_WINDOW_NUMBER_PATTERNS = (
+    r"n_ctx\"?\s*[:=]\s*(\d+)",
+    r"available context size[^0-9]{0,40}(\d+)",
+    r"context size[^0-9]{0,40}?\(?(\d+)\s*tokens?",
+    r"n_ctx\s*[:=]\s*(\d+)",
+)
+
+#: The request's size, in tokens, as the provider named it.
+_REQUEST_NUMBER_PATTERNS = (
+    r"n_prompt_tokens\"?\s*[:=]\s*(\d+)",
+    r"request\s*\(?(\d+)\s*tokens?",
+    r"prompt\s*\(?(\d+)\s*tokens?",
+)
+
+
+def _provider_said(exc: BaseException) -> str:
+    """Every word the provider said, in one string.
+
+    The OpenAI SDK raises with the body in ``exc.body`` (a dict) and the
+    message in the exception text; llama.cpp puts a JSON body INSIDE the
+    message. So the text is collected from every place it can be.
+    """
+    parts: list[str] = []
+    try:
+        parts.append(str(exc))
+    except Exception:  # noqa: BLE001
+        pass
+    for attr in ("body", "message", "response"):
+        value = getattr(exc, attr, None)
+        if value is None:
+            continue
+        if isinstance(value, (dict, list)):
+            try:
+                parts.append(json.dumps(value, ensure_ascii=False, default=str))
+            except Exception:  # noqa: BLE001
+                parts.append(str(value))
+        else:
+            parts.append(str(value))
+    return " ".join(parts)
+
+
+def _first_number(text: str, patterns: tuple[str, ...]) -> int:
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            try:
+                return int(match.group(1))
+            except (TypeError, ValueError):
+                continue
+    return 0
+
+
+def context_overflow_facts(exc: BaseException) -> tuple[int, int]:
+    """``(window_tokens, request_tokens)`` the provider NAMED.
+
+    ``(0, 0)`` when the provider did not name them. A refusal with no
+    numbers is not a window fact -- it is a state of the server, and the
+    server's state is not something the kernel can trim against.
+    """
+    text = _provider_said(exc)
+    if not text:
+        return (0, 0)
+    lowered = text.lower()
+    if not any(phrase in lowered for phrase in _OVERFLOW_SIZE_PHRASES):
+        return (0, 0)
+    window = _first_number(text, _WINDOW_NUMBER_PATTERNS)
+    request = _first_number(text, _REQUEST_NUMBER_PATTERNS)
+    return (window, request)
+
+
+def context_overflow(exc: BaseException) -> bool:
+    """True when the provider named the SIZE of its window.
+
+    This is the question the kernel asks when a request comes back
+    refused: is this a request that does not fit (and can be made
+    smaller), or a server that is busy (and must be retried as it is)?
+    """
+    window, request = context_overflow_facts(exc)
+    return bool(window or request)
+
+
 #: Message shapes that mean the request never reached the provider.
 _TRANSPORT_PHRASES = (
     "no address associated with hostname",

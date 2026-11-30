@@ -34,6 +34,8 @@ from .model_client import (
     ToolCall,
     _has_usable_action,
     classify_provider_error,
+    context_overflow,
+    context_overflow_facts,
     is_connection_failure,
 )
 from . import context_budget
@@ -2779,6 +2781,10 @@ class Agent:
             resp: ModelResponse | None = None
             last_err: Exception | None = None
             budget_exhausted = False
+            # v2.2.359. Did the provider refuse the request for SIZE?
+            # The window it named is the window the request has to fit.
+            _overflow_window = 0
+            _overflow_request = 0
             # v2.2.131: keep the live context under the ceiling before
             # the call. The context grows inside a turn as the model
             # works, and every call re-sends all of it.
@@ -2880,6 +2886,44 @@ class Agent:
                     if queued > 0:
                         model_time_spent = max(0.0, model_time_spent - queued)
                     last_err = e
+                    # v2.2.359. THE REQUEST DID NOT FIT THE PROVIDER.
+                    #
+                    # The provider refused the request because the request
+                    # was BIGGER than its window, and it said how big both
+                    # were. That is not an invalid request: it is a
+                    # request that can be made smaller, and the kernel
+                    # now knows by how much.
+                    #
+                    # Live proof -- the owner's own server, 2026-11-30:
+                    #
+                    #   request (4410 tokens) exceeds the available
+                    #   context size (4096 tokens)
+                    #
+                    # The COO's request was 4,410 tokens against a
+                    # 4,096-token window. The refusal was classed "invalid
+                    # request", the turn ended, the auto-delegation woke
+                    # the COO again, and the job sat in coo_assigned for
+                    # hours -- putting the same 4,410 tokens on the wire
+                    # every fifteen seconds.
+                    #
+                    # So the window the provider NAMED becomes the budget,
+                    # the prompt is built again to fit it, and the call is
+                    # retried.
+                    if context_overflow(e):
+                        _overflow_window, _overflow_request = context_overflow_facts(e)
+                        context_budget.remember_provider_window(
+                            self.config.preferred_model, _overflow_window,
+                            _history_chars(ctx) + _tools_schema_chars(tools_schema),
+                            _overflow_request)
+                        self._compact_context(ctx, tools_schema)
+                        if attempt < max_retries - 1:
+                            self._turn_provider_refused = False
+                            log.warning(
+                                "the request did not fit the provider's "
+                                "%s-token window (it was %s tokens); the "
+                                "prompt was refitted and the call retried",
+                                _overflow_window, _overflow_request)
+                            continue
                     # v2.2.286. THE PROVIDER REFUSED THIS TURN.
                     #
                     # Every exception out of the model call is the
@@ -2969,6 +3013,24 @@ class Agent:
                         f"the provider refused the request as invalid "
                         f"({e}); retrying it would repeat the mistake")
             if resp is None:
+                # v2.2.359. THE REQUEST DID NOT FIT, AND THE JOB SAYS SO.
+                #
+                # The prompt was refitted as many times as the provider
+                # asked, and the request still does not fit. That is a
+                # fact about the provider's window -- and a job that
+                # cannot be planned is PARKED with the reason, not left
+                # to spin on a request that will never fit.
+                if _overflow_window:
+                    _window_reason = (
+                        f"the provider's window is {_overflow_window} tokens and "
+                        f"this role's request does not fit it even after the "
+                        f"prompt was trimmed to fit")
+                    self._park_task_for_a_window_too_small(
+                        _overflow_window, _overflow_request)
+                    return self._end_turn_with_reason(
+                        _window_reason,
+                        "the job is parked, and it resumes when the "
+                        "provider's window is big enough for the request")
                 # v2.2.33: the turn ran out of model time. Say so plainly
                 # instead of reporting a generic failure, and tell the
                 # owner -- a turn that silently gives up strands the job.
@@ -6718,13 +6780,17 @@ class Agent:
             # the ceiling applies to all of it. (v2.2.341 unchanged.)
             if budget:
                 limit = min(limit, budget)
+                # v2.2.359. THE ROLE PROMPT IS THE BIGGEST THING ON THE
+                # WIRE, and it is the one thing the compaction never
+                # touched: the system message is the front, and the front
+                # is never dropped.
+                self._fit_the_role_prompt(ctx, limit)
             if _history_chars(ctx) <= limit:
                 return
             compacted = _compact_history(ctx, limit)
             ctx[:] = compacted
             self._restate_the_assignment(ctx)
             return
-        memory = ctx[:start]
         turn_input = ctx[start:]
         input_chars = _history_chars(turn_input)
         if budget:
@@ -6735,13 +6801,18 @@ class Agent:
             if input_chars > limit:
                 turn_input = self._trim_the_turn_input(turn_input, limit)
                 input_chars = _history_chars(turn_input)
+            # v2.2.359. THE TURN'S INPUT COMES FIRST, AND THE ROLE
+            # PROMPT GETS WHAT IS LEFT.
+            memory_limit = max(0, limit - input_chars)
+            self._fit_the_role_prompt(ctx, memory_limit)
         else:
             # The provider did not say. The kernel's ceiling is a COST
             # target, and it may not be smaller than the input the kernel
             # itself built: the review request is bigger than the ceiling
             # by construction, and the reviewer is paid to read it.
             limit = max(limit, input_chars)
-        memory_limit = max(0, limit - input_chars)
+            memory_limit = max(0, limit - input_chars)
+        memory = ctx[:start]
         if _history_chars(memory) > memory_limit:
             memory = _compact_history(memory, memory_limit)
         ctx[:] = memory + turn_input
@@ -6759,6 +6830,56 @@ class Agent:
         # boundary (in ``_build_context``). It is NOT rewritten here:
         # the context also carries the bus replay and the wake-up
         # event, which are not history and must not become history.
+
+    def _fit_the_role_prompt(self, ctx: list[dict[str, Any]],
+                             share: int) -> None:
+        """Trim the ROLE PROMPT to the room the provider has left.
+
+        v2.2.359. THE ROLE PROMPT IS THE BIGGEST THING ON THE WIRE.
+
+        The compaction protects the system message -- it is the front,
+        and the front is never dropped -- which is right on a 512k cloud
+        window and wrong on a local one, where the prompt IS most of
+        the request. Measured on the owner's own server (2026-11-30):
+        the COO's prompt is 14,210 characters, which the server counted
+        as 3,446 tokens, and the COO's tool schema is another 964 --
+        4,410 tokens against a 4,096-token window.
+
+        So the prompt is BUILT again to fit: the compact roster first
+        (the same roles, one line each), and the sections that TEACH
+        only if that was not enough. The rules are never dropped.
+        """
+        if not ctx or share <= 0:
+            return
+        head = ctx[0]
+        if str(head.get("role") or "") != "system":
+            return
+        content = str(head.get("content") or "")
+        if len(content) <= share:
+            return
+        fitted = self._role_prompt_fitting(share)
+        if not fitted:
+            return
+        ctx[0] = {"role": "system", "content": fitted}
+
+    def _role_prompt_fitting(self, share: int) -> str:
+        """This role's prompt, built to fit ``share`` characters."""
+        try:
+            live_roles = self.bus.live_roles()
+        except Exception:  # noqa: BLE001
+            live_roles = None
+        extras = str(getattr(self, "_system_prompt_extras", "") or "")
+        try:
+            base = build_system_prompt(
+                self.config.role, _company_from_agent(self),
+                roster=live_roles,
+                budget_chars=max(0, share - len(extras)))
+        except Exception:  # noqa: BLE001
+            log.exception("could not build a role prompt that fits the window")
+            return ""
+        if extras:
+            base = f"{base}\n\n{extras}"
+        return base
 
     def _where_the_turn_input_starts(self, ctx: list[dict[str, Any]]) -> int | None:
         """Where this turn's INPUT begins in the context, or ``None``.
@@ -7903,6 +8024,14 @@ class Agent:
         sys = build_system_prompt(
             self.config.role, _company_from_agent(self), roster=live_roles,
         )
+        # v2.2.359. THE EXTRAS ARE KEPT APART.
+        #
+        # The CEO's state line and the CFO's meter snapshot are appended
+        # to the role prompt, and they are part of what the provider
+        # reads. When the prompt has to be BUILT AGAIN to fit a small
+        # window, they have to survive it -- so they are kept as their
+        # own piece and added back.
+        extras: list[str] = []
         # CEO: inject a one-line "state" reminder so the model can resume
         # the workflow on a long run. Cheap, no model call.
         if self.config.role == "CEO" and self.current_task_id:
@@ -7918,7 +8047,7 @@ class Agent:
                 f"passes={sum(1 for v in st['verdicts'].values() if v == 'pass')} "
                 f"fails={sum(1 for v in st['verdicts'].values() if v == 'fail')}"
             )
-            sys = f"{sys}\n\n# YOUR CURRENT TASK STATE\n{state_line}"
+            extras.append(f"# YOUR CURRENT TASK STATE\n{state_line}")
         # v2.2.4: CFO: inject the meter snapshot so it never has to call
         # read_file("meter.json"). The CFO's whole job is one quote; the
         # live bug was the CFO burning its entire 12-call tool budget
@@ -7927,7 +8056,10 @@ class Agent:
         if self.config.role == "CFO":
             snap = self._meter_snapshot()
             if snap:
-                sys = f"{sys}\n\n# METER SNAPSHOT\n{snap}"
+                extras.append(f"# METER SNAPSHOT\n{snap}")
+        self._system_prompt_extras = "\n\n".join(extras)
+        if self._system_prompt_extras:
+            sys = f"{sys}\n\n{self._system_prompt_extras}"
         msgs: list[dict[str, Any]] = [{"role": "system", "content": sys}]
         # 1) preserved history (full assistant messages with reasoning + tool_calls)
         #
@@ -8269,6 +8401,72 @@ class Agent:
         except Exception:  # noqa: BLE001
             pass
         log.error("task %s FAILED: %s (%s)", task_id[:8], reason, exc)
+
+    def _park_task_for_a_window_too_small(self, window: int,
+                                          request_tokens: int) -> None:
+        """A job whose request cannot fit the provider's window is PARKED.
+
+        v2.2.359. The window is a fact about the provider, and the
+        operator can change it -- so the job is PAUSED, not ended. It
+        carries the reason, it is visible, and it comes back when the
+        window is big enough.
+
+        Live proof -- the owner's own server, 2026-11-30: the job sat in
+        ``coo_assigned`` for hours, the planner's turn ended every time
+        with "the provider refused the request as invalid", and nothing
+        in the job's record said why. A job that cannot proceed has to
+        say so in the place the customer reads.
+        """
+        task_id = self.current_task_id
+        if not task_id or not self.tasks:
+            return
+        try:
+            task = self.tasks.get(task_id)
+        except Exception:  # noqa: BLE001
+            return
+        if task is None or task.state in TaskState.terminal():
+            return
+        if task.state == TaskState.PARKED:
+            # Already parked: the note is written once.
+            return
+        model = str(getattr(self.config, "preferred_model", "") or "")
+        provider = model.split(":", 1)[0].strip() or "the provider"
+        reason = (
+            f"the {provider} provider's window is {window} tokens and this "
+            f"job's request does not fit it; the job is parked until the "
+            f"provider's window is raised"
+        )
+        try:
+            try:
+                task.parked_from_state = str(
+                    getattr(getattr(task, "state", None), "value", "") or "")
+            except Exception:  # noqa: BLE001
+                task.parked_from_state = ""
+            task.transition(TaskState.PARKED, by="kernel", note=reason)
+            task.parked_provider = provider
+            task.parked_reason = reason
+            task.parked_at = time.time()
+            try:
+                _deadline = float(getattr(task, "deadline_at", 0.0) or 0.0)
+                _grace = float(os.environ.get("AGENT_PARK_GRACE_SECONDS",
+                                              "86400"))
+                task.deadline_at = max(_deadline, time.time() + _grace)
+            except Exception:  # noqa: BLE001
+                log.exception("could not extend the deadline of the parked "
+                              "job %s", str(task_id or "")[:8])
+            task.add_note("kernel", reason)
+            self.tasks.save(task)
+        except Exception:  # noqa: BLE001
+            log.exception("could not park task %s after the provider's window "
+                          "was too small", str(task_id or "")[:8])
+            return
+        try:
+            self.bus.crutch_counters["job_parked_window_too_small"] = (
+                self.bus.crutch_counters.get("job_parked_window_too_small", 0) + 1
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        log.error("task %s PARKED: %s", str(task_id)[:8], reason)
 
     def _park_task_for_periodic_limit(self, exc: Exception) -> None:
         """A job whose provider is out of quota is PARKED, not ended.

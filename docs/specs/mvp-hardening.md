@@ -20349,3 +20349,192 @@ answers its own question.
    contract had nothing to enforce and the plan lock closed after one
    call. A software brief that cannot be planned in one call has
    nowhere to put the rest of its files.
+
+## 11.34 THE REQUEST MUST FIT THE PROVIDER, AND A JOB THAT CANNOT FIT MUST SAY SO
+
+**v2.2.359 -- 2026-11-30.**
+
+### 11.34.1 THE MEASUREMENT
+
+Northwind Labs was asked to build a stock dashboard -- the same brief
+v2.2.357 measured. The job was `5804c65b` (2026-11-30, submitted
+through the product's own API). It never got past the planner, and the
+reason was not the company's plan, the model's intelligence, or the
+brief.
+
+The company's only provider is the owner's own local model server
+(LM Studio, `ornith-1.5-9b`). Its refusal, verbatim, taken from the
+live job:
+
+    Engine protocol predict request returned 400: {"error":{"code":400,
+    "message":"request (4410 tokens) exceeds the available context size
+    (4096 tokens), try increasing it","type":"exceed_context_size_error",
+    "n_prompt_tokens":4410,"n_ctx":4096}}
+
+**The request was 4,410 tokens. The window was 4,096.**
+
+Measured with the server's own counter, on the deployed build, against
+the live company (`178ad5f5cb64`, Northwind Labs):
+
+| what the server counted | tokens | characters |
+|---|---|---|
+| the COO's system prompt | 3,446 | 14,210 |
+| the COO's tool schema (5 tools) | 964 | 2,863 |
+| the whole COO request | **4,410** | 17,073 |
+| the CEO's whole request | 2,409 | 7,169 |
+| the COO's request WITHOUT its roster block | 3,297 | 9,852 |
+
+The CEO worked and the COO did not, and that is the whole difference:
+the CEO's request fits and the planner's does not.
+
+The job's state was `coo_assigned` with 0 files on disk, 122 refused
+plans and 143 blocked plans, and the company log showed the same
+refusal every fifteen seconds:
+
+    Kernel auto-delegation (barrier stall recovery (no plan after the
+    wait)). Replies from [].
+    ...
+    (COO ended the turn: the provider refused the request as invalid
+    (Error code: 400); retrying it would repeat the mistake.)
+
+### 11.34.2 WHAT THE KERNEL DID WRONG
+
+**THE BUDGET CAME FROM THE OPERATOR, AND THE OPERATOR WAS TALKING ABOUT
+A DIFFERENT SERVER.** The window the kernel budgets against is read
+from the environment: `CUSTOM_CONTEXT_TOKENS`. The operator had set
+`16384`, which is correct for the server they meant to use. The server
+actually serving the company has a **4,096**-token window. The kernel
+had no way to know, so it trimmed to 16,384, sent 4,410 tokens, and
+the server refused.
+
+**A REFUSAL THAT NAMES THE WINDOW WAS CALLED AN INVALID REQUEST.**
+`classify_provider_error` reads the STATUS first (v2.2.342), and a 400
+is "permanent" -- the request is wrong and retrying it repeats the
+mistake. So the turn ended with "the provider refused the request as
+invalid", the auto-delegation woke the COO again, and the next turn
+sent the same 4,410 tokens. **The job spun for hours and never said
+why.** The refusal carried the answer in plain text -- `n_ctx: 4096`
+-- and the kernel read neither number.
+
+**THE ROLE PROMPT WAS THE BIGGEST THING ON THE WIRE, AND IT COULD NOT
+BE TRIMMED.** The v2.2.341 machinery trims the CONTEXT against the
+provider's window. It cannot trim the ROLE PROMPT: `_compact_history`
+takes the system message out of the compaction and puts it back
+("THE ROLE PROMPT IS NOT CONTEXT"), because a worker that forgets its
+role writes nothing. That is right on a 512k cloud window and wrong on
+a local one, where the prompt IS most of the request -- 3,446 of the
+4,410 tokens.
+
+### 11.34.3 THE RULES
+
+**1. THE PROVIDER IS THE AUTHORITY ON ITS OWN WINDOW.** A refusal that
+names the SIZE of the window is a fact the kernel can act on, and the
+kernel reads it. `model_client.context_overflow_facts(exc)` returns
+`(window_tokens, request_tokens)` from the provider's own words, and
+`model_client.context_overflow(exc)` says whether there is anything to
+act on.
+
+This is a SEPARATE question from `classify_provider_error`, exactly
+like `is_rate_limit_error`: the classifier's contract is four verdicts
+(`dead_key`, `periodic`, `transient`, `permanent`) and it does not
+change. A busy slot (the same server, HTTP 500, "Context size has been
+exceeded") carries no size, so it stays a hiccup.
+
+**2. THE REAL WINDOW IS THE SMALLER OF THE TWO.** The operator's
+setting is what the operator BELIEVES the window is; the provider's
+statement is what it IS. A request that does not fit a 4,096-token
+window does not fit a 16,384-token one either, so the learned window
+wins -- but the operator's setting still caps it, so a provider that
+grows cannot silently take more than the operator allowed.
+`context_budget.provider_window_tokens()` is the one reader.
+
+**3. THE PROVIDER'S OWN COUNT IS THE ESTIMATE.** The kernel budgets in
+characters, because it cannot count tokens. It estimated 2.0 chars per
+token -- the pessimistic end -- and the server measured 3.87 for this
+request (17,073 chars / 4,410 tokens). A provider that counted the
+tokens of a real request knows more about that request than a constant
+does, so the measured ratio is kept (the DENSEST one seen, which is the
+safest) and the pessimistic one is the fallback for a provider that has
+not measured anything yet.
+
+**4. THE ROLE PROMPT IS BUILT TO FIT.** `build_system_prompt` takes a
+budget. When the prompt does not fit: the ROSTER is rendered COMPACT
+(the same roles, one line each -- the full block is 4,858 characters
+for the seven roles the catalog knows), and if that is still not
+enough, the sections that TEACH are dropped -- "Output format",
+"STUCK SUBTASKS", "REVISION" -- and the prompt says which ones, so a
+model that finds a rule missing can tell the difference between "this
+company has no such rule" and "this rule did not fit". **The rules are
+never dropped. The rules are the role.**
+
+**5. A REFUSAL THAT DOES NOT FIT IS REFITTED AND RETRIED.** The kernel
+learns the window, rebuilds the request to fit it (the role prompt
+again, the context again) and sends it again. The first request is the
+measurement; the second one fits. Measured on the deployed build: the
+request went from 13,793 characters to 10,271.
+
+**6. A JOB THAT CANNOT FIT IS PARKED WITH THE REASON.** If the request
+does not fit even after every refit, that is a fact about the
+provider's window -- and the operator can change it, so the job is
+PAUSED, not ended. The note names the window ("the custom provider's
+window is 4096 tokens and this job's request does not fit it"), the
+state is `parked`, and the dashboard shows it.
+
+### 11.34.4 THE READERS
+
+One reader per fact, and no new contract where an old one will do:
+
+* `model_client.context_overflow_facts(exc)` -- the window and the
+  request's size, as the provider named them.
+* `model_client.context_overflow(exc)` -- whether the refusal carries
+  a size at all.
+* `context_budget.remember_provider_window(model, window, chars,
+  tokens)` -- what the provider said about itself.
+* `context_budget.provider_window_tokens(model)` -- the REAL window.
+* `context_budget.provider_chars_per_token(model)` -- the measured
+  ratio, or the pessimistic default.
+* `context_budget.prompt_char_budget(model, tools_chars)` -- the
+  budget, computed from the real window and the real ratio.
+* `prompts.build_system_prompt(role, company, roster, budget_chars)` --
+  the prompt, built to fit.
+* `role_cards.render_roster_block(cards, compact=True)` -- the same
+  roster, one line per role.
+
+`context_budget.provider_context_tokens()` still answers "what did the
+OPERATOR set", and it is still the ceiling.
+
+### 11.34.5 THE TESTS
+
+`agentkernel/tests/test_v2359_the_request_must_fit_the_provider.py`
+(20 checks).
+
+**On the old tree: 11 failed / 0 errors** -- every failure an
+ASSERTION, never an import error. The old tree's own behaviour is in
+the failure output: the refusal read as "(0, 0)", the request was
+called once and never retried, the prompt did not shrink for a smaller
+window, and the job was not parked.
+
+On this tree: 20 passed.
+
+### 11.34.6 WHAT IS STILL OPEN
+
+1. **THE PLANNER STILL NEEDS MORE ROOM THAN 4,096 TOKENS.** With the
+   compact roster the COO's request is 3,297 tokens -- and the answer
+   has to fit in what is left, and the answer is a plan: several pieces
+   with their specs. The measurement above is a fact about the
+   operator's server, and the operator's server is their call: the
+   planner needs a window of 8,192 or more to plan a multi-file app
+   with room to answer.
+2. **A PARKED JOB IS RESUMED EVERY SIXTY SECONDS.** The park stops the
+   fifteen-second auto-delegation spin, and the parked-resume loop
+   still wakes the job once a minute to try again. That is the right
+   behaviour when the operator has raised the window -- and a slow
+   spin when they have not.
+3. **THE WRONG-TASK REDIRECT IS STILL THERE.** `tools.py` redirects
+   `update_task(task_id=X)` to the CEO's current task when X is not a
+   subtask (v2.2.6). Measured live again on 2026-11-30: the CEO asked
+   to park the retired Tico job `5ba89a57` and the kernel parked the
+   live dashboard job instead ("model said 5ba89a57, CEO is working on
+   5804c65b; using the current task"). It is not part of this release.
+4. **THE v2.2.354 AFTER-COLUMN MEASUREMENT IS STILL 1 OF 9 BRIEFS.**
+

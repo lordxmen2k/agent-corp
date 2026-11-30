@@ -174,6 +174,11 @@ class TestCrutchCounters(unittest.TestCase):
             # job, because the job was not lost.
             "provider_dead_model_link",
             "job_parked_periodic_limit",
+            # v2.2.359: a job parked because the provider's window could
+            # not take the request even after the prompt was trimmed to
+            # fit. The operator can raise the window, so the job is
+            # paused, not lost.
+            "job_parked_window_too_small",
             # v2.2.146: a piece was failed because the deliverable is a
             # SET and the missing files could not be produced -- the
             # kernel's ask is capped per file, and past the cap it stops

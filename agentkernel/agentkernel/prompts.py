@@ -168,7 +168,40 @@ def _never_decline_prompt(base: str, role: str) -> str:
 
 
 def build_system_prompt(role: str, company: dict[str, Any],
-                        roster: list[str] | None = None) -> str:
+                        roster: list[str] | None = None,
+                        budget_chars: int | None = None) -> str:
+    """The role's prompt, built to FIT the provider it is going to.
+
+    v2.2.359. A prompt that does not fit the provider's window is not a
+    prompt -- it is a refusal waiting to happen. Measured on the
+    owner's own server (2026-11-30): the COO's prompt is 14,210
+    characters, which the server counted as 3,446 tokens, and the COO's
+    tool schema another 964 -- 4,410 tokens against a 4,096-token
+    window. Every planner turn was refused, for hours.
+
+    So the prompt is built to a budget:
+
+    1. the full prompt, when it fits;
+    2. otherwise the COMPACT roster -- the same roles, one line each;
+    3. otherwise the sections that TEACH are dropped, and the prompt
+       says which ones.
+
+    The rules are never dropped. The rules are the role.
+    """
+    text = _assemble_system_prompt(role, company, roster, compact_roster=False)
+    if budget_chars:
+        budget = int(budget_chars)
+        if len(text) > budget:
+            text = _assemble_system_prompt(role, company, roster,
+                                           compact_roster=True)
+        if len(text) > budget:
+            text = _fit_by_dropping_the_teaching_sections(text, budget)
+    return text
+
+
+def _assemble_system_prompt(role: str, company: dict[str, Any],
+                            roster: list[str] | None,
+                            compact_roster: bool) -> str:
     # v3.7: workers (kind=worker) use role cards from the catalog.
     # The orchestrator roles (CEO, COO, Sales, CFO, QC, Integrator)
     # keep their fixed prompts in this file.
@@ -198,7 +231,7 @@ def build_system_prompt(role: str, company: dict[str, Any],
     if role == "COO":
         cards_list = [_roster_card(n) for n in roster_names]
         if cards_list:
-            roster_text = render_roster_block(cards_list)
+            roster_text = render_roster_block(cards_list, compact=compact_roster)
             base = base.replace(
                 "# ROSTER (the ONLY roles you may assign)\n\nThe company has the following worker roles. You may assign ONLY roles in this roster. Each role has a `good_for` and `not_for` — match the subtask to the role's strengths.",
                 f"# ROSTER (the ONLY roles you may assign)\n\nThese are the worker roles this company actually has. You may assign ONLY roles in this roster. Where a role lists a `good_for` and `not_for`, match the subtask to the role's strengths. A role with no detail is a generalist — brief it precisely.\n\n{roster_text}",
@@ -229,6 +262,77 @@ def build_system_prompt(role: str, company: dict[str, Any],
             parts.append("# V0.2 DATA-JOB OVERRIDE (active for this company)")
             parts.append(override)
     return "\n\n".join(parts)
+
+
+#: v2.2.359. WHAT A SMALL WINDOW MAY COST, IN ORDER.
+#:
+#: The sections of a role's prompt are not equal. The RULES are the role
+#: and the tool contract is the job; the worked examples are TEACHING.
+#: So when the window is small, what goes is what teaches -- never the
+#: rules, never the contract.
+DROPPABLE_PROMPT_SECTIONS = (
+    "# Output format",
+    "# STUCK SUBTASKS",
+    "# REVISION",
+)
+
+#: The room the "this prompt was trimmed" marker takes.
+_TRIM_MARKER_ROOM = 220
+
+
+def _split_prompt_sections(text: str) -> list[tuple[str, str]]:
+    """The prompt's sections: ``(header, body)`` pairs.
+
+    A section starts at a line that begins with ``# ``. The text before
+    the first header is the preamble and is the first section's body.
+    """
+    sections: list[tuple[str, list[str]]] = [("", [])]
+    for line in text.split("\n"):
+        if line.startswith("# "):
+            sections.append((line, []))
+        else:
+            sections[-1][1].append(line)
+    return [(header, "\n".join(body)) for header, body in sections]
+
+
+def _sections_text(sections: list[tuple[str, str]]) -> str:
+    """The sections, back as one prompt."""
+    parts = []
+    for header, body in sections:
+        chunk = (header + "\n" + body) if header else body
+        if chunk.strip():
+            parts.append(chunk)
+    return "\n".join(parts).strip("\n")
+
+
+def _fit_by_dropping_the_teaching_sections(text: str, budget: int) -> str:
+    """Drop the sections that TEACH until the prompt fits the budget.
+
+    The drop SAYS that it is a drop: a model that finds a rule missing
+    must be able to tell the difference between "this company has no
+    such rule" and "this rule did not fit".
+    """
+    sections = _split_prompt_sections(text)
+    dropped: list[str] = []
+    for name in DROPPABLE_PROMPT_SECTIONS:
+        if len(_sections_text(sections)) + _TRIM_MARKER_ROOM <= budget:
+            break
+        for index, (header, _body) in enumerate(sections):
+            if header.startswith(name):
+                dropped.append(header)
+                del sections[index]
+                break
+    out = _sections_text(sections)
+    if not dropped:
+        return out
+    marker = (
+        "\n\n[PROMPT TRIMMED TO FIT THIS PROVIDER'S WINDOW: "
+        + ", ".join(d[2:] if d.startswith("# ") else d for d in dropped)
+        + " removed. Every rule above is unchanged.]"
+    )
+    if len(out) + len(marker) > budget:
+        out = out[:max(0, budget - len(marker))]
+    return out + marker
 
 
 def _company_context_block(company: dict[str, Any]) -> str:
