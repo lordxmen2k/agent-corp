@@ -6090,11 +6090,105 @@ def _drop_items_that_claim_an_undeclared_file(
     # this exemption is for. But a DOCUMENT's file set is already fixed:
     # the brief names the one file. So the first plan of a document job
     # is judged like every other plan of it, and the split cannot happen.
+    # v2.2.349. THE FIRST PLAN IS WHAT THE JOB'S FILE SET IS.
+    #
+    # The first plan of a job is exempt from the contract check: the file
+    # set is what this plan says it is, and the contract is checked at the
+    # ship's gate.
+    #
+    # v2.2.367 tried to remove this exemption -- the customer's sentence
+    # names six files, and the COO's first plan named nine -- and the
+    # shipped tests said NO, in the clearest words:
+    #
+    #     the first plan of a job defines the job's file set: the
+    #     contract is checked at the ship's gate, and a kernel that
+    #     refuses the first plan refuses every job whose crew keeps a
+    #     note of its own
+    #
+    # And it is RIGHT for this job: the brief asks for "a test suite that
+    # checks the fetcher against recorded fixtures", so a file of
+    # recorded fixtures is part of what the customer asked for -- and a
+    # customer's sentence cannot name it.
+    #
+    # So the exemption STANDS. What v2.2.367 fixes is the other half: a
+    # file has ONE owner, so the first plan of fifteen pieces for six
+    # files becomes eight.
+    from .paths import job_relative_name
+    # v2.2.367. A FILE HAS ONE OWNER.
+    #
+    # The rule a piece already lives by (v2.2.358: one piece owns one
+    # file) says the same thing from the other side: a FILE has ONE
+    # owner. The old code kept every item whose file the brief DECLARES
+    # -- so a second item in the SAME plan that claimed the same declared
+    # file was kept too.
+    #
+    # Live proof -- the operator's own job (17f01626), measured on the
+    # deployed v2.2.366 build, 2026-11-30. The COO's first plan made
+    # FIFTEEN pieces for SIX files: the six real ones, a coordination
+    # note, a shipper, the file of recorded fixtures the brief asks for,
+    # and SIX bare-path copies of the six files -- every copy assigned to
+    # the Integrator with the same assignment ("merge all six finished
+    # files into ONE coherent, runnable dashboard set and report the
+    # folder"). Six of the fifteen pieces had an assignment with nothing
+    # to do, and each of the six files had TWO owners: a file written
+    # twice, and a QC that cannot say which one it read.
+    #
+    # WHO KEEPS A CONTESTED FILE
+    #
+    # The SHIPPER wins. A job whose final piece was dropped has nothing to
+    # hand over, and the shipper is the piece the customer is given.
+    # Between two ordinary pieces the FIRST one keeps it: it carries the
+    # assignment the COO wrote, and the later one is a copy of it.
+    #
+    # A DOCUMENT job stands aside here: v2.2.354 gives it its own owner
+    # rule, and a document's file is one file.
+    claims: list[tuple[dict[str, Any], str, str, str]] = []
+    owner_drops: list[dict[str, Any]] = []
+    if not document_job:
+        for item in items:
+            ispec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+            out = piece_output_path(ispec, str(item.get("output_path") or ""))
+            if not out:
+                claims.append((item, out, "", ""))
+                continue
+            base = str(out).replace("\\", "/").rsplit("/", 1)[-1].strip()
+            if not base or "." not in base:
+                # A piece that owns a FOLDER owns no single file.
+                claims.append((item, out, "", ""))
+                continue
+            name = job_relative_name(str(out), str(task_id or "")) or base
+            claims.append((item, out, name, name.lower()))
+        owner_of: dict[str, dict[str, Any]] = {}
+        lost: dict[int, str] = {}
+        for item, _out, name, key in claims:
+            if not key:
+                continue
+            owner = owner_of.get(key)
+            if owner is None:
+                owner_of[key] = item
+                continue
+            if bool(item.get("final")) and not bool(owner.get("final")):
+                # The SHIPPER takes the file from the piece that had it.
+                owner_of[key] = item
+                lost[id(owner)] = ("the shipper of the plan owns %s" % name)
+            else:
+                lost[id(item)] = ("%s already has an owner in this plan" % name)
+        if lost:
+            survivors: list[dict[str, Any]] = []
+            for item, out, name, key in claims:
+                why = lost.get(id(item))
+                if why:
+                    owner_drops.append({"title": str(item.get("title") or ""),
+                                        "output_path": str(out),
+                                        "reason": why})
+                    continue
+                survivors.append(item)
+            items = survivors
+            claims = [c for c in claims if id(c[0]) not in lost]
     if not subs and not document_job:
         # The FIRST plan of a job: the file set is what this plan says it
         # is. The contract is checked at the ship's gate.
-        return items, [], declared
-    from .paths import job_relative_name
+        return items, owner_drops, declared
     wanted = {n.lower() for n in declared}
     owned: set[str] = set()
     for sub in subs:
@@ -6107,7 +6201,7 @@ def _drop_items_that_claim_an_undeclared_file(
         if name:
             owned.add(name.lower())
     kept: list[dict[str, Any]] = []
-    dropped: list[dict[str, Any]] = []
+    dropped: list[dict[str, Any]] = list(owner_drops)
     # v2.2.354. A DOCUMENT JOB HAS ONE OWNER.
     #
     # A document job owes ONE file, so its plan keeps exactly one piece:
@@ -6170,19 +6264,20 @@ def _drop_items_that_claim_an_undeclared_file(
             except Exception:  # noqa: BLE001
                 pass
         return kept, dropped, declared
-    for item in items:
-        ispec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
-        out = piece_output_path(ispec, str(item.get("output_path") or ""))
+    for item, out, name, key in claims:
         if not out:
             kept.append(item)
             continue
-        base = str(out).replace("\\", "/").rsplit("/", 1)[-1].strip()
-        if not base or "." not in base:
+        if not key:
             # A piece that owns a FOLDER owns no single file.
             kept.append(item)
             continue
-        name = job_relative_name(str(out), str(task_id or "")) or base
-        key = name.lower()
+        why = lost.get(id(item))
+        if why:
+            dropped.append({"title": str(item.get("title") or ""),
+                            "output_path": str(out),
+                            "reason": why})
+            continue
         if key in wanted or key in owned:
             kept.append(item)
             continue
@@ -6217,10 +6312,18 @@ def _drop_items_that_claim_an_undeclared_file(
                         "output_path": str(out),
                         "reason": "the brief does not declare this file"})
     for item in dropped:
+        # v2.2.367. THE LOG SAYS WHY, IN THE PIECE'S OWN WORDS.
+        #
+        # The old line said every dropped piece "claims a file this brief
+        # does not declare" -- which is true of the piece that claimed a
+        # file nobody asked for, and FALSE of the piece that lost a file
+        # to another piece of the same plan. A log that gives the wrong
+        # reason is worse than no reason: it sends the reader looking for
+        # a file that was never the problem.
         log.warning(
-            "submit_plan: dropped the piece %r -- it claims %s, which this "
-            "brief does not declare (the brief declares: %s)",
-            item.get("title"), item.get("output_path"), ", ".join(declared))
+            "submit_plan: dropped the piece %r -- it claims %s: %s",
+            item.get("title"), item.get("output_path"),
+            item.get("reason") or "the brief does not declare this file")
     return kept, dropped, declared
 
 
@@ -8045,6 +8148,17 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         (s.id, s.title or "", piece_spec(s).get("output_path", "") or "")
         for s, _item in created
     ]
+    # v2.2.367. THE SHIPPERS ARE NOT WORK.
+    #
+    # The shipper waits for the pieces of the set (below), and a plan may
+    # carry SEVERAL shippers -- the end-to-end test has two, and when the
+    # shipper waited for every sibling the two waited for each other and
+    # the job never delivered.
+    #
+    # A shipper is what the customer is given; it is not part of the work
+    # the shipper waits for. So the shippers wait for the WORK, and not
+    # for each other.
+    final_ids: set[str] = {s.id for s, _item in created if bool(s.final)}
     if is_batch:
         # v2.2.304. A BATCH MAY DEPEND ON AN EARLIER BATCH. The shipper
         # of the package comes in the last batch and waits for the pieces
@@ -8057,6 +8171,8 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                     continue
                 candidates.append((s.id, s.title or "",
                                    piece_spec(s).get("output_path", "") or ""))
+                if bool(s.final):
+                    final_ids.add(s.id)
         except Exception:  # noqa: BLE001
             log.exception("submit_plan: could not read the earlier pieces "
                           "of %s", str(task_id)[:8])
@@ -8099,6 +8215,26 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
                 "submit_plan: the piece %s would depend on ITSELF -- the "
                 "self-dependency is dropped", sub.id[:8])
             wanted = [d for d in wanted if d != sub.id]
+        # v2.2.367. THE SHIPPER IS HANDED THE FINISHED SET.
+        #
+        # A final piece merges the finished files and reports the folder,
+        # so it may not run before they exist. The plan may say what it
+        # waits for; when it says nothing, the kernel supplies the
+        # dependency it obviously means.
+        #
+        # Live proof -- the operator's own job (17f01626), measured on the
+        # deployed v2.2.366 build, 2026-11-30: the Integrator's pieces
+        # named no dependency, so the shipper ran FIRST -- before the six
+        # files existed -- and it auto-failed with "think_and_act exited
+        # via stuck detection with no tool calls completed". The job sat
+        # in qc_review with files on disk and no way to ship.
+        if sub.final and not wanted:
+            wanted = [c[0] for c in siblings if c[0] not in final_ids]
+            if wanted:
+                log.info(
+                    "submit_plan: the shipper %s waits for the %d piece(s) "
+                    "of the set -- it merges the finished files",
+                    sub.id[:8], len(wanted))
         sub.depends_on = wanted
         ctx.tasks.save_subtask(sub)
 

@@ -5343,6 +5343,22 @@ class Agent:
             parts += ["", "## THE BRIEF", "", body]
         return "\n".join(parts)
 
+    def _current_piece_spec(self) -> dict[str, Any]:
+        """The piece's own spec, as the store holds it.
+
+        v2.2.367. THE ONE READER OF THE PIECE'S SPEC.
+        """
+        if not self.current_subtask_id:
+            return {}
+        try:
+            piece = self.tasks.get_subtask(self.current_subtask_id)
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the piece %s",
+                          str(self.current_subtask_id or "")[:8])
+            return {}
+        spec = getattr(piece, "spec", None) if piece is not None else None
+        return spec if isinstance(spec, dict) else {}
+
     def _current_assignment_block(self) -> str:
         """The piece's own assignment, in full, for the worker's context.
 
@@ -5354,16 +5370,8 @@ class Agent:
         assignment is cut at (``MAX_EVENT_CHARS``), because that window
         is sized for an assignment.
         """
-        if not self.current_subtask_id:
-            return ""
-        try:
-            piece = self.tasks.get_subtask(self.current_subtask_id)
-        except Exception:  # noqa: BLE001
-            log.exception("could not read the piece %s",
-                          str(self.current_subtask_id or "")[:8])
-            return ""
-        spec = getattr(piece, "spec", None) if piece is not None else None
-        if not isinstance(spec, dict) or not spec:
+        spec = self._current_piece_spec()
+        if not spec:
             return ""
         body = _render_spec(spec)
         if not body.strip():
@@ -8264,7 +8272,23 @@ class Agent:
         # v2.2.343. From here on, the context is the turn's INPUT.
         self._turn_input_start = len(msgs)
         self._turn_event = event
-        _event_msg = {"role": "user", "content": _format_event(event)}
+        # v2.2.367. THE ASSIGNMENT IS READ FIRST, BECAUSE THE EVENT LINE
+        # IS RENDERED WITHOUT IT.
+        #
+        # The assignment is rendered as PROSE (below, by the ONE reader),
+        # and the prose carries the v2.2.366 contract: which file this
+        # piece owns, and that the OTHER files of the set are not to be
+        # read. So the JSON copy of the same spec is taken OUT of the
+        # event line: the worker reads the assignment ONCE, and it reads
+        # it in the form a model can act on.
+        #
+        # v2.2.228's rule -- "the assignment must not be paid for twice" --
+        # STANDS. It is honoured by removing the duplicate, not by
+        # refusing to render the prose.
+        assignment = self._current_assignment_block()
+        _event_msg = {"role": "user", "content": _format_event(
+            event, _without_the_spec(event, assignment,
+                                     self._current_piece_spec()))}
         self._turn_input_anchor = _event_msg
         msgs.append(_event_msg)
         # v2.2.228. THE ASSIGNMENT IS IN THE CONTEXT, IN FULL.
@@ -8283,12 +8307,35 @@ class Agent:
         # the spec had been cut out of its context.
         #
         # So the piece's own assignment is rendered HERE, in full, from
-        # the store -- and only when the event that woke the agent does
-        # not already carry it, so nothing is paid for twice.
-        if not _carries_the_spec(event.body):
-            assignment = self._current_assignment_block()
-            if assignment:
-                msgs.append({"role": "user", "content": assignment})
+        # the store.
+        #
+        # v2.2.367. IT IS RENDERED EVERY TIME.
+        #
+        # The old rule was "only when the event that woke the agent does
+        # not already carry it, so nothing is paid for twice" -- and a
+        # piece's dispatch event ALWAYS carries the spec. So the prose was
+        # never rendered for a piece: the worker read a raw JSON line, with
+        # a Python dict repr inside it, where its assignment should have
+        # been.
+        #
+        # Live proof -- the operator's own job (17f01626), measured on the
+        # deployed v2.2.366 build, 2026-11-30. v2.2.366 put the contract
+        # ("your piece is ONE file: <path>") in the ONE reader of the
+        # assignment -- and that reader was never called, because the
+        # dispatch event carries the spec. So the contract never reached
+        # the worker, and the workers went on reading the other files of
+        # the set:
+        #
+        #     read_file    8 calls in the first four minutes
+        #     run_python   4 calls, all of them walking the job folder
+        #     files        0 of the 6 the job owes
+        #     Integrator  auto-failed: "think_and_act exited via stuck
+        #                  detection with no tool calls completed"
+        #
+        # A JSON line is not an assignment. The assignment is prose, and
+        # the worker reads prose.
+        if assignment:
+            msgs.append({"role": "user", "content": assignment})
         # v2.2.240. THE REQUIREMENT IS IN THE WORKER'S CONTEXT.
         #
         # The assignment says WHAT this piece is. The job's brief says
@@ -9372,6 +9419,53 @@ def _vision_message(event: Message) -> dict[str, Any] | None:
     return {"role": "user", "content": parts}
 
 
+def _without_the_spec(event: Any, assignment: str,
+                      piece_spec: dict[str, Any] | None = None) -> Any:
+    """The event body WITHOUT the spec, when the assignment was rendered.
+
+    v2.2.367. THE ASSIGNMENT IS PAID FOR ONCE.
+
+    A piece's dispatch event carries the spec, and the spec is also
+    rendered as prose (the ONE reader, ``_render_spec``), so the worker
+    would read it twice: once as a JSON line, once as prose. The prose
+    carries the contract -- which file this piece owns, and that the
+    other files of the set are not to be read -- and the JSON line does
+    not, so the JSON copy is the one that goes.
+
+    ONLY THE PIECE'S OWN SPEC GOES. An event that carries some OTHER
+    spec -- the job's spec, say -- keeps it: the prose block is this
+    piece's assignment, and it is not a substitute for the job's brief.
+
+    When the prose could NOT be rendered -- no piece, no spec, nothing to
+    say -- the event keeps its spec: the worker must not be left with
+    nothing.
+    """
+    body = getattr(event, "body", None)
+    if not assignment or not _carries_the_spec(body):
+        return body
+    if not isinstance(body, dict):
+        return body
+    spec = body.get("spec")
+    if piece_spec:
+        same = (spec == piece_spec)
+        if not same:
+            # A TRIMMED copy of the piece's own spec is still the piece's
+            # own spec: the prose is a superset of it, so the JSON copy
+            # still goes.
+            a = str((spec or {}).get("output_path") or "")
+            b = str((piece_spec or {}).get("output_path") or "")
+            if not (a and b and a == b):
+                # The event carries a spec that is NOT this piece's spec.
+                return body
+    trimmed = {k: v for k, v in body.items() if k != "spec"}
+    # The key STAYS, and says where the spec went. A worker that finds no
+    # spec in the event it was woken by goes looking for one -- on disk,
+    # in the job store -- and that hunt is what burned the live job's
+    # turns. So the event says where the assignment is.
+    trimmed["spec"] = ("the whole of it is in the next message, as prose")
+    return trimmed
+
+
 def _carries_the_spec(body: Any) -> bool:
     """True when this event body carries the piece's own spec.
 
@@ -9471,6 +9565,16 @@ def _render_spec(spec: dict[str, Any]) -> str:
             continue
         if isinstance(value, (list, tuple)):
             value = "\n".join(f"- {v}" for v in value)
+        elif isinstance(value, dict):
+            # v2.2.367. A DICT IS RENDERED AS ITS OWN KEY AND VALUE.
+            #
+            # The COO writes ``requirements`` as a dict (a mapping of the
+            # file to the requirement, with the requirement itself under a
+            # key of its own), and ``str(dict)`` renders it as a Python
+            # repr with quotes and braces -- which is not a requirement a
+            # model can act on. So each pair is rendered on its own line.
+            value = "\n".join(
+                "%s: %s" % (k, "" if v is None else v) for k, v in value.items())
         elif not isinstance(value, str):
             value = str(value)
         blocks.append(f"## {key}\n{value}")

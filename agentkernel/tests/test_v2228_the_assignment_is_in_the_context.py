@@ -110,9 +110,25 @@ class TestTheAssignment(unittest.TestCase):
 
     def test_the_assignment_is_not_paid_for_twice(self) -> None:
         text = self._context({"spec": self.spec})
-        self.assertEqual(1, text.count("YOUR ASSIGNMENT"),
-                         "the event already carried the spec: do not pay for "
-                         "it twice")
+        # v2.2.367. The proxy changed, the rule did not.
+        #
+        # This used to count the HEADING "YOUR ASSIGNMENT", which is in
+        # the SYSTEM PROMPT (a pointer: "it is in the message in front of
+        # you") and in the prose assignment block (the work itself) --
+        # two different things that share a heading. What the rule is
+        # about is the SPEC: the assignment must be in the worker's
+        # context once.
+        #
+        # So the spec's OWN WORDS are counted. On the old tree they are
+        # in the event's JSON line; from v2.2.367 they are in the prose
+        # block, and the JSON copy is taken out of the event line. Either
+        # way the worker reads them ONCE -- and if the spec were sent
+        # both ways, this counts two and the rule is broken.
+        self.assertEqual(
+            1, text.count("the server, the client and the runtime core"),
+            "the event already carried the spec: do not pay for it twice. "
+            "The assignment must be in the worker's context ONCE -- as the "
+            "prose the worker can act on, and not as a JSON line AND prose")
 
     def test_the_worker_is_told_not_to_go_looking(self) -> None:
         text = self._context({"text": "redo the work, please"})
