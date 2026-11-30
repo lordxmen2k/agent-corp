@@ -20867,3 +20867,84 @@ that survive.
    four times the room.
 3. **THE CEO'S CONTEXT IS STILL POLLUTED** (that is §11.35.5).
 
+## 11.37 A BUSY PROVIDER IS NOT A REFUSED REQUEST
+
+### 11.37.1 WHAT THE LIVE COMPANY SAID
+
+The planner's turn on the live build (v2.2.361, deployed 2026-11-30),
+verbatim from the bus:
+
+> the provider refused the request as invalid (the custom provider is
+> over its request rate and the throttle could not get a slot: no
+> concurrency slot was free within 90s); retrying it would repeat the
+> mistake
+
+**THE PROVIDER REFUSED NOTHING.** The provider never saw the request.
+What happened is that the KERNEL's own throttle -- the company waiting
+for itself -- ran out of time waiting for a concurrency slot.
+
+And that refusal was never mistaken for a refusal: `ProviderThrottleRefused`
+carries a 429 precisely so that `classify_provider_error` calls it
+**transient**, and the turn retried it.
+
+### 11.37.2 THE DEFECT: THE LAST ATTEMPT CHANGED THE VERDICT
+
+The retry loop is:
+
+```python
+transient = classify_provider_error(e) == "transient"
+if transient and attempt < max_retries - 1:
+    ...retry...
+# Non-transient: surface to user
+return self._end_turn_with_reason(
+    f"the provider refused the request as invalid ({e}); "
+    f"retrying it would repeat the mistake")
+```
+
+The retries are spent on the LAST attempt -- and the last attempt fell
+through to the permanent path, which says "the provider refused the
+request as invalid; retrying it would repeat the mistake".
+
+So the turn blamed the provider for a request the provider never saw,
+and told the operator that a busy queue was a bad request. The
+company's own throttle said one thing and the kernel said another.
+
+**THE CONSEQUENCES SPLIT, SO THE RULE SPLITS.** The error's VERDICT
+says what it is. The retry budget says how long the kernel tries.
+Running out of retries does not change what the error was.
+
+### 11.37.3 THE RULE
+
+A transient error whose retries are spent is still a hiccup:
+
+* the turn says the provider was **busy**, and that the **next turn
+  picks it up**;
+* the request is not failed by a busy provider;
+* the permanent path -- "the provider refused the request as invalid;
+  retrying it would repeat the mistake" -- keeps its meaning, and is
+  only reached by an error that really is permanent.
+
+### 11.37.4 THE TESTS
+
+`agentkernel/tests/test_v2362_a_busy_provider_is_not_a_refused_request.py`
+(5 checks).
+
+**On the old tree: 3 failed / 0 errors** -- every failure an ASSERTION,
+and the old tree's own message is in the failure output.
+
+On this tree: 5 passed. The two that pass on both trees are the ones
+that must NOT change: the throttle's refusal is a transient failure, and
+a busy provider does not fail the job.
+
+### 11.37.5 WHAT IS STILL OPEN
+
+1. **THE COMPANY IS STILL STARVED.** The operator's setting gives the
+   local provider **one** concurrency slot
+   (`AGENT_PROVIDER_MAX_CONCURRENCY_CUSTOM=1`) and the roster has
+   fourteen roles, all of which wake up for a new job. Measured on the
+   live job (2026-11-30): the planner's turn waited 90 seconds for a
+   slot, four times, while the other roles took the slot. The kernel
+   now says the truth about it; it does not make the queue shorter.
+2. **THE WINDOW IS STILL 4,096.** That is §11.36.5, and it is the
+   operator's server, not the kernel.
+

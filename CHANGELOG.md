@@ -4635,6 +4635,44 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## v2.2.362 -- A BUSY PROVIDER IS NOT A REFUSED REQUEST -- 2026-11-30
+
+**THE PLANNER'S TURN BLAMED THE PROVIDER FOR A REQUEST THE PROVIDER NEVER
+SAW.** The live company, on the deployed v2.2.361 build, 2026-11-30:
+
+    the provider refused the request as invalid (the custom provider is
+    over its request rate and the throttle could not get a slot: no
+    concurrency slot was free within 90s); retrying it would repeat the
+    mistake
+
+The provider refused **nothing**. The KERNEL's own throttle -- the
+company waiting for itself -- ran out of time waiting for a concurrency
+slot, and that refusal has always been classified as TRANSIENT
+(`ProviderThrottleRefused` carries a 429) and retried.
+
+**THE LAST ATTEMPT CHANGED THE VERDICT.** The retry loop fell through to
+the permanent path once the retries were spent, and the permanent path
+says "the provider refused the request as invalid". So the turn told the
+operator that a busy queue was a bad request -- and the operator's next
+move would have been to look for a broken request instead of a busy
+machine.
+
+**THE CONSEQUENCES SPLIT, SO THE RULE SPLITS.** The error's verdict says
+what it is; the retry budget says how long the kernel tries. Running out
+of retries does not change what the error was. So a transient error whose
+retries are spent now says the provider was **busy** and that the **next
+turn picks it up** -- and the request is not failed by a busy provider.
+
+**TESTS.** `agentkernel/tests/test_v2362_a_busy_provider_is_not_a_refused_request.py`
+(5). On the old tree: **3 failed / 0 errors** -- every failure an
+ASSERTION. On this tree: 5 passed.
+
+Still open, and stated in the spec: the company is still starved -- one
+concurrency slot for the local provider and fourteen roles that all wake
+up for a new job, so the planner waits 90 seconds for a slot four times
+over -- and the window is still 4,096, which leaves a worker 95 tokens to
+write a file with.
+
 ## v2.2.361 -- THE ANSWER GETS THE ROOM. THE TEACHING GOES FIRST -- 2026-11-30
 
 **THE REQUEST FIT. THE ANSWER NEVER ARRIVED. THE PROVIDER SAID WHY IN EVERY

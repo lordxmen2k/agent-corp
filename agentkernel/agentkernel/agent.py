@@ -3016,6 +3016,46 @@ class Agent:
                         model_time_spent += await _sleep_against_budget(
                             2 ** attempt, turn_budget, model_time_spent)
                         continue
+                    # v2.2.362. THE RETRIES ARE SPENT, BUT THE ERROR IS
+                    # STILL WHAT IT WAS.
+                    #
+                    # The last attempt used to fall through to the
+                    # permanent path, which said "the provider refused
+                    # the request as invalid; retrying it would repeat
+                    # the mistake". That was a statement about a
+                    # request the provider NEVER SAW.
+                    #
+                    # Live proof -- the live company, 2026-11-30, on the
+                    # deployed v2.2.361 build: the planner's turn ended
+                    # with
+                    #
+                    #   the provider refused the request as invalid (the
+                    #   custom provider is over its request rate and the
+                    #   throttle could not get a slot: no concurrency
+                    #   slot was free within 90s); retrying it would
+                    #   repeat the mistake
+                    #
+                    # The provider refused NOTHING. The kernel's own
+                    # throttle -- the company waiting for itself -- ran
+                    # out of time waiting for a concurrency slot, and
+                    # that refusal is ALREADY a transient one
+                    # (``ProviderThrottleRefused`` carries a 429). It was
+                    # retried; the retries ran out; and the turn blamed
+                    # the provider for a queue the provider never saw.
+                    #
+                    # So a transient error that runs out of retries is
+                    # still a hiccup, and the turn says THAT: the next
+                    # turn picks it up, and the operator is told the
+                    # truth about what is slow.
+                    if transient:
+                        self._set_state("waiting", f"model call failed: {e}")
+                        await self._ping_user(
+                            f"model call failed for {self.config.role}",
+                            str(e)[:200])
+                        return self._end_turn_with_reason(
+                            f"the provider was busy and the retries are "
+                            f"spent ({e}); the next turn picks it up",
+                            "the next turn picks it up")
                     # Non-transient: surface to user
                     self._set_state("waiting", f"model call failed: {e}")
                     await self._ping_user(f"model call failed for {self.config.role}", str(e)[:200])
