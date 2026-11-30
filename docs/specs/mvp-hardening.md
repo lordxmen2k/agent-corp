@@ -21249,3 +21249,56 @@ and a model the provider has never refused keeps the operator's setting.
 4. **THE LEARNED WINDOW IS STILL PER PROCESS** -- every deploy forgets
    it, and the first turn after a deploy is refused until the provider
    teaches the kernel again.
+5. **THE FALLBACK PIECE SENDS THE WORKER TO FILES THAT DO NOT EXIST**
+   (that is §11.40.7a): 75 failed reads, 0 files written.
+6. **THE JOB'S OWN TRANSCRIPT IS IN THE WORKER'S CONTEXT**
+   (that is §11.40.7b): the worker copies other jobs' paths out of it,
+   and writes their content.
+
+### 11.40.6 WHAT THE LIVE JOB SHOWED AFTER THE DEPLOY
+
+With v2.2.365 deployed, the live job (ba9706e8) was measured again. The
+kernel's own fallback plan had landed: SIX pieces, one per file the brief
+owes, each with its own ``output_path``, all assigned to the Programmer.
+
+The pieces did not produce the files. Measured over the job's own
+conversation (183 rows):
+
+    read_file        75 calls, 75 failed (the file was not found)
+    run_python       22 calls, 11 failed
+    write_file        2 calls,  2 failed
+    turns that ended on a 400 (the request did not fit)   8
+    turns that ended 'stuck'                              5
+    files in the job folder                               0
+
+And the two ``write_file`` calls were not for this job's file at all.
+The worker wrote the CONTENT of another job's deliverable
+(``src/client.ts``, "AI Card Deck client for Lumineye Studio") into this
+job's folder, and the kernel refused it twice -- correctly:
+
+    "jobs/patterns-ai-card-deck/src/client.ts ... belongs to another job"
+    "... is not one of this deliverable's files (the deliverable is:
+     server/main.py)"
+
+### 11.40.7 TWO DEFECTS THIS EXPOSED
+
+**(a) THE FALLBACK PIECE SENDS THE WORKER TO FILES THAT DO NOT EXIST.**
+The fallback piece's brief says: "Build it to the job's own requirements
+-- the brief, the acceptance rules **and the other files of the set**".
+The other files of the set ARE the other five pieces, and they are not on
+disk (they are the work). So the worker does exactly what the brief says:
+it reads them. All 75 of those reads failed. The brief must say WHAT THIS
+FILE IS -- the brief's own clause about it -- and must not send the worker
+to the other files of the set.
+
+**(b) THE JOB'S OWN TRANSCRIPT IS IN THE WORKER'S CONTEXT.** The paths the
+worker tried to read -- ``/home/ubuntu/lumigreet/brand/DESIGN.md``,
+``jobs/816f9734/spec.json``, ``marketing/deck_draft_v1.md`` -- are paths
+from OTHER jobs of this company, and they are in this job's transcript
+(the CFO read some of them earlier in the same job). The kernel refuses
+the worker reading the transcript ("It is not the work"), and the worker
+still sees it. A worker that reads the transcript copies the paths it
+finds there instead of writing the file it owns.
+
+Neither defect is a WINDOW problem, and neither is fixed by a bigger
+window. Both are kernel defects, and both are the next release.
