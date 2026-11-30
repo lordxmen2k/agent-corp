@@ -85,6 +85,13 @@ class TestCrutchCounters(unittest.TestCase):
             # look at the project instead of writing.
             "explore_instead_of_write",
             "ceo_task_id_corrected",
+            # v2.2.360: the CEO named ANOTHER task and that task is the one
+            # that changed -- the call landed where it was aimed.
+            "ceo_task_id_named_another",
+            # v2.2.360: the CEO named a task that does not exist, and the
+            # kernel refused rather than changing a job it was not asked
+            # to change.
+            "unknown_task_refused",
             "duplicate_write_blocked",
             # v2.2.103: the kernel refused a re-draft of a file that was
             # already on disk while the deliverable SET was unfinished.

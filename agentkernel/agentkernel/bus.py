@@ -5178,6 +5178,15 @@ class MessageBus:
             "cross_job_file_refused": 0,
             "subtask_settled_turn_end": 0,   # a worker's own subtask was ruled on; the turn ended
             "ceo_task_id_corrected": 0,      # CEO sent a stale task id; corrected to the current task
+            # v2.2.360: the CEO named ANOTHER task and that task is the one
+            # that changed. It is an INTERVENTION (the model named a job
+            # other than the one it was woken for) and NOT a
+            # deliverable-risk counter: the call landed on the job it
+            # named, which is the rescue.
+            "ceo_task_id_named_another": 0,  # the call changed the task it named
+            # v2.2.360: the CEO named a task that does not exist. The kernel
+            # refused rather than changing a job the model did not name.
+            "unknown_task_refused": 0,       # a call named a task that is not there
             "duplicate_write_blocked": 0,    # worker tried to re-draft a file it already wrote this turn
             # v2.2.103: the worker tried to RE-DRAFT a file while the
             # set it belongs to was still incomplete. It is an

@@ -649,6 +649,20 @@ def tool(name: str, description: str, parameters: dict[str, Any]):
 # A ToolContext is passed into every tool fn. It's the agent's
 # handle back to the bus, the task store, the meter, and the
 # user-facing ping channel.
+#: v2.2.360. THE STATUS THAT MEANS "THE JOB I AM WORKING ON".
+#:
+#: A ship is the CEO's own final step: it delivers the job the CEO was
+#: woken for. It is the ONE outcome where the task the call names and
+#: the task the CEO is working on are supposed to be the same job -- and
+#: so it is the one outcome where v2.2.6's correction still applies.
+_SHIP_STATUSES = ("delivered",)
+
+
+def _status_is_a_ship(status: Any) -> bool:
+    """True when this status is the ship."""
+    return str(status or "").strip().lower() in _SHIP_STATUSES
+
+
 @dataclass
 class ToolContext:
     role: str
@@ -5099,22 +5113,70 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         return {"error": "update_task requires 'status' (one of: " + ", ".join(s.value for s in TaskState) + ")"}
     note = args.get("note", "")
 
-    # v2.2.6: same correction as send_message -- the CEO's ship step
-    # must mark the task the CEO was woken for, not a stale id picked
-    # out of its history. Delivering the wrong task is worse than
-    # delivering none.
+    # v2.2.6 / v2.2.360. THE CALL CHANGES THE TASK IT NAMES.
+    #
+    # v2.2.6 corrected the CEO's SHIP step: a ship must mark the job the
+    # CEO was woken for, not a stale id picked out of its history --
+    # delivering the wrong task is worse than delivering none. That
+    # correction was applied to EVERY status, and the consequence was a
+    # call that named one job changing another.
+    #
+    # Live proof -- the owner's own company, 2026-11-30. The CEO asked to
+    # park the RETIRED Tico job 5ba89a57 while it was working on the live
+    # dashboard job 5804c65b, and the kernel parked the LIVE job:
+    #
+    #   CEO update_task task_id mismatch: model said 5ba89a57, CEO is
+    #   working on 5804c65b; using the current task.
+    #
+    # The live job's record then carried three notes about the OTHER
+    # job's QC defects -- a record that contradicts itself -- and the job
+    # went on to fail with no progress.
+    #
+    # So the correction is kept where it was earned -- a SHIP, where "the
+    # task I was woken for" IS what a ship means -- and everywhere else
+    # the call changes the task it NAMES. A call that names a task that
+    # does not exist is REFUSED, and the refusal names the way out.
     if (ctx.role == "CEO" and ctx.current_task_id
             and task_id != ctx.current_task_id
             and ctx.tasks.get_subtask(task_id) is None):
-        log.warning(
-            "CEO update_task task_id mismatch: model said %s, CEO is working "
-            "on %s; using the current task.",
-            str(task_id)[:8], str(ctx.current_task_id)[:8],
-        )
-        ctx.bus.crutch_counters["ceo_task_id_corrected"] = (
-            ctx.bus.crutch_counters.get("ceo_task_id_corrected", 0) + 1
-        )
-        task_id = ctx.current_task_id
+        if _status_is_a_ship(status):
+            log.warning(
+                "CEO update_task task_id mismatch: model said %s, CEO is working "
+                "on %s; using the current task.",
+                str(task_id)[:8], str(ctx.current_task_id)[:8],
+            )
+            ctx.bus.crutch_counters["ceo_task_id_corrected"] = (
+                ctx.bus.crutch_counters.get("ceo_task_id_corrected", 0) + 1
+            )
+            task_id = ctx.current_task_id
+        else:
+            # v2.2.360: the outcome lands on the task the call NAMED.
+            _named = ctx.tasks.get(task_id)
+            if _named is None:
+                ctx.bus.crutch_counters["unknown_task_refused"] = (
+                    ctx.bus.crutch_counters.get("unknown_task_refused", 0) + 1
+                )
+                return {
+                    "error": (
+                        f"there is no task {str(task_id)[:8]}, so its state "
+                        f"cannot be changed. You are working on "
+                        f"{str(ctx.current_task_id)[:8]}: call "
+                        f"update_task(task_id=\"{str(ctx.current_task_id)[:8]}\", "
+                        f"status=...) for that job. The kernel will not change "
+                        f"a job you did not name."
+                    ),
+                    "task_id": task_id,
+                    "current_task_id": ctx.current_task_id,
+                    "refused": "unknown_task_id",
+                }
+            log.warning(
+                "CEO update_task names another task: %s is being changed, not "
+                "the current task %s.",
+                str(task_id)[:8], str(ctx.current_task_id)[:8],
+            )
+            ctx.bus.crutch_counters["ceo_task_id_named_another"] = (
+                ctx.bus.crutch_counters.get("ceo_task_id_named_another", 0) + 1
+            )
 
     # v3: if task_id matches a subtask id, update the subtask instead.
     # Subtasks have their own state machine (READY/RUNNING/IN_QC/PASSED/FAILED/...).

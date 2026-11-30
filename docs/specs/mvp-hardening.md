@@ -20644,3 +20644,98 @@ prompt is built to fit. What is left is the operator's window, and the
 number that decides it: **at 4,096 the fitted request leaves 599 tokens
 and a plan needs 900-1,400; at 8,192 the same request leaves ~4,487.**
 
+## 11.35 THE CALL CHANGES THE TASK IT NAMES
+
+**v2.2.360 -- 2026-11-30.**
+
+### 11.35.1 THE LIVE FAILURE
+
+The company's log, 2026-11-30, four times in one morning:
+
+    08:32:22 WARNING CEO update_task task_id mismatch: model said 5ba89a57,
+    CEO is working on 5804c65b; using the current task.
+    08:32:26 WARNING CEO send_message task_id mismatch: model said 5ba89a57,
+    CEO is working on 5804c65b; using the current task.
+    09:48:08 WARNING CEO send_message task_id mismatch: model said af9685b2,
+    CEO is working on e51101dd; using the current task.
+
+`5ba89a57` was the **retired** Tico logo job. `5804c65b` was the **live**
+dashboard job the CEO was woken for. The CEO asked to park the retired job,
+and the kernel parked the live one.
+
+The live job's record then carried three notes about the OTHER job's QC
+defects -- a record that contradicts itself -- and the job went on to fail
+with no progress. The same morning, the CEO also named `af9685b2`,
+`km_17938`, `pending` and `northwin`: ids that name no job at all, and
+every one of them was answered by changing the live job.
+
+### 11.35.2 THE DEFECT: THE CORRECTION WAS APPLIED TO EVERY STATUS
+
+v2.2.6 put the correction there for a reason, and the reason is still
+right:
+
+> the CEO's ship step must mark the task the CEO was woken for, not a
+> stale id picked out of its history. Delivering the wrong task is worse
+> than delivering none.
+
+A **ship** names "the job I am working on" by definition, and the
+delivery gate cannot tell a shipped job from a job that was not ready.
+But the correction was applied to **every** status -- and a park, a fail
+and a decline are not ships. They name a job, and the kernel changed a
+different one.
+
+**THE CONSEQUENCES SPLIT, SO THE RULE SPLITS.** The ship keeps the
+correction. Every other outcome lands on the task the call named.
+
+### 11.35.3 THE RULE: THE CALL CHANGES THE TASK IT NAMES
+
+In `tools._update_task`:
+
+1. **A ship (`delivered`) naming another task** keeps the v2.2.6
+   correction: the ship marks the job the CEO was woken for.
+2. **Every other outcome naming a task that EXISTS** changes THAT task.
+   The named task's own rules apply to it -- the never-decline policy, the
+   phase ladder, the delivery gate, the quality budget -- because the
+   call is about that task.
+3. **An outcome naming a task that does NOT exist** is REFUSED. The
+   refusal names the id that is not there, the job the CEO is on, and the
+   way out ("call `update_task(task_id="<the current job>", status=...)`").
+   The current job is not touched: there is no job to change.
+
+And the rule is counted: `ceo_task_id_named_another` (the call landed on
+the task it named) and `unknown_task_refused` (the call named nothing and
+was refused). Both are registered in `bus.py`, so a restart does not
+reset their counts.
+
+### 11.35.4 THE TESTS
+
+`agentkernel/tests/test_v2360_the_call_changes_the_task_it_names.py`
+(7 checks).
+
+**On the old tree: 5 failed / 0 errors** -- every failure an ASSERTION,
+and the old tree's own behaviour is in the failure output: "the live job
+moved: TaskState.AWAITING_USER_APPROVAL" -- the live job changed because
+the call named another one.
+
+On this tree: 7 passed. The two that pass on both trees are the ones
+that must NOT change: a ship still marks the job the CEO is on, and a
+call that names the current job is still an ordinary call.
+
+### 11.35.5 WHAT IS STILL OPEN
+
+1. **`send_message` STILL ROUTES TO THE CURRENT JOB.** The same
+   correction is there, and its consequence is different: a message is
+   ROUTED, not a state changed, and the v2.2.6 reason for it is the
+   barrier -- "the barrier was opened on the wrong task, so the live task
+   never got a fan-out and sat in 'submitted' forever". That is a
+   different contract from a state change, and it is not part of this
+   release.
+2. **THE CEO'S CONTEXT IS POLLUTED.** The reason the CEO named a retired
+   job is that the retired job's notes were in its history, and it
+   answered about a job it was not on ("I have only send_message/
+   update_task/ping_user -- no file write and no direct access to the
+   Integrator"). The kernel now refuses to change a job the call did not
+   name; it does not yet stop the CEO from BEING CONFUSED.
+3. **THE PLANNER STILL NEEDS A BIGGER WINDOW.** That is §11.34, and it is
+   the operator's server, not the kernel.
+

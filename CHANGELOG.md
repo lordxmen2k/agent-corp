@@ -4635,6 +4635,48 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## v2.2.360 -- THE CALL CHANGES THE TASK IT NAMES -- 2026-11-30
+
+**THE CEO ASKED TO PARK ONE JOB, AND THE KERNEL PARKED ANOTHER.** The
+company's log, 2026-11-30:
+
+    08:32:22 WARNING CEO update_task task_id mismatch: model said 5ba89a57,
+    CEO is working on 5804c65b; using the current task.
+
+`5ba89a57` was the **retired** Tico logo job. `5804c65b` was the **live**
+dashboard job the CEO was woken for. The live job's record then carried
+three notes about the OTHER job's QC defects -- a record that contradicts
+itself -- and the job went on to fail with no progress. The same morning
+the CEO also named `af9685b2`, `km_17938`, `pending` and `northwin`: ids
+that name no job at all, and every one of them was answered by changing
+the live job.
+
+**THE CORRECTION WAS RIGHT AND IT WAS APPLIED TO EVERY STATUS.** v2.2.6 put
+it there for a reason that is still right: "the CEO's ship step must mark
+the task the CEO was woken for, not a stale id picked out of its history.
+Delivering the wrong task is worse than delivering none." A **ship** names
+"the job I am working on" by definition. A park, a fail and a decline are
+not ships -- they name a job, and the kernel changed a different one.
+
+**THE CONSEQUENCES SPLIT, SO THE RULE SPLITS.**
+
+- a ship naming another task keeps the v2.2.6 correction -- it marks the
+  job the CEO was woken for;
+- every other outcome naming a task that EXISTS changes **that** task, and
+  that task's own rules apply to it (the never-decline policy, the phase
+  ladder, the delivery gate, the quality budget);
+- an outcome naming a task that does NOT exist is **REFUSED**, with the id
+  that is not there, the job the CEO is on, and the way out. The current
+  job is not touched: there is no job to change.
+
+Counted, and registered so a restart does not reset the counts:
+`ceo_task_id_named_another` and `unknown_task_refused`.
+
+**TESTS.** `agentkernel/tests/test_v2360_the_call_changes_the_task_it_names.py`
+(7). On the old tree: **5 failed / 0 errors** -- every failure an ASSERTION,
+and the old tree's own behaviour is in the failure output: "the live job
+moved: TaskState.AWAITING_USER_APPROVAL". On this tree: 7 passed.
+
 ## v2.2.359 -- THE REQUEST MUST FIT THE PROVIDER, AND A JOB THAT CANNOT FIT MUST SAY SO -- 2026-11-30
 
 **THE PLANNER NEVER PLANNED. THE PROVIDER SAID WHY, IN PLAIN TEXT, FOR
