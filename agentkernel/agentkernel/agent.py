@@ -9400,15 +9400,74 @@ def _render_spec(spec: dict[str, Any]) -> str:
     fields the kernel reads (the paths, the revision marker) come last.
     The words are the spec's own words -- nothing is added and nothing
     is taken away.
+
+    v2.2.366. A PIECE OWNS ONE FILE, AND THE BRIEF SAYS SO.
+
+    The words of the spec are still the spec's own -- but the KERNEL knows
+    two things the spec does not say, and the worker acts on what it is
+    told:
+
+      * WHICH file this piece owes. The spec carries it as ``output_path``,
+        and it is the one thing every other instruction depends on.
+      * that the files listed as ``inputs`` are the OTHER PIECES' work.
+        They are written at the same time, by other workers, so they may
+        not be on disk yet -- and a read of one finds nothing.
+
+    Live proof -- the operator's own job (cc334418), measured on the
+    deployed build, 2026-11-30. The COO's plan was GOOD: seven pieces, one
+    per file the job owes, each with its own assignment, its own
+    requirements and its own output path. The workers then went looking for
+    the OTHER files of the set instead of writing their own:
+
+        read_file   35 calls -- five of them for the piece's OWN file
+        write_file   5 calls -- none of them after the first look budget
+        files        3 of the 6 the job owes
+        pieces       2 of 7 FAILED; the CEO escalated to the owner twice
+
+    Every one of those reads was a dead end: the other files of the set ARE
+    the other pieces, so they are the work -- not on disk yet. The look
+    budget went on dead ends, the worker was refused every read from then
+    on, and the piece never reached ``write_file``.
+
+    So the brief now says what the piece OWNS, first, and says that the
+    other files of the set are not there to be read. The model's own words
+    are not touched: the assignment, the requirements, the risks and the
+    output path are all still there, exactly as they were.
     """
     order = ("assignment", "brief", "shared_brief", "requirements",
              "risks", "inputs", "output_path", "qc_feedback", "revision_of")
     seen: set[str] = set()
     blocks: list[str] = []
+    # v2.2.366. THE FILE THIS PIECE OWES, FIRST.
+    own_file = str(spec.get("output_path") or "").strip()
+    if own_file:
+        blocks.append(
+            "## YOUR FILE\n"
+            f"Your piece is ONE file: {own_file}\n"
+            "Write that file. It is the only file you owe, and nothing this "
+            "job delivers counts until it is on disk."
+        )
     for key in order:
         seen.add(key)
         value = spec.get(key)
         if value in (None, "", [], {}):
+            continue
+        if key == "inputs" and isinstance(value, (list, tuple)):
+            # v2.2.366. THE OTHER FILES OF THE SET ARE NOT ON DISK YET.
+            #
+            # The plan names them as the files this piece depends on, and a
+            # worker that reads one before the other piece has written it
+            # finds NOTHING -- and a dead end spends the look budget that
+            # was meant for the project. So the brief says what they are.
+            blocks.append(
+                "## inputs (the OTHER pieces' files)\n"
+                "The files below are OTHER pieces of this job. They are being "
+                "written at the same time as you, by other workers, so they "
+                "may NOT be on disk yet -- and a read of one finds nothing "
+                "and spends your turn. Build your file from the requirements "
+                "above. Do not read them.\n"
+                + "\n".join(f"- {v}" for v in value)
+            )
             continue
         if isinstance(value, (list, tuple)):
             value = "\n".join(f"- {v}" for v in value)
