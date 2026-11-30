@@ -4635,6 +4635,145 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## v2.2.372 -- THE SELECTOR OFFERS ONLY THE COMPANIES THAT CAN TAKE THE WORK -- 2026-11-30
+
+**A dropdown that offers a choice the product will refuse is lying.**
+
+v2.2.371 shipped the "Select Company" dropdown. Verifying the DEPLOYED
+stack showed what it had shipped: the dropdown listed EVERY company in
+the company's registry -- the superseded ones and the stopped ones
+included.
+
+    Local Model Studio           running      port=51947
+    Software Developer Corp      running      port=42597
+    Northwind Labs               running      port=45651
+    Northwind Studio             superseded   port=34507
+    ...
+    Software Developer Corp      stopped      port=52005
+
+The registry is the company's HISTORY and that is the right list for the
+registry. It is the wrong list for a selector: a customer who picked a
+superseded company would get the refusal the dispatcher is built to give
+-- 409, "the company you selected (Northwind Studio) is not running" --
+which is right, and which the customer should never have been offered.
+[11.44]
+
+- **The rule.** THE SELECTOR OFFERS ONLY THE COMPANIES THAT CAN TAKE THE
+  WORK. One reader of that question --
+  `theCompaniesThatCanTakeTheWork` -- keeps the companies whose status
+  is `running` or `starting`: the two states the dispatcher's own gate
+  accepts. The dispatcher keeps its own gates (the port must answer,
+  the spend floor must not be crossed); a browser cannot know those, and
+  they are checked where they are checked. The automatic route is
+  untouched, and so is the refusal.
+- **The tests.**
+  `dashboard/tests/v2-select-company.test.ts` gained a check: "the
+  selector offers only the companies that can take the work". It renders
+  the Home page against a registry holding a running company, a starting
+  company, a superseded one and a stopped one, and asks which of them
+  the selector shows. **RED on the old tree: 1 failure / 0 errors, on the
+  ASSERTION** -- the old Home page took no companies at all, so it
+  showed none. GREEN: 5/5. The four checks that were already there pass
+  on BOTH trees.
+- **Still open.** The spend floor and the port are checked at dispatch,
+  not at picking; and the import defect (11.43.2) -- nothing checks
+  that a deliverable can be imported -- is still open, and the round-3
+  package the customer already has cannot.
+
+
+## v2.2.371 -- THE COMPANY THE CUSTOMER NAMED -- 2026-11-30
+
+**A job is done BY a company, so the customer says which one.**
+
+The operator asked for it in their own words -- "we need a way for us to
+know what company is doing the job that is important. A selection dropbox
+will work" -- and then said exactly where it goes: "Put it above the
+'What would you like done' as 'Select Company'", and for the job record:
+"We should also show the company doing the job in the Job record".
+[11.42]
+
+- **The defect.** The product ALREADY had the fact a selector needs: a
+  thread carries `legacy:<company_id>` in `assigned_bots`, and the
+  dashboard, the spend gate, the pollers and the change requests all READ
+  it. The dispatcher -- the one place that decides anything -- never read
+  it. It picked a company by a name-prefix rule over the Bot's sector
+  (`SECTOR_LEGACY`), or by the first candidate in the database. A dropdown
+  that does not select is worse than no dropdown: it promises a choice,
+  records that choice, and then quietly does something else.
+- **The rule.** THE COMPANY THE CUSTOMER NAMED IS THE COMPANY THAT
+  WORKS. A thread that names a company MEANS it: the name is honoured, or
+  the dispatch is REFUSED with the reason -- 409 "not on file" / "not
+  running" / "not answering", 402 "cannot take this work: <reason>". It
+  does NOT reroute: a named company that cannot take the work is refused,
+  never quietly done somewhere else. A thread that names NO company keeps
+  the automatic route, exactly as before. And a thread keeps exactly ONE
+  marker -- on the old tree it ended up carrying both the customer's
+  company and the dispatcher's own pick.
+- **The job record.** The live view carries the company's NAME now
+  (`legacy_company_name`): an id is not a thing a person reads.
+- **The tests.**
+  `control-plane/tests/test_v2371_the_company_the_customer_named.py`
+  (5 checks) and `dashboard/tests/v2-select-company.test.ts` (4). Every
+  check drives the real dispatcher and the real endpoints, which existed
+  before this change -- so on the old tree each one fails on its
+  ASSERTION, and not on an import of a module that was not there yet.
+  **RED: 4 failures / 0 errors (control-plane), 3 failures (dashboard).**
+  GREEN: 5/5 and 4/4, with the whole CI green.
+- **The deploy was deferred ON PURPOSE.** `docker compose up` recreates
+  the control plane, and that kills the company and the live measurement
+  job with it. The release is committed and pushed (`900f37a`); the
+  deploy follows the measurement in [11.43].
+
+
+## The final measurement -- v2.2.371 -- 2026-11-30
+
+**The same job on a 27B, and what the product refused to ship.**
+
+This is the index entry for [11.43]. The spec section is the long form:
+both rounds measured side by side, the nine verdicts the reviewer
+caught, and the one defect both rounds share.
+
+- **The measurement.** The operator's own brief ("Create a stock
+  dashboard using yahoo finance data"), on Northwind Labs, on
+  `ternary-bonsai-2.5-27b` (prism-ml/Ternary-Bonsai-2.5-27B-GGUF, 27B,
+  Q2_0) with a 16,384-token window and one concurrent call. Job
+  `a139735b`, dispatched through the product's own v2 API. The model was
+  switched through `PATCH /api/v2/connections/custom` and the company was
+  restarted so its environment carried the new model name.
+- **THE HEADLINE: BOTH ROUNDS SHIPPED A SERVER THAT CANNOT START.**
+  Importing the round-3 package's `server/main.py` raises
+  `AssertionError: Cannot use 'Query' for path param 'symbols'` -- both
+  its routes declare a PATH parameter and annotate it with `Query`, and
+  FastAPI rejects that at route-registration time. **The QC PASSED that
+  file.** The round-4 package fails to import for a different reason:
+  `ImportError: cannot import name 'get_history' from 'data.fetcher'`,
+  because the rewrite of the fetcher replaced the module's public API.
+  **Nothing in the product checks that a deliverable can be imported** --
+  and that is the next release.
+- **What the reviewer caught.** Nine verdicts, every one a REAL defect:
+  a data layer torn in half by the output-token limit, a stylesheet that
+  shares ONE class with the markup it styles and NO id, a test suite
+  whose fixtures were never written, an unused import in the packager, a
+  rewritten fetcher with dead code and no price extraction at all, and a
+  verification report the reviewer was shown before it existed.
+- **The two models, side by side.** 12 pieces / 6 verdicts / 3 passed on
+  the 9B; 23 pieces / 9 verdicts / 1 passed on the 27B. 192 plan
+  reconciliations against 1. 447 watchdog refusals to ship a broken file
+  against 0. The 27B model read 63 files and wrote 35; the 9B read 42
+  and wrote 19 -- so the incoherence is NOT a failure of diligence. The
+  bigger model wrote shorter code and agreed with itself LESS. The job
+  was retired after 4,726 s (78.8 min); it never reached delivered.
+- **The model asked a human twice**, in a product whose rule is "ZERO
+  HUMAN IN THE LOOP EVER", and one of the asks was "tell me if I should
+  mark this task 'delivered' based on best-effort evidence despite the
+  open QC failure". The product refused it -- "1 of 1 final subtask(s)
+  have not passed QC". That refusal is the good news in this
+  measurement.
+- **What this corrects.** §11.41 said the round-3 package was "real
+  content -- not a description of code". That was true and it was not
+  enough: the file is real code that dies on import.
+
+
 ## v2.2.370 -- THE PACKER PACKS THE DELIVERABLE, NOT THE JOB FOLDER -- 2026-11-30
 
 **The customer's zip carries no bytecode.**

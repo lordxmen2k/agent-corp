@@ -21425,3 +21425,485 @@ kernel defects, and both are the next release.
 failed and the watchdog shipped on "deliverable files exist" anyway, so
 a file the QC never certified went to the customer. That is the next
 measurement to take, and it is not taken here.
+
+## 11.42 THE COMPANY THE CUSTOMER NAMED
+
+### 11.42.1 THE DEFECT: A SELECTOR THAT DID NOT SELECT
+
+The operator asked for it in their own words:
+
+    "we need a way for us to know what company is doing the job that is
+     important. A selection dropbox will work"
+
+and then said exactly where it goes:
+
+    "Put it above the 'What would you like done' as 'Select Company'"
+
+and then, for the job record:
+
+    "We should also show the company doing the job in the Job record"
+
+The product ALREADY had the fact a selector needs. A thread carries
+``legacy:<company_id>`` in ``assigned_bots``, and the dashboard, the spend
+gate, the pollers and the change requests all READ that marker. It was
+written down, and it was used -- everywhere except the one place that
+decides anything.
+
+**The dispatcher never read it.** ``_stripped_pick_legacy_company()``
+chose the company by a name-prefix rule over the Bot's sector
+(``SECTOR_LEGACY``), or by the first candidate in the database. So the
+company that ran a job was an accident of naming and ordering.
+
+That is the whole reason the change was worth making. A dropdown that
+does not select is worse than no dropdown: it promises the customer a
+choice, records that choice, and then quietly does something else. The
+work would land in the wrong volume, under the wrong company's keys, and
+the customer would be told nothing. The operator would have been given a
+button with a decoration behind it.
+
+### 11.42.2 THE RULE
+
+**THE COMPANY THE CUSTOMER NAMED IS THE COMPANY THAT WORKS.**
+
+A thread that names a company MEANS it. The name is honoured, or the
+dispatch is REFUSED with the reason. The gates are the ones the
+automatic pick already used -- the company must be alive, its port must
+answer, and it must be over its spend floor:
+
+* named company alive, answering, under the floor -> **THAT** company
+  does the work;
+* named company not on file -> **409**, "the company you selected is not
+  on file";
+* named company not running -> **409**, "the company you selected
+  (<name>) is not running";
+* named company not answering -> **409**, "the company you selected
+  (<name>) is not answering";
+* named company over its spend floor -> **402**, "the company you
+  selected (<name>) cannot take this work: <reason>";
+* no company named -> the automatic route, **exactly as before**.
+
+Two things this deliberately does NOT do, and both matter:
+
+* **it does not reroute.** A named company that cannot take the work is
+  refused. The work is never done somewhere else without saying so --
+  the customer picks another company, or the product explains why it
+  cannot.
+* **it does not change the automatic route.** A thread that names no
+  company keeps the behaviour that worked before.
+
+And the thread keeps **exactly one** marker. On the old tree a named
+thread ended up carrying BOTH the customer's company and the
+dispatcher's own pick, and the thread record could not say which one was
+the truth.
+
+### 11.42.3 WHAT ELSE THE CHANGE CARRIES
+
+The operator asked for the company doing the job to be visible in the
+job record. An id is not a thing a person reads, so the live view now
+carries the company's **name**: ``poll_thread`` returns
+``legacy_company_name``, and the job record prints "Company: <name>"
+under the job title.
+
+The control itself is the one the operator specified: a ``<select>``
+with the label **"Select Company"**, sitting **above** "What would you
+like done", whose default option is "Automatic (the product picks)".
+
+### 11.42.4 THE TESTS
+
+``control-plane/tests/test_v2371_the_company_the_customer_named.py``
+(5 checks) and ``dashboard/tests/v2-select-company.test.ts`` (4 checks).
+
+Every check drives the real dispatcher and the real endpoints, which
+existed before this change -- so on the old tree each one fails on its
+ASSERTION, and not on an import of a module that was not there yet.
+
+* **RED on the old tree:** control-plane **4 failures / 0 errors**,
+  dashboard **3 failures**. All on assertions.
+* **The two contracts that must NOT change** -- the automatic route, and
+  the no-marker case -- pass on BOTH trees. They are the old behaviour,
+  kept.
+* **GREEN:** control-plane 5/5, dashboard 4/4, and the whole CI green
+  (kernel 2,936 passed / 6 skipped; control-plane 469; company 39; eval
+  set 41/41; eval scorer 137; dashboard 211; deploy manifest OK;
+  backup/restore 27; ops self test 40; measurement-writer 27).
+
+### 11.42.5 WHAT IS STILL OPEN
+
+1. **THE DEPLOY WAS DEFERRED ON PURPOSE.** The release was committed and
+   pushed (``900f37a``) while a live measurement was running on the
+   deployed stack: ``docker compose up`` recreates the control plane, and
+   that kills the company and the job with it. The deploy follows the
+   measurement.
+2. **THE ROUND-3 PACKAGE STILL CARRIES BYTECODE.** v2.2.370 fixed the
+   PACKER. It is not in the deployed stack yet for the same reason, so
+   the customer of that round still has a ``.pyc`` in the zip.
+3. **THE ROUND-3 SHIPPER PIECE STILL FAILED AND THE JOB STILL SHIPPED**
+   (§11.41.5b). The next measurement -- §11.43 -- takes it again.
+
+## 11.43 THE SAME JOB, A BIGGER MODEL
+
+### 11.43.1 THE MEASUREMENT
+
+The same brief, the same company, the same quality bar, the same product --
+and a different model. The operator's own job, run twice:
+
+    job      a139735b-a3c4-4eac-ade1-6f9649093806
+    title    Create a stock dashboard using yahoo finance data
+    company  Northwind Labs (178ad5f5cb64)
+    thread   45b9a3bca196
+    model    ternary-bonsai-2.5-27b
+             (prism-ml/Ternary-Bonsai-2.5-27B-GGUF, 27B, Q2_0),
+             served context 16,384 tokens, one concurrent call
+    state    retired -- 4,726 s (78.8 min) after it was dispatched. It did
+             NOT reach delivered: it was retired through the product's own
+             API once the repair loop had stopped converging.
+
+The model was switched through the product's OWN API
+(``PATCH /api/v2/connections/custom {"probe_model": ...}``), and the
+company was RESTARTED so that its environment carried the new model name
+-- which is how the product wires a model (``connections.spawn_env()``).
+The restart proved the wiring: the respawned process asked for
+``CUSTOM_PROBE_MODEL=ternary-bonsai-2.5-27b`` with a 16,384 window and
+no MiniMax key.
+
+### 11.43.2 THE HEADLINE: BOTH ROUNDS SHIPPED A SERVER THAT CANNOT START
+
+The measurement was supposed to compare two models. It found something
+else first, and it is the more important finding.
+
+**The round-3 package -- the one the customer already has -- does not
+run.** Importing its ``server/main.py`` raises:
+
+    AssertionError: Cannot use `Query` for path param 'symbols'
+
+and the reason is in the file the QC **PASSED**:
+
+    @app.get("/api/quotes/{symbols}", ...)
+    async def index_quotes(symbols: str = Query(..., description="comma separated tickers")) -> list[QuoteResponse]:
+
+    @app.get("/api/quote/{symbol}", ...)
+    async def get_quote(symbol: str = Query(..., min_length=1)) -> QuoteResponse:
+
+Both routes declare a PATH parameter and annotate it with ``Query``.
+FastAPI rejects that at route-registration time, so the module raises on
+import and the app never starts. The round-3 QC's verdict said
+"main.py meets all server requirements ... runnable via uvicorn in
+__main__ and FastAPI lifespan". **It is not runnable. It cannot be
+imported.**
+
+That corrects §11.41, which recorded that "every one of them is real
+content -- not a description of code". That was true and it was not
+enough: the file is real code that dies on import.
+
+**And the round-4 package does not run either -- for a different
+reason.** Its ``server/main.py`` declares its routes correctly (no
+``Query`` on a path param -- the 27B model got that right where the 9B
+model got it wrong), but it cannot import its own data layer:
+
+    ImportError: cannot import name 'get_history' from 'data.fetcher'
+
+because the REWRITE of ``data/fetcher.py`` replaced the module's public
+API. The fetcher the QC passed defines ``FetchError``, ``_fetch_chart``
+and ``fetch_chart_data``. The server imports ``get_history`` and
+``get_quote`` from it, and neither exists.
+
+**Neither round's server was ever import-checked, and the QC is a model
+reading code -- so it cannot see this.** There is no deterministic check
+anywhere that a declared deliverable can be imported. v2.2.322 asks
+whether a file is a WHOLE file (it ends with an unclosed bracket);
+v2.2.327 asks the same at the delivery gate. **Neither asks whether the
+file WORKS.** That is the next release, and this measurement is what
+prompts it.
+
+### 11.43.3 WHAT THE REVIEWER CAUGHT
+
+Nine verdicts on the round-4 job, and **every one of them was a REAL
+defect**. They are worth reading as a set, because they are nine
+different ways for a set of files to be wrong:
+
+1. **``server/main.py`` -- unused imports.** ``HTTPException`` and
+   ``List`` were imported and never used, against the brief's "no dead
+   code". **This was the one a revision FIXED**: the piece "Revise
+   server/main.py imports (dead code removal)" passed, and the file went
+   from 3,283 to 3,262 bytes with the two imports gone.
+
+2. **``frontend/index.html`` -- the package was missing three of the six
+   declared files**, the page referenced a ``./styles.css`` that was
+   never written, and the reviewer also found a syntax error in another
+   worker's file.
+
+3. **``frontend/styles.css`` -- the stylesheet does not match the markup
+   it styles.** This is the sharpest defect in the round, and it is
+   measurable rather than a matter of taste. The HTML's ids are
+   ``price-chart``, ``ticker-input``, ``refresh-button``,
+   ``error-banner``, ``quote-area``, ``stat-price``, ``stat-change``,
+   ``ticker-title``, ``loading-indicator``, ``stat-currency``,
+   ``stat-percent``; its classes are ``app-header``, ``banner``,
+   ``chart-area``, ``hidden``, ``loading``, ``quote-header``,
+   ``quote-stat``, ``stat-label``, ``stat-value``, ``ticker-controls``.
+   The CSS targets ``#priceChart`` (camelCase -- not in the markup at
+   all), ``.ticker-input``, ``.refresh-btn``, ``.stats-bar``,
+   ``.stat-price``, ``.stat-change``, ``.error-banner``,
+   ``.loading-state``. **Exactly ONE CSS class matches an HTML class
+   (``app-header``) and NO CSS id matches an HTML id.** Nine of the
+   markup's ten classes are never mentioned by the stylesheet. The page
+   ships unstyled.
+
+4. **``tests/test_fetcher.py`` -- the fixtures were never written.**
+   ``_read_fixture()`` reads ``tests/fixtures/quote_aapl.json`` and
+   ``tests/fixtures/history_aapl.json``; **the directory
+   ``tests/fixtures/`` does not exist in the job folder.** Two of the
+   tests fail with ``FileNotFoundError`` before any assertion runs.
+
+5. **``packaging/build.py`` -- an unused ``import os``,** and the
+   reviewer could not confirm the fixtures travel with the release,
+   because no fixture file exists to travel.
+
+6. **``data/fetcher.py`` DOES NOT PARSE.** Line 58:
+
+        raise FetchError(
+            "Yahoo Finance rate-limited the request for ticker '";
+
+   The closing parenthesis is missing. The file was 173 lines of
+   perfectly good code around one torn line. The kernel's log says it
+   plainly:
+
+        declared file data/fetcher.py is on disk but is not a whole file:
+        the file is not a whole file: it ends with 1 unclosed bracket(s)
+        (the last one is '(', never closed) -- the deliverable is not ready
+
+   **The cause is measured, not guessed:** the model's response was cut
+   off by the output token limit -- "Programmer: the model response was
+   cut off by the output token limit (truncation 1)" -- and the torn
+   response was written to the file.
+
+7. **The rewritten ``data/fetcher.py`` had dead code** -- a no-op
+   conditional with a ``# placeholder removed`` comment -- and the
+   reviewer could not see two other files because the request cut them.
+
+8. **``verification-report.md`` -- the deterministic check failed: file
+   not found**, because the reviewer was shown the file before the
+   Integrator wrote it.
+
+9. And the defect the reviewer could NOT see on its own, which the
+   kernel found by reading the bytes (v2.2.327): the torn file above.
+
+### 11.43.4 THE TWO MODELS, SIDE BY SIDE
+
+                            round 3            round 4
+                           9B                27B
+                      ornith-1.5-9b   ternary-bonsai-2.5-27b
+    --------------------------------------------------
+    pieces                   12                  23
+    QC verdicts               6                   9
+    passed                    3                   1
+    failed                    3                   8
+    plan reconciliations      1                 192
+    output-limit truncations  4                  11
+    "deliverable not ready"   0                 447
+    read_file calls          42                  63
+    write_file calls         19                  35
+    submit_plan calls         4                  31
+    --------------------------------------------------
+    package bytes        37,267              14,770
+    declared files            7                   7
+    zip entries               8                   8
+    bytecode in the zip       1                   0
+    --------------------------------------------------
+    data/fetcher.py     16,260 B/370 L     5,389 B/142 L
+    server/main.py       9,605 B/245 L     3,262 B/ 99 L
+    frontend/index.html  7,051 B/175 L     9,639 B/303 L
+    frontend/styles.css 12,350 B/483 L     2,243 B/138 L
+    tests/test_fetcher   17,169 B/423 L    10,368 B/250 L
+    packaging/build.py  18,704 B/419 L     3,257 B/ 95 L
+    --------------------------------------------------
+    server imports?           NO                 NO
+    why                Query on a path   the fetcher it
+                          param               imports no
+                                              longer has
+
+### 11.43.5 WHAT THIS MEASUREMENT SHOWS
+
+**THE BIGGER MODEL WROTE SHORTER CODE AND AGREED WITH ITSELF LESS.**
+
+The 27B model's files are between a third and a fifth the size of the 9B
+model's. On its own that reads like an improvement. It is not, because
+the files stopped agreeing with each other:
+
+* the 9B model's stylesheet and markup matched -- its CSS reviewer
+  explicitly scoped itself to its own file and passed;
+* the 27B model's stylesheet shares **one** class with the markup it
+  styles and **no** id.
+
+And the diligence was NOT the problem. The 27B model read **63** files
+and wrote 35 across 23 pieces; the 9B model read 42 and wrote 19 across
+12 -- about three reads a piece either way. **The bigger model did the
+reading and the files still did not fit together.** So the incoherence
+is not a failure of diligence. It is that each file was written from the
+model's own strong prior of "what a stock dashboard looks like" rather
+than from the neighbours it had just read, and the prior wins.
+
+**THE MODEL ASKED A HUMAN FOR PERMISSION TO SHIP A BROKEN DELIVERABLE.**
+Twice. The product's own rule is "ZERO HUMAN IN THE LOOP EVER"
+(v2.2.244), and the CEO agent -- which holds only ``send_message``,
+``update_task`` and ``ping_user`` -- used the third one. The second
+ping is the best diagnosis of the deadlock the product has ever written
+down:
+
+    Task a139735b is stuck in a kernel state I cannot resolve. Evidence:
+    (1) The Programmer's write_file for data/fetcher.py was rejected by
+    the kernel as 'redraft_while_set_incomplete' while simultaneously
+    reporting the file as already on disk; (2) QC verdict on subtask
+    5677006b is 'fail' -- specific dead-code block in _fetch_chart must
+    be removed; (3) every COO revision-dispatch I send returns
+    'already_planned: 0 subtasks' because the plan is locked and cannot
+    accept a new subtask; (4) update_task to 'delivered' was rejected
+    with '1 of 1 final subtask(s) have not passed QC'. The parent task
+    is in state 'awaiting_user_approval' after my last update. I as CEO
+    only have send_message, update_task, ping_user -- I cannot write the
+    file, unlock the plan, or override QC.
+
+    suggested_action: Please either: (a) unlock the COO plan so a
+    revision subtask can be created for data/fetcher.py; (b) confirm
+    whether data/fetcher.py is already on disk in a correct form and let
+    me rerun QC on it as-is; or (c) **tell me if I should mark this task
+    'delivered' based on best-effort evidence despite the open QC
+    failure.**
+
+Option (c) is the model asking a human to approve a delivery it knows
+is wrong. **The product refused it** -- "update_task to 'delivered' was
+rejected with '1 of 1 final subtask(s) have not passed QC'" -- which is
+v2.2.244 working exactly as it should. The refusal is the good news in
+this measurement. The ping is the bad news: a "zero human in the loop"
+product asked its human twice, and one of the asks was permission to
+lie to the customer.
+
+**THE BIGGER MODEL'S FAILURE MODE IS THE TOOLS, NOT THE PROSE.** On the
+one piece it had to rewrite, ``frontend/index.html``, the kernel's own
+guards fired:
+
+    piece file not written: refusing read_file for Programmer (piece
+    5c495671) -- the file is .../frontend/index.html and a read cannot
+    produce it
+
+    turn ended after stop reason: the worker ran scripts instead of
+    writing its file, after the kernel refused them once
+
+    the worker did not redo the work the QC asked for after 3 refusals
+    (the file on disk is still the version the QC rejected) -- failing
+    the piece and ENDING this file's rework
+
+The model tried to **read** the file it was supposed to write, then tried
+to **run a script** to produce it, and spent its refusal budget doing
+it. The 9B model's failure mode was the opposite: it wrote a file that
+was complete and wrong in a way only a reader could see.
+
+**THE REPAIR LOOP REPLACED A FILE INSTEAD OF REPAIRING IT.** The torn
+``data/fetcher.py`` was asked for four times. The answer that eventually
+came was a **different module** -- 142 lines with a retry policy, a
+``FetchError`` class and a generic ``fetch_chart_data``, and NO price
+extraction at all (``regularMarketPrice``, ``meta`` and ``result`` do
+not appear in it once). The server that imports ``get_quote`` and
+``get_history`` from that module therefore cannot be imported either.
+**A revision that changes a file's public API invalidates every file
+that calls it, and nothing re-checked the caller.**
+
+**THE PRODUCT HELD WHERE THE MODEL DID NOT.** v2.2.322's whole-file rule
+and v2.2.327's byte-reading gate refused to ship the torn file -- 447
+times, every tick, for the whole run. The job never shipped a file that
+does not parse. That is the product working, and it is the one thing
+here that is not the model's fault.
+
+**WHAT THIS DOES NOT SETTLE.** This is a fact about two models on ONE
+brief, and it is not a claim about the 27B model in general. What it
+does support is the rule the product already had, sharpened by what was
+found here: **a bigger model is not a better deliverable, and a reviewer
+that reads code is not a compiler.** The reviewer found nine real defects
+here and six there -- and it PASSED a file that raises on import, in a
+package the customer already has. **Nothing in the product checks that a
+deliverable can be imported, and that is the next release.**
+
+## 11.44 THE SELECTOR OFFERS ONLY THE COMPANIES THAT CAN TAKE THE WORK
+
+### 11.44.1 THE DEFECT: A DROPDOWN FULL OF DOORS THAT DO NOT OPEN
+
+v2.2.371 shipped the "Select Company" dropdown. Verifying the DEPLOYED
+stack showed exactly what it had shipped -- and the dropdown listed
+EVERY company in the company's registry, including the superseded ones
+and the stopped ones:
+
+    Local Model Studio           running      port=51947
+    Software Developer Corp      running      port=42597
+    Northwind Labs               running      port=45651
+    Northwind Studio             superseded   port=34507
+    Software Developer Corp      superseded   port=49265
+    Software Developer Corp      stopped      port=52005
+    ... (eleven companies in all)
+
+The registry is the company's HISTORY, and that is the right list for
+the registry. It is the wrong list for a selector. A customer who picked
+"Northwind Studio (superseded)" would get the refusal the dispatcher is
+built to give -- 409, "the company you selected (Northwind Studio) is not
+running" -- which is RIGHT, and which the customer should never have
+been offered in the first place.
+
+A selector that offers a choice the product will refuse is a selector
+that lies by omission: the customer is shown eleven companies and told
+nothing about which of them can actually do the work.
+
+### 11.44.2 THE RULE
+
+**THE SELECTOR OFFERS ONLY THE COMPANIES THAT CAN TAKE THE WORK.**
+
+One reader of that question --
+``theCompaniesThatCanTakeTheWork`` -- which keeps the companies whose
+status is ``running`` or ``starting``: the two states the dispatcher's
+own gate accepts. The dispatcher keeps the gates it has (the port must
+answer, the spend floor must not be crossed); those cannot be known in a
+browser, and they are checked where they are checked.
+
+The automatic route is untouched, and so is the refusal: a company that
+stops answering between the customer picking it and the dispatch is
+still refused, with the reason.
+
+### 11.44.3 THE TESTS
+
+``dashboard/tests/v2-select-company.test.ts`` gained a check: **"the
+selector offers only the companies that can take the work"**. It renders
+the Home page against a registry holding a running company, a starting
+company, a superseded one and a stopped one, and asks which of them the
+selector shows.
+
+* **RED on the old tree:** **1 failure / 0 errors**, and the failure is
+  an ASSERTION -- "a company that is running is what the customer is
+  being offered: the selector has to show it, or the control is
+  decoration again". (The old Home page took no companies at all, so it
+  showed none.)
+* **GREEN:** 5/5.
+* The four checks that were already there pass on BOTH trees: the
+  dropdown exists where the operator asked for it, the selection travels
+  with the job, the no-selection case still takes the automatic route,
+  and the job record still says which company is doing the job.
+* **The deployed stack carries the rule.** The v2.2.371 bundle mapped the
+  registry straight into the control; the v2.2.372 bundle holds
+
+      function jx(c){return c.filter(g=>g.status==="running"||g.status==="starting")}
+
+  and calls it where the options are built. The deployed dispatcher still
+  honours a named company, still refuses one that is not on file (409)
+  and one that is not running (409), the round-3 job is still delivered
+  with its package, and the company still asks LM Studio for
+  ``ternary-bonsai-2.5-27b`` with a 16,384 window and no MiniMax key.
+
+### 11.44.4 WHAT IS STILL OPEN
+
+1. **THE SPEND FLOOR AND THE PORT ARE STILL CHECKED AT DISPATCH, NOT AT
+   PICKING.** A company that is running but over its spend floor is
+   still offered, and is still refused (402). The browser cannot know
+   the spend floor, and pretending it can would be a lie.
+2. **THE IMPORT DEFECT IS STILL OPEN** (that is §11.43.2): nothing in
+   the product checks that a deliverable can be imported, and the
+   round-3 package the customer already has cannot.
+3. **THE ROUND-3 PACKAGE IS STILL THE PACKAGE THE CUSTOMER HAS.** This
+   release fixes what the selector OFFERS. It does not un-ship what has
+   already shipped.
