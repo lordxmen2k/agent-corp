@@ -20354,6 +20354,66 @@ answers its own question.
 
 **v2.2.359 -- 2026-11-30.**
 
+### 11.32.7 MEASURED
+
+**THE NEVER-DECLINE HALF, ON THE DEPLOYED BUILD, 2026-11-30.** The
+brief was submitted through the product's own route
+(`POST /api/companies/178ad5f5cb64/jobs`) and the job was
+`04c16867-7710-4e04-ad45-ae7e5c895306`.
+
+**Sales answered YELLOW, not red.** The verdict, in its own words:
+
+> In scope and clearly product-lead aligned (a dashboard with real data
+> behind it is exactly our wheelhouse), but the Yahoo Finance data layer
+> is the real risk worth flagging
+
+**The CFO quoted a price.** $1,200 real, ~$0.05 virtual: "feasible,
+single-screen web app, using Yahoo Finance's free query API (no paid
+key needed)". **NOTHING REFUSED THE JOB.**
+
+The company itself was switched through the product's own API
+(`PATCH /api/companies/{id}`): **Northwind Studio became Northwind
+Labs** -- `software_studio`, "We build software and apps." -- with
+`policy.never_decline` on, and the company restarted and reported
+healthy (`{"status":"ok","company_id":"178ad5f5cb64","name":"Northwind
+Labs"}`).
+
+What the job did NEXT was not a refusal: it was the plan naming
+folders. That is §11.33.
+
+### 11.33.7 MEASURED
+
+**THE PLAN NAMED FOLDERS, AND EVERY PART OF THE PRODUCT TOLD THE
+TRUTH ABOUT IT.** The same job, `04c16867`. The COO planned five real
+software pieces, and **four of the five `output_path`s were FOLDERS**:
+`jobs/04c16867-.../server`, `.../frontend`, `.../tests`,
+`.../packaging`. The Integrator's was `.../README.md`.
+
+One worker got through and wrote a 2,244-byte file named `frontend`
+containing the page's HTML -- a page that loads `styles.css`, `app.js`
+and `vendor/plotly.min.js`: three files no piece owned and no worker
+would ever write. The kernel packaged it (`deliverable.zip`, one file),
+because the packaging piece was the one that was a real file.
+
+**THE QC CAUGHT IT BY NAME:**
+
+> Only 1 of 4 required files is in the set ... styles.css, app.js, and
+> vendor/plotly.min.js were never written ... Rebuild the deliverable as
+> a set of all four files.
+
+The four folder pieces stayed `running`, and a running piece counts as
+"still working", so the job could not move: the CEO asked the COO to
+re-plan and the plan could not be re-opened. The job was retired
+through the product's own route (`POST
+/api/companies/178ad5f5cb64/jobs/04c16867.../retire` -> 200).
+
+**THE END-TO-END MEASUREMENT OF THE FIX WAS BLOCKED, AND THE BLOCKER
+WAS MEASURED.** The same brief, run again (job `5804c65b`), never got
+a plan at all -- not because of the rule, but because the planner's
+request did not fit the operator's local model server: 4,410 tokens
+against a 4,096-token window. That is §11.34, and it is why the
+planner's window is the operator's business and not the kernel's.
+
 ### 11.34.1 THE MEASUREMENT
 
 Northwind Labs was asked to build a stock dashboard -- the same brief
@@ -20518,13 +20578,12 @@ On this tree: 20 passed.
 
 ### 11.34.6 WHAT IS STILL OPEN
 
-1. **THE PLANNER STILL NEEDS MORE ROOM THAN 4,096 TOKENS.** With the
-   compact roster the COO's request is 3,297 tokens -- and the answer
-   has to fit in what is left, and the answer is a plan: several pieces
-   with their specs. The measurement above is a fact about the
-   operator's server, and the operator's server is their call: the
-   planner needs a window of 8,192 or more to plan a multi-file app
-   with room to answer.
+1. **THE PLANNER STILL NEEDS MORE ROOM THAN 4,096 TOKENS.** Measured on
+   the deployed build: the fitted request is 3,497 prompt tokens, which
+   leaves 599 tokens for the answer -- and the answer is a plan, several
+   pieces with their specs, 900-1,400 tokens of tool-call JSON. The
+   operator's server is their call; the planner needs a window of 8,192
+   or more to plan a multi-file app with room to answer.
 2. **A PARKED JOB IS RESUMED EVERY SIXTY SECONDS.** The park stops the
    fifteen-second auto-delegation spin, and the parked-resume loop
    still wakes the job once a minute to try again. That is the right
@@ -20537,4 +20596,51 @@ On this tree: 20 passed.
    live dashboard job instead ("model said 5ba89a57, CEO is working on
    5804c65b; using the current task"). It is not part of this release.
 4. **THE v2.2.354 AFTER-COLUMN MEASUREMENT IS STILL 1 OF 9 BRIEFS.**
+
+### 11.34.7 MEASURED
+
+**ON THE DEPLOYED v2.2.359 BUILD, 2026-11-30.** The brief was submitted
+again through the product's own route; the job was
+`e51101dd-ccc8-4c00-9dd7-40b285d17fb2`. The company booted with the
+new kernel, and the company log says what happened, in the kernel's own
+words:
+
+    09:45:08 WARNING the request did not fit the provider's 4096-token
+    window (it was 5620 tokens); the prompt was refitted and the call
+    retried
+    09:45:08 WARNING the request did not fit the provider's 4096-token
+    window (it was 4532 tokens); the prompt was refitted and the call
+    retried
+
+**THE REFUSAL IS GONE.** Before the fix, the same server refused the
+planner's turn for hours, the kernel called it an invalid request, and
+the next turn sent the same too-big request again. Now: the kernel
+READS the window out of the refusal, fits the request to it, and sends
+it again -- twice, because the first refit was still a little too big
+and the ratio it had measured was not yet the true one. The third
+request was ACCEPTED.
+
+**AND THE PROMPT NOW FITS.** Measured against the server's own counter,
+on the deployed build: the fitted COO prompt is 10,321 characters and
+**2,533 prompt tokens**; with the COO's five tools the request is
+**3,497 prompt tokens**. The full, unfitted prompt was 3,446 tokens on
+its own, and the whole unfitted request was 4,410.
+
+**BUT THE ANSWER IS CUT OFF.** The window is 4,096 tokens and the
+fitted request takes 3,497 of them, so **599 tokens are left for the
+answer** -- and a five-piece plan is 900-1,400 tokens of tool-call
+JSON. The log says it plainly, four times:
+
+    09:45:23 WARNING COO: the model response was cut off by the output
+    token limit (truncation 1)
+
+The job stayed in `coo_assigned` with 0 pieces and 0 files, and was
+retired through the product's own route.
+
+**WHAT THIS MEASURES, PRECISELY.** The kernel's half is DONE and
+measured: the provider's real window is read, the request is fitted to
+it, the refusal is retried instead of being called invalid, and the
+prompt is built to fit. What is left is the operator's window, and the
+number that decides it: **at 4,096 the fitted request leaves 599 tokens
+and a plan needs 900-1,400; at 8,192 the same request leaves ~4,487.**
 

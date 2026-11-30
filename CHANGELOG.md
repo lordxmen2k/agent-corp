@@ -4696,11 +4696,21 @@ same 4,410 tokens went on the wire again. **The refusal carried
   job's request does not fit it" -- so it stops spinning and the
   customer can read what is wrong.
 
-**THE PLANNER STILL NEEDS MORE ROOM THAN 4,096 TOKENS.** With the
-compact roster the COO's request is 3,297 tokens, and the answer has
-to fit in what is left -- and the answer is a plan. The operator's
-server is their call; the planner needs 8,192 or more to plan a
-multi-file app with room to answer.
+**MEASURED, ON THE DEPLOYED BUILD (job `e51101dd`).** The kernel was
+refused for size twice -- "the request did not fit the provider's
+4096-token window (it was 5620 tokens); the prompt was refitted and the
+call retried" -- and the third request was ACCEPTED. **The refusal is
+gone.** Measured against the server's own counter, the fitted COO
+prompt is 2,533 prompt tokens and the fitted request 3,497 -- so the
+window leaves **599 tokens for the answer**, and a five-piece plan is
+900-1,400 tokens of tool-call JSON: "the model response was cut off by
+the output token limit (truncation 1)". The job was retired through the
+product's own route.
+
+**THE PLANNER STILL NEEDS MORE ROOM THAN 4,096 TOKENS.** The fitted
+request takes 3,497 of the window's 4,096 tokens, which leaves 599 for
+an answer that needs 900-1,400. The operator's server is their call; at
+8,192 the same request leaves ~4,487 tokens, which is enough.
 
 **TESTS.** `agentkernel/tests/test_v2359_the_request_must_fit_the_provider.py`
 (20). On the old tree: **11 failed / 0 errors** -- every failure an
@@ -4769,6 +4779,22 @@ the old tree's own behaviour is in the failure output: the folder-shaped
 plan was accepted and DISPATCHED (`state=RUNNING`,
 `output_path: 'jobs/task-1/frontend'`). On this tree: 18 passed.
 
+**MEASURED, ON THE DEPLOYED BUILD (job `04c16867`).** The COO planned five
+real software pieces and **four of the five `output_path`s were FOLDERS**:
+`.../server`, `.../frontend`, `.../tests`, `.../packaging`. One worker wrote
+a 2,244-byte file named `frontend` containing a page that loads
+`styles.css`, `app.js` and `vendor/plotly.min.js` -- three files no piece
+owned. The kernel packaged it (`deliverable.zip`, one file). **The QC caught
+it by name:** "Only 1 of 4 required files is in the set ... styles.css,
+app.js, and vendor/plotly.min.js were never written". The four folder
+pieces stayed `running`, so the job could not move, and it was retired
+through the product's own route.
+
+The end-to-end measurement of the FIX was blocked, and the blocker was
+measured: the same brief, run again (`5804c65b`), never got a plan because
+the planner's request was 4,410 tokens against a 4,096-token window. That is
+v2.2.359.
+
 ## v2.2.357 -- A COMPANY THAT NEVER DECLINES -- 2026-11-30
 
 **THE OWNER'S BRIEF: "THE COMPANY NEEDS TO BUILD ANY KIND OF SOFTWARE OR
@@ -4823,6 +4849,16 @@ policy LIVE -- the company does not have to be recreated to pick it up.
 **9 failed / 0 errors (kernel), 10 failed / 0 errors (control plane),
 2 failed / 0 errors (dashboard)** -- every failure an ASSERTION. On this
 tree: all green.
+
+**MEASURED, ON THE DEPLOYED BUILD (job `04c16867`).** Sales answered
+**YELLOW**, not red: "In scope and clearly product-lead aligned (a dashboard
+with real data behind it is exactly our wheelhouse), but the Yahoo Finance
+data layer is the real risk worth flagging". The CFO quoted **$1,200 real /
+~$0.05 virtual**: "feasible, single-screen web app, using Yahoo Finance's
+free query API (no paid key needed)". **Nothing refused the job.** The
+company was switched through the product's own API -- Northwind Studio became
+**Northwind Labs** (`software_studio`, "We build software and apps.") with
+`policy.never_decline` on -- and reported healthy.
 
 ## v2.2.354 -- A DOCUMENT JOB HAS ONE OWNER, AND A REFUSAL NAMES THE FILE -- 2026-11-25
 
