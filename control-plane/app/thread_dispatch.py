@@ -273,6 +273,45 @@ def _stripped_pick_legacy_company(s: Any, sector: str | None) -> Company | None:
     return None
 
 
+def _the_company_the_customer_named(s: Any, named_company_id: str,
+                                    sector: str | None) -> Company | None:
+    """The company the customer named, or the one the product picks.
+
+    v2.2.371. A thread that names a company MEANS it. The name is
+    honoured, or the dispatch is REFUSED with the reason.
+
+    The rule this exists for: doing the work in a DIFFERENT company
+    than the one that was asked for is the one thing a selector must
+    never do. The work would land in the wrong volume, under the wrong
+    company's keys, and the customer would be told nothing. So a named
+    company that cannot take the work is REFUSED, with the reason, and
+    the customer picks another one.
+
+    The gates are the ones the automatic pick already uses: the company
+    must be alive, its port must answer, and it must be over its spend
+    floor.
+    """
+    if not named_company_id:
+        return _stripped_pick_legacy_company(s, sector)
+    company = s.query(Company).filter(Company.id == named_company_id).first()
+    if company is None:
+        raise HTTPException(
+            409, "the company you selected is not on file")
+    if company.status not in ("running", "starting"):
+        raise HTTPException(
+            409, f"the company you selected ({company.name}) is not running")
+    if not _is_port_alive(company.container_port):
+        raise HTTPException(
+            409, f"the company you selected ({company.name}) is not answering")
+    decision = budget_gate.evaluate(company.id, session=s)
+    if decision["blocked"]:
+        raise HTTPException(
+            402,
+            f"the company you selected ({company.name}) cannot take this "
+            f"work: {decision['reason']}")
+    return company
+
+
 def dispatch_thread_via_bot(thread_id: str) -> dict:
     """Forward a v2 thread to the chosen legacy company's runtime."""
     with make_bot_session() as s:
@@ -289,15 +328,32 @@ def dispatch_thread_via_bot(thread_id: str) -> dict:
                 "dispatched again",
             )
         # Pick the chief_of_staff Bot, or the first assigned Bot.
-        assigned = t.assigned_bots or []
-        if assigned:
-            bot = s.query(Bot).filter_by(id=assigned[0]).first()
+        assigned = [str(a or "") for a in (t.assigned_bots or [])]
+        # v2.2.371. THE COMPANY THE CUSTOMER NAMED.
+        #
+        # A thread can name the company that must do the work with the
+        # marker "legacy:<company_id>". This module already WROTE that
+        # marker (the thread records the company that ran the job), and
+        # the dashboard, the spend gate and the pollers all READ it --
+        # but the dispatcher never did. So the company was chosen by a
+        # name-prefix rule over the sector, and the customer's choice
+        # was a decoration on the thread.
+        named_company_id = ""
+        for entry in assigned:
+            if entry.startswith("legacy:"):
+                named_company_id = entry[len("legacy:"):].strip()
+                break
+        # The BOT is a different thing from the COMPANY, so the marker
+        # is not a bot: the sector comes from the first real bot.
+        bot_entries = [e for e in assigned if not e.startswith("legacy:")]
+        if bot_entries:
+            bot = s.query(Bot).filter_by(id=bot_entries[0]).first()
         else:
             bot = s.query(Bot).filter_by(kind="chief_of_staff", enabled=True).first()
         bot_sector = bot.sector if bot else "generalist"
 
     with make_session() as s:
-        legacy = _stripped_pick_legacy_company(s, bot_sector)
+        legacy = _the_company_the_customer_named(s, named_company_id, bot_sector)
         if not legacy:
             raise HTTPException(503, "no running company runtime available")
         base = legacy.base_url or f"http://localhost:{legacy.container_port}"
@@ -373,7 +429,12 @@ def dispatch_thread_via_bot(thread_id: str) -> dict:
     # Persist the legacy_job_id back onto the thread.
     with make_bot_session() as s:
         t = s.query(Thread).filter_by(id=thread_id).first()
-        t.assigned_bots = (t.assigned_bots or []) + [f"legacy:{legacy.id}"]
+        # ONE marker, always: this thread's company. A thread that
+        # already named a company keeps THAT name -- the name is now
+        # the instruction, not only the record.
+        bots = [str(b or "") for b in (t.assigned_bots or [])
+                if not str(b or "").startswith("legacy:")]
+        t.assigned_bots = bots + [f"legacy:{legacy.id}"]
         # v2.1: persist legacy_job_id on the row so poll_thread
         # can look up the exact task instead of guessing via title.
         # _apply_lightweight_migrations adds the column on first boot.
@@ -884,6 +945,10 @@ def poll_thread(thread_id: str) -> dict:
     return {
         "thread_id": thread_id,
         "legacy_company_id": legacy_id,
+        # v2.2.371. The NAME of the company doing the work. The id was
+        # here, and an id is not a thing a person reads: the job record
+        # has to say WHICH company is doing the job.
+        "legacy_company_name": (legacy.name if legacy else ""),
         "legacy_task_id": legacy_task_id,
         "legacy_task_state": legacy_task_state,
         "live": True,

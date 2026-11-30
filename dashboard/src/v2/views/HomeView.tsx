@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, Bot, Thread, ThinkingMode, Skill, Approval } from "../lib/api";
+import { api, Bot, Company, Thread, ThinkingMode, Skill, Approval } from "../lib/api";
 import { DEFAULT_QUALITY_BAR, formatBar, qualityBarValue } from "../lib/score";
 import {
   Attachment,
@@ -37,6 +37,9 @@ export function homeJobBody(fields: {
   qualityBar: string | number;
   attachments?: Attachment[];
   deliverableFiles?: string;
+  // v2.2.371. THE COMPANY THAT WILL DO THE WORK. Empty means the
+  // product picks one (the automatic route).
+  company?: string;
 }): {
   title: string;
   brief: string;
@@ -77,6 +80,14 @@ export function homeJobBody(fields: {
     body.deliverable_filename = spec.entry;
   }
   if (fields.assignedTo) body.assigned_bots = [fields.assignedTo];
+  // v2.2.371. The company the customer picked travels as the marker the
+  // dispatcher reads: "legacy:<company_id>". It is the SAME marker the
+  // thread already carries to say which company ran the job, so the
+  // selection and the record are one thing.
+  const company = (fields.company || "").trim();
+  if (company) {
+    body.assigned_bots = [...(body.assigned_bots || []), `legacy:${company}`];
+  }
   if (fields.thinking !== "auto") body.thinking_mode_override = fields.thinking;
   return body;
 }
@@ -137,6 +148,10 @@ function describeLiveAction(thread: Thread): string {
 export function HomeView() {
   const [bots, setBots] = useState<Bot[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
+  // v2.2.371. THE COMPANY THAT WILL DO THE WORK. "" = the product
+  // picks one (the automatic route, which is the default).
+  const [companies, setCompanies] = useState<Company[]>([]);
+  const [company, setCompany] = useState<string>("");
   const [brief, setBrief] = useState("");
   const [assignedTo, setAssignedTo] = useState<string>("");  // "" = Chief of Staff auto-route
   const [thinking, setThinking] = useState<ThinkingMode | "auto">("auto");
@@ -159,11 +174,12 @@ export function HomeView() {
 
   const refresh = async () => {
     try {
-      const [t, b, sk, ap] = await Promise.all([
+      const [t, b, sk, ap, co] = await Promise.all([
         api.listThreads(),
         api.listBots(),
         api.listSkills(),
         api.listApprovals("pending"),
+        api.listCompanies().catch(() => ({ companies: [] as Company[] })),
       ]);
       // Sort threads by updated_at desc, take latest 12
       const sorted = [...t.threads].sort((a, b) => b.updated_at - a.updated_at).slice(0, 12);
@@ -180,6 +196,7 @@ export function HomeView() {
       );
       setThreads(hydrated.concat(sorted.slice(6)));
       setBots(b.bots);
+      setCompanies(co.companies || []);
       setSkills(sk.skills);
       setApprovals(ap.approvals);
     } catch (e: any) {
@@ -264,6 +281,7 @@ export function HomeView() {
         assignedTo,
         thinking,
         qualityBar,
+        company,
         attachments: prepared.attachments,
         deliverableFiles,
       });
@@ -364,6 +382,36 @@ export function HomeView() {
 
         {/* Hero / submit box */}
         <div className="mb-2 text-text-muted text-xs uppercase tracking-widest">New work</div>
+
+        {/* v2.2.371. SELECT COMPANY.
+            A job is done BY a company, so the customer says which one.
+            The default ("Automatic") keeps the product's own routing;
+            a named company is routed to that company, and the job
+            record says which one did the work. */}
+        <div className="mb-4 flex items-center gap-3">
+          <label
+            htmlFor="select-company"
+            className="text-sm text-text-muted shrink-0"
+          >
+            Select Company
+          </label>
+          <select
+            id="select-company"
+            value={company}
+            onChange={(e) => setCompany(e.target.value)}
+            className="bg-card border border-[var(--border)] rounded-lg px-3 py-2 text-sm text-text focus:outline-none"
+            title="Which company does this job"
+          >
+            <option value="">Automatic (the product picks)</option>
+            {companies.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+                {c.tagline ? ` — ${c.tagline}` : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <h1 className="text-3xl font-semibold tracking-tight mb-6">What would you like done?</h1>
 
         <div className="rounded-2xl border border-[var(--border)] bg-card p-5 mb-4">

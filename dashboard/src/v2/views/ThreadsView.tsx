@@ -979,6 +979,12 @@ export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced
       /^legacy:/,
       "",
     );
+  // v2.2.371. The NAME of the company doing the work. The live view
+  // carries it; the thread's own marker carries only the id, and an id
+  // is not a thing a person reads.
+  const companyName = String(
+    (live && (live as any).legacy_company_name) || "",
+  );
 
   const dispatch = async () => {
     setBusy(true);
@@ -1048,6 +1054,15 @@ export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced
         <div className="min-w-0">
           <h2 className="text-2xl font-semibold tracking-tight">{thread.title}</h2>
           <p className="text-sm text-text-muted mt-1.5">{hs.sub}</p>
+          {/* v2.2.371. WHICH COMPANY IS DOING THIS JOB. The customer
+              asked to know, and the answer belongs next to the job's
+              own title -- not buried in a download URL. */}
+          {companyName && (
+            <p className="text-xs text-text-muted mt-1.5">
+              Company:{" "}
+              <span className="text-text">{companyName}</span>
+            </p>
+          )}
         </div>
         <button
           onClick={togglePin}

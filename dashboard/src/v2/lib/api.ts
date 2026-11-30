@@ -20,6 +20,21 @@ export type RoutineSchedule = "cron" | "interval";
 export type PluginKind = "internal" | "mcp";
 export type Capability = "reasoning" | "image" | "video" | "tts" | "asr" | "music" | "voice" | "tool";
 
+// v2.2.371. THE COMPANY. A job is done BY a company, and the customer
+// chooses which one -- so the dashboard has to know them by name.
+export interface Company {
+  id: string;
+  name: string;
+  tagline: string;
+  type: string;
+  status: string;
+  never_decline?: boolean;
+  created_at: number;
+  updated_at: number;
+  container_port: number;
+  base_url?: string;
+}
+
 export interface Bot {
   id: string;
   owner_user_id: string;
@@ -854,6 +869,9 @@ export const api = {
   me: () => http<UserAccount>("/api/v2/users/me"),
   patchMe: (patch: Partial<UserAccount> & { master_api_key?: string | null }) =>
     http<UserAccount>("/api/v2/users/me", { method: "PATCH", body: JSON.stringify(patch) }),
+
+  // v2.2.371. The companies a job can be sent to.
+  listCompanies: () => http<{ companies: Company[] }>("/api/companies"),
 
   // bots
   listBots: () => http<{ bots: Bot[] }>("/api/v2/bots"),
