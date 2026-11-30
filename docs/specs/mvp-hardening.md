@@ -19988,7 +19988,69 @@ error, because a test that cannot load the thing it is testing has to
 say what is missing rather than raise at collection time. On this
 tree: all green.
 
-### 11.31.4 WHAT IS STILL OPEN
+### 11.31.4 MEASURED
+
+**ON THE DEPLOYED v2.2.356 BUILD, 2026-11-30, AGAINST THE REAL
+PROVIDERS.** Every number below was produced by the product's own
+machinery: the connections are the product's own rows, the environment
+is built by `docker_ops` (the function the control plane uses when it
+spawns a company), the chain is composed by
+`agentkernel.provider_chain` (the function the company runtime asks),
+and the calls are made by `RealModelClient` -- the client the agents
+use. The chain that is composed is the operator's own chain, read from
+the Bot table the company reads: `MiniMax-M3.1-Flash`, `MiniMax-M3`,
+`MiniMax-M3-priority`, `MiniMax-M2.7`.
+
+| configuration | the chain a role may use | who answered |
+|---|---|---|
+| both enabled | the four cloud links, and **NO local link** | **the cloud**, 2 s, "ready" |
+| only the cloud enabled | the four cloud links, and **NO local link** | **the cloud**, 1 s, "ready" |
+| only the local enabled -- **the live state** | `custom:<the local model>`, the cloud links GONE | **the local model**, 1 s, "ready" |
+| both enabled, and the cloud's endpoint is dead | the four cloud links, and **NO local link** | **RAISED `APIConnectionError` in 0 s** -- the local model was NOT asked |
+
+**THE LAST ROW IS THE ROW THAT CHANGED.** In v2.2.355 it read "the
+local model answered, 6 s". Now the cloud's endpoint refuses the
+connection, the chain has nothing else to try, and **the failure
+reaches the caller** -- where the agent's own machinery decides what
+it means: a refused key ends the job (v2.2.144), an exhausted window
+parks it (v2.2.145), a transient error is retried and then fails. The
+9B model on the operator's own machine did not answer a job that was
+billed as a cloud job, and nobody was told.
+
+**THE CLOUD CONNECTION IS OFF, AND STAYS OFF.** The product's own rows
+say so: `minimax: enabled=False`, and `custom: enabled=True` at
+`http://host.docker.internal:58285/v1` serving
+`Ornith-1.5-9B-Q6_K.gguf`. The control plane's own environment still
+carries the deployment's `MINIMAX_API_KEY` (125 chars) -- the company
+does not, because a DISABLED connection contributes nothing to a
+company's environment (v2.2.355).
+
+**THE DELIVERY, END TO END.** Three live company processes were read
+out of `/proc` while they ran, and every one of them carried
+`CUSTOM_API_KEY` (43 chars), `CUSTOM_BASE_URL` and
+`CUSTOM_PROBE_MODEL`, and **no `MINIMAX_API_KEY` at all**. The chain
+each of them composes is the local link ALONE, and the role talks to
+the local model.
+
+**AND THE LOCAL MODEL ANSWERS, FROM INSIDE THE CONTAINER, ON THE PATH
+THE COMPANY USES.** 3 s, `finish_reason=stop`, "ready" -- through the
+connection's own key, with the product's own `RealModelClient`.
+
+**A FINDING WORTH KEEPING.** One live company's config still names
+`custom:Ternary-Bonsai-2-27B-Q2_0.gguf` -- the model its operator's
+server served before it was changed. The local server answers THAT
+name too (1 s, "ready"), because LM Studio serves the model it has
+loaded whatever the id in the request. So a stale model id is not a
+dead link on this wire, and no company is broken by it. **ASKED, THEN
+ANSWERED, NOT ASSUMED.**
+
+**THE BUILD.** `docker compose build` + `up -d` on the committed tree;
+`scripts/check_drift.py` -> **ALL FILES IN SYNC** (64 files); the
+running container carries v2.2.356 (`A REPLACEMENT, NOT A FALLBACK` in
+`provider_chain.py`, `primary=model` in `model_client.py`,
+`primary=preferred` in the company's `main.py`).
+
+### 11.31.5 WHAT IS STILL OPEN
 
 1. **THE LOCAL MODEL IS A NINTH-BILLION-PARAMETER MODEL, AND NOW IT IS
    NOT A BACKSTOP.** With the cloud off, the local model IS the company.

@@ -4586,6 +4586,48 @@ explicitly, so the live product runs on the local model and the
 MiniMax connection is not switched back on.
 
 
+**MEASURED -- ON THE DEPLOYED v2.2.356 BUILD, AGAINST THE REAL PROVIDERS.**
+Every number was produced by the product's own machinery: the
+connections are the product's own rows, the environment is built by
+`docker_ops`, the chain is composed by `agentkernel.provider_chain`,
+and the calls are made by `RealModelClient`. The chain composed is the
+operator's own chain, read from the Bot table the company reads.
+
+  both enabled             -> MiniMax-M3.1-Flash, MiniMax-M3,
+                               MiniMax-M3-priority, MiniMax-M2.7,
+                               and NO LOCAL LINK
+                           -> THE CLOUD ANSWERED, 2 s, "ready"
+
+  only the cloud enabled   -> the four cloud links, and NO local link
+                           -> THE CLOUD ANSWERED, 1 s, "ready"
+
+  only the local enabled   -> custom:<the local model>, the cloud links
+     (THE LIVE STATE)         GONE
+                           -> THE LOCAL MODEL ANSWERED, 1 s, "ready"
+
+  both enabled, and the    -> the four cloud links, and NO local link
+  cloud's endpoint is dead
+                           -> RAISED APIConnectionError IN 0 s: THE LOCAL
+                              MODEL WAS NOT ASKED
+
+THE LAST ROW IS THE ROW THAT CHANGED. IN v2.2.355 IT READ "THE LOCAL
+MODEL ANSWERED, 6 s". NOW THE FAILURE REACHES THE CALLER, WHERE THE
+AGENT'S OWN MACHINERY DECIDES WHAT IT MEANS: A REFUSED KEY ENDS THE
+JOB, AN EXHAUSTED WINDOW PARKS IT, A TRANSIENT ERROR IS RETRIED AND
+THEN FAILS. THE 9B MODEL ON THE OPERATOR'S OWN MACHINE DID NOT ANSWER A
+JOB THAT WAS BILLED AS A CLOUD JOB.
+
+THE CLOUD CONNECTION IS OFF, AND STAYS OFF -- THE OWNER'S INSTRUCTION.
+THE PRODUCT'S OWN ROWS SAY `minimax: enabled=False` AND `custom:
+enabled=True`. THREE LIVE COMPANY PROCESSES WERE READ OUT OF /proc
+WHILE THEY RAN: EVERY ONE OF THEM CARRIES CUSTOM_API_KEY (43 CHARS),
+CUSTOM_BASE_URL AND CUSTOM_PROBE_MODEL, AND NO MINIMAX_API_KEY AT ALL.
+THE CHAIN EACH OF THEM COMPOSES IS THE LOCAL LINK ALONE.
+
+THE LOCAL MODEL ANSWERS FROM INSIDE THE CONTAINER, ON THE PATH THE
+COMPANY USES: 3 s, finish_reason=stop, "ready", THROUGH THE
+CONNECTION'S OWN KEY.
+
 **TESTS.** `agentkernel/tests/test_v2356_the_local_wire_is_a_replacement.py`
 (13 checks) and
 `company-image/tests/test_v2356_the_local_wire_is_a_replacement.py` (5),
