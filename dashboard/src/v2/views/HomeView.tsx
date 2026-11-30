@@ -145,12 +145,37 @@ function describeLiveAction(thread: Thread): string {
   return last.action;
 }
 
-export function HomeView() {
+/**
+ * v2.2.372. THE COMPANIES THAT CAN TAKE THE WORK.
+ *
+ * The company's registry holds every company it has ever run -- the
+ * running ones and the superseded, stopped and failed ones. A selector
+ * that offers a company that is not running offers the customer a choice
+ * the product will REFUSE (409, "the company you selected (...) is not
+ * running"). The refusal is right -- the work must not be done
+ * somewhere else without saying so -- but the customer should not have
+ * been offered it in the first place.
+ *
+ * This is the ONE reader of "can this company take the work" for the
+ * selector. The dispatcher keeps its own gates (the port must answer,
+ * the spend floor must not be crossed); those cannot be known here, and
+ * they are checked there.
+ */
+export function theCompaniesThatCanTakeTheWork(companies: Company[]): Company[] {
+  return companies.filter(
+    (c) => c.status === "running" || c.status === "starting",
+  );
+}
+
+export function HomeView(props: { companies?: Company[] } = {}) {
   const [bots, setBots] = useState<Bot[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
   // v2.2.371. THE COMPANY THAT WILL DO THE WORK. "" = the product
   // picks one (the automatic route, which is the default).
-  const [companies, setCompanies] = useState<Company[]>([]);
+  // v2.2.372. The list may be SEEDED (a caller that already knows the
+  // companies), and the selector only ever OFFERS the ones that can
+  // take the work -- see theCompaniesThatCanTakeTheWork.
+  const [companies, setCompanies] = useState<Company[]>(props.companies ?? []);
   const [company, setCompany] = useState<string>("");
   const [brief, setBrief] = useState("");
   const [assignedTo, setAssignedTo] = useState<string>("");  // "" = Chief of Staff auto-route
@@ -403,7 +428,7 @@ export function HomeView() {
             title="Which company does this job"
           >
             <option value="">Automatic (the product picks)</option>
-            {companies.map((c) => (
+            {theCompaniesThatCanTakeTheWork(companies).map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
                 {c.tagline ? ` — ${c.tagline}` : ""}

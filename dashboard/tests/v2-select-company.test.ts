@@ -1,5 +1,5 @@
 /**
- * THE COMPANY THE CUSTOMER NAMED. (v2.2.371)
+ * THE COMPANY THE CUSTOMER NAMED. (v2.2.371, and v2.2.372)
  *
  * The operator asked for it in their own words:
  *
@@ -17,6 +17,10 @@
  * 2. THE SELECTION IS CARRIED. The body the Home page sends names the
  *    company, with the marker the dispatcher reads.
  * 3. THE JOB RECORD SAYS WHICH COMPANY IS DOING THE JOB.
+ * 4. v2.2.372. THE SELECTION OFFERS ONLY THE COMPANIES THAT CAN TAKE
+ *    THE WORK. The registry holds every company the company has ever
+ *    run; offering a superseded one is offering a choice the product
+ *    will refuse.
  *
  * Every check drives the real components, rendered to static markup
  * with react-dom/server -- no browser, no DOM. The TSX is bundled with
@@ -98,8 +102,14 @@ async function loadHome(): Promise<any> {
   }
 }
 
-/** The Home page, as a customer sees it. */
-function renderHome(home: any): string {
+/**
+ * The Home page, as a customer sees it.
+ *
+ * v2.2.372: the companies may be SEEDED, so the selector can be shown
+ * the registry it has to choose from. Without a seed the page renders
+ * the empty state, exactly as it does before its first refresh.
+ */
+function renderHome(home: any, companies?: any[]): string {
   const realError = console.error;
   console.error = () => {};
   try {
@@ -107,7 +117,7 @@ function renderHome(home: any): string {
       React.createElement(
         home.MemoryRouter,
         null,
-        React.createElement(home.HomeView),
+        React.createElement(home.HomeView, { companies } as any),
       ),
     );
   } finally {
@@ -183,6 +193,35 @@ test("no selection means the product picks, exactly as before", async () => {
     !bots.some((b) => b.startsWith("legacy:")),
     "a customer who names no company gets the automatic route, not an " +
     "empty company that does not exist");
+});
+
+test("the selector offers only the companies that can take the work", async () => {
+  const home = await loadHome();
+  const markup = renderHome(home, [
+    { id: "co-live", name: "Northwind Labs", tagline: "", status: "running" },
+    { id: "co-starting", name: "Local Model Studio", tagline: "", status: "starting" },
+    { id: "co-ghost", name: "Ghost Corp", tagline: "", status: "superseded" },
+    { id: "co-dead", name: "Dead Corp", tagline: "", status: "stopped" },
+  ]);
+  const text = textOf(markup);
+  assert.ok(
+    text.includes("Northwind Labs"),
+    "a company that is running is what the customer is being offered: the " +
+    "selector has to show it, or the control is decoration again");
+  assert.ok(
+    text.includes("Local Model Studio"),
+    "a company that is starting is on its way up and can still take the work");
+  assert.ok(
+    !text.includes("Ghost Corp"),
+    "a superseded company cannot take the work, so offering it is offering " +
+    "a choice the product will refuse");
+  assert.ok(
+    !text.includes("Dead Corp"),
+    "and a stopped company cannot either");
+  assert.ok(
+    text.includes("Automatic"),
+    "the automatic route is still the default: the product picks, exactly " +
+    "as it did before the customer had a choice");
 });
 
 // ---- THE JOB RECORD -------------------------------------------------------
