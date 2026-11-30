@@ -1475,6 +1475,29 @@ class MessageBus:
                                 owed = []
                             if owed and not contract_missing:
                                 workspace_files_for_task = owed
+                            elif owed:
+                                # v2.2.364. THE GATE SAYS WHAT THE JOB OWES.
+                                #
+                                # The old line -- "no subtasks and no workspace
+                                # files" -- was TRUE and useless: a job that
+                                # owes six files and has none of them looks
+                                # exactly like a job that owes nothing, and
+                                # the operator's next question is always the
+                                # same: "what does it owe?".
+                                #
+                                # Measured on the deployed v2.2.363 build,
+                                # 2026-11-30: the live job ba9706e8 was
+                                # skipped every 15 seconds with that line
+                                # and nothing else. The gate knew the
+                                # contract names six files and five of them
+                                # are missing. It did not say so.
+                                log.info(
+                                    "auto-deliver: task %s (%s) owes %d file(s) "
+                                    "and %d of them are missing (%s); skipping",
+                                    t["id"][:8], t.get("title", "")[:30],
+                                    len(owed), len(contract_missing),
+                                    ", ".join(str(m) for m in contract_missing[:8]))
+                                continue
                         if not workspace_files_for_task:
                             log.info(
                                 "auto-deliver: task %s (%s) — no subtasks and no workspace files; skipping",

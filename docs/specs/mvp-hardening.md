@@ -21077,3 +21077,54 @@ still ships the one file it owes.
    to build and a 4,096 window, that is the hard part.
 3. **THE PROVIDER IS STILL STARVED** (that is §11.37.5).
 4. **THE WINDOW IS STILL 4,096** (that is §11.36.5).
+
+## 11.39 THE GATE SAYS WHAT THE JOB OWES
+
+### 11.39.1 WHAT THE LIVE COMPANY SAID
+
+The v2.2.363 gate did the right thing with the live stock-dashboard job
+(ba9706e8): the brief names six files, the job had none of them, and
+the job was not shipped. Every 15 seconds the log said:
+
+    auto-deliver: task ba9706e8 (Build a stock dashboard) — no subtasks
+    and no workspace files; skipping
+
+### 11.39.2 THE DEFECT: A REFUSAL WITHOUT A REASON
+
+The line is TRUE and useless. A job that owes six files and has none of
+them looks exactly like a job that owes nothing -- and the operator's
+next question is always the same: "what does it owe?".
+
+The gate knew. The contract names six files, and the gate's own reader
+listed the missing ones. The LOG had neither. So the person reading the
+log had to go and ask the product what the job owed, instead of the
+product saying it at the moment it refused.
+
+### 11.39.3 THE RULE
+
+**THE GATE THAT REFUSES TO SHIP NAMES THE FILES IT IS WAITING FOR.**
+
+The refusal says how many files the job owes, how many of them are
+missing, and which ones. A job with no file contract keeps the old
+line, because there is nothing to name.
+
+### 11.39.4 THE TESTS
+
+`agentkernel/tests/test_v2364_the_gate_says_what_the_job_owes.py`
+(3 checks).
+
+**On the old tree: 2 failed / 0 errors** -- every failure an ASSERTION,
+and the old tree's own line is in the failure output.
+
+On this tree: 3 passed. The check that passes on both trees is the one
+that must NOT change: a job that owes no file keeps the old message.
+
+### 11.39.5 WHAT IS STILL OPEN
+
+1. **THE PLAN STILL HAS NOT LANDED.** The gate is now honest about what
+   the job is owed, and the answer is: six files, none of them, and no
+   plan. The reader makes the kernel know what the job owes; it does not
+   make the COO write the plan -- and on a 4,096 window the plan does
+   not fit (that is §11.36.5).
+2. **THE PROVIDER IS STILL STARVED** (that is §11.37.5).
+3. **THE WINDOW IS STILL 4,096** (that is §11.36.5).

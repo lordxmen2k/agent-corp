@@ -4635,6 +4635,37 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## v2.2.364 -- THE GATE SAYS WHAT THE JOB OWES -- 2026-11-30
+
+**THE REFUSAL WAS TRUE AND USELESS.** The v2.2.363 gate is right: it did
+not ship the live stock-dashboard job (ba9706e8) with none of its six
+files. But every 15 seconds it said only this:
+
+    auto-deliver: task ba9706e8 (Build a stock dashboard) — no subtasks
+    and no workspace files; skipping
+
+A job that owes six files and has none of them looks EXACTLY like a job
+that owes nothing. The operator's next question is always the same --
+"what does it owe?" -- and the gate, which knew the answer, did not say
+it. The reader had the contract; the gate had the missing list; the LOG
+had neither.
+
+**THE GATE THAT REFUSES TO SHIP NAMES THE FILES IT IS WAITING FOR.** It
+now says how many files the job owes, how many of them are missing, and
+which ones:
+
+    auto-deliver: task ba9706e8 (Build a stock dashboard) owes 6 file(s)
+    and 6 of them are missing (data/fetcher.py, server/main.py,
+    frontend/index.html, ...); skipping
+
+**TESTS.** `agentkernel/tests/test_v2364_the_gate_says_what_the_job_owes.py`
+(3). On the old tree: **2 failed / 0 errors** -- every failure an
+ASSERTION. On this tree: 3 passed.
+
+Still open, and stated in the spec: the plan has still not landed, so
+the job is still owed its six files -- and the operator's window and
+concurrency choices are still the reason.
+
 ## v2.2.363 -- A BRIEF THAT NAMES ITS FILES IN ITS OWN WORDS OWES THOSE FILES -- 2026-11-30
 
 **THE CUSTOMER WAS TOLD THE STOCK DASHBOARD SHIPPED. WHAT SHIPPED WAS A
