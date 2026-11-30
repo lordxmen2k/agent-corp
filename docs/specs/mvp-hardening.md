@@ -21128,3 +21128,124 @@ that must NOT change: a job that owes no file keeps the old message.
    not fit (that is §11.36.5).
 2. **THE PROVIDER IS STILL STARVED** (that is §11.37.5).
 3. **THE WINDOW IS STILL 4,096** (that is §11.36.5).
+
+## 11.40 A FACT ABOUT A MODEL IS FILED UNDER THAT MODEL
+
+### 11.40.1 THE MEASUREMENT THAT SETTLES THE WINDOW
+
+The COO's own plan request for the live stock-dashboard job
+(ba9706e8) -- built by the deployed kernel, with the live company
+profile, the live 14-role roster and the live tool schemas -- was
+replayed on BOTH of the operator's local servers on 2026-11-30.
+
+On the company's own server (`:1234`, LM Studio, `ornith-1.5-9b`, a
+4,096-token window):
+
+    prompt_tokens   3,797      (9,564-char prompt + 2,553-char request
+                                + 1,984 chars of tool schema)
+    room              299      (4,096 - 3,797)
+    completion        297      of which 286 were REASONING
+    finish_reason   length
+    tool_calls         0       no plan, no piece, no file
+
+The same request with the reasoning forced off:
+
+    prompt_tokens   3,799
+    room              297
+    completion        294      reasoning 0
+    finish_reason   length
+    tool_calls         0       prose instead of a tool call:
+                                "**Plan:** Build the stock dashboard as a
+                                real product stack -- one file per worker,
+                                integrated by the Integrator."
+
+On the operator's other server (`:8080`, llama.cpp,
+`Qwen_Qwen3-32B-IQ3_XS`, an 8,192-token window), the SAME request:
+
+    prompt_tokens   4,401
+    room            3,791
+    completion      1,047      finish_reason  tool_calls
+    submit_plan      6 pieces -- one per named file:
+                    data/fetcher.py        -> Programmer
+                    server/main.py         -> Programmer
+                    frontend/index.html    -> Designer
+                    frontend/styles.css    -> Designer
+                    tests/test_fetcher.py  -> Programmer
+                    packaging/build.py     -> Programmer
+
+And the worker on the same server, asked for the data layer:
+
+    prompt_tokens   3,680
+    room            4,512
+    completion        934      finish_reason  tool_calls
+    write_file       756 chars of real Python (requests, a User-Agent
+                     header, a timeout, get_quotes() returning
+                     {price, change, percent_change, currency})
+
+**CONCLUSION, MEASURED: the 4,096 window cannot host this work; the
+8,192 window can.** Which server the company uses is the operator's
+call -- the kernel does not choose a server.
+
+### 11.40.2 THE DEFECT: A FACT FILED UNDER THE SWITCHBOARD
+
+The kernel LEARNS the window a provider names for itself. The server
+counts the tokens of a request that did not fit and says so, and the
+kernel remembers both the window and the chars-per-token ratio of that
+request (that is v2.2.359).
+
+Both were filed under the **provider**. The provider is the operator's
+switchboard -- and both of the operator's local servers are the SAME
+provider (`custom`):
+
+    custom:ornith-1.5-9b          LM Studio, :1234, 4,096 tokens
+    custom:Qwen_Qwen3-32B-IQ3_XS  llama.cpp,  :8080, 8,192 tokens
+
+So the 9B's 4,096-token window became the 32B's window the moment the
+operator plugged the 32B in. The 32B's plan would have been trimmed to
+fit a window that is not its own, and a request that the 8,192 server
+would have accepted would have been refused. The same went for the
+reasoning cost (v2.2.361): how much a model thinks is a fact about
+that model.
+
+### 11.40.3 THE RULE
+
+**A FACT THE PROVIDER STATES ABOUT ITSELF IS A FACT ABOUT THE MODEL
+THAT WAS RUNNING WHEN IT SAID IT.**
+
+The learned window, the learned chars-per-token ratio and the learned
+reasoning cost are filed under the model. The operator's
+`<PROVIDER>_CONTEXT_TOKENS` stays per provider, because that one IS the
+operator's switchboard: it says what the operator believes, and the
+learned value is what the provider proved.
+
+The v2.2.359 rule is unchanged: when the operator's setting and the
+provider's own word disagree, the SMALLER wins -- and that comparison
+is now made per model.
+
+### 11.40.4 THE TESTS
+
+`agentkernel/tests/test_v2365_a_fact_about_a_model_is_filed_under_that_model.py`
+(6 checks).
+
+**On the old tree: 4 failed / 0 errors** -- every failure an
+ASSERTION, and the old tree's own numbers are in the failure output
+("the 32B was given the 9B's 4096-token window").
+
+On this tree: 6 passed. The two checks that pass on both trees are the
+ones that must NOT change: the smaller window still wins for one model,
+and a model the provider has never refused keeps the operator's setting.
+
+### 11.40.5 WHAT IS STILL OPEN
+
+1. **WHICH SERVER THE COMPANY USES IS THE OPERATOR'S CALL.** The
+   measurement in §11.40.1 is the input to that call, not a decision.
+2. **THE END-TO-END RUN ON THE 8,192 SERVER HAS NOT BEEN MADE.** The
+   plan and one file were measured; the whole app, assembled and
+   packaged by the kernel, has not.
+3. **THE CONCURRENCY IS STILL ONE** (`AGENT_PROVIDER_MAX_CONCURRENCY_CUSTOM=1`
+   against a 14-role roster), and the 32B's own plan took 391 s and its
+   first file 286 s. The operator's server has one slot, so this is the
+   operator's call too.
+4. **THE LEARNED WINDOW IS STILL PER PROCESS** -- every deploy forgets
+   it, and the first turn after a deploy is refused until the provider
+   teaches the kernel again.

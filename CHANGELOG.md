@@ -4635,6 +4635,47 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## v2.2.365 -- A FACT ABOUT A MODEL IS FILED UNDER THAT MODEL -- 2026-11-30
+
+**THE MEASUREMENT THAT SETTLES THE WINDOW.** The same production request
+(the COO's own plan request for the live stock-dashboard job, built by the
+deployed kernel with the live company profile and the live 14-role roster)
+was replayed on BOTH of the operator's local servers, on 2026-11-30:
+
+| | `:1234` (LM Studio, 4,096) | `:8080` (llama.cpp, 8,192) |
+|---|---|---|
+| COO plan | 200, `finish_reason=length`, room **299**, 286 of them REASONING, **0 tool calls** | 200, `finish_reason=tool_calls`, room **3,791**, **a complete six-piece plan** |
+| COO plan, reasoning forced off | 200, `finish_reason=length`, room 297, 0 reasoning, prose instead of a tool call | -- |
+| worker writes a file | never reached | 200, `finish_reason=tool_calls`, room **4,512**, **a real `data/fetcher.py`** (756 chars of runnable Python) |
+
+The 4,096 window cannot host this work, and that is now measured twice
+rather than inferred: the planner gets 299 tokens of room and spends 286
+of them thinking, and even with the reasoning forced off it writes prose
+instead of calling `submit_plan`. The 8,192 window produced the whole
+six-piece plan in one call and then a real file.
+
+**THE DEFECT THIS RELEASE FIXES.** The kernel LEARNS the window a provider
+names for itself -- the server counts the tokens of a request that did not
+fit and says so. That fact was filed under the PROVIDER. But both of the
+operator's servers are the same provider (`custom`), so the moment the
+operator plugged the 32B in, the 9B's 4,096-token window became the 32B's
+window, and the 32B's plan would have been trimmed to fit a window that is
+not its own -- and refused. The same went for the reasoning cost.
+
+**THE RULE.** A fact the provider states about ITSELF is a fact about the
+MODEL that was running when it said it. The learned window, the learned
+chars-per-token ratio and the learned reasoning cost are now filed under
+the model. The operator's `<PROVIDER>_CONTEXT_TOKENS` stays where it is:
+per provider, because it is the operator's switchboard.
+
+**TESTS.** `agentkernel/tests/test_v2365_a_fact_about_a_model_is_filed_under_that_model.py`
+(6 checks). On the old tree: **4 failed / 0 errors** -- every failure an
+ASSERTION. On this tree: 6 passed.
+
+Still open, and stated in the spec: which server the company uses is the
+operator's call, and the end-to-end run on the 8,192 server has not been
+made yet.
+
 ## v2.2.364 -- THE GATE SAYS WHAT THE JOB OWES -- 2026-11-30
 
 **THE REFUSAL WAS TRUE AND USELESS.** The v2.2.363 gate is right: it did

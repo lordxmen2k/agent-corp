@@ -110,6 +110,28 @@ def provider_context_tokens(model: str) -> int:
 _LEARNED_WINDOWS: dict[str, dict[str, float]] = {}
 
 
+#: v2.2.365. THE KEY IS THE MODEL, NOT THE PROVIDER.
+#:
+#: The operator runs two local servers -- llama.cpp on :8080 and LM Studio
+#: on :1234 -- and BOTH of them are the same ``custom`` provider. What a
+#: provider says about ITS OWN window is a fact about the MODEL that was
+#: running when it said it: a 9B behind a 4,096-token window says nothing
+#: about the 32B behind an 8,192-token one.
+#:
+#: Measured on the operator's own servers (2026-11-30), the SAME request
+#: on the same provider:
+#:
+#:   custom:ornith-1.5-9b        -> 4,096 tokens, no plan
+#:   custom:Qwen_Qwen3-32B-IQ3_XS -> 8,192 tokens, a complete six-piece plan
+#:
+#: Filed under the provider, the 9B's 4,096 would have been applied to the
+#: 32B the moment the operator plugged it in -- and the 32B's plan would
+#: have been trimmed to fit a window that is not its own, and refused.
+def _model_key(model: str) -> str:
+    """The key a learned fact about this model is filed under."""
+    return str(model or "").strip().lower()
+
+
 def remember_provider_window(model: str, window_tokens: int,
                              request_chars: int = 0,
                              request_tokens: int = 0) -> None:
@@ -119,10 +141,12 @@ def remember_provider_window(model: str, window_tokens: int,
     to measure: it counted the tokens of a request the kernel sent, and
     the kernel knows how many characters that request was.
     """
-    provider = provider_of(model)
-    if not provider or int(window_tokens or 0) <= 0:
+    # v2.2.365. Filed under the MODEL, not the provider: what this model
+    # said about its own window is not a fact about the provider.
+    key = _model_key(model)
+    if not key or int(window_tokens or 0) <= 0:
         return
-    entry = _LEARNED_WINDOWS.setdefault(provider, {})
+    entry = _LEARNED_WINDOWS.setdefault(key, {})
     known = int(entry.get("window") or 0)
     entry["window"] = (int(window_tokens) if not known
                        else min(known, int(window_tokens)))
@@ -142,9 +166,17 @@ def remember_provider_window(model: str, window_tokens: int,
 def forget_provider_window(model: str = "") -> None:
     """What the provider said, forgotten. For tests and for a restart."""
     if model:
-        _LEARNED_WINDOWS.pop(provider_of(model), None)
+        _LEARNED_WINDOWS.pop(_model_key(model), None)
         return
     _LEARNED_WINDOWS.clear()
+
+
+def forget_provider_reasoning(model: str = "") -> None:
+    """What the reasoning cost, forgotten. For tests and for a restart."""
+    if model:
+        _REASONING_COSTS.pop(_model_key(model), None)
+        return
+    _REASONING_COSTS.clear()
 
 
 def provider_window_tokens(model: str) -> int:
@@ -153,11 +185,13 @@ def provider_window_tokens(model: str) -> int:
     ZERO means "nothing is known" -- and then the kernel's own behaviour
     is exactly as it was.
     """
-    provider = provider_of(model)
-    if not provider:
+    key = _model_key(model)
+    if not key:
         return 0
+    # v2.2.365. The operator's SETTING is per provider (the switchboard).
+    # What the provider SAID is per model (the model that was running).
     configured = provider_context_tokens(model)
-    learned = int((_LEARNED_WINDOWS.get(provider) or {}).get("window") or 0)
+    learned = int((_LEARNED_WINDOWS.get(key) or {}).get("window") or 0)
     if configured and learned:
         return min(configured, learned)
     return learned or configured
@@ -170,8 +204,10 @@ def provider_chars_per_token(model: str) -> float:
     itself. A provider that counted the tokens of a real request knows
     more about that request than a constant does.
     """
-    provider = provider_of(model)
-    learned = float((_LEARNED_WINDOWS.get(provider) or {}).get("ratio") or 0.0)
+    key = _model_key(model)
+    if not key:
+        return CHARS_PER_TOKEN
+    learned = float((_LEARNED_WINDOWS.get(key) or {}).get("ratio") or 0.0)
     if learned <= 0:
         return CHARS_PER_TOKEN
     return max(1.0, min(learned, 8.0))
@@ -193,13 +229,18 @@ _REASONING_COSTS: dict[str, int] = {}
 
 
 def remember_provider_reasoning(model: str, tokens: int) -> None:
-    """What the provider said it spent thinking."""
-    provider = provider_of(model)
-    if not provider or int(tokens or 0) <= 0:
+    """What the provider said it spent thinking.
+
+    v2.2.365. Filed under the MODEL, for the same reason the window is:
+    how much a model thinks is a fact about that model, not about the
+    provider it happens to be served by.
+    """
+    key = _model_key(model)
+    if not key or int(tokens or 0) <= 0:
         return
-    known = int(_REASONING_COSTS.get(provider) or 0)
-    _REASONING_COSTS[provider] = (int(tokens) if not known
-                                   else max(known, int(tokens)))
+    known = int(_REASONING_COSTS.get(key) or 0)
+    _REASONING_COSTS[key] = (int(tokens) if not known
+                             else max(known, int(tokens)))
 
 
 def provider_reasoning_tokens(model: str) -> int:
@@ -208,10 +249,10 @@ def provider_reasoning_tokens(model: str) -> int:
     ZERO means "nothing is known": the kernel then behaves exactly as
     it did before.
     """
-    provider = provider_of(model)
-    if not provider:
+    key = _model_key(model)
+    if not key:
         return 0
-    return int(_REASONING_COSTS.get(provider) or 0)
+    return int(_REASONING_COSTS.get(key) or 0)
 
 
 def answer_room_tokens(model: str, request_tokens: int) -> int:
