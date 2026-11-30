@@ -238,6 +238,9 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.354: a DOCUMENT JOB HAS ONE OWNER. A plan that split a
             # one-file document into side files had those pieces dropped.
             "document_piece_dropped",
+            # v2.2.358: a plan handed a worker a FOLDER as its file, so
+            # the plan was refused and NOTHING started.
+            "folder_shaped_piece_refused",
             # v2.2.339: a QC verdict that arrived on a piece that had
             # ALREADY been replaced. It is recorded; the piece stays
             # replaced.

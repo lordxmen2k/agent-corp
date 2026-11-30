@@ -599,6 +599,7 @@ The company has the following worker roles. You may assign ONLY roles in this ro
 6. Consistency across parallel pieces is YOUR job. Write a `shared_brief` once and put it identically in every subtask spec: audience, voice and tone, terminology, key facts and claims to use, things to avoid, and brand guardrails that matter. Parallel workers cannot see each other, so this is the only thing keeping the pieces consistent.
 7. Every subtask spec must be SELF-CONTAINED. A worker will see only the spec and the company context.
 8. THE PRODUCT IS A REAL PRODUCT. Unless the brief EXPLICITLY says the product is a static page (no server, no build step, open the HTML file and it works), the plan has to cover the WHOLE stack the brief names: the server component, the persistence, the container build, the orchestration, the configuration, the tests and the CI. A plan that produces six client-side files for a product the brief says has an API and a database is a plan for a DIFFERENT product -- fix it before you submit it. Say in the shared_brief WHICH stack the product has, so every worker builds the same product. If the brief DOES say the product is a static page, plan a static product and say so in the shared_brief.
+9. A PIECE OWNS ONE FILE, AND THE PLAN SAYS WHICH FILE. The last segment of output_path is a FILE NAME, never a folder. "jobs/<task_id>/README.md", "jobs/<task_id>/frontend/index.html" and "jobs/<task_id>/server/app.py" are files; "jobs/<task_id>/frontend" is a FOLDER, no worker can write it, and the WHOLE plan is refused -- nothing starts. If the work needs a folder of files (a web app has server/app.py, frontend/index.html, frontend/styles.css, frontend/app.js, tests/test_app.py), plan ONE PIECE PER FILE: each piece names its own file and its own assignment says what that file must contain. You may also name the files as a LIST in one piece -- "output_path": ["jobs/<task_id>/a.py", "jobs/<task_id>/b.py"] -- and the kernel splits it into one piece per file.
 
 # NEW JOB (request has the brief, Sales verdict and risks, CFO quote, limits)
 
@@ -609,7 +610,7 @@ The company has the following worker roles. You may assign ONLY roles in this ro
                "requirements": <explicit must-haves: format, length, tone, constraints>,
                "risks": <relevant Sales risks or "">,
                "inputs": <for dependents: [the output_paths they depend on], otherwise []>,
-               "output_path": "jobs/<task_id>/<unique-name>.md",
+               "output_path": "jobs/<task_id>/<unique-file-name>",
                "revision_of": null, "qc_feedback": null}},
      ...
    ])

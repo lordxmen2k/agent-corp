@@ -5108,6 +5108,12 @@ class MessageBus:
             # is dropped by the loader and its count resets on every
             # restart.
             "document_piece_dropped": 0,
+            # v2.2.358: a plan gave a worker a FOLDER as its file. No
+            # worker can produce a folder, so the plan was refused and
+            # nothing started. REGISTERED here for the same reason: an
+            # unregistered counter is dropped by the loader and its count
+            # resets on every restart.
+            "folder_shaped_piece_refused": 0,
             # v2.2.339: a verdict that arrived on a piece that had ALREADY
             # been replaced. It is recorded, and the piece stays replaced.
             "verdict_on_a_dead_branch": 0,

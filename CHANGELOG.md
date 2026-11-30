@@ -4635,6 +4635,66 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## v2.2.358 -- ONE PIECE OWNS ONE FILE, AND THE PLAN SAYS WHICH FILE -- 2026-11-30
+
+**THE JOB WAS NOT REFUSED. IT WAS ACCEPTED, PLANNED, DISPATCHED -- AND IT
+BUILT NOTHING A CUSTOMER COULD USE.** v2.2.357 made Northwind Labs never
+decline a job, and the same brief proved it: job `04c16867` (2026-11-30,
+02:22 host time) was accepted with a **YELLOW** Sales verdict ("In scope and
+clearly product-lead aligned (a dashboard with real data behind it is
+exactly our wheelhouse), but the Yahoo Finance data layer is the real risk
+worth flagging") and a **$1,200 real / ~$0.05 virtual** CFO quote ("feasible,
+single-screen web app, using Yahoo Finance's free query API (no paid key
+needed)"). The COO planned five real software pieces. **NOTHING REFUSED
+IT.**
+
+**THE PLAN NAMED FOLDERS.** Four of the five pieces were handed a FOLDER as
+their file: `jobs/04c16867-.../server`, `.../frontend`, `.../tests`,
+`.../packaging`. The kernel is built around one file per piece -- the worker
+is told ONE path, the QC rules on ONE file, the hand-over gates ONE file --
+so the kernel told the worker the truth in the worst possible way:
+
+    Your piece is ONE FILE and it is NOT on disk yet:
+    jobs/04c16867-.../packaging. Nothing you have run so far produced it.
+
+No worker can produce a directory. The one that got through wrote the page's
+HTML into a FILE named `frontend` -- and that page loads `styles.css`,
+`app.js` and `vendor/plotly.min.js`: three files no piece owned and no
+worker would ever write. The QC caught it by name ("Only 1 of 4 required
+files is in the set"), and the job still could not move: the four folder
+pieces stayed `running`, a running piece counts as "still working", so the
+revision the CEO asked for could not be asked for.
+
+**THE RULE: ONE PIECE OWNS ONE FILE, AND THE PLAN SAYS WHICH FILE.** A plan
+item whose `output_path` names a FOLDER is REFUSED AT PLAN TIME, before a
+single piece is created (`refused: "folder_shaped_piece_path"`, counter
+`folder_shaped_piece_refused`). The refusal names EVERY offending piece --
+a plan is atomic, so naming only the first would cost a turn per mistake --
+and it names the way out: one piece per file, or the files as a LIST in one
+piece, which the kernel splits into one piece per file (v2.2.307).
+
+**THE READER IS NEW, ON PURPOSE.** `paths.piece_owns_a_folder` answers "is
+this a folder ON DISK"; the new `paths.piece_output_path_names_a_folder`
+answers "does this path LOOK like a folder" -- the question a PLAN can be
+refused for. Two questions, two readers. A file that carries no extension
+is still a file: `Dockerfile`, `Makefile`, `LICENSE`, `Procfile`,
+`Caddyfile` and `.gitignore` are named in `paths.EXTENSIONLESS_FILE_NAMES`
+and are never caught -- v2.2.350 learned that the hard way, when a rule that
+caught `Dockerfile` "dropped the pieces that would have fixed them". The job
+folder itself -- the packaging piece's, which the kernel packages itself --
+is not caught either.
+
+**THE PROMPT CARRIES THE RULE TOO.** The COO's rule 9 says it out loud, and
+the plan example is no longer document-shaped: the old one taught
+`jobs/<task_id>/<unique-name>.md`, and every software plan that came back
+wanted a document.
+
+**TESTS.** `agentkernel/tests/test_v2358_one_piece_owns_one_file.py` (18).
+On the old tree: **12 failed / 0 errors** -- every failure an ASSERTION, and
+the old tree's own behaviour is in the failure output: the folder-shaped
+plan was accepted and DISPATCHED (`state=RUNNING`,
+`output_path: 'jobs/task-1/frontend'`). On this tree: 18 passed.
+
 ## v2.2.357 -- A COMPANY THAT NEVER DECLINES -- 2026-11-30
 
 **THE OWNER'S BRIEF: "THE COMPANY NEEDS TO BUILD ANY KIND OF SOFTWARE OR

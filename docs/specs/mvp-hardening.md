@@ -20191,3 +20191,161 @@ collection time. On this tree: all green.
    means the company always TRIES. A brief it cannot build ends as a
    failed attempt, and the customer can see that it was tried -- which
    is a different thing from being refused, and a more honest one.
+
+## 11.33 v2.2.358 -- ONE PIECE OWNS ONE FILE, AND THE PLAN SAYS WHICH FILE
+
+### 11.33.1 THE JOB THAT WAS ACCEPTED, PLANNED, AND BUILT NOTHING USABLE
+
+v2.2.357 made the company never decline a job. The proof is the same
+brief, re-run on the deployed build: job
+`04c16867-7710-4e04-ad45-ae7e5c895306`, Northwind Labs
+(`178ad5f5cb64`), created 2026-11-30 at 02:22:07 host time.
+
+| when (host) | what |
+|---|---|
+| 02:22:07 | the job is created (`submitted`) |
+| 02:22:35 | the CEO fans out to Sales and CFO |
+| 02:23:48 | **Sales answers YELLOW** -- "In scope and clearly product-lead aligned (a dashboard with real data behind it is exactly our wheelhouse), but the Yahoo Finance data layer is the real risk worth flagging" -- with three named risks and no refusal |
+| 02:23:48 | the CFO quotes it: **$1,200 real / ~$0.05 virtual** -- "feasible, single-screen web app, using Yahoo Finance's free query API (no paid key needed)" |
+| 02:23:48 | the kernel auto-delegates to the COO (`coo_assigned`) |
+| 02:33:22 | the COO's plan lands: **five real software pieces**, and a worker picks one up (`in_progress`) |
+| 02:37:11 | the Integrator's turn ends with "think_and_act exited via stuck detection with no tool calls completed" |
+| 02:54:27 | the frontend piece hands ONE file to the QC; the task goes to `qc_review` |
+| 02:54:28 | **the QC fails it**, by name |
+
+**THE NEVER-DECLINE HALF IS MEASURED AND TRUE.** The job was accepted,
+priced, planned, dispatched and reviewed. Nothing refused it.
+
+And the job still produced nothing a customer could use -- for a
+DIFFERENT reason, in a DIFFERENT place, with a DIFFERENT fix.
+
+### 11.33.2 THE DEFECT: THE PLAN NAMED FOLDERS
+
+The COO's plan gave four of its five pieces a FOLDER as their file:
+
+| piece | role | `output_path` |
+|---|---|---|
+| Backend: Flask API server + Yahoo data client | Programmer | `jobs/04c16867-.../server` |
+| Frontend: single-page dashboard | Engineer | `jobs/04c16867-.../frontend` |
+| Automated tests | Programmer | `jobs/04c16867-.../tests` |
+| Packaging & documentation | Engineer | `jobs/04c16867-.../packaging` |
+| Integrate & verify the dashboard product | Integrator | `jobs/04c16867-.../README.md` |
+
+The kernel is built around one file per piece -- the worker is told ONE
+path, the QC rules on ONE file, the hand-over gates ONE file -- so the
+kernel told each worker the truth in the worst possible way:
+
+    Your piece is ONE FILE and it is NOT on disk yet:
+    jobs/04c16867-.../packaging. Nothing you have run so far produced it.
+    The customer receives the FILE, not what a script printed.
+
+That message is the kernel being correct about a plan that is wrong. No
+worker can produce a directory with the file tool it is given, so those
+pieces can never finish.
+
+The one worker that got through wrote the page's HTML into a FILE named
+`frontend` -- 2,244 bytes, 64 lines -- and that file loads
+`styles.css`, `app.js` and `vendor/plotly.min.js`: **three files that
+no piece owned and no worker would ever write.** The kernel packaged it
+(the customer would have received a zip with one file in it), and the
+QC caught it:
+
+> Only 1 of 4 required files is in the set. The manifest lists a single
+> file ("frontend", 64 lines) and the only content is index.html;
+> styles.css, app.js, and vendor/plotly.min.js were never written.
+> [...] The entry point references files that were never written.
+> Rebuild the deliverable as a set of all four files.
+
+The QC was right and the job still could not move: the four folder
+pieces stayed `running`, a running piece counts as "still working", so
+the revision the CEO asked for could not be asked for, and the job sat
+in `qc_review` with nothing able to change it.
+
+**THE REFUSAL WAS NOT THE PROBLEM. THE PLAN WAS.** And a plan that
+names folders is not a plan that can be repaired by retrying: the
+worker is not failing to write a file, it is being asked for something
+that is not a file.
+
+### 11.33.3 THE RULE: ONE PIECE OWNS ONE FILE, AND THE PLAN SAYS WHICH FILE
+
+The kernel already knew how to plan a multi-file job: since v2.2.307 a
+plan item that names SEVERAL files is split into one piece per file,
+before anything is validated or dispatched. What the kernel could not
+do was catch a plan item that named a FOLDER -- a path that LOOKS like
+one file and is not one.
+
+So the check happens at PLAN TIME, before a single piece is created:
+
+| where | what it does |
+|---|---|
+| `agentkernel/paths.py` | **THE NEW READER.** `piece_output_path_names_a_folder(spec, deliverable_path, task_id)` answers "does this path name a FOLDER rather than a FILE?" |
+| `agentkernel/tools.py` | `submit_plan` refuses a plan whose item names a folder: `refused: "folder_shaped_piece_path"`, `correctable: true`, and NOTHING is created. |
+| `agentkernel/prompts.py` | the COO's rule 9 says the rule out loud, and the plan example is no longer document-shaped. |
+| `agentkernel/bus.py` | the counter `folder_shaped_piece_refused` records it. |
+
+The refusal names EVERY offending piece (a plan is atomic -- one call
+creates every piece -- so naming only the first would cost a turn per
+mistake) and it names the way out:
+
+> Plan ONE PIECE PER FILE and give each piece the file it owns
+> (jobs/<task_id>/frontend/index.html, jobs/<task_id>/server/app.py), or
+> name the files as a LIST in one piece ("output_path":
+> ["jobs/<task_id>/a.py", "jobs/<task_id>/b.py"]) and the kernel splits
+> it into one piece per file.
+
+### 11.33.4 WHY IT IS A NEW READER, AND NOT A CHANGE TO THE OLD ONE
+
+`paths.piece_owns_a_folder` answers "is this a folder **ON DISK**".
+The new reader answers "does this path **LOOK LIKE** a folder". They
+are different questions:
+
+* the old reader is true for the packaging piece's job folder and false
+  for a file the worker has not written yet -- it is about the world;
+* the new reader is true for `jobs/<task>/frontend` before anything is on
+  disk -- it is about the SHAPE, and it is the shape the PLAN can be
+  refused for.
+
+Two questions, two readers, one answer each. Changing the old one
+would have changed what "owns a folder" means for the bus, the agent
+and the stall path -- three doors that already agree.
+
+**THE RULE IS ABOUT THE SHAPE, NOT THE KIND OF JOB.** A file that
+carries no extension is still a file: `Dockerfile`, `Makefile`,
+`LICENSE`, `Procfile`, `Caddyfile`, `.gitignore` are named in
+`paths.EXTENSIONLESS_FILE_NAMES` and are never caught. v2.2.350
+learned that the hard way -- a rule that caught `Dockerfile` "dropped
+the pieces that would have fixed them". The job folder itself -- said
+out loud with a separator, or not -- is the packaging piece's, and the
+kernel builds the package itself.
+
+### 11.33.5 THE TESTS
+
+`agentkernel/tests/test_v2358_one_piece_owns_one_file.py` (18 checks).
+
+**On the old tree: 12 failed / 0 errors** -- every failure an
+ASSERTION, never an import error, because a test that cannot load the
+thing it is testing has to say what is missing rather than raise at
+collection time. The old tree's own behaviour is in the failure output:
+the folder-shaped plan was accepted and DISPATCHED, and the piece that
+was created was `state=RUNNING` with `output_path: 'jobs/task-1/frontend'`.
+
+On this tree: 18 passed. The six that pass on both trees are the ones
+that must NOT change -- a real file is not a folder, `Dockerfile` is not
+a folder, a document job is not refused, the on-disk reader still
+answers its own question.
+
+### 11.33.6 WHAT IS STILL OPEN
+
+1. **THE QC IS ALREADY RIGHT; THE PLAN WAS NOT.** The QC named the three
+   missing files exactly. A revision that rebuilds the piece as ONE
+   file would fail again -- so the fix belongs at PLAN time, which is
+   where it is now.
+2. **THE COMPANY IS STILL STARVED.** The four running pieces of the
+   measured job were re-dispatched against a four-slot local model.
+   The throttle was right and the company was short of capacity
+   (v2.2.357 §11.32.6).
+3. **A JOB WITH NO DECLARED FILE SET OWES NOTHING, SO NOTHING IS
+   CHECKED.** This brief declared no files, so the "one file, one owner"
+   contract had nothing to enforce and the plan lock closed after one
+   call. A software brief that cannot be planned in one call has
+   nowhere to put the rest of its files.

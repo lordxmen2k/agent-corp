@@ -26,7 +26,8 @@ from .message import Message, MessageKind
 from .paths import (REVISION_REFUSAL_RULE, failed_piece_replacements,
                     file_owes_work, job_relative_name, piece_claimed_files,
                     piece_is_exhausted, piece_is_not_over, piece_output_path,
-                    piece_output_paths, piece_owns_a_folder, piece_spec,
+                    piece_output_path_names_a_folder, piece_output_paths,
+                    piece_owns_a_folder, piece_spec,
                     replacement_plan_payload, reviewer_notes_only)
 from .task import SubtaskState, Task, TaskState
 from . import brief as brief_contract
@@ -6760,6 +6761,110 @@ def _split_multi_file_items(ctx: Any, task_id: str,
     return out
 
 
+def _plan_items_that_name_a_folder(items: list[Any],
+                                   task_id: str = "") -> list[dict[str, Any]]:
+    """The plan items whose path names a FOLDER rather than a file.
+
+    v2.2.358. ONE reader of the SHAPE: ``paths`` answers it, and this
+    walks the plan and collects EVERY offender -- a plan is atomic (one
+    call creates every piece), so naming only the first would cost a
+    turn per mistake.
+    """
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(items or []):
+        if not isinstance(item, dict):
+            continue
+        spec = item.get("spec")
+        spec = spec if isinstance(spec, dict) else {}
+        raw = str(item.get("output_path") or "")
+        if not piece_output_path_names_a_folder(spec, raw, task_id):
+            continue
+        out.append({
+            "index": idx,
+            "title": str(item.get("title") or ""),
+            "path": piece_output_path(spec, raw),
+        })
+    return out
+
+
+def _refuse_a_plan_that_names_folders(ctx: Any, task_id: str,
+                                      offenders: list[dict[str, Any]]) -> dict[str, Any]:
+    """A plan that gives a worker a FOLDER is refused, WHOLE.
+
+    v2.2.358. ONE PIECE OWNS ONE FILE, AND THE PLAN SAYS WHICH FILE.
+
+    The kernel is built around one file per piece: the worker is told
+    ONE path, the QC rules on ONE file, the hand-over gates ONE file. A
+    plan that hands a worker a FOLDER hands it work that CANNOT be
+    finished -- the worker is given a file tool and a path that is a
+    directory.
+
+    Live proof -- the Northwind Labs stock-dashboard job (``04c16867``),
+    measured on the deployed v2.2.357 build, 2026-11-30. The COO's plan
+    gave four of its five pieces a folder-shaped path::
+
+        jobs/04c16867-.../server
+        jobs/04c16867-.../frontend
+        jobs/04c16867-.../tests
+        jobs/04c16867-.../packaging
+
+    and the kernel told each worker the truth in the worst possible way::
+
+        Your piece is ONE FILE and it is NOT on disk yet:
+        jobs/04c16867-.../packaging. Nothing you have run so far
+        produced it.
+
+    The one worker that got through wrote the page's HTML into a FILE
+    named ``frontend`` -- a page that loads ``styles.css``, ``app.js``
+    and ``vendor/plotly.min.js``: three files no piece owned and no
+    worker would ever write. The job produced a page that cannot render.
+
+    So the plan is refused WHOLE -- before a single piece is created --
+    and the refusal names EVERY offending piece and the way out: one
+    piece per file, or the files as a LIST in one piece (the kernel
+    splits that into one piece per file, v2.2.307).
+    """
+    names = "; ".join(
+        "%s -> %s" % (o["title"] or ("subtasks[%d]" % o["index"]), o["path"])
+        for o in offenders)
+    try:
+        ctx.bus.crutch_counters["folder_shaped_piece_refused"] = (
+            int(ctx.bus.crutch_counters.get("folder_shaped_piece_refused", 0))
+            + 1)
+    except Exception:  # noqa: BLE001 -- a counter must never crash a plan
+        pass
+    log.warning(
+        "submit_plan: the plan of %s named %d FOLDER(s) as a piece's file: "
+        "%s -- the plan is refused, one piece owns ONE file",
+        str(task_id)[:8], len(offenders), names)
+    return {
+        "error": (
+            "the plan was refused: %d piece(s) name a FOLDER as their "
+            "output_path, and no worker can produce a folder -- the kernel "
+            "gives every worker ONE file. Offending pieces: %s. Plan ONE "
+            "PIECE PER FILE and give each piece the file it owns "
+            "(jobs/<task_id>/frontend/index.html, jobs/<task_id>/server/"
+            "app.py), or name the files as a LIST in one piece "
+            "(\"output_path\": [\"jobs/<task_id>/a.py\", "
+            "\"jobs/<task_id>/b.py\"]) and the kernel splits it into one "
+            "piece per file. NOTHING was started: fix the plan and submit "
+            "it again." % (len(offenders), names)
+        ),
+        "refused": "folder_shaped_piece_path",
+        "correctable": True,
+        "folder_shaped_pieces": offenders,
+        "note": (
+            "A piece's output_path is a FILE path. If the job needs a "
+            "folder of files, every file gets its own piece -- a web app "
+            "is jobs/<task_id>/server/app.py, jobs/<task_id>/frontend/"
+            "index.html, jobs/<task_id>/frontend/styles.css, "
+            "jobs/<task_id>/frontend/app.js, jobs/<task_id>/tests/"
+            "test_app.py -- and each piece's assignment says which file it "
+            "writes."
+        ),
+    }
+
+
 def _assign_the_files_the_pieces_claim(ctx: Any, task_id: str,
                                         created: list[Any]) -> list[dict[str, Any]]:
     """One file, one owner. v2.2.196.
@@ -7272,6 +7377,14 @@ async def _submit_plan(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
     # company staffs, and the kernel knows. A refusal that says how to
     # fix it is a CORRECTION, not a dead end (v2.2.153).
     live = _live_roles(ctx)
+
+    # v2.2.358. ONE PIECE OWNS ONE FILE, AND THE PLAN SAYS WHICH FILE.
+    #
+    # The check runs BEFORE any piece is created, so a refused plan has
+    # nothing to roll back: nothing started, and the COO can re-plan.
+    folder_shaped = _plan_items_that_name_a_folder(plan_items, str(task_id))
+    if folder_shaped:
+        return _refuse_a_plan_that_names_folders(ctx, task_id, folder_shaped)
 
     # Phase 1: validate the whole list
     valid_items = []

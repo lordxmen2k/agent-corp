@@ -997,6 +997,102 @@ def piece_output_path(spec: Any, deliverable_path: str = "") -> str:
     return paths[0] if paths else ""
 
 
+#: v2.2.358. THE FILE NAMES THAT CARRY NO EXTENSION.
+#:
+#: A path whose last segment has no extension is USUALLY a folder -- but a
+#: few real files carry no extension, and a rule that refused them dropped
+#: the pieces that would have written them. v2.2.350 learned that the hard
+#: way, with ``Dockerfile`` and ``infra/Caddyfile``: the rule that caught
+#: them "dropped the pieces that would have fixed them".
+#:
+#: So the names that carry no extension are named HERE, once, and the
+#: reader below asks this list instead of guessing.
+EXTENSIONLESS_FILE_NAMES = frozenset({
+    "Dockerfile", "Containerfile", "Makefile", "GNUmakefile", "Rakefile",
+    "Gemfile", "Brewfile", "Procfile", "Caddyfile", "Jenkinsfile",
+    "Pipfile", "Justfile", "Vagrantfile", "CODEOWNERS",
+    "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTORS",
+    "README", "TODO", "VERSION",
+    ".gitignore", ".gitattributes", ".dockerignore", ".editorconfig",
+    ".env", ".env.example", ".env.local", ".env.sample",
+    ".eslintrc", ".prettierrc", ".babelrc", ".npmrc", ".nvmrc",
+    ".node-version", ".python-version", ".ruby-version", ".gitkeep",
+    ".htaccess", ".npmignore",
+})
+
+
+def piece_output_path_names_a_folder(spec: Any, deliverable_path: str = "",
+                                     task_id: str = "") -> bool:
+    """Does this piece's path name a FOLDER rather than a FILE? (v2.2.358)
+
+    THE RULE (v2.2.358): A PIECE OWNS ONE FILE, AND THE PLAN SAYS WHICH
+    FILE. The kernel is built around one file per piece -- the worker is
+    told ONE path, the QC rules on ONE file, the hand-over gates ONE
+    file -- so a piece whose path names a FOLDER is a piece that nobody
+    can finish.
+
+    A path names a folder when its LAST SEGMENT carries no extension and
+    is not one of the file names that carry no extension
+    (``EXTENSIONLESS_FILE_NAMES``). Two shapes are NOT folder shapes:
+
+    * a path that ends with a separator -- it says "folder" out loud, and
+      the packaging piece owns the job folder while the kernel builds the
+      package itself;
+    * the job folder itself -- ``jobs/<task_id>`` -- for the same reason.
+
+    WHY IT IS A NEW READER AND NOT A CHANGE TO ``piece_owns_a_folder``:
+    that reader answers "is this a folder ON DISK", which is a different
+    question. It is true for the packaging piece's job folder and false
+    for a file the worker has not written yet. This one answers "does
+    this path LOOK like a folder", which is true BEFORE anything is on
+    disk -- which is the whole point: the plan is refused at plan time.
+    Two questions, two readers, one answer each.
+
+    LIVE PROOF -- the Northwind Labs stock-dashboard job (``04c16867``),
+    measured on the deployed v2.2.357 build, 2026-11-30. The COO's plan
+    gave four of its five pieces a folder-shaped path::
+
+        jobs/04c16867-.../server
+        jobs/04c16867-.../frontend
+        jobs/04c16867-.../tests
+        jobs/04c16867-.../packaging
+
+    and the kernel told each worker the truth in the worst possible way::
+
+        Your piece is ONE FILE and it is NOT on disk yet:
+        jobs/04c16867-.../packaging. Nothing you have run so far
+        produced it.
+
+    The one worker that got through wrote the page's HTML into a FILE
+    named ``frontend`` -- and that page loads ``styles.css``,
+    ``app.js`` and ``vendor/plotly.min.js``: three files no piece owned
+    and no worker would ever write. The job produced a page that cannot
+    render.
+    """
+    path = piece_output_path(spec, deliverable_path)
+    if not path:
+        return False
+    rel = str(path).replace("\\", "/").strip()
+    if not rel:
+        return False
+    if rel.endswith("/"):
+        # It says "folder" out loud. The packaging piece owns the job
+        # folder and the kernel builds the package itself.
+        return False
+    job = str(task_id or "").strip()
+    if job and rel.rstrip("/") == "%s/%s" % (JOBS_DIR, job):
+        return False
+    name = rel.rsplit("/", 1)[-1].strip()
+    if not name:
+        return False
+    if name in EXTENSIONLESS_FILE_NAMES:
+        return False
+    _stem, ext = os.path.splitext(name)
+    if ext:
+        return False
+    return True
+
+
 def piece_is_exhausted(sub: Any) -> bool:
     """Has this piece's file had its chances? (v2.2.325) ONE reader.
 
