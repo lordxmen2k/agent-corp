@@ -4635,6 +4635,64 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## v2.2.361 -- THE ANSWER GETS THE ROOM. THE TEACHING GOES FIRST -- 2026-11-30
+
+**THE REQUEST FIT. THE ANSWER NEVER ARRIVED. THE PROVIDER SAID WHY IN EVERY
+RESPONSE.** Measured on the owner's own server, 2026-11-30, against the live
+build:
+
+    the server's window               4,096 tokens  (the setting says 16,384)
+    the COO's fitted request         3,497 prompt tokens
+    THE ROOM LEFT FOR THE ANSWER        599 tokens
+    the answer's reasoning              692 tokens   <-- out of the 599
+    finish_reason                     "length"
+    message.content                   ""
+    message.tool_calls                 []
+
+**THE REASONING IS PAID OUT OF THE SAME ROOM AS THE ANSWER.** It is output
+tokens: the model spent 692 of the 700 tokens it produced on thinking, and
+the plan never started. The provider counts those tokens itself
+(`usage.completion_tokens_details.reasoning_tokens`) and the kernel read
+none of them.
+
+**THE ROOM WAS SMALL BECAUSE THE KERNEL'S OWN OVERHEAD FILLED IT.** The COO's
+five tools were 2,853 characters on the wire -- 964 tokens, 28% of a
+4,096-token window -- and 1,103 of those characters were DESCRIPTIONS. The
+Programmer's seven tools were 3,931 characters, 2,241 of them descriptions.
+The contract is the tool's name and its parameter names; the descriptions
+only teach.
+
+**THE TEACHING GOES FIRST, ONE STEP AT A TIME.** When the answer does not fit:
+
+1. the REASONING goes -- the kernel asks the provider for no reasoning
+   (`reasoning_effort: "none"`, which that server honours: 692 -> 0);
+2. then the TEACHING in the tool schema -- the descriptions go, the contract
+   (the tool names, the parameter names, what is required) stays;
+3. then the TEACHING in the prompt -- the sections that teach go, the rules
+   stay, and the prompt says which teaching went.
+
+The provider is the authority all the way down: the window, the
+chars-per-token, the reasoning cost and the room are read from what the
+provider says about itself, and the operator's setting is a CEILING, never
+a floor. And some servers COUNT the reasoning while others only RETURN it
+(measured on the operator's second server, llama.cpp with Qwen3-32B: the
+usage reports no `reasoning_tokens` at all and the reasoning is in the
+response's own `reasoning_content` field) -- the presence of the reasoning
+is the same evidence as the count of it, so both are read.
+
+**A PARAMETER THAT IS REFUSED IS DROPPED, AND NEVER SENT AGAIN.** A provider
+that does not know `reasoning_effort` says so by name; the kernel goes on
+without it and never sends it again.
+
+Counted, and registered so a restart does not reset the counts:
+`room_given_back_for_the_reasoning`, `room_given_back_for_the_tool_teaching`,
+`room_given_back_for_the_prompt_teaching`.
+
+**TESTS.** `agentkernel/tests/test_v2361_the_answer_gets_the_room.py` (21).
+On the old tree: **17 failed / 0 errors** -- every failure an ASSERTION, and
+the old tree's own behaviour is in the failure output: the room reads `0`
+where the window and the request say 599. On this tree: 21 passed.
+
 ## v2.2.360 -- THE CALL CHANGES THE TASK IT NAMES -- 2026-11-30
 
 **THE CEO ASKED TO PARK ONE JOB, AND THE KERNEL PARKED ANOTHER.** The

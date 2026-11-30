@@ -169,7 +169,8 @@ def _never_decline_prompt(base: str, role: str) -> str:
 
 def build_system_prompt(role: str, company: dict[str, Any],
                         roster: list[str] | None = None,
-                        budget_chars: int | None = None) -> str:
+                        budget_chars: int | None = None,
+                        drop_teaching: bool = False) -> str:
     """The role's prompt, built to FIT the provider it is going to.
 
     v2.2.359. A prompt that does not fit the provider's window is not a
@@ -189,13 +190,15 @@ def build_system_prompt(role: str, company: dict[str, Any],
     The rules are never dropped. The rules are the role.
     """
     text = _assemble_system_prompt(role, company, roster, compact_roster=False)
-    if budget_chars:
-        budget = int(budget_chars)
-        if len(text) > budget:
-            text = _assemble_system_prompt(role, company, roster,
-                                           compact_roster=True)
-        if len(text) > budget:
-            text = _fit_by_dropping_the_teaching_sections(text, budget)
+    budget = int(budget_chars) if budget_chars else 0
+    if budget and len(text) > budget:
+        text = _assemble_system_prompt(role, company, roster,
+                                       compact_roster=True)
+    if drop_teaching:
+        # v2.2.361. THE TEACHING GOES, AND THE PROMPT SAYS WHICH.
+        text = _drop_the_teaching_sections(text)
+    elif budget and len(text) > budget:
+        text = _fit_by_dropping_the_teaching_sections(text, budget)
     return text
 
 
@@ -332,6 +335,33 @@ def _fit_by_dropping_the_teaching_sections(text: str, budget: int) -> str:
     )
     if len(out) + len(marker) > budget:
         out = out[:max(0, budget - len(marker))]
+    return out + marker
+
+
+def _drop_the_teaching_sections(text: str) -> str:
+    """The teaching goes, and the prompt says WHICH teaching went.
+
+    v2.2.361. The same sacrifice ``_fit_by_dropping_the_teaching_sections``
+    makes when the window is too small -- but on demand, for the case
+    where the window is big enough for the PROMPT and still too small
+    for the ANSWER. The rules are never dropped: they are the role.
+    """
+    sections = _split_prompt_sections(text)
+    dropped: list[str] = []
+    for name in DROPPABLE_PROMPT_SECTIONS:
+        for index, (header, _body) in enumerate(sections):
+            if header.startswith(name):
+                dropped.append(header)
+                del sections[index]
+                break
+    out = _sections_text(sections)
+    if not dropped:
+        return out
+    marker = (
+        "\n\n[PROMPT TRIMMED TO FIT THIS PROVIDER'S WINDOW: "
+        + ", ".join(d[2:] if d.startswith("# ") else d for d in dropped)
+        + " removed. Every rule above is unchanged.]"
+    )
     return out + marker
 
 

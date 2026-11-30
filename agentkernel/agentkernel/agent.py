@@ -2482,6 +2482,12 @@ class Agent:
         if not hasattr(self, "_per_task_iterations"):
             self._per_task_iterations = {}
             self._per_task_write_count = {}
+            # v2.2.361. HOW MUCH OF THE ROOM THIS AGENT HAS GIVEN UP.
+            #
+            # The ladder of sacrifices, and it STICKS: the agent lives
+            # for the role, so a job that was too big for the room does
+            # not pay for the discovery again on every wake-up.
+            self._room_sacrifice = 0
         # v2.1.9: track MODEL iterations across all think_and_act() calls
         # for the same task. The model can iterate up to max_iters inside
         # ONE think_and_act; the per-call counter would never reach the
@@ -2775,7 +2781,8 @@ class Agent:
             # inside a single turn and resets `i` to 0 on the next turn.
             self._model_iters_on_task = getattr(self, "_model_iters_on_task", 0) + 1
             self._set_state("calling_tool" if i > 0 else "thinking", f"iteration {i}")
-            tools_schema = [to_openai_tool_schema(t) for t in self._available_tools()]
+            # v2.2.361. THE CONTRACT STAYS, THE TEACHING GOES.
+            tools_schema = self._tool_schema_for_this_room()
 
             # Per-call timeout + retry on 429/5xx
             resp: ModelResponse | None = None
@@ -2822,6 +2829,11 @@ class Agent:
                             messages=ctx,
                             tools=tools_schema if tools_schema else None,
                             thinking_mode=self.config.thinking_mode_override,
+                            # v2.2.361. THE REASONING IS PAID FOR OUT OF
+                            # THE ROOM. The kernel only asks for no
+                            # reasoning once the provider has shown
+                            # that it reasons.
+                            reasoning_effort=self._reasoning_effort_for_this_room(),
                             model_chain=self.config.model_chain or None,
                             role=self.config.role,
                             # v2.2.133: the model span needs to know
@@ -3240,6 +3252,14 @@ class Agent:
                         f"{self._truncations} times")
                     self._set_state("waiting", self._turn_stop_reason)
                     break
+                # v2.2.361. THE ANSWER GETS THE ROOM.
+                #
+                # The answer was cut off: the room was too small for the
+                # work. The kernel gives up the TEACHING -- one step at
+                # a time -- and the next attempt gets the room back.
+                # The reasoning goes first: it is the biggest thing in
+                # the room, and it is not the work.
+                self._give_the_room_back(resp)
                 if _has_usable_action(resp):
                     # The call is GOOD. Run it before asking for the rest
                     # of the answer.
@@ -6855,7 +6875,12 @@ class Agent:
         if str(head.get("role") or "") != "system":
             return
         content = str(head.get("content") or "")
-        if len(content) <= share:
+        # v2.2.361. The last step of the ladder drops the teaching even
+        # when the prompt still FITS: the room that is missing is not in
+        # the prompt's size, it is in the ANSWER's size -- and the
+        # prompt is what gives the room back.
+        sacrifice = int(getattr(self, "_room_sacrifice", 0) or 0)
+        if len(content) <= share and sacrifice < 3:
             return
         fitted = self._role_prompt_fitting(share)
         if not fitted:
@@ -6873,13 +6898,105 @@ class Agent:
             base = build_system_prompt(
                 self.config.role, _company_from_agent(self),
                 roster=live_roles,
-                budget_chars=max(0, share - len(extras)))
+                budget_chars=max(0, share - len(extras)),
+                # v2.2.361. The last step of the ladder: the teaching in
+                # the prompt goes, and the rules stay.
+                drop_teaching=(int(getattr(self, "_room_sacrifice", 0) or 0)
+                               >= 3))
         except Exception:  # noqa: BLE001
             log.exception("could not build a role prompt that fits the window")
             return ""
         if extras:
             base = f"{base}\n\n{extras}"
         return base
+
+    def _tool_schema_for_this_room(self) -> list[dict[str, Any]]:
+        """The tool schema, with the TEACHING gone when the room is small.
+
+        v2.2.361. The contract -- the tool's name, its parameter names,
+        their types -- is what the model has to get right to call it.
+        The descriptions only teach it what the tool is for, and the
+        teaching is the first thing to go when the answer does not fit.
+        """
+        tools = self._available_tools()
+        compact = int(getattr(self, "_room_sacrifice", 0) or 0) >= 2
+        return [to_openai_tool_schema(t, compact=compact) for t in tools]
+
+    def _reasoning_effort_for_this_room(self) -> str:
+        """What the kernel asks the provider about its reasoning.
+
+        v2.2.361. Nothing, until the provider has shown that it
+        reasons: a provider that does not reason is never asked to
+        stop. After that, the kernel asks for NO reasoning, because the
+        reasoning is paid out of the same room as the answer.
+        """
+        if int(getattr(self, "_room_sacrifice", 0) or 0) < 1:
+            return ""
+        return "none"
+
+    def _give_the_room_back(self, resp: ModelResponse) -> int:
+        """The answer was cut off: give the room back, one step at a time.
+
+        v2.2.361. THE TEACHING GOES FIRST.
+
+        The order is the order of size, and of what the work is:
+
+        1. the REASONING -- the biggest thing in the room, and not the
+           work: the provider counts its own reasoning tokens, and the
+           kernel reads that number;
+        2. the TEACHING in the tool schema -- the descriptions, not the
+           contract;
+        3. the TEACHING in the prompt -- the sections that teach, not
+           the rules.
+
+        When there is nothing left to give up, the step stops: the job
+        is then too big for this provider's window, and the caller
+        parks it with the numbers.
+        """
+        model = self.config.preferred_model
+        reasoning = int(getattr(resp, "reasoning_tokens", 0) or 0)
+        if reasoning > 0:
+            context_budget.remember_provider_reasoning(model, reasoning)
+        # v2.2.361. The provider may COUNT the reasoning or only RETURN
+        # it. Both are the same evidence: it reasoned, so its reasoning
+        # was paid out of the room the answer did not get.
+        reasoned = bool(getattr(resp, "reasoned", False)) or reasoning > 0
+        step = int(getattr(self, "_room_sacrifice", 0) or 0)
+        if step == 0 and reasoned:
+            step = 1
+        elif step < 2:
+            step = 2
+        elif step < 3:
+            step = 3
+        else:
+            return step
+        self._room_sacrifice = step
+        # The names are LITERAL: the house test reads the source to find
+        # the counters that are incremented, and a counter it cannot see
+        # is a counter it calls dead.
+        try:
+            if step == 1:
+                self.bus.crutch_counters["room_given_back_for_the_reasoning"] = (
+                    self.bus.crutch_counters.get(
+                        "room_given_back_for_the_reasoning", 0) + 1)
+            elif step == 2:
+                self.bus.crutch_counters["room_given_back_for_the_tool_teaching"] = (
+                    self.bus.crutch_counters.get(
+                        "room_given_back_for_the_tool_teaching", 0) + 1)
+            else:
+                self.bus.crutch_counters["room_given_back_for_the_prompt_teaching"] = (
+                    self.bus.crutch_counters.get(
+                        "room_given_back_for_the_prompt_teaching", 0) + 1)
+        except Exception:  # noqa: BLE001
+            pass
+        log.warning(
+            "%s: the answer was cut off (the provider reasoned: %s tokens); "
+            "the %s goes so the answer has room to land",
+            self.config.role, reasoning or "an unknown number of",
+            {1: "reasoning", 2: "tool teaching",
+             3: "prompt teaching"}.get(step, "tool teaching"),
+        )
+        return step
 
     def _where_the_turn_input_starts(self, ctx: list[dict[str, Any]]) -> int | None:
         """Where this turn's INPUT begins in the context, or ``None``.

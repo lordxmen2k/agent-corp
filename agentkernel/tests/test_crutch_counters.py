@@ -253,6 +253,13 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.358: a plan handed a worker a FOLDER as its file, so
             # the plan was refused and NOTHING started.
             "folder_shaped_piece_refused",
+            # v2.2.361: the answer did not fit the room, so the kernel
+            # gave the room back by giving up the TEACHING -- the
+            # reasoning first, then the teaching in the tool schema,
+            # then the teaching in the prompt.
+            "room_given_back_for_the_reasoning",
+            "room_given_back_for_the_tool_teaching",
+            "room_given_back_for_the_prompt_teaching",
             # v2.2.339: a QC verdict that arrived on a piece that had
             # ALREADY been replaced. It is recorded; the piece stays
             # replaced.

@@ -20739,3 +20739,131 @@ call that names the current job is still an ordinary call.
 3. **THE PLANNER STILL NEEDS A BIGGER WINDOW.** That is §11.34, and it is
    the operator's server, not the kernel.
 
+## 11.36 THE ANSWER GETS THE ROOM. THE TEACHING GOES FIRST
+
+### 11.36.1 WHAT THE MEASUREMENT SHOWED
+
+The v2.2.359 build made the REQUEST fit. The request fitted, the provider
+accepted it, and the answer still never arrived. Measured on the owner's
+own server, 2026-11-30, against the live build:
+
+| what | measured |
+|---|---|
+| the server's window | 4,096 tokens (the operator's setting says 16,384 -- a different server) |
+| the COO's fitted request | 3,497 prompt tokens |
+| **the room left for the answer** | **599 tokens** |
+| the answer's reasoning | 692 tokens |
+| `finish_reason` | `length` |
+| `message.content` | `""` |
+| `message.tool_calls` | `[]` |
+
+**692 of the 700 tokens the model produced were the REASONING.** The plan
+never started. The provider said so in every response --
+`usage.completion_tokens_details.reasoning_tokens` -- and the kernel read
+none of it.
+
+And the room was small because the kernel's own overhead filled it. The
+COO's five tools were **2,853 characters** on the wire -- 964 tokens, which
+is 28% of a 4,096-token window -- and **1,103 of those characters were
+DESCRIPTIONS**. The Programmer's seven tools were 3,931 characters and 2,241
+of them were descriptions.
+
+The plan itself is not the problem: one piece of plan is about 200 tokens
+of tool-call JSON, and the whole six-file plan is about 930.
+
+### 11.36.2 THE DEFECT: THE ROOM WAS SPENT ON THE WRONG THING
+
+Three things were true at once, and none of them was the kernel's fault:
+
+1. **THE REASONING IS OUTPUT TOKENS.** It is paid out of the same room as
+   the answer. A model that thinks for 692 tokens inside a 599-token room
+   produces no answer at all -- and it is not a failure of the model: it is
+   arithmetic.
+2. **THE TEACHING IS NOT THE CONTRACT.** The contract is the tool's name and
+   its parameter names: that is what the model has to get right to call the
+   tool. The descriptions teach what the tool is for, and they were costing
+   964 tokens of a 4,096-token window.
+3. **THE KERNEL HAD NO WAY TO GIVE THE ROOM BACK.** The prompt could be
+   fitted to a budget (v2.2.359). Nothing could be fitted to give the
+   ANSWER room -- so the prompt's share of the window was fixed at 85% and
+   the answer took what was left, which was nothing.
+
+### 11.36.3 THE RULE: THE TEACHING GOES FIRST, ONE STEP AT A TIME
+
+When the answer does not fit the room, the kernel gives the room back by
+giving up the TEACHING -- in the order of size, and of what the work is:
+
+1. **THE REASONING.** The provider counted its own reasoning tokens; the
+   kernel reads that number (`context_budget.remember_provider_reasoning`)
+   and the next attempt asks for **no reasoning** (`reasoning_effort:
+   "none"`). Measured: 692 -> 0. A provider that does not reason is never
+   asked to stop -- the kernel only asks after the provider has shown that
+   it reasons.
+
+   **AND SOME SERVERS COUNT IT WHILE OTHERS ONLY RETURN IT.** Measured on
+   the operator's second server (llama.cpp, Qwen3-32B, 2026-11-30): the
+   usage reports no `reasoning_tokens` at all, and the reasoning is in the
+   response's own `reasoning_content` field. The presence of the reasoning
+   is the same evidence as the count of it, so both are read
+   (`ModelResponse.reasoned`).
+2. **THE TEACHING IN THE TOOL SCHEMA.** `to_openai_tool_schema(tool,
+   compact=True)` shortens the descriptions and keeps the contract: the
+   tool's name, its parameter names, their types, what is required, what is
+   allowed. The tool names survive, so the planner can still call
+   `submit_plan`.
+3. **THE TEACHING IN THE PROMPT.** `build_system_prompt(...,
+   drop_teaching=True)` drops the sections that teach ("# Output format",
+   "# STUCK SUBTASKS", "# REVISION") and keeps the RULES, and says which
+   teaching went.
+
+Each step is one sacrifice, and the ladder is capped: the fourth cut-off
+ends the turn (v2.2.52's `MAX_TURN_TRUNCATIONS`), and the ladder stops at
+step 3 -- there is nothing left to give up, and a job that still does not
+fit is too big for that provider's window.
+
+**THE PROVIDER IS THE AUTHORITY, ALL THE WAY DOWN.** The window, the
+chars-per-token, the reasoning cost and the room are all read from what the
+provider says about itself. The operator's setting is a CEILING, never a
+floor.
+
+**A PARAMETER THAT IS REFUSED IS DROPPED, AND NEVER SENT AGAIN.** A
+provider that does not know `reasoning_effort` says so by name; the kernel
+goes on without it and never sends it again (a request refused on every
+call costs a turn and buys nothing).
+
+Counted, and registered in `bus.py` so a restart does not reset the counts:
+`room_given_back_for_the_reasoning`,
+`room_given_back_for_the_tool_teaching`,
+`room_given_back_for_the_prompt_teaching`.
+
+### 11.36.4 THE TESTS
+
+`agentkernel/tests/test_v2361_the_answer_gets_the_room.py` (21 checks).
+
+**On the old tree: 17 failed / 0 errors** -- every failure an ASSERTION,
+and the old tree's own behaviour is in the failure output: the room reads
+`0` where the window and the request say 599, and the next attempt after a
+cut-off asks for no reasoning at all.
+
+On this tree: 20 passed. The four that pass on both trees are the ones
+that must NOT change: the full prompt without a budget, the rules in a
+trimmed prompt, the contract in a compacted schema, and the tool names
+that survive.
+
+### 11.36.5 WHAT IS STILL OPEN
+
+1. **THE LEARNING IS PER PROCESS.** The window, the ratio and the
+   reasoning cost live in memory, so a company that restarts starts by
+   over-sending once and learning again. The operator's setting says
+   16,384 and the serving server has 4,096, so that first attempt is
+   refused (and, thanks to v2.2.359, refitted and retried). Persisting
+   what the provider taught the kernel is the next thing here.
+2. **THE ROOM IS STILL TIGHT AT 4,096.** With every teaching given up the
+   COO's room is about 1,100 tokens -- enough for a six-file plan
+   (930), and not much else. A worker writing a real file is the tighter
+   case: the Programmer's own request is 4,001 tokens, so its room was
+   **95 tokens**. That is a fact about the window, not about the kernel:
+   the operator's second server (llama.cpp on `:8080`, `n_ctx` 8,192) has
+   four times the room.
+3. **THE CEO'S CONTEXT IS STILL POLLUTED** (that is §11.35.5).
+

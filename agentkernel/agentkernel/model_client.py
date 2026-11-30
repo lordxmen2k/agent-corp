@@ -77,6 +77,22 @@ class ModelResponse:
     # and the agents that lost the race paid for the losing with their
     # turn's whole budget.
     queued_seconds: float = 0.0
+    # v2.2.361. THE TOKENS THE MODEL SPENT THINKING.
+    #
+    # The reasoning is paid out of the SAME room as the answer: it is
+    # output tokens. The provider counts them, and the kernel reads the
+    # count -- so a provider that reasons too much for the room it has
+    # can be told to stop reasoning.
+    reasoning_tokens: int = 0
+    # v2.2.361. DID THE MODEL REASON AT ALL?
+    #
+    # Some servers COUNT the reasoning (llama.cpp with the OpenAI
+    # compatibility layer reports ``completion_tokens_details``) and
+    # some servers only RETURN it in its own field
+    # (``reasoning_content``). Both are the same evidence, so both are
+    # read: a provider that reasons is a provider whose reasoning is
+    # paid out of the answer's room.
+    reasoned: bool = False
 
     @property
     def has_tool_calls(self) -> bool:
@@ -387,6 +403,42 @@ def _is_empty_answer(resp: "ModelResponse") -> bool:
     if (getattr(resp, "text", "") or "").strip():
         return False
     return not (getattr(resp, "tool_calls", None) or [])
+
+
+def _error_text(exc: Exception) -> str:
+    """Everything an exception says about itself, as one string.
+
+    v2.2.361. A provider that refuses a request says WHICH thing it did
+    not understand -- in the message, in the body, or in the response.
+    """
+    parts: list[str] = []
+    for attr in ("message", "body", "response", "code"):
+        value = getattr(exc, attr, None)
+        if value is None:
+            continue
+        if isinstance(value, (dict, list)):
+            try:
+                parts.append(json.dumps(value, default=str))
+            except Exception:  # noqa: BLE001
+                parts.append(str(value))
+        else:
+            parts.append(str(value))
+    parts.append(str(exc))
+    return " ".join(parts)
+
+
+def _refused_this_parameter(exc: Exception, parameter: str) -> bool:
+    """Did the provider refuse THIS parameter?
+
+    v2.2.361. A provider that does not know a parameter says so by name
+    ("unrecognized request argument supplied: reasoning_effort"). The
+    kernel reads the name, drops the parameter, and never sends it
+    again: a parameter that is refused on every call costs a turn and
+    buys nothing.
+    """
+    if not parameter:
+        return False
+    return parameter in _error_text(exc)
 
 
 def _tool_name(raw: Any) -> str:
@@ -2535,6 +2587,13 @@ class RealModelClient:
 
     def __init__(self) -> None:
         self._cache_keys: dict[str, str] = {}
+        # v2.2.361. THE PARAMETERS THIS PROVIDER REFUSED.
+        #
+        # A provider that does not know a parameter says so with a 400
+        # and the parameter's name. The kernel is told ONCE and never
+        # sends it again: a request that is refused on every call is a
+        # request that costs a turn and buys nothing.
+        self._custom_refused_params: set[str] = set()
 
     def _key(self, provider: str) -> str | None:
         """The provider's key, or None when there is none.
@@ -2633,6 +2692,7 @@ class RealModelClient:
         max_tokens: int = 32768,
         *,
         thinking_mode: str = "auto",
+        reasoning_effort: str = "",
         model_chain: list[dict[str, Any]] | None = None,
         role: str = "",
         task_id: str = "",
@@ -2792,7 +2852,9 @@ class RealModelClient:
                         elif prov == "minimax":
                             resp = await self._call_minimax(m_id, messages, tools, temperature, max_tokens, thinking_mode=m_think, role=role)
                         elif prov == "custom":
-                            resp = await self._call_custom(m_id, messages, tools, temperature, max_tokens)
+                            resp = await self._call_custom(m_id, messages, tools,
+                                                      temperature, max_tokens,
+                                                      reasoning_effort=reasoning_effort)
                         else:
                             raise RuntimeError(f"Unknown provider for model {m_id!r}")
                     finally:
@@ -3220,7 +3282,7 @@ class RealModelClient:
         return kwargs
 
     def _custom_kwargs(self, model, messages, tools, temperature,
-                       max_tokens) -> dict[str, Any]:
+                       max_tokens, reasoning_effort: str = "") -> dict[str, Any]:
         # model arrives as "custom:<user_model_id>"; strip prefix
         actual_model = model.split(":", 1)[1] if ":" in model else model
         kwargs: dict[str, Any] = {
@@ -3231,6 +3293,15 @@ class RealModelClient:
         }
         if tools:
             kwargs["tools"] = tools
+        # v2.2.361. THE REASONING IS PAID FOR OUT OF THE ROOM.
+        #
+        # A reasoning model spends the answer's room on thinking. When
+        # the room cannot afford the thinking, the thinking is what has
+        # to go -- and this parameter is how the provider is told.
+        # (It is sent only when the provider is known to accept it: see
+        # ``_custom_refused_params``.)
+        if reasoning_effort and "reasoning_effort" not in self._custom_refused_params:
+            kwargs["reasoning_effort"] = reasoning_effort
         return kwargs
 
     @staticmethod
@@ -3766,7 +3837,8 @@ class RealModelClient:
             extra=extra,
         )
 
-    async def _call_custom(self, model, messages, tools, temperature, max_tokens) -> ModelResponse:
+    async def _call_custom(self, model, messages, tools, temperature,
+                           max_tokens, reasoning_effort: str = "") -> ModelResponse:
         key = self._key("custom")
         base_url = os.environ.get("CUSTOM_BASE_URL")
         if not key or not base_url:
@@ -3777,8 +3849,29 @@ class RealModelClient:
             return self._unauthorized("custom (SDK not installed)", model)
         # v2.2.141. max_retries=0: the kernel owns the retry policy.
         client = AsyncOpenAI(api_key=key, base_url=base_url, max_retries=0)
-        kwargs = self._custom_kwargs(model, messages, tools, temperature, max_tokens)
-        r = await client.chat.completions.create(**kwargs)
+        kwargs = self._custom_kwargs(model, messages, tools, temperature,
+                                      max_tokens,
+                                      reasoning_effort=reasoning_effort)
+        try:
+            r = await client.chat.completions.create(**kwargs)
+        except Exception as exc:  # noqa: BLE001
+            # v2.2.361. A PROVIDER THAT REFUSES A PARAMETER IS TOLD ONCE.
+            #
+            # The parameter is not the provider's to have: the provider
+            # says it does not know it, and the kernel goes on without
+            # it. The parameter is then never sent again.
+            if (reasoning_effort
+                    and "reasoning_effort" not in self._custom_refused_params
+                    and _refused_this_parameter(exc, "reasoning_effort")):
+                self._custom_refused_params.add("reasoning_effort")
+                kwargs.pop("reasoning_effort", None)
+                log.warning(
+                    "the custom provider refused the reasoning_effort "
+                    "parameter; the call goes on without it and the "
+                    "parameter is not sent again")
+                r = await client.chat.completions.create(**kwargs)
+            else:
+                raise
         choice = r.choices[0]
         tool_calls: list[ToolCall] = []
         if getattr(choice.message, "tool_calls", None):
@@ -3788,6 +3881,19 @@ class RealModelClient:
                 tool_calls.append(ToolCall(name=_tool_name(tc.function.name),
                                            arguments=args,
                                            raw_arguments=raw))
+        # v2.2.361. THE TOKENS THE MODEL SPENT THINKING.
+        reasoning_tokens = 0
+        details = getattr(r.usage, "completion_tokens_details", None)
+        if details is not None:
+            try:
+                reasoning_tokens = int(
+                    getattr(details, "reasoning_tokens", 0) or 0)
+            except (TypeError, ValueError):
+                reasoning_tokens = 0
+        # Some servers do not COUNT the reasoning and only RETURN it.
+        reasoning_text = str(
+            getattr(choice.message, "reasoning_content", "") or "")
+        reasoned = bool(reasoning_tokens) or bool(reasoning_text.strip())
         return ModelResponse(
             text=choice.message.content or "",
             tool_calls=tool_calls,
@@ -3797,6 +3903,8 @@ class RealModelClient:
             ),
             model=model,
             finish_reason=choice.finish_reason or "",
+            reasoning_tokens=reasoning_tokens,
+            reasoned=reasoned,
         )
 
     # ---- streaming ----

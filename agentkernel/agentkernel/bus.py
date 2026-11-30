@@ -699,6 +699,12 @@ DELIVERABLE_RISK_COUNTERS = frozenset({
     # The provider cut the response off mid-write (v2.2.52): the file on
     # disk can be a fragment of the document.
     "model_response_truncated",
+    # v2.2.361: the answer did not fit the room, so the kernel gave the
+    # room back by giving up the TEACHING -- the reasoning first, then
+    # the teaching in the tool schema, then the teaching in the prompt.
+    "room_given_back_for_the_reasoning",
+    "room_given_back_for_the_tool_teaching",
+    "room_given_back_for_the_prompt_teaching",
     # The turn used its whole model-time budget: the work may be
     # unfinished, and the kernel has already told the owner.
     "model_time_budget_exhausted",
@@ -5228,6 +5234,13 @@ class MessageBus:
             # of a job whose document had been cut off, and the gate would
             # have let it ship unattended.
             "model_response_truncated": 0,    # the provider cut the response off mid-write
+            # v2.2.361: the answer did not fit the room, and the kernel
+            # gave the room back by giving up the teaching. These are
+            # INTERVENTIONS and NOT deliverable-risk events: the job is
+            # not lost, the room grew, and the work went on.
+            "room_given_back_for_the_reasoning": 0,
+            "room_given_back_for_the_tool_teaching": 0,
+            "room_given_back_for_the_prompt_teaching": 0,
             # v2.2.156: the provider cut the response off, but the answer
             # carried a COMPLETE call. The kernel ran that call before
             # asking for the rest of the answer. It is an INTERVENTION

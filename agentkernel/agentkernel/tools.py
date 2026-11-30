@@ -15258,17 +15258,68 @@ def _media_credits(credits: float) -> float:
     return round(max(0.0, float(credits)), 6)
 
 
-def to_openai_tool_schema(tool: Tool) -> dict[str, Any]:
+def to_openai_tool_schema(tool: Tool, compact: bool = False) -> dict[str, Any]:
     """Convert an internal Tool into an OpenAI-compatible tool schema
-    so the model sees it as a callable function."""
+    so the model sees it as a callable function.
+
+    v2.2.361. THE CONTRACT STAYS, THE TEACHING GOES.
+
+    ``compact`` shortens the DESCRIPTIONS -- the tool's own and its
+    parameters' -- and keeps the contract: the tool's name, its
+    parameter names, their types, what is required and what is allowed.
+    The model has to get the contract right to call the tool at all;
+    the descriptions only teach it what the tool is for.
+
+    Measured on the operator's own server (2026-11-30): the COO's five
+    tools were 2,853 characters on the wire -- 964 tokens, which is 28%
+    of a 4,096-token window -- and 1,103 of those characters were
+    descriptions. The Programmer's seven tools were 3,931 characters and
+    2,241 of them were descriptions.
+    """
+    if not compact:
+        return {
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+            },
+        }
+    params = dict(tool.parameters or {})
+    props = params.get("properties")
+    if isinstance(props, dict):
+        kept_props: dict[str, Any] = {}
+        for key, spec in props.items():
+            if isinstance(spec, dict):
+                kept_props[key] = {k: v for k, v in spec.items()
+                                   if k != "description"}
+            else:
+                kept_props[key] = spec
+        params["properties"] = kept_props
+    params.pop("description", None)
     return {
         "type": "function",
         "function": {
             "name": tool.name,
-            "description": tool.description,
-            "parameters": tool.parameters,
+            "description": _short_description(tool.description),
+            "parameters": params,
         },
     }
+
+
+def _short_description(description: str, limit: int = 60) -> str:
+    """A description that says what the tool is, in one short line.
+
+    v2.2.361. The teaching goes; a HINT of what the tool is stays, so
+    the model can still tell two tools apart when the window is small.
+    """
+    text = " ".join(str(description or "").split())
+    if not text:
+        return ""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].strip()
+    return (cut or text[:limit]) + "..."
 
 
 @tool(

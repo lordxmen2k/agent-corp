@@ -177,6 +177,59 @@ def provider_chars_per_token(model: str) -> float:
     return max(1.0, min(learned, 8.0))
 
 
+#: v2.2.361. WHAT THE REASONING COST.
+#:
+#: The reasoning is paid out of the SAME room as the answer: it is
+#: output tokens. Measured on the operator's own server (2026-11-30): on
+#: a 4,096-token window the planner's request left 599 tokens of room,
+#: and 692 of the 700 tokens the model produced were REASONING -- so
+#: the answer never arrived, and the job sat in ``coo_assigned`` with no
+#: plan.
+#:
+#: The provider counts its own reasoning tokens, and the kernel reads
+#: that number: the reasoning is a fact about the provider, not a
+#: guess about it.
+_REASONING_COSTS: dict[str, int] = {}
+
+
+def remember_provider_reasoning(model: str, tokens: int) -> None:
+    """What the provider said it spent thinking."""
+    provider = provider_of(model)
+    if not provider or int(tokens or 0) <= 0:
+        return
+    known = int(_REASONING_COSTS.get(provider) or 0)
+    _REASONING_COSTS[provider] = (int(tokens) if not known
+                                   else max(known, int(tokens)))
+
+
+def provider_reasoning_tokens(model: str) -> int:
+    """What the reasoning cost the last time, in tokens.
+
+    ZERO means "nothing is known": the kernel then behaves exactly as
+    it did before.
+    """
+    provider = provider_of(model)
+    if not provider:
+        return 0
+    return int(_REASONING_COSTS.get(provider) or 0)
+
+
+def answer_room_tokens(model: str, request_tokens: int) -> int:
+    """The room the ANSWER has, in tokens.
+
+    The window is the provider's. The request takes what it takes. What
+    is left is the answer's room -- and it is the room the plan, or the
+    file, has to fit into.
+
+    ZERO means "nothing is known about the window", and then the kernel
+    does not guess.
+    """
+    tokens = provider_window_tokens(model)
+    if not tokens:
+        return 0
+    return max(0, tokens - int(request_tokens or 0))
+
+
 def prompt_char_budget(model: str, tools_chars: int = 0) -> int:
     """How many CHARACTERS of context this provider can be given.
 
