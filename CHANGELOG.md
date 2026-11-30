@@ -4635,6 +4635,73 @@ plus the two v2.2.355 checks the new rule supersedes. On the old tree:
 **6 failed / 0 errors (kernel), 3 failed / 0 errors (company)** --
 every failure an ASSERTION. On this tree: all green.
 
+## v2.2.363 -- A BRIEF THAT NAMES ITS FILES IN ITS OWN WORDS OWES THOSE FILES -- 2026-11-30
+
+**THE CUSTOMER WAS TOLD THE STOCK DASHBOARD SHIPPED. WHAT SHIPPED WAS A
+BLOOD-WORK VISUALISER.** The live company, on the deployed v2.2.362 build,
+2026-11-30. The job was "Build a stock dashboard", and the deliverable it
+shipped was a single `index.html` whose title is:
+
+    VitaChart - Northwind Labs - Blood Work Visualizer
+
+A different product entirely, at a path the brief never named, delivered
+**0.37 seconds** after the Engineer wrote it -- with no piece, no plan and
+no QC. The customer got a one-file zip and a state of `delivered`.
+
+**THE KERNEL COULD NOT SEE THE FILES THE CUSTOMER NAMED.** The brief says:
+
+    ... a Python data layer (data/fetcher.py) ...; a FastAPI server
+    (server/main.py) ...; a browser front end (frontend/index.html) ...;
+    a static stylesheet (frontend/styles.css); a test suite
+    (tests/test_fetcher.py) ...; and a packaging script
+    (packaging/build.py) ...
+
+Six files. `brief.declared_files` reads a DECLARATION BLOCK -- "Required
+files:" or a "Deliverable contract:" block -- and this brief has none, so
+the contract was **empty**. An empty contract makes the delivery gate
+vacuous: it asks "are the files the customer asked for on disk?", and with
+no declared files the answer is "there are none to be missing".
+
+**THE GATE THEN FELL BACK TO "A FILE EXISTS".** With no pieces, the
+watchdog counts the job folder's **root**: one `index.html` appeared, so
+the job shipped, and the log said exactly what it did:
+
+    auto-delivered by kernel watchdog: deliverable files exist
+
+**THE FIX HAS TWO PARTS, BECAUSE THE GATE HAD TWO BLIND SPOTS.**
+
+1. **THE READER.** A brief that names a file PATH in its own words OWES
+   that path. The claim is narrow -- a path, with a code extension, never
+   the kernel's own addressing (`jobs/<uuid>/...`), never a file the brief
+   says is already there -- and it was **measured over every corpus the
+   repo has** (the 41-brief eval corpus, the 360 jobs of the live
+   companies, the 11 company profiles and every string in every test
+   file): exactly **ONE** brief changes, and it gains exactly the six
+   files the customer named. Zero false positives.
+2. **THE GATE.** The owed set is asked **once**, and the no-pieces
+   fallback counts the job's OWN files rather than the folder's root -- so
+   a job whose files live in `frontend/`, `server/` and `tests/` is a job
+   that has its files.
+
+**THE FIRST CUT WAS MEASURED BY THE SUITE, NOT BY THE AUTHOR.** It
+claimed the kernel's own addressing and an INPUT (the Ledgerline
+`data/bank_feed.csv`), and four of the repo's own tests went red on it --
+including the e2e, where the bookkeeping company owed its own input and
+could not deliver. The last two rules are what that measurement asked
+for, and the preposition rule was measured and **rejected**: it threw
+away "the server side lives in server/app.js", which names a real
+deliverable.
+
+**TESTS.** `agentkernel/tests/test_v2363_the_brief_that_names_its_files_in_its_own_words.py`
+(11). On the old tree: **10 failed / 0 errors** -- every
+failure an ASSERTION. On this tree: 11 passed.
+
+Still open, and stated in the spec: the false delivery is on the record
+and the live job has to be measured again on the new build; the plan
+still has to land before the six files can be built at all; the company
+is still starved of provider slots; and the window is still 4,096, which
+leaves a worker 95 tokens to write a file with.
+
 ## v2.2.362 -- A BUSY PROVIDER IS NOT A REFUSED REQUEST -- 2026-11-30
 
 **THE PLANNER'S TURN BLAMED THE PROVIDER FOR A REQUEST THE PROVIDER NEVER

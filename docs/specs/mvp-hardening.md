@@ -20948,3 +20948,132 @@ a busy provider does not fail the job.
 2. **THE WINDOW IS STILL 4,096.** That is §11.36.5, and it is the
    operator's server, not the kernel.
 
+
+## 11.38 A BRIEF THAT NAMES ITS FILES IN ITS OWN WORDS OWES THOSE FILES
+
+### 11.38.1 WHAT THE LIVE COMPANY SHIPPED
+
+The customer's job (5276f8e4) was "Build a stock dashboard", with a brief
+that names six files. The delivered archive held ONE file, and its title
+was:
+
+    VitaChart - Northwind Labs - Blood Work Visualizer
+
+A blood-work visualiser, shipped as a stock dashboard. The job's history
+says what the kernel did:
+
+    at 1796039569.3255923   Engineer   tool_call  write_file index.html
+    at 1796039569.6954381   kernel     delivered  auto-delivered by kernel
+                                            watchdog: deliverable files exist
+
+**0.37 seconds** between the write and the delivery. The job had **zero**
+pieces and **zero** plan: the planner's turn was killed by the provider
+throttle (v2.2.362), so no plan ever landed, so there was no piece, so
+the watchdog took its no-pieces path.
+
+### 11.38.2 THE DEFECT: A CONTRACT THE KERNEL CANNOT SEE
+
+The brief says:
+
+    ... a Python data layer (data/fetcher.py) that pulls quotes from the
+    Yahoo Finance API; a FastAPI server (server/main.py) that serves
+    them; a browser front end (frontend/index.html) that draws a price
+    chart; a static stylesheet (frontend/styles.css); a test suite
+    (tests/test_fetcher.py) that checks the fetcher against recorded
+    fixtures; and a packaging script (packaging/build.py) that produces
+    the release archive.
+
+Six files, named by the customer, in the customer's own words.
+
+`brief.declared_files` reads a **DECLARATION BLOCK** -- "Required files:",
+or a "Deliverable contract:" block -- and this brief has none. So
+`brief.contract_for` returned `{}`, `tools.declared_deliverable_files`
+returned `[]`, and `tools.missing_deliverable_files` returned `[]`.
+
+**AN EMPTY CONTRACT MAKES THE GATE VACUOUS.** The gate asks "are the
+files the customer asked for on disk?". With no declared files the answer
+is "there are none to be missing" -- which the gate reads as PASS.
+
+So the gate fell through to its other rule, the no-pieces fallback, and
+that rule asks a DIFFERENT question: "is there a file in the job folder?".
+One `index.html` answered it.
+
+### 11.38.3 THE RULE
+
+**A brief that names a file PATH in its own words OWES that path.** The
+contract is the UNION of three sources -- the declaration block, the
+structured `deliverable_spec`, and the customer's SENTENCE -- and the
+union may ADD and may never DROP. That is the v2.2.317 rule, and the
+third source was the one it was missing.
+
+**THE CLAIM IS NARROW, AND THE NARROW WAS MEASURED.** A prose reader
+that claims every dotted word in a brief is a reader that makes jobs owe
+files nobody asked for, and a job that owes a file it cannot produce can
+never ship. So the reader claims a file only when:
+
+* it is a **PATH** -- it carries a directory component. A bare name in
+  prose ("run it with python app.js") is a mention, not a deliverable;
+* its extension is a **code extension**. A dotted word that is not one is
+  a domain (`boltbike.co`), an event (`invoice.paid`) or a field
+  (`shipment.priority`);
+* the line carries **no URL**;
+* it is not the **kernel's own addressing**. The kernel says
+  `jobs/<task id>/<file>`; a path carrying a UUID, or sitting under
+  `jobs/` or `work/`, is the kernel talking about its own files;
+* the brief does not say the file is **already there**. "the transactions
+  in `data/bank_feed.csv` (staged in the company volume)" is an INPUT,
+  and a job that owes an input can never ship.
+
+**THE FIRST CUT WAS MEASURED BY THE SUITE, NOT BY THE AUTHOR.** The
+first cut had the first three rules and nothing else, and it claimed the
+kernel's own addressing and the Ledgerline input -- so four of the
+repo's own tests went red: the change-request brief grew three
+`jobs/<uuid>/...` paths, the write-once rule started refusing the piece
+that owns the stylesheet, and the Ledgerline bookkeeping company could
+not deliver because it owed its own INPUT. The last two rules are what
+that measurement asked for.
+
+**THE PREPOSITION WAS MEASURED AND REJECTED.** "the transactions IN
+`data/bank_feed.csv`" and "the server side lives IN `server/app.js`"
+have the same shape, and only one of them names a source. The
+preposition rule threw away the second one -- a real deliverable -- so
+the rule is the MARKER: the text right after the path says the file is
+already there.
+
+**THE MEASUREMENT.** Over every corpus the repo has -- the 41-brief eval
+corpus, the 360 jobs of the live companies, the 11 company profiles, and
+every string in every test file -- exactly **ONE** brief changes: the
+stock dashboard, which gains exactly the six files the customer named.
+Zero false positives. The eval corpus is unchanged.
+
+**THE GATE GETS THE SECOND HALF.** The no-pieces fallback counted the
+job folder's **ROOT**, so a job whose files live in `frontend/`,
+`server/` and `tests/` had no root file and the gate said "this job
+shipped nothing" -- and a job that had done every file it owed could
+never ship. The gate now asks the owed set (once, and used twice) and
+counts the job's OWN files.
+
+### 11.38.4 THE TESTS
+
+`agentkernel/tests/test_v2363_the_brief_that_names_its_files_in_its_own_words.py`
+(11 checks).
+
+**On the old tree: 10 failed / 0 errors** -- every failure an ASSERTION.
+The old tree's own behaviour is in the failure output: the contract comes
+back empty, and the job is DELIVERED on a single stray file.
+
+On this tree: 11 passed. The checks that must NOT change are in there
+too: the whole set still ships the job, and a brief that names no file
+still ships the one file it owes.
+
+### 11.38.5 WHAT IS STILL OPEN
+
+1. **THE FALSE DELIVERY IS ON THE RECORD.** Job 5276f8e4 is `delivered`
+   with a blood-work visualiser in it. The fix does not rewrite history;
+   the job has to be measured again on the new build, and the customer
+   has to be told what the first delivery actually contained.
+2. **THE PLAN STILL HAS TO LAND.** The reader makes the kernel know what
+   the job owes; it does not make the COO write the plan. With six files
+   to build and a 4,096 window, that is the hard part.
+3. **THE PROVIDER IS STILL STARVED** (that is §11.37.5).
+4. **THE WINDOW IS STILL 4,096** (that is §11.36.5).

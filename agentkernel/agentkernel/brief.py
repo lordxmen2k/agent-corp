@@ -344,6 +344,167 @@ def _split_file_list(value: str) -> list[str]:
     return [item for item in _split_list(value) if looks_like_file_name(item)]
 
 
+#: v2.2.363. THE CODE EXTENSIONS A CUSTOMER'S FILE MAY CARRY.
+#:
+#: The list is closed on purpose, for the same reason the extensionless
+#: list above is closed: a dotted word in prose is usually NOT a file.
+#: "boltbike.co" is a domain, "invoice.paid" is an event and
+#: "shipment.priority" is a field. Claiming those as files would make a
+#: job owe a file nobody asked for -- and a job that owes a file it
+#: cannot produce can never ship.
+_CODE_EXTENSIONS = frozenset({
+    "md", "markdown", "txt", "rst", "html", "htm", "css", "scss", "js",
+    "mjs", "cjs", "ts", "tsx", "jsx", "json", "yaml", "yml", "toml", "ini",
+    "cfg", "conf", "csv", "tsv", "xml", "sql", "svg", "png", "jpg", "jpeg",
+    "gif", "webp", "ico", "py", "rb", "go", "rs", "java", "kt", "swift", "c",
+    "h", "cpp", "hpp", "cs", "php", "sh", "bash", "zsh", "ps1", "bat", "vue",
+    "svelte", "less", "lock", "env", "example", "gitignore", "dockerignore",
+    "editorconfig", "log", "pdf", "docx", "xlsx", "pptx", "webmanifest",
+    "graphql", "gql", "proto", "prisma", "tf", "tfvars",
+})
+
+#: A file PATH named in prose: it carries a directory component.
+#:
+#: The "%" is in the look-behind so a FORMAT PLACEHOLDER ("%s/index.html")
+#: is not read as a file: no write can produce a path with a "%" in it.
+_NAMED_PATH = re.compile(
+    r"(?<![\w./@:%-])([A-Za-z0-9_][\w.-]*(?:/[\w.-]+)+)"
+    r"\.[A-Za-z][A-Za-z0-9]{0,7}(?![\w])")
+
+#: A line that carries a URL is not naming a file.
+_URL_LINE = re.compile(r"(https?://|www\.|@[A-Za-z0-9-]+\.[A-Za-z])")
+
+#: v2.2.363. THE KERNEL'S OWN ADDRESSING.
+#:
+#: The kernel addresses a file as "jobs/<task id>/<file>" and a work
+#: report as "work/<task id>/<file>". A brief never names those: the
+#: customer does not know the job's id. When a path carries a UUID, or
+#: sits under the kernel's own namespaces, it is the KERNEL talking
+#: about its own addressing -- not the customer naming a file.
+#:
+#: Live proof -- the COO's requirements sentence (v2.2.146) says "jobs/
+#: 1ae2a1bb-d547-4cb6-a527-d1c72a401955/index.html and jobs/1ae2a1bb-...
+#: /app.js (plus a work report at work/1ae2a1bb/app-build.md)". Those
+#: three paths are not a deliverable's file list, and the v2.2.146 rule
+#: says so: "prose in a declaration line is PROSE".
+_KERNEL_UUID = re.compile(
+    r"(?i)(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
+    r"[0-9a-f]{12}(?![0-9a-f])")
+
+#: The kernel's own namespaces, at the front of a path.
+_KERNEL_NAMESPACES = frozenset({"jobs", "work"})
+
+#: v2.2.363. A PATH THAT IS ALREADY THERE IS A SOURCE, NOT A DELIVERABLE.
+#:
+#: "the transactions in `data/bank_feed.csv` (staged in the company
+#: volume)" names a file that EXISTS and the work reads. It is not a
+#: thing the company has to build, so it is not a thing the job owes.
+#: The file the job owes is named as a COMPONENT -- "a Python data layer
+#: (data/fetcher.py)" -- and what tells the two apart is the text right
+#: after the path: it says the file is already there.
+#:
+#: Live proof -- the Ledgerline bookkeeping brief (v2.2.363's own
+#: regression): "Categorize the transactions in `data/bank_feed.csv`
+#: (staged in the company volume)". Claiming that path made the job
+#: owe an INPUT, and a job that owes a file it cannot produce can never
+#: ship.
+#:
+#: THE PREPOSITION WAS MEASURED AND REJECTED. "the transactions IN
+#: data/bank_feed.csv" and "the server side lives IN server/app.js"
+#: have the same shape, and only one of them names a source. The
+#: preposition rule threw away the second one -- a real deliverable --
+#: so the rule is the MARKER, and the marker is narrow on purpose.
+_INPUT_MARKERS = (
+    "staged", "already", "provided", "supplied", "attached", "input",
+    "in the volume", "in the company volume", "in the repo", "in the repo's",
+    "the source file", "source file", "given file", "comes with",
+    "in the company", "shipped with",
+)
+
+
+def named_paths(text: str) -> list[str]:
+    """The file PATHS a brief names in its own words. THE prose reader.
+
+    v2.2.363. A brief states its files two ways: in a DECLARATION BLOCK
+    ("Required files: ...") or in the SENTENCE that asks for the work.
+    The block reader only ever looked at the first, so a brief that
+    names its files the way a person writes them had NO file contract
+    at all -- and nothing in the kernel could know what the job owed.
+
+    Live proof -- the customer's stock-dashboard job (5276f8e4), measured
+    on the deployed v2.2.362 build, 2026-11-30. The brief said::
+
+        ... a Python data layer (data/fetcher.py) that pulls quotes from
+        the Yahoo Finance API; a FastAPI server (server/main.py) that
+        serves them; a browser front end (frontend/index.html) that
+        draws a price chart; a static stylesheet (frontend/styles.css);
+        a test suite (tests/test_fetcher.py) that checks the fetcher
+        against recorded fixtures; and a packaging script
+        (packaging/build.py) that produces the release archive.
+
+    Six files, named by the customer, in the customer's own words. The
+    block reader found nothing, so the contract was EMPTY, so the
+    delivery gate had nothing to check, and it delivered on "a file
+    exists": one ``index.html`` at the job root -- a blood-work
+    visualiser for a different product entirely -- shipped to the
+    customer as "Build a stock dashboard", 0.37 seconds after the
+    Engineer wrote it.
+
+    THE RULE: a brief that names a file PATH in its own words OWES that
+    path. The claim is narrow on purpose, and every part of the narrow
+    was MEASURED before it was written:
+
+      * it must be a PATH, with a directory component. A bare name in
+        prose ("run it with python app.js") is a mention, not a
+        deliverable;
+      * its extension must be a CODE extension. A dotted word that is
+        not a code extension is a domain (boltbike.co), an event
+        (invoice.paid) or a field (shipment.priority), and claiming
+        those would make a job owe a file nobody asked for;
+      * a line carrying a URL is not naming a file;
+      * the KERNEL'S OWN ADDRESSING is not the customer's file. The
+        kernel says "jobs/<task id>/<file>"; a path that carries a
+        UUID, or that sits under jobs/ or work/, is the kernel talking
+        about its own addressing;
+      * a file the brief says is ALREADY THERE is a SOURCE to read, not
+        a thing to build. "the transactions in data/bank_feed.csv
+        (staged in the company volume)" is an input, and a job that
+        owes an input can never ship.
+
+    THE MEASUREMENT. The first cut of this reader claimed the kernel's
+    own addressing and the Ledgerline input, and four of the repo's own
+    tests went red on it -- which is how the last two rules were found.
+    The reader was then measured over every corpus the repo has: the
+    41-brief eval corpus, the 360 jobs of the live companies, the 11
+    company profiles, and every string in every test file. The result:
+    exactly ONE brief changes -- the stock dashboard -- and it gains
+    exactly the six files the customer named. Zero false positives.
+    """
+    out: list[str] = []
+    for line in (text or "").splitlines():
+        if _URL_LINE.search(line):
+            continue
+        for match in _NAMED_PATH.finditer(line):
+            raw = match.group(0).strip().strip("`\"'()[]{},")
+            if not raw or not looks_like_file_name(raw):
+                continue
+            if raw.rsplit(".", 1)[-1].lower() not in _CODE_EXTENSIONS:
+                continue
+            # The kernel's own addressing is not the customer's file.
+            if _KERNEL_UUID.search(raw):
+                continue
+            if raw.split("/", 1)[0].lower() in _KERNEL_NAMESPACES:
+                continue
+            # A path the brief says is ALREADY THERE is a SOURCE to
+            # read, not a component to build.
+            after = line[match.end():match.end() + 60].lower()
+            if any(mark in after for mark in _INPUT_MARKERS):
+                continue
+            if raw not in out:
+                out.append(raw)
+    return out
+
+
 def declared_files(text: str) -> list[str]:
     """The files a brief declares, in its declaration block.
 
@@ -547,7 +708,8 @@ def contract_for(spec: Any) -> dict[str, Any]:
     if not isinstance(spec, dict):
         return {}
     out: dict[str, Any] = {}
-    declared = declared_contract(brief_text(spec))
+    text = brief_text(spec)
+    declared = declared_contract(text)
     out.update({k: v for k, v in declared.items() if v})
     structured = spec.get("deliverable_spec")
     if isinstance(structured, str):
@@ -565,6 +727,21 @@ def contract_for(spec: Any) -> dict[str, Any]:
                     out.get("required_files") or [], value)
                 continue
             out[str(key)] = value
+    # v2.2.363. THE CUSTOMER'S OWN WORDS ADD TO THE CONTRACT.
+    #
+    # The file list is the UNION of three sources: the declaration block
+    # the customer wrote, the structured contract on the spec, and the
+    # customer's SENTENCE. The third source was invisible before this,
+    # and a brief whose files were named in a sentence had NO contract
+    # at all -- so nothing in the kernel knew what the job owed, and
+    # the delivery gate fell back to "a file exists".
+    #
+    # The union may ADD; it may never DROP. That is the v2.2.317 rule,
+    # and this is the third source it was missing.
+    named = named_paths(text)
+    if named:
+        out["required_files"] = _merge_file_lists(
+            out.get("required_files") or [], named)
     return out
 
 

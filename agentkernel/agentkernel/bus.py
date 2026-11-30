@@ -1377,6 +1377,22 @@ class MessageBus:
                             s for s in parent_subs
                             if str(s.get("id") or "") not in dead_branches
                         ]
+                    # v2.2.363. THE OWED FILES. ASKED ONCE.
+                    #
+                    # The brief's file contract, read by the ONE reader
+                    # (``tools.missing_deliverable_files``, which asks
+                    # ``brief.contract_for``). The answer is needed in
+                    # two places -- the no-pieces fallback below, and
+                    # the contract gate further down -- so it is asked
+                    # once and used twice, and the two can never
+                    # disagree about what the job owes.
+                    try:
+                        from .tools import missing_deliverable_files
+                        contract_missing = missing_deliverable_files(
+                            self._company_id or "", t["id"],
+                            t.get("spec") or {})
+                    except Exception:  # noqa: BLE001
+                        contract_missing = []
                     # v2.1.4: tolerate tasks that have NO subtasks
                     # yet (e.g. Sales Yellow verdict + COO produced a
                     # final output as the parent task itself, not as a
@@ -1424,6 +1440,41 @@ class MessageBus:
                                 ]
                             except Exception:
                                 workspace_files_for_task = []
+                        # v2.2.363. THE JOB'S OWN FILES, NOT THE
+                        # FOLDER'S FILES.
+                        #
+                        # The scan above sees the job folder's ROOT. A
+                        # job whose files live in SUBFOLDERS --
+                        # frontend/, server/, tests/ -- has no root file,
+                        # so the gate used to say "this job shipped
+                        # nothing" and skip it, and a job that had done
+                        # every file it owed could never ship.
+                        #
+                        # The files the customer asked for are the files
+                        # that count. So when the folder's root is
+                        # empty, the gate asks the contract reader --
+                        # the answer it already computed -- and if the
+                        # job owes a set and the whole set is on disk,
+                        # the job has its files.
+                        #
+                        # Live proof -- the customer's stock-dashboard
+                        # job (5276f8e4) names six files in SUBFOLDERS
+                        # (data/fetcher.py, server/main.py,
+                        # frontend/index.html, frontend/styles.css,
+                        # tests/test_fetcher.py, packaging/build.py),
+                        # and the gate could not see a single one of
+                        # them.
+                        if not workspace_files_for_task:
+                            owed: list[str] = []
+                            try:
+                                from .brief import contract_for as _contract_for
+                                owed = list(
+                                    (_contract_for(t.get("spec") or {}) or {})
+                                    .get("required_files") or [])
+                            except Exception:  # noqa: BLE001
+                                owed = []
+                            if owed and not contract_missing:
+                                workspace_files_for_task = owed
                         if not workspace_files_for_task:
                             log.info(
                                 "auto-deliver: task %s (%s) — no subtasks and no workspace files; skipping",
@@ -1633,13 +1684,9 @@ class MessageBus:
                     # watchdog delivered the job with copy-deck.md as the
                     # WHOLE deliverable: the customer was told the job
                     # shipped, and what shipped was not the landing page.
-                    try:
-                        from .tools import missing_deliverable_files
-                        contract_missing = missing_deliverable_files(
-                            self._company_id or "", t["id"],
-                            t.get("spec") or {})
-                    except Exception:  # noqa: BLE001
-                        contract_missing = []
+                    # v2.2.363. The answer was asked ONCE, above, so
+                    # this gate and the no-pieces fallback can never
+                    # disagree about what the job owes.
                     if contract_missing:
                         log.info(
                             "auto-deliver: task %s is missing the declared "
