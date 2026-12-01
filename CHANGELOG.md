@@ -9114,3 +9114,37 @@ ship and it could not be asked about.
   job with a worker still writing is left alone, a real negation is still a negation, and a path in prose is
   still not a forbidden thing.
   [11.60]
+
+## v2.2.389 -- THE ANSWER MUST FIT, AND A WRITE THAT CHANGES NOTHING IS NOT WORK -- 2026-12-01
+
+**The room the provider leaves behind is a room the kernel already knows
+about.**
+
+Found live on the operator's own Northwind Labs job (company
+`178ad5f5cb64`, job `48f3ba8f`), round 3, measured on the deployed
+v2.2.387 build on 2026-12-01. The Engineer's answer was cut off after
+**8,847 tokens of reasoning** and never reached the call; the answer
+that came next wrote the file byte for byte as it already was; the
+hand-over was refused; the file's rework was ENDED; and the crutch
+shipped the broken file to the customer.
+
+- The kernel REMEMBERS what a model spends on reasoning
+  (`context_budget.provider_reasoning_tokens`) and never READ it -- so
+  the ladder of sacrifices always started at step 0, the FULL reasoning
+  room, on every turn of every job. The ladder now starts where the
+  provider left it: a provider that has been SEEN to reason is asked
+  for NO reasoning from the FIRST answer, because the reasoning is paid
+  out of the same room as the answer. The seed lives in
+  `Agent.__post_init__`, so the ladder exists from the moment the agent
+  does, and it only ever goes up.
+- A WRITE THAT CHANGES NOTHING is now refused AT THE WRITE, where the
+  worker can still be told what to do. When the file on disk is the
+  version the QC REJECTED and the content says the same thing as the
+  bytes already there, the write is refused with the reason in the note
+  -- and the file does not move, so the rejected bytes keep holding the
+  job and the crutch cannot ship them. The rule is narrow on purpose: a
+  write of DIFFERENT bytes to the same file is real work, and it still
+  lands.
+- RED on the old tree: 2 failed, 3 passed, every failure an ASSERTION
+  (zero attribute errors, zero import errors). GREEN: 5/5.
+  [11.61]

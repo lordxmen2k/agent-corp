@@ -9450,6 +9450,59 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         }
     p = base / path
     p.parent.mkdir(parents=True, exist_ok=True)
+    # v2.2.389. A WRITE THAT CHANGES NOTHING IS NOT WORK.
+    #
+    # The kernel used to let the write LAND and discover the truth at the
+    # hand-over: the file on disk was byte for byte the version the QC
+    # had rejected, so the hand-over was refused, the refusal was
+    # CHARGED to the file's refusal budget, and -- on the third one --
+    # the file's rework was ENDED ("it is not planned again"). And
+    # because the file had "moved", the failed piece stopped holding the
+    # job, and the job SHIPPED the broken file.
+    #
+    # Live proof -- the operator's own Northwind Labs job (48f3ba8f),
+    # round 3, measured on the deployed v2.2.387 build, 2026-12-01. The
+    # Engineer's write was 3,741 bytes with the sha256 the file already
+    # had: the previous draft, sent back unchanged.
+    #
+    # So the write is REFUSED AT THE WRITE, where the worker can still
+    # be told what to do, and the file on disk does not move -- so the
+    # rejected bytes keep holding the job and the job cannot ship them.
+    if not append_mode:
+        try:
+            _task_id = str(getattr(ctx, "current_task_id", "") or "")
+            if p.is_file() and _the_file_on_disk_is_the_rejected_version(
+                    ctx, _task_id, path):
+                with open(p, "rb") as _fh:
+                    _on_disk = _fh.read()
+                if _the_bytes_change_nothing(_on_disk, str(content)):
+                    note = (
+                        f"{path} was NOT written: the content you sent is "
+                        f"byte for byte the version that is already on disk "
+                        f"-- and that version is the one the QC REJECTED. "
+                        f"The change that was asked for is not in these "
+                        f"bytes. Redo the work and write the file again with "
+                        f"the CHANGED content, then hand it over."
+                    )
+                    try:
+                        ctx.bus.crutch_counters["no_op_write_refused"] = (
+                            ctx.bus.crutch_counters.get(
+                                "no_op_write_refused", 0) + 1)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    log.warning(
+                        "write REFUSED for %s: the content is byte for byte "
+                        "the version already on disk, and that version is "
+                        "the one the QC rejected.", str(p)[:120])
+                    return {
+                        "error": note,
+                        "path": str(p),
+                        "refused": "no_op_write",
+                        "note": note,
+                        "message": note,
+                    }
+        except OSError:
+            pass
     # v2.2.319. THE APPEND.
     #
     # The provider's answer can be cut off in the middle of a long file
@@ -10251,6 +10304,32 @@ def _the_file_on_disk_is_not_deliverable(ctx: Any, task_id: str,
     if _the_file_is_not_a_whole_file(ctx, task_id, rel_path):
         return True
     return bool(_the_file_cannot_be_imported(ctx, task_id, rel_path))
+
+
+def _the_bytes_change_nothing(on_disk: bytes, content: str) -> bool:
+    """True when writing ``content`` over ``on_disk`` changes NOTHING.
+
+    THE ONE READER OF THAT QUESTION (v2.2.389).
+
+    Byte for byte is the strong form, and it is the form the kernel
+    writes with: ``_atomic_write`` uses ``newline=""``, so a file the
+    kernel wrote holds exactly the bytes of the text it was given.
+
+    The line-ending form is the weaker one, and it is here because the
+    question is about the CONTENT.  A file that says exactly the same
+    thing, spelled with the other line ending, still says exactly the
+    same thing -- and the change the customer asked for is not in it.
+    So the write is refused there too, instead of moving the file and
+    letting the rejected bytes look like work.
+    """
+    text = str(content or "")
+    if on_disk == text.encode("utf-8"):
+        return True
+    try:
+        decoded = on_disk.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return decoded.replace("\r\n", "\n") == text.replace("\r\n", "\n")
 
 
 def _the_file_on_disk_is_the_rejected_version(ctx: Any, task_id: str,

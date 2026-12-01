@@ -23642,3 +23642,143 @@ use, and the crew's own stale requirement (which named "meta" inside
   a path in prose is still not a forbidden thing.
 * The v2.2.290 invariant still holds: the cap ends a job ONCE, and a job
   the kernel has already given up on is not given up on for ever.
+
+## 11.61 THE ANSWER MUST FIT, AND A WRITE THAT CHANGES NOTHING IS NOT WORK
+
+### 11.61.1 THE DEFECT
+
+Live symptom -- the operator's own Northwind Labs job (company
+`178ad5f5cb64`, job `48f3ba8f-e02f-4f17-9d46-4a391bb33de7`), round 3,
+measured on the deployed v2.2.387 build on 2026-12-01.
+
+The customer's change request (version 7) asked for ONE thing: the data
+layer reads Yahoo's price one level too high. The crew was dispatched,
+and the turn died like this:
+
+    23:23:09  the revision piece a0eaeae8 is dispatched
+    23:25:56  Engineer: the model response was cut off by the output
+              token limit (truncation 1)
+    23:25:56  Engineer: the answer was cut off (the provider reasoned:
+              8847 tokens); the reasoning goes so the answer has room
+              to land
+    23:26:13  qc hand-over REFUSED for 48f3ba8f: the file at
+              jobs/48f3ba8f/data/fetcher.py is the version the QC
+              REJECTED (content hash 889b7f5b...)
+    23:26:14  hand-off on disk REFUSED and CAPPED: the worker did not
+              redo the work the QC asked for after 3 refusals -- failing
+              the piece and ENDING this file's rework: it is not planned
+              again
+    23:26:15  auto-deliver: task 48f3ba8f has all 7 deliverable file(s)
+              on disk ... Auto-delivering (kernel crutch).
+
+Measured afterwards: the write the Engineer made was **3,741 bytes with
+the sha256 the file already had**. The previous draft, sent back
+unchanged.
+
+And the last line above is the part that reached the customer: the
+auto-deliver crutch shipped the job while a piece was still FAILED, and
+the package it shipped contained the file the QC had refused.
+
+### 11.61.2 WHY
+
+**THE ROOM LADDER STARTED AT ZERO ON EVERY TURN.** The kernel REMEMBERS
+what this model spent on reasoning
+(`context_budget.provider_reasoning_tokens`) -- it WRITES that number
+and never READ it. So the ladder of sacrifices always began at step 0:
+the FULL reasoning room. The provider is asked to reason at the size it
+reasoned last time, on a window where the answer has to fit in what is
+left, and the answer never arrives.
+
+The ladder is supposed to be paid OUT OF THE ROOM, one step at a time,
+when an answer is cut off. But the first answer of the first turn is
+never cut off -- it is simply never given a chance to land, because the
+room was already spent on reasoning that the kernel had been told about
+and had chosen to ignore.
+
+**A WRITE THAT CHANGES NOTHING WAS ALLOWED TO LAND.** The kernel used to
+let the write land and discover the truth at the hand-over -- where the
+refusal was CHARGED to the file's refusal budget, and the third one
+ENDED the file's rework ("it is not planned again"). And because the
+file had "moved", the failed piece stopped holding the job
+(`failed_piece_is_still_owed` saw the file as REPLACED), so the
+watchdog's "blocking failed" check passed and the crutch SHIPPED the
+broken file.
+
+Both facts are the same fact seen from two sides: the kernel let a turn
+that had delivered NOTHING look like a turn that had delivered
+something.
+
+### 11.61.3 THE RULE
+
+1. **THE LADDER STARTS WHERE THE PROVIDER LEFT IT.** When the provider
+   has been SEEN to reason
+   (`context_budget.provider_reasoning_tokens(model) > 0`), the ladder
+   starts at step 1 -- the reasoning goes -- so the FIRST answer of the
+   FIRST turn is asked for NO reasoning. The reasoning is paid out of
+   the same room as the answer, and the kernel already knows this model
+   reasons.
+
+   The seed lives in `Agent.__post_init__`, so the ladder exists from
+   the moment the agent does: an agent that has not taken a turn yet has
+   a ladder, and the answer that is cut off is cut off against the room
+   the provider actually leaves behind. ZERO means "nothing is known
+   about this provider", and then the kernel behaves exactly as it did
+   before. The ladder only ever goes UP -- a provider that reasoned
+   between the agent's construction and its first turn raises the seed,
+   and a ladder that has already given something up is never given back.
+
+2. **A WRITE THAT CHANGES NOTHING IS REFUSED AT THE WRITE.** When the
+   file on disk is the version the QC REJECTED
+   (`_the_file_on_disk_is_the_rejected_version`) and the content being
+   written says the SAME THING as the bytes already there
+   (`_the_bytes_change_nothing`), the write is refused, the worker is
+   told WHY in the note, and the file on disk DOES NOT MOVE.
+
+   Refused at the write, because that is the last moment the worker can
+   still be told what to do. The file does not move, so the rejected
+   bytes keep holding the job -- and a job that still owes a failed
+   piece cannot be shipped by the crutch.
+
+   `_the_bytes_change_nothing` is the ONE reader of that question. Byte
+   for byte is the strong form, and it is the form the kernel writes
+   with (`_atomic_write` uses `newline=""`, so a file the kernel wrote
+   holds exactly the bytes of the text it was given). The line-ending
+   form is the weaker one, and it is there because the question is about
+   the CONTENT: a file that says exactly the same thing, spelled with
+   the other line ending, still says exactly the same thing, and the
+   change the customer asked for is not in it.
+
+   The rule is NARROW on purpose. It fires only when the file on disk is
+   the REJECTED version: a write of different bytes to a file that was
+   never refused is real work, and it is allowed to land.
+
+### 11.61.4 THE MEASUREMENT
+
+    the provider reasoned 8847 tokens, and the agent is built
+      -> the ladder is at 1, and the FIRST answer is asked for
+         "none" -- no reasoning
+      -> the answer gets the room the reasoning was taking
+
+    nothing is known about the provider
+      -> the ladder is at 0, and the provider is asked for nothing
+
+    a write of the rejected bytes, to the rejected file
+      -> refused: "no_op_write"
+      -> the note says "byte for byte"
+      -> the file on disk is UNCHANGED
+
+    a write of DIFFERENT bytes, to the same file
+      -> accepted, and the new content is on disk
+
+### 11.61.5 THE TESTS
+
+`agentkernel/tests/test_v2389_the_answer_must_fit_and_a_no_op_write_is_not_work.py`
+-- 5 checks.
+
+* **RED on the old tree:** **2 failed, 3 passed**, and every failure is
+  an ASSERTION. Zero attribute errors, zero import errors: the checks
+  that need the new behaviour say so in words instead of blowing up.
+* **GREEN:** 5/5.
+* The kept invariants that pass on BOTH trees are the ones that must
+  not move: a provider that never reasoned is never asked to stop, and a
+  write of different bytes to the rejected file still lands.

@@ -64,6 +64,11 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.129: the hand-over was refused because the file was
             # still the version the QC rejected.
             "revision_handoff_refused",
+            # v2.2.389: the WRITE was refused because the content says the
+            # same thing as the bytes already on disk, and those bytes are
+            # the ones the QC rejected. The same shape again -- the kernel
+            # caught it at the write, before the reviewer could see them.
+            "no_op_write_refused",
             # v2.2.133: the worker answered with prose and produced no
             # file. The kernel corrected it in-turn, re-dispatched the
             # piece, and failed the piece when the cap was reached.

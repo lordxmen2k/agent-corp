@@ -601,6 +601,13 @@ STATISTIC_COUNTERS = frozenset({
     # the quality budget a measure of the kernel's own gate, which is
     # exactly the mistake v2.2.54 fixed.
     "revision_handoff_refused",
+    # v2.2.389: the WRITE was refused because the content says the same
+    # thing as the bytes already on disk -- and those bytes are the ones
+    # the QC REJECTED. It is a STATISTIC, and it is the same shape as
+    # "revision_handoff_refused": the kernel caught it at the WRITE,
+    # before the reviewer could rule on the same bytes, so the job was
+    # never at risk.
+    "no_op_write_refused",
     # v2.2.286: the refusal was the PROVIDER's, not the worker's. The
     # provider refused the turn, so the worker never got the chance to
     # rewrite the file.
@@ -5211,6 +5218,15 @@ class MessageBus:
             # STATISTIC_COUNTERS): the kernel caught it before the
             # reviewer did, so the job was never at risk.
             "revision_handoff_refused": 0,
+            # v2.2.389: the WRITE was refused because the content says the
+            # same thing as the bytes already on disk -- and those bytes
+            # are the ones the QC REJECTED. REGISTERED here: an
+            # unregistered counter is dropped on every restart, so the
+            # count would silently reset. It is a STATISTIC (it is in
+            # STATISTIC_COUNTERS): the kernel caught it at the WRITE,
+            # before the reviewer could rule on the same bytes, so the
+            # job was never at risk.
+            "no_op_write_refused": 0,
             # v2.2.286: the refusal was the PROVIDER's, not the worker's.
             # The provider refused the turn, so the worker never got the
             # chance to rewrite the file. The refusal is recorded (it

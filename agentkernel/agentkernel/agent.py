@@ -2101,6 +2101,25 @@ class Agent:
 
     # ---- public ----
 
+    def __post_init__(self) -> None:
+        """v2.2.389. THE LADDER STARTS WHERE THE PROVIDER LEFT IT.
+
+        The room ladder (``self._room_sacrifice``) used to be seeded
+        INSIDE ``think_and_act`` -- so an agent that had not taken a turn
+        yet had no ladder at all, and the FIRST answer of the FIRST turn
+        was asked with the FULL reasoning room.
+
+        That is where the live job died.  The Engineer's answer was cut
+        off after 8,847 tokens of reasoning and never reached the call
+        (Northwind Labs job 48f3ba8f, round 3, 2026-12-01).
+
+        So the ladder is seeded at CONSTRUCTION, from the ONE reader that
+        already knows what this model spends on reasoning
+        (``context_budget.provider_reasoning_tokens``).
+        """
+        self._the_ladder_gave_the_room_back(
+            self._the_room_the_provider_leaves_behind())
+
     async def run(self) -> None:
         # v2.2.102: the inbox is released when the LOOP ends -- not after
         # every turn. The cleanup belongs to the loop, not to the try
@@ -2561,7 +2580,34 @@ class Agent:
             # The ladder of sacrifices, and it STICKS: the agent lives
             # for the role, so a job that was too big for the room does
             # not pay for the discovery again on every wake-up.
-            self._room_sacrifice = 0
+            #
+            # v2.2.389. AND IT STARTS WHERE THE PROVIDER LEFT IT.
+            #
+            # The kernel REMEMBERS what this model's reasoning cost
+            # (``context_budget.provider_reasoning_tokens``) -- and it
+            # never READ it. So the first answer of every turn was asked
+            # with the FULL reasoning room, and a model that reasons was
+            # cut off every time before it got to the call.
+            #
+            # Live proof -- the operator's own Northwind Labs job
+            # (48f3ba8f), round 3, measured on the deployed v2.2.387
+            # build, 2026-12-01. The Engineer's answer was cut off after
+            # 8,847 tokens of reasoning and never reached the call; the
+            # answer that came next wrote the file byte for byte as it
+            # already was; the hand-over was refused; the file's rework
+            # was ENDED; and the job shipped the broken file.
+            #
+            # So the ladder starts at step 1 -- the reasoning goes -- when
+            # the provider has been SEEN to reason. The reasoning is paid
+            # out of the same room as the answer, and the kernel already
+            # knows this model reasons.
+            # v2.2.389. AND THE LADDER ONLY EVER GOES UP: a provider
+            # that reasoned between the agent's construction and its
+            # first turn raises the seed, and a ladder that has already
+            # given something up is never given back.
+            self._the_ladder_gave_the_room_back(max(
+                int(getattr(self, "_room_sacrifice", 0) or 0),
+                self._the_room_the_provider_leaves_behind()))
         # v2.1.9: track MODEL iterations across all think_and_act() calls
         # for the same task. The model can iterate up to max_iters inside
         # ONE think_and_act; the per-call counter would never reach the
@@ -7069,10 +7115,68 @@ class Agent:
         compact = int(getattr(self, "_room_sacrifice", 0) or 0) >= 2
         return [to_openai_tool_schema(t, compact=compact) for t in tools]
 
-    def _reasoning_effort_for_this_room(self) -> str:
-        """What the kernel asks the provider about its reasoning.
+    def _the_ladder_gave_the_room_back(self, step: int) -> None:
+        """THE LADDER ENTERED A RUNG, AND THE COUNTER SAYS WHICH.
 
-        v2.2.361. Nothing, until the provider has shown that it
+        v2.2.389. The ladder can be entered two ways: by a cut-off
+        (``_give_the_room_back``) and by the SEED -- the provider has been
+        seen to reason, so the reasoning room is given back from the
+        FIRST answer. Both are the room being given back, and both are
+        counted. A counter that said "the reasoning was never given
+        back" on the very job where it was given back FIRST would be a
+        counter that lies.
+
+        The names are LITERAL: the house test reads the source to find
+        the counters that are incremented, and a counter it cannot see
+        is a counter it calls dead.
+        """
+        step = int(step or 0)
+        previous = int(getattr(self, "_room_sacrifice", 0) or 0)
+        self._room_sacrifice = step
+        if step < 1 or step == previous:
+            return
+        try:
+            if step == 1:
+                self.bus.crutch_counters["room_given_back_for_the_reasoning"] = (
+                    self.bus.crutch_counters.get(
+                        "room_given_back_for_the_reasoning", 0) + 1)
+            elif step == 2:
+                self.bus.crutch_counters["room_given_back_for_the_tool_teaching"] = (
+                    self.bus.crutch_counters.get(
+                        "room_given_back_for_the_tool_teaching", 0) + 1)
+            else:
+                self.bus.crutch_counters["room_given_back_for_the_prompt_teaching"] = (
+                    self.bus.crutch_counters.get(
+                        "room_given_back_for_the_prompt_teaching", 0) + 1)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _the_room_the_provider_leaves_behind(self) -> int:
+        """THE LADDER STARTS WHERE THE PROVIDER LEFT IT (v2.2.389).
+
+        The kernel REMEMBERS what this model spent on reasoning
+        (``context_budget.provider_reasoning_tokens``).  It used to
+        WRITE that number and never READ it -- so the room ladder
+        always started at step 0, the FULL reasoning room, on every
+        turn of every job.
+
+        A provider that has been SEEN to reason is asked for NO
+        reasoning from the FIRST answer: the reasoning is paid out of
+        the same room as the answer, and the kernel already knows this
+        model reasons.
+
+        ZERO means "nothing is known about this provider", and then the
+        kernel behaves exactly as it did before.
+        """
+        try:
+            tokens = context_budget.provider_reasoning_tokens(
+                str(getattr(self.config, "preferred_model", "") or ""))
+        except Exception:  # noqa: BLE001
+            return 0
+        return 1 if int(tokens or 0) > 0 else 0
+
+    def _reasoning_effort_for_this_room(self) -> str:
+        """v2.2.361. Nothing, until the provider has shown that it
         reasons: a provider that does not reason is never asked to
         stop. After that, the kernel asks for NO reasoning, because the
         reasoning is paid out of the same room as the answer.
@@ -7117,25 +7221,10 @@ class Agent:
             step = 3
         else:
             return step
-        self._room_sacrifice = step
-        # The names are LITERAL: the house test reads the source to find
-        # the counters that are incremented, and a counter it cannot see
-        # is a counter it calls dead.
-        try:
-            if step == 1:
-                self.bus.crutch_counters["room_given_back_for_the_reasoning"] = (
-                    self.bus.crutch_counters.get(
-                        "room_given_back_for_the_reasoning", 0) + 1)
-            elif step == 2:
-                self.bus.crutch_counters["room_given_back_for_the_tool_teaching"] = (
-                    self.bus.crutch_counters.get(
-                        "room_given_back_for_the_tool_teaching", 0) + 1)
-            else:
-                self.bus.crutch_counters["room_given_back_for_the_prompt_teaching"] = (
-                    self.bus.crutch_counters.get(
-                        "room_given_back_for_the_prompt_teaching", 0) + 1)
-        except Exception:  # noqa: BLE001
-            pass
+        # v2.2.389. The counter that says which rung was entered lives in
+        # ONE place, because the ladder can be entered two ways: by a
+        # cut-off, and by the SEED.
+        self._the_ladder_gave_the_room_back(step)
         log.warning(
             "%s: the answer was cut off (the provider reasoned: %s tokens); "
             "the %s goes so the answer has room to land",
