@@ -382,7 +382,52 @@ def the_named_endpoints_of_a_job(company_id: str, task_id: str,
                 out.append(endpoint)
     except Exception:  # noqa: BLE001
         log.exception("could not read the endpoints out of the change requests")
-    return out
+    # v2.2.387. ONE ENDPOINT, ONE LIST OF VALUES.
+    #
+    # The customer names the SAME endpoint more than once -- in the brief
+    # and in a change request, or in two change requests -- and everything
+    # they said about it ACCUMULATES. The customer asked for "a symbol" in
+    # one change request and for "a real price" in a later one, and the
+    # answer has to carry both.
+    #
+    # Live proof -- the operator's own Northwind Labs job (``48f3ba8f``),
+    # round 3, 2026-12-01, measured on the deployed v2.2.386 build: the
+    # crew wrote a CORRECT data layer, the endpoint answered **200 with a
+    # real price**, and the harness REFUSED it --
+    #
+    #     the customer named GET /api/quote/AAPL and the deliverable did
+    #     not answer it: the endpoint answered 200 but carried no symbol:
+    #     {"symbol": "AAPL", "price": 354.0, "previousClose": 358.54}
+    #
+    # because an EARLIER change request had asked for "a symbol", and the
+    # harness insisted that a symbol be a NUMBER. Two rules were wrong at
+    # once: the values of one endpoint were not carried across the
+    # customer's words, and the harness insisted on the wrong TYPE.
+    return _the_values_accumulated(out)
+
+
+def _the_values_accumulated(endpoints: list[Endpoint]) -> list[Endpoint]:
+    """One endpoint, one list of values -- everything the customer said.
+
+    The customer names the same endpoint more than once, and every word
+    they used about it counts. The FILE stays where the customer put it:
+    the endpoint a change request named belongs to the piece that owns the
+    file that change request named.
+    """
+    values_by_endpoint: dict[tuple[str, str], list[str]] = {}
+    for endpoint in endpoints:
+        bucket = values_by_endpoint.setdefault(
+            (endpoint.method, endpoint.path), [])
+        for value in endpoint.values:
+            if value not in bucket:
+                bucket.append(value)
+    return [
+        Endpoint(method=endpoint.method, path=endpoint.path,
+                 template=endpoint.template, file=endpoint.file,
+                 values=tuple(values_by_endpoint[(endpoint.method,
+                                                 endpoint.path)]))
+        for endpoint in endpoints
+    ]
 
 
 # ---- the call --------------------------------------------------------------
@@ -687,15 +732,36 @@ def _the_values_named(node: Any, needle: str) -> list[Any]:
     return out
 
 
+def _a_value_is_there(node: Any) -> bool:
+    """True when the answer carries SOMETHING at all.
+
+    A number, a string, a list, a dict: something the customer can read.
+    Null is nothing, and a blank string is nothing.
+
+    v2.2.387. The TYPE is not the harness's business. The customer asked
+    for "a real price" in one change request and for "a symbol" in
+    another, and a symbol is a STRING. The harness used to insist that
+    every value the customer named be a number, and it refused a 200
+    that carried a real price because the answer's symbol was the string
+    "AAPL".
+    """
+    if node is None:
+        return False
+    if isinstance(node, str):
+        return bool(node.strip())
+    return True
+
+
 def _the_named_value_is_missing(body: str, values: Any) -> str:
     """The name of a value the customer asked for that the answer does not
     carry, or "".
 
-    A key whose name carries the named value must hold a NUMBER -- a price
-    that is null is not a price. A key that is NOT there means the
-    deliverable calls the value something else, and then the answer stands
-    on the number it does carry: the customer asked for a price, not for a
-    key called "price".
+    A key whose name carries the named value must be THERE and must not
+    be null. It does not have to be a NUMBER -- see ``_a_value_is_there``.
+
+    A key that is NOT there means the deliverable calls the value
+    something else, and the answer then stands on the number it does
+    carry: the customer asked for a price, not for a key called "price".
     """
     if not values:
         return ""
@@ -714,7 +780,7 @@ def _the_named_value_is_missing(body: str, values: Any) -> str:
         if not matches:
             continue
         for item in matches:
-            if _a_number_is_in(item):
+            if _a_value_is_there(item):
                 break
         else:
             return needle

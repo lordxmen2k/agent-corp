@@ -23442,3 +23442,98 @@ because the body carried `previousClose`.
 * **GREEN:** 9/9.
 * The kept invariant that passes on BOTH trees is the narrow: a
   customer who named no value gets the answer they asked for.
+
+## 11.59 THE VALUE THE CUSTOMER NAMED MUST BE THERE, NOT A NUMBER
+
+### 11.59.1 THE DEFECT
+
+Live symptom -- the operator's own Northwind Labs job (company
+`178ad5f5cb64`, job `48f3ba8f-e02f-4f17-9d46-4a391bb33de7`), round 3,
+measured on the deployed v2.2.386 build on 2026-12-01.
+
+The crew wrote a CORRECT `data/fetcher.py` (5,595 bytes) that reads
+Yahoo's answer where Yahoo puts it. The kernel's own endpoint check
+called the delivered files and the app answered **200 with a real
+price**:
+
+    {"symbol": "AAPL", "price": 354.0, "previousClose": 358.54}
+
+and the harness REFUSED it:
+
+    the customer named GET /api/quote/AAPL and the deliverable did not
+    answer it: the endpoint answered 200 but carried no symbol:
+    {"symbol": "AAPL", "price": 354.0, "previousClose": 358.54}
+
+A 200 with the live price in it, refused. Two rules were wrong at
+once.
+
+### 11.59.2 WHY
+
+**THE TYPE.** v2.2.386 asked the answer for the value the customer
+named and demanded that value be a NUMBER. But the customer had asked
+for "a symbol" in an EARLIER change request, and a symbol is the
+string "AAPL". The harness used to insist on the wrong type, so the
+answer was refused for carrying a symbol where the harness wanted a
+price.
+
+**THE ACCUMULATION.** The customer names the same endpoint more than
+once -- in the brief, and in every change request after it -- and
+everything they said about it counts. The harness kept each change
+request's values with that request and threw the others away, so an
+old word ("symbol") was applied to a new answer ("price").
+
+The mistake in both is the same one: **the harness decided what the
+customer's words mean.** The customer asked for a price and for a
+symbol. The harness decided a symbol has to be a number, and that one
+request's word is the only word that counts.
+
+### 11.59.3 THE RULE
+
+**The value the customer named must be THERE, and it must not be
+null.** Its TYPE is the customer's business, not the harness's.
+
+* `endpoint._a_value_is_there(node)` -- is there SOMETHING? A number, a
+  string, a list, a dict: something the customer can read. **Null is
+  nothing, and a blank string is nothing.**
+* `endpoint._the_values_accumulated(endpoints)` -- **one endpoint
+  carries one list of values**: everything the customer said the answer
+  must carry for it, across every place they said it. The FILE stays
+  where the customer put it: the endpoint a change request named belongs
+  to the piece that owns the file that change request named, and the
+  merge is about the VALUES, not about the attribution.
+
+And the hole v2.2.386 closed stays closed: a null price is still
+refused, and the floor that says "the answer carries a number somewhere"
+still stands.
+
+### 11.59.4 THE MEASUREMENT
+
+The live answer, refused by v2.2.386 and accepted by v2.2.387:
+
+    {"symbol": "AAPL", "price": 354.0, "previousClose": 358.54}
+      with values ("symbol",)   -> ok=True    (v2.2.386: ok=False)
+      with values ("price",)    -> ok=True
+
+And the hole, still closed:
+
+    {"symbol": "AAPL", "price": null, "previousClose": 351.1}
+      with values ("price",)    -> ok=False   "carried no price"
+
+    {"symbol": "AAPL", "price": "   ", "previousClose": 351.1}
+      with values ("price",)    -> ok=False   "carried no price"
+
+    {"symbol": "AAPL", "price": null}
+      with values ()            -> ok=False   the floor: no number at all
+
+### 11.59.5 THE TESTS
+
+`agentkernel/tests/test_v2387_the_value_the_customer_named_must_be_there_not_a_number.py`
+-- 6 checks.
+
+* **RED on the old tree:** **3 failed, 3 passed**, and every failure is
+  an ASSERTION. The check that needs the new reader says so in words
+  instead of blowing up on an attribute.
+* **GREEN:** 6/6.
+* The three kept invariants that pass on BOTH trees are the ones that
+  must not move: a null price is still refused, a blank price is still
+  refused, and a body with no number in it is still not an answer.
