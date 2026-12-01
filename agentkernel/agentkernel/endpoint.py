@@ -166,10 +166,13 @@ class Endpoint:
     path: str
     template: str
     file: str = ""      # the file the customer named WITH the endpoint
+    #: v2.2.386. What the ANSWER must carry, in the customer's own words.
+    values: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {"method": self.method, "path": self.path,
-                "template": self.template, "file": self.file}
+                "template": self.template, "file": self.file,
+                "values": list(self.values)}
 
 
 def _is_a_file(token: str) -> bool:
@@ -212,6 +215,89 @@ def _the_value_for(param: str) -> str:
     return _PARAM_DEFAULTS.get(param.lower(), _PARAM_FALLBACK)
 
 
+#: v2.2.386. WHAT THE ANSWER MUST CARRY.
+#:
+#: v2.2.384 made the kernel CALL the endpoint the customer named, and the
+#: answer it looked for was "does the body carry a NUMBER?". That is the
+#: wrong question. A body can carry a number and still not carry the thing
+#: the customer asked for::
+#:
+#:     {"symbol": "AAPL", "price": null, "previousClose": 351.1}
+#:
+#: That answers 200. It carries a number. And the price -- the thing the
+#: customer wrote down -- is null. The harness accepted it.
+#:
+#: The customer's own words were precise: "GET /api/quote/AAPL must answer
+#: 200 with a real price". The harness read "200" and "a number" and threw
+#: away "a real price".
+#:
+#: So the customer names the value, and the answer has to carry it.
+#:
+#: A QUOTED LITERAL: "like this". It is masked before the reader runs,
+#: because a customer quoting an ERROR is not naming something the answer
+#: must carry ("it answers 422 with "no valid quote"").
+_QUOTED_LITERAL = re.compile(r"[\"`]([^\"`'\n]{1,120})[\"`]")
+
+#: "must answer 200 WITH A REAL PRICE" -- the value the answer must carry.
+#:
+#: The shape is deliberately narrow: an article, an optional adjective and
+#: ONE noun. "with a JSON body" names the FORMAT, not a value, and the
+#: word list below says so.
+_VALUE_PHRASE = re.compile(
+    r"\bwith\s+(?:a|an|the)\s+(?:real\s+|actual\s+|correct\s+|valid\s+|live\s+"
+    r"|current\s+|latest\s+|proper\s+|usable\s+|working\s+|genuine\s+)?"
+    r"([A-Za-z][A-Za-z_-]{2,24})\b")
+
+#: Words that are NOT something the answer must carry.
+#:
+#: "a JSON body" is a FORMAT. "an error" is a FAILURE. A word that names
+#: the shape of the answer is not the content of it.
+_NOT_A_VALUE = frozenset({
+    "error", "errors", "json", "body", "response", "responses", "http",
+    "https", "html", "text", "plain", "status", "code", "content", "data",
+    "payload", "empty", "null", "none", "string", "number", "numbers", "list",
+    "array", "object", "message", "detail", "details", "reason", "the", "and",
+    "real", "actual", "correct", "valid", "live", "current", "latest", "proper",
+    "usable", "working", "genuine", "of", "in", "on", "it", "them", "this",
+    "that", "there", "here", "what", "which", "any", "some", "one", "two",
+    "true", "false", "ok", "okay", "yes", "full", "whole", "single",
+})
+
+
+def the_values_the_customer_named(text: str) -> list[str]:
+    """What the answer must carry, in the customer's own words. THE reader.
+
+    Live proof -- the operator's own Northwind Labs job (``48f3ba8f``),
+    round 3, 2026-12-01, measured on the deployed v2.2.384 build: the
+    deliverable answered **200** with ``"price": null`` and the harness
+    took it, because the body carried ``previousClose``.
+
+    The reader is narrow on purpose, because the two mistakes are not
+    equal:
+
+    * a MISS (the customer named a value and the reader did not see it)
+      costs a check that does not run -- the answer stands on the number
+      it does carry;
+    * a FALSE POSITIVE (the reader demands a value the customer never
+      asked for) fails a piece for a reason that has nothing to do with
+      the work.
+    """
+    raw = str(text or "")
+    if not raw.strip():
+        return []
+    # A quoted literal is MASKED first: the customer quoting an error is
+    # not naming something the answer must carry.
+    masked = _QUOTED_LITERAL.sub(lambda m: " " * len(m.group(0)), raw)
+    out: list[str] = []
+    for match in _VALUE_PHRASE.finditer(masked):
+        term = match.group(1).strip().lower()
+        if not term or term in _NOT_A_VALUE:
+            continue
+        if term not in out:
+            out.append(term)
+    return out
+
+
 def the_endpoints_the_customer_named(text: str,
                                      file: str = "") -> list[Endpoint]:
     """The endpoints the customer named in their own words. THE reader.
@@ -238,6 +324,9 @@ def the_endpoints_the_customer_named(text: str,
     must not be the kernel's own addressing, and must be introduced.
     """
     out: list[Endpoint] = []
+    # v2.2.386. The endpoint carries what the ANSWER must carry, so the
+    # check knows the difference between "a number" and "the price".
+    values = tuple(the_values_the_customer_named(text))
     for match in _PATH_TOKEN.finditer(text or ""):
         raw = match.group(1).rstrip(".,;:!?)")
         if not raw or _is_a_file(raw):
@@ -258,7 +347,7 @@ def the_endpoints_the_customer_named(text: str,
         if params:
             path = _PARAM.sub(lambda m: _the_value_for(m.group(1)), raw)
         endpoint = Endpoint(method=method, path=path, template=template,
-                            file=file)
+                            file=file, values=values)
         if any(e.method == endpoint.method and e.path == endpoint.path
                for e in out):
             continue
@@ -579,6 +668,59 @@ def _a_number_is_in(node: Any) -> bool:
     return False
 
 
+def _the_values_named(node: Any, needle: str) -> list[Any]:
+    """Every value in the answer whose KEY carries the named value.
+
+    "price" is carried by "price", by "regularMarketPrice" and by
+    "current_price" -- the answer may name the thing however it likes, as
+    long as it names it.
+    """
+    out: list[Any] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if needle in str(key).lower():
+                out.append(value)
+            out.extend(_the_values_named(value, needle))
+    elif isinstance(node, (list, tuple)):
+        for value in node:
+            out.extend(_the_values_named(value, needle))
+    return out
+
+
+def _the_named_value_is_missing(body: str, values: Any) -> str:
+    """The name of a value the customer asked for that the answer does not
+    carry, or "".
+
+    A key whose name carries the named value must hold a NUMBER -- a price
+    that is null is not a price. A key that is NOT there means the
+    deliverable calls the value something else, and then the answer stands
+    on the number it does carry: the customer asked for a price, not for a
+    key called "price".
+    """
+    if not values:
+        return ""
+    text = (body or "").strip()
+    if not text:
+        return ""
+    try:
+        payload = json.loads(text)
+    except Exception:  # noqa: BLE001 -- not JSON: the number rule spoke
+        return ""
+    for value in values:
+        needle = str(value or "").strip().lower()
+        if not needle:
+            continue
+        matches = _the_values_named(payload, needle)
+        if not matches:
+            continue
+        for item in matches:
+            if _a_number_is_in(item):
+                break
+        else:
+            return needle
+    return ""
+
+
 def _fingerprint(job_dir: Path) -> tuple:
     """The bytes of the deliverable, as far as the answer depends on it."""
     out = []
@@ -603,7 +745,8 @@ def _fingerprint(job_dir: Path) -> tuple:
 
 
 def the_endpoint_answers(job_dir: str | Path, method: str = "GET",
-                          path: str = "/") -> dict[str, Any]:
+                          path: str = "/",
+                          values: Any = ()) -> dict[str, Any]:
     """Does the DELIVERED app answer the endpoint the customer named?
 
     THE ONE reader of that question. The answer has THREE states, and
@@ -632,7 +775,8 @@ def the_endpoint_answers(job_dir: str | Path, method: str = "GET",
         out["reason"] = "the deliverable folder is not there"
         return out
 
-    key = (str(folder), str(method).upper(), str(path), _fingerprint(folder))
+    key = (str(folder), str(method).upper(), str(path), _fingerprint(folder),
+           tuple(str(v).lower() for v in (values or ())))
     cached = _CACHE.get(key)
     if cached is not None:
         return dict(cached)
@@ -706,6 +850,18 @@ def the_endpoint_answers(job_dir: str | Path, method: str = "GET",
         out["ok"] = False
         out["reason"] = ("the endpoint answered %s but carried no value: %s"
                          % (status, (out["body"] or "")[:400]))
+        _remember(key, out)
+        return dict(out)
+    # v2.2.386. THE ANSWER MUST CARRY THE VALUE THE CUSTOMER NAMED.
+    #
+    # The number rule above is the floor. The customer wrote down WHAT the
+    # answer must carry -- "with a real price" -- and a body that carries
+    # a number somewhere else is not that.
+    missing = _the_named_value_is_missing(out["body"], values)
+    if missing:
+        out["ok"] = False
+        out["reason"] = ("the endpoint answered %s but carried no %s: %s"
+                         % (status, missing, (out["body"] or "")[:400]))
         _remember(key, out)
         return dict(out)
     out["ok"] = True

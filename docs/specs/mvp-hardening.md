@@ -23194,3 +23194,251 @@ The measurement, against the live shape:
       -> ran=False  ok=None
          reason: no application object was found in the deliverable
 
+
+## 11.57 THE REVIEWER MUST BE ABLE TO RULE ON THE DELIVERABLE
+
+### 11.57.1 THE DEFECT
+
+Live symptom -- the operator's own Northwind Labs job (company
+`178ad5f5cb64`, job `48f3ba8f-e02f-4f17-9d46-4a391bb33de7`), round 3,
+measured on the deployed v2.2.384 build on 2026-12-01.
+
+The customer asked for the data layer to be fixed, and the crew wrote a
+CORRECT `data/fetcher.py`: 8,478 bytes, 235 lines, reading Yahoo's
+answer where Yahoo puts it (`chart.result[0].meta.regularMarketPrice`).
+The kernel's own endpoint check called the delivered files and
+answered **200 with a real price**.
+
+The reviewer REFUSED to rule on it. Not because of the work -- for
+two reasons, and neither of them was about the file:
+
+    1. THE FILE ARRIVED CUT.
+
+        Deliverable truncated: the request carried only 7245 of 16858
+        characters of data/fetcher.py (cut at the body of
+        `_request_json`)
+
+    2. THE REVIEWER WAS GIVEN TWO CONTRACTS.
+
+        `_extract_quote` reads from `payload["chart"]["result"][0]["meta"]`,
+        but requirement Must-have 1 requires nesting under
+        `.get("quoteResponse", {}).get("result")[0]["meta"]`
+
+Both sentences are the harness talking, not the model.
+
+So the kernel did the right thing and the review could not see it. A
+deterministic check proved the deliverable was correct, and the
+reviewer -- the one whose verdict stands -- was shown a fragment and
+was handed two contradictory contracts to choose between. The piece
+failed, the write was rolled back, and the file on disk stayed the
+broken one.
+
+### 11.57.2 WHY
+
+**The first reason: the kernel guessed how many characters a token
+is.** The review request is trimmed to the provider's window before it
+goes on the wire, and the window was computed with the kernel's own
+constant:
+
+    16,384 tokens x 0.85 x 2.0 chars/token = 27,852 chars
+      - the tool schema (6,752) - the request's own keys (5,344)
+      - the replay (8,111) - the marker room (400)      =  7,245 for the file
+
+The provider had said, in the same session, that 120,000 characters
+were 24,056 tokens -- **5.0 characters a token**, not 2.0. The kernel
+did not listen: it kept its own guess, and a guess that is half the
+truth costs half the window. A deliverable of ordinary size could
+therefore NEVER be reviewed. The 16,858-character file was not an
+edge case; it was a normal one.
+
+The provider reports the token count of every request it takes. The
+kernel already records that count (`self.meter.record(...)`). So the
+ratio was available on the wire, in every turn, and was never used.
+
+**The second reason: the reviewer was given the customer's change AND
+the crew's own note about the bug the customer had just described.**
+The revision carries the file's contract (v2.2.383), and that contract
+is the CREW's statement of what the file must be. When the customer
+says the file is wrong, a requirement that says the wrong thing is
+part of what is wrong. The reviewer, given both, picked the
+requirement and failed the file for following the CUSTOMER.
+
+**The third refusal was CORRECT, and the kernel was right to enforce
+it.** The same piece was also failed for exceeding a 120-line limit,
+and for content that "ends mid-sentence". The line limit was in the
+change request the OPERATOR wrote on the customer's behalf, and the
+kernel enforced the customer's own words as the contract. That is the
+rule working. But it is worth saying plainly: a limit nobody asked
+for is a limit the operator invented, and the reviewer is the last
+place to find that out.
+
+### 11.57.3 THE RULE
+
+**The reviewer must be able to rule on the deliverable.** Two parts,
+and both are about the room and the contract, not about the work.
+
+1. **THE ROOM IS THE PROVIDER'S ROOM, AND THE PROVIDER COUNTS ITS
+   OWN TOKENS.** The ratio is measured, not guessed.
+   `context_budget.remember_provider_ratio(model, request_chars,
+   request_tokens)` records how many characters one token was, in the
+   provider's own count, and the kernel calls it right after
+   `self.meter.record(...)`. The DENSEST text seen wins: fewer
+   characters per token means MORE tokens for the same text, so the
+   prompt is trimmed further than strictly necessary -- and a prompt
+   that is smaller than it had to be still fits.
+
+   With the provider's own 5.0 the room becomes:
+
+       16,384 x 0.85 x 5.0 = 69,632 chars
+         - the schema (6,752) - the overhead (5,344)
+         - the replay (8,111) - the marker room (400)   =  49,025 for the file
+
+   and the whole 16,858-character file fits with room to spare.
+
+2. **THE CUSTOMER'S CHANGE IS THE CONTRACT FOR THE FILE IT NAMES.** A
+   requirement that names a thing the customer's change forbade is
+   STALE: it is not carried as a requirement. It is not silently
+   dropped either -- it is kept under
+   `requirements_superseded_by_the_change` and shown to the reviewer
+   under its own heading, with the precedence stated:
+
+       THE CUSTOMER'S CHANGE IS THE CONTRACT FOR THIS FILE. Where a
+       requirement disagrees with it, the requirement is stale and the
+       change wins.
+
+   The reader of "what did the customer forbid?" is deliberately
+   narrow: `changes.the_terms_the_customer_forbids(text)` counts only
+   a QUOTED LITERAL in a sentence that NEGATES it. A path in prose
+   ("the endpoint /api/quote/{symbol}") is not a forbidden thing, and
+   neither is a file the customer names ("data/fetcher.py is wrong").
+
+### 11.57.4 THE MEASUREMENT
+
+The reviewer's room, measured on the live round-3 fetcher piece
+(107,471 bytes of review body: the file under review 16,858, the other
+files 67,594, the before-map 16,869):
+
+    before  7,245 chars for the file   (the kernel's guess of 2.0)
+    after  49,025 chars for the file   (the provider's own 5.0)
+
+The two contracts, measured on the same revision: the requirements
+the revision carried BEFORE were
+
+    Must-have 1: `_extract_quote` reads from the documented Yahoo
+      endpoint `/v8/finance/chart/{symbol}` and extracts the price
+      with `.get("quoteResponse", {}).get("result")[0]["meta"]`.
+    Must-have 2: every entry returned by fetch_quotes includes a
+      "symbol" key.
+
+and AFTER:
+
+    Must-have 2: every entry returned by fetch_quotes includes a
+      "symbol" key.
+
+with Must-have 1 set aside as superseded -- because the customer's
+change said, in their own words, not to look for `"quoteResponse"`
+anywhere in the data layer.
+
+### 11.57.5 THE TESTS
+
+`agentkernel/tests/test_v2385_the_reviewer_must_be_able_to_rule_on_the_deliverable.py`
+-- 7 checks.
+
+* **RED on the old tree:** **6 failed, 1 passed**, and every failure is
+  an ASSERTION -- 0 `AttributeError`, 0 `ImportError`. The checks that
+  need a reader the old tree does not have say so in words instead of
+  blowing up on an attribute.
+* **GREEN:** 7/7.
+* The kept invariant that passes on BOTH trees is the narrow: a change
+  that forbids nothing drops nothing, and a path in prose is never a
+  forbidden thing.
+
+## 11.58 THE ANSWER MUST CARRY THE VALUE THE CUSTOMER NAMED
+
+### 11.58.1 THE DEFECT
+
+Live symptom -- the operator's own Northwind Labs job (company
+`178ad5f5cb64`, job `48f3ba8f-e02f-4f17-9d46-4a391bb33de7`), round 3,
+measured on the deployed v2.2.384 build on 2026-12-01.
+
+v2.2.384 made the kernel CALL the endpoint the customer named. The
+answer it looked for afterwards was "does the body carry a NUMBER?".
+That is the wrong question, because a body can carry a number and
+still not carry the thing the customer asked for:
+
+    {"symbol": "AAPL", "price": null, "previousClose": 351.1}
+
+That answers **200**. It carries a number. And the price -- the thing
+the customer wrote down -- is **null**. The harness took it.
+
+The customer's own words were precise:
+
+    GET /api/quote/AAPL must answer 200 with a real price
+
+The harness read "200" and "a number" and threw away "a real price".
+
+### 11.58.2 WHY
+
+The check was written to answer "did it answer?", and the number rule
+was a PROXY for "did it answer with something?". A proxy is good
+enough for a liveness check and wrong for a value the customer named.
+
+It fails in the one direction that matters: a deliverable that answers
+200 and is useless passes, the package is delivered, and the customer's
+browser draws nothing. The customer does not report it as "the price
+was null" -- they report it as "it does not work", and by then the
+harness has already said the job is done.
+
+### 11.58.3 THE RULE
+
+**The answer must carry the value the customer named, and it must not
+be null.**
+
+* `endpoint.the_values_the_customer_named(text)` -- WHAT must the
+  answer carry? The customer's own words. The reader is narrow, because
+  the two mistakes are not equal: a MISS costs a check that does not
+  run; a FALSE POSITIVE fails a piece for a reason that has nothing to
+  do with the work. So only "with a/an/the &lt;value&gt;" counts, a
+  QUOTED LITERAL is masked first (the customer quoting an ERROR is not
+  naming something the answer must carry), and a word that names the
+  SHAPE of the answer ("json", "body", "error") never counts.
+* The endpoint CARRIES the values (`Endpoint.values`), so the check
+  knows the difference between "a number" and "the price".
+* `endpoint.the_endpoint_answers(..., values=...)` -- a key whose name
+  carries the named value ("price", "regularMarketPrice",
+  "current_price") must hold a NUMBER. A key that is NOT there means
+  the deliverable calls the value something else, and the answer then
+  stands on the number it does carry: the customer asked for a price,
+  not for a key called "price".
+
+### 11.58.4 THE MEASUREMENT
+
+The three shapes, measured against the reader:
+
+    {"symbol": "AAPL", "price": 354.0, "previousClose": 358.54}
+      -> ok=True   the answer carries the price
+
+    {"symbol": "AAPL", "price": null, "previousClose": 351.1}
+      -> ok=False  the endpoint answered 200 but carried no price:
+                   {"symbol": "AAPL", "price": null, "previousClose": 351.1}
+
+    {"symbol": "AAPL", "last": 354.0}
+      -> ok=True   the deliverable calls the price "last", and that is
+                   the deliverable's right
+
+The middle one is the hole: before this rule it answered **ok=True**,
+because the body carried `previousClose`.
+
+### 11.58.5 THE TESTS
+
+`agentkernel/tests/test_v2386_the_answer_must_carry_the_value_the_customer_named.py`
+-- 9 checks.
+
+* **RED on the old tree:** **8 failed, 1 passed**, and every failure is
+  an ASSERTION. The checks that need a reader the old tree does not
+  have say so in words instead of blowing up on an attribute, and the
+  check that needs the new argument catches the `TypeError` and turns
+  it into an assertion.
+* **GREEN:** 9/9.
+* The kept invariant that passes on BOTH trees is the narrow: a
+  customer who named no value gets the answer they asked for.

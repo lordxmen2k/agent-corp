@@ -13052,7 +13052,8 @@ def _the_customer_endpoint_failures(ctx: Any, parent_id: str, sub: Any,
             continue
         try:
             answer = endpoint_contract.the_endpoint_answers(
-                folder, endpoint.method, endpoint.path)
+                folder, endpoint.method, endpoint.path,
+                values=endpoint.values)
         except Exception:  # noqa: BLE001 -- a check must never crash
             log.exception("the endpoint check could not run")
             continue

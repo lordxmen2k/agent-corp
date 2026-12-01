@@ -1428,6 +1428,32 @@ def the_review_brief(spec: Any) -> str:
             "",
             contract,
         ]
+    # v2.2.385. THE CUSTOMER'S CHANGE IS THE CONTRACT FOR THE FILE.
+    #
+    # A revision is judged against the customer's change, and the change
+    # says what the file must be NOW. A requirement that says the
+    # opposite is stale -- it was the crew's own note about the thing
+    # the customer has just described.
+    #
+    # Live proof -- the operator's own Northwind Labs job (48f3ba8f),
+    # round 3, 2026-12-01: the reviewer failed a CORRECT data layer
+    # because a stale requirement said to read "quoteResponse" and the
+    # customer had said not to.
+    superseded = list(spec.get("requirements_superseded_by_the_change") or [])
+    if superseded:
+        out += [
+            "",
+            "--- SUPERSEDED BY THE CUSTOMER'S CHANGE (these requirements "
+            "are STALE: the customer's change above wins) ---",
+            "",
+        ]
+        out += [str(item) for item in superseded]
+    out += [
+        "",
+        "THE CUSTOMER'S CHANGE IS THE CONTRACT FOR THIS FILE. Where a "
+        "requirement disagrees with it, the requirement is stale and the "
+        "change wins.",
+    ]
     return "\n".join(out).strip()
 
 
@@ -1473,6 +1499,53 @@ def _file_name(declared: str) -> str:
     if not text:
         return ""
     return text.split("/")[-1]
+
+
+#: v2.2.385. THE THINGS A CUSTOMER FORBIDS.
+#:
+#: A customer who says 'do not look for "quoteResponse" anywhere' has
+#: named a thing that must NOT be in the file. A requirement that says
+#: the opposite is the wrong thing, stated as a rule -- and the reviewer
+#: was given both and failed the file for following the customer.
+#:
+#: The reader is deliberately narrow: only a QUOTED literal in a
+#: sentence that NEGATES it counts. A path in prose ("the endpoint
+#: /api/quote/{symbol}") is not a forbidden thing, and neither is a
+#: file the customer names ("data/fetcher.py is wrong").
+_NEGATIONS: tuple[str, ...] = (
+    "not", "never", "don't", "dont", "do not", "no ", "stop", "without",
+    "instead of", "rather than", "remove", "drop",
+)
+
+#: A quoted literal: "like this" or 'like this'.
+_QUOTED_LITERAL = re.compile(r"[\"`]([^\"`'\n]{2,80})[\"`]")
+
+
+def the_terms_the_customer_forbids(text: str) -> list[str]:
+    """The things the customer's own words forbid.
+
+    THE reader of "what did the customer say must NOT be there?". Only
+    a quoted literal in a sentence that negates it counts, so a path in
+    prose and a file name are never mistaken for a forbidden thing.
+    """
+    out: list[str] = []
+    for sentence in re.split(r"(?<=[.!?;\n])", str(text or "")):
+        lowered = sentence.lower()
+        if not any(mark in lowered for mark in _NEGATIONS):
+            continue
+        for match in _QUOTED_LITERAL.finditer(sentence):
+            term = match.group(1).strip()
+            if term and term not in out:
+                out.append(term)
+    return out
+
+
+def _a_requirement_names(requirement: Any, terms: list[str]) -> bool:
+    """True when the requirement names one of the forbidden things."""
+    text = str(requirement or "")
+    if not text:
+        return False
+    return any(term and term in text for term in terms)
 
 
 def _named_target_file(change: str, files: list[str]) -> str:
@@ -2239,6 +2312,41 @@ async def open_change_request(
             contract = paths.the_contract_of_a_file(tasks, task_id, rel)
             if contract:
                 old_spec["requirements"] = list(contract)
+    # v2.2.385. THE CUSTOMER'S CHANGE SUPERSEDES THE REQUIREMENT IT
+    # CONTRADICTS.
+    #
+    # The revision carries the file's contract (v2.2.383) -- and that
+    # contract is the CREW's statement of what the file must be. When
+    # the customer says the file is WRONG, the crew's requirement that
+    # says the wrong thing is part of what is wrong.
+    #
+    # Live proof -- the operator's own Northwind Labs job (48f3ba8f),
+    # round 3, measured on the deployed v2.2.384 build, 2026-12-01. The
+    # crew wrote a CORRECT data layer: it read Yahoo's answer where
+    # Yahoo puts it (chart.result[0].meta), and the kernel's own endpoint
+    # check answered 200 with a real price. The reviewer REFUSED it:
+    #
+    #   "_extract_quote reads from payload["chart"]["result"][0]["meta"],
+    #    but requirement Must-have 1 requires nesting under
+    #    .get("quoteResponse", {}).get("result")[0]["meta"]"
+    #
+    # The reviewer was given TWO contracts and failed the file for
+    # following the CUSTOMER. The requirement was the crew's own note
+    # about the bug the customer had just described -- it was the wrong
+    # thing, stated as a rule.
+    #
+    # So a requirement that names a thing the customer's change forbids
+    # is not carried as a requirement: the customer's words are the
+    # contract for the file they are about.
+    forbidden = the_terms_the_customer_forbids(body)
+    if forbidden:
+        kept = [r for r in list(old_spec.get("requirements") or [])
+                if not _a_requirement_names(r, forbidden)]
+        dropped = [r for r in list(old_spec.get("requirements") or [])
+                   if _a_requirement_names(r, forbidden)]
+        old_spec["requirements"] = kept
+        if dropped:
+            old_spec["requirements_superseded_by_the_change"] = list(dropped)
     old_spec = _revision_spec(old_spec, body, out_path, live,
                               company_id=company_id, task_id=task_id,
                               target=target_file)

@@ -3275,6 +3275,31 @@ class Agent:
                 cost_credits=_credits_for(resp.usage),
             )
 
+            # v2.2.385. THE PROVIDER COUNTED THE REQUEST. THAT IS THE RATIO.
+            #
+            # The kernel's own constant (2.0 chars per token) is a guess,
+            # and a guess that is half the truth costs the product half of
+            # the provider's window: on the operator's own round-3 job the
+            # reviewer was shown 7,245 of a file's 16,858 characters and
+            # refused to rule on a CORRECT deliverable.
+            #
+            # The provider reports the token count of every request it
+            # takes, and the kernel knows how many characters it sent. So
+            # the ratio is measured instead of guessed -- the same
+            # principle as v2.2.359: the provider is the authority on its
+            # own window, and on how it counts.
+            try:
+                _prompt_tokens = int(
+                    getattr(getattr(resp, "usage", None), "input_tokens", 0)
+                    or 0)
+                if _prompt_tokens > 0:
+                    context_budget.remember_provider_ratio(
+                        self.config.preferred_model,
+                        _history_chars(ctx) + _tools_schema_chars(tools_schema),
+                        _prompt_tokens)
+            except Exception:  # noqa: BLE001 -- a fact is never a crash
+                pass
+
             # CRITICAL: append the FULL assistant message to history.
             # Preserve reasoning_details and tool_calls so the reasoning
             # chain stays intact across turns.

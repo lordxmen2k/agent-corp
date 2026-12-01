@@ -8955,3 +8955,88 @@ crew's own data layer. The harness never ran it.
   and the reader must not invent one.
   [11.56]
 
+
+## v2.2.385 -- v2.2.386 -- 2026-12-01
+
+**The kernel proved the deliverable was correct and the review could not see it.** Found live on
+the operator's own Northwind Labs job (`178ad5f5cb64`), round 3, 2026-12-01, measured on the
+deployed v2.2.384 build.
+
+The crew wrote a CORRECT `data/fetcher.py` -- 8,478 bytes, reading Yahoo's answer where Yahoo
+puts it (`chart.result[0].meta.regularMarketPrice`) -- and the kernel's own endpoint check called
+the delivered files and answered **200 with a real price**. The reviewer REFUSED to rule on it,
+for two reasons, and neither was about the file: *"the request carried only 7245 of 16858
+characters of data/fetcher.py"*, and *"`_extract_quote` reads from `payload["chart"]["result"][0]
+["meta"]`, but requirement Must-have 1 requires nesting under `.get("quoteResponse", {})...`"*.
+
+- **The kernel guessed how many characters a token is.** The review request is trimmed to the
+  provider's window before it goes on the wire, and the window used the kernel's own constant --
+  `16,384 x 0.85 x 2.0 = 27,852` chars, minus the schema, the overhead, the replay and the
+  marker room, leaving **7,245 chars for the file**. The provider had said, in the same session,
+  that 120,000 characters were 24,056 tokens -- **5.0 chars a token, not 2.0** -- and it reports
+  the token count of every request it takes. The kernel kept its guess, and a guess that is half
+  the truth costs half the window: a deliverable of ordinary size could never be reviewed.
+- **The reviewer was given TWO contracts.** The revision carries the file's contract (v2.2.383),
+  and that contract is the CREW's statement of what the file must be. The requirement that said
+  "read `quoteResponse`" was the crew's own note about the bug the customer had just described.
+  The reviewer picked it and failed the file for following the CUSTOMER.
+- **The rule.** *The reviewer must be able to rule on the deliverable.* Two parts: the room is
+  the PROVIDER's room and the ratio is MEASURED, not guessed
+  (`context_budget.remember_provider_ratio`, called right after the meter records the provider's
+  own token count; the DENSEST text seen wins, because trimming further than necessary still
+  fits) -- and the CUSTOMER'S CHANGE IS THE CONTRACT for the file it names, so a requirement that
+  names a thing the customer forbade is stale: it is dropped from the requirements, kept under
+  `requirements_superseded_by_the_change`, and shown to the reviewer under its own heading with
+  the precedence stated. The reader is narrow on purpose: only a QUOTED LITERAL in a NEGATED
+  sentence is a forbidden thing, so a path in prose and a file name never are.
+- **The measurement.** The room the reviewer has: **7,245 chars for the file before, 49,025
+  after** -- the whole 16,858-character file fits with room to spare. The requirements the
+  revision carries: the stale `quoteResponse` requirement is set aside as superseded, and the
+  requirement the customer did not contradict stays.
+- **The tests.**
+  `agentkernel/tests/test_v2385_the_reviewer_must_be_able_to_rule_on_the_deliverable.py`
+  (7 checks). **RED on the old tree: 6 failed, 1 passed, every failure an ASSERTION** -- 0
+  `AttributeError`, 0 `ImportError`, because the checks that need a reader the old tree does not
+  have say so in words instead of blowing up on an attribute. GREEN: 7/7. The kept invariant
+  that passes on BOTH trees is the narrow: a change that forbids nothing drops nothing, and a
+  path in prose is never a forbidden thing.
+  [11.57]
+**A 200 that carries a number and not the value is not an answer.** Found live on the operator's own
+Northwind Labs job (`178ad5f5cb64`), round 3, 2026-12-01, measured on the deployed v2.2.384 build.
+
+v2.2.384 made the kernel CALL the endpoint the customer named, and the answer it looked for afterwards
+was "does the body carry a NUMBER?". That is the wrong question, because a body can carry a number and
+still not carry the thing the customer asked for:
+
+    {"symbol": "AAPL", "price": null, "previousClose": 351.1}
+
+That answers **200**, it carries a number, and the price -- the thing the customer wrote down -- is
+**null**. The harness took it. The customer's own words were precise: *"GET /api/quote/AAPL must
+answer 200 with a real price"*. The harness read "200" and "a number" and threw away "a real price".
+
+- **The rule.** *The answer must carry the value the customer named, and it must not be null.*
+  `endpoint.the_values_the_customer_named(text)` reads WHAT the answer must carry out of the
+  customer's own words, and the endpoint CARRIES it (`Endpoint.values`), so the check knows the
+  difference between "a number" and "the price".
+- **The narrow.** Only "with a/an/the &lt;value&gt;" counts. A QUOTED LITERAL is masked first, so a
+  customer quoting an ERROR ("it answers 422 with \"no valid quote\"") is not naming something the
+  answer must carry, and a word that names the SHAPE of the answer ("json", "body", "error") never
+  counts. A MISS costs a check that does not run; a FALSE POSITIVE fails a piece for a reason that
+  has nothing to do with the work.
+- **A key that is NOT there means the deliverable calls the value something else.** A key whose name
+  carries the named value ("price", "regularMarketPrice") must hold a number; when there is no such
+  key the answer stands on the number it does carry, because the customer asked for a price, not for
+  a key called "price".
+- **The measurement.** `{"symbol":"AAPL","price":354.0,...}` -> ok=True. `{"symbol":"AAPL","price":
+  null,"previousClose":351.1}` -> ok=False, *"the endpoint answered 200 but carried no price"*.
+  `{"symbol":"AAPL","last":354.0}` -> ok=True. The middle one is the hole: before this rule it
+  answered **ok=True**, because the body carried `previousClose`.
+- **The tests.**
+  `agentkernel/tests/test_v2386_the_answer_must_carry_the_value_the_customer_named.py`
+  (9 checks). **RED on the old tree: 8 failed, 1 passed, every failure an ASSERTION** -- the checks
+  that need a reader the old tree does not have say so in words instead of blowing up on an
+  attribute, and the check that needs the new argument catches the `TypeError` and turns it into an
+  assertion. GREEN: 9/9. The kept invariant that passes on BOTH trees is the narrow: a customer who
+  named no value gets the answer they asked for.
+  [11.58]
+

@@ -132,6 +132,56 @@ def _model_key(model: str) -> str:
     return str(model or "").strip().lower()
 
 
+#: v2.2.385. HOW MANY CHARACTERS ONE TOKEN IS.
+#:
+#: The kernel's own constant (2.0) is a GUESS, and a guess that is half
+#: the truth costs the product half of the provider's window.
+#:
+#: Live proof -- the operator's own Northwind Labs job (48f3ba8f), round
+#: 3, measured on the deployed v2.2.383 build, 2026-12-01. The crew wrote
+#: a CORRECT ``data/fetcher.py`` (8,478 bytes) that read Yahoo's answer
+#: where Yahoo puts it, and the reviewer REFUSED to rule on it:
+#:
+#:   Deliverable truncated: the request carried only 7245 of 16858
+#:   characters of data/fetcher.py (cut at the body of `_request_json`)
+#:
+#: The review request is trimmed to the provider's window before it goes
+#: on the wire, and the window was computed with the constant:
+#:
+#:   16,384 tokens x 0.85 x 2.0 chars/token = 27,852 chars
+#:   - the tool schema (6,752) - the request's own keys (5,344)
+#:   - the replay (8,111) - the marker room (400)      =  7,245 for the file
+#:
+#: The provider was asked, in the same session, how many tokens its own
+#: window really holds: 24,056 tokens for 120,000 characters -- 5.0
+#: chars per token. The provider ALSO reports the token count of every
+#: request it takes, so the kernel does not have to guess at all.
+#:
+#: So the ratio is LEARNED from the provider's own count, the same
+#: principle as v2.2.359: the provider is the authority on its own
+#: window, and on how it counts.
+def remember_provider_ratio(model: str, request_chars: int,
+                            request_tokens: int) -> None:
+    """Record how many characters one token was, in the provider's count.
+
+    The DENSEST text seen is the safest estimate: fewer characters per
+    token means MORE tokens for the same text, so the prompt is trimmed
+    further than strictly necessary -- and a prompt that is smaller than
+    it had to be still fits.
+    """
+    key = _model_key(model)
+    if not key:
+        return
+    chars = int(request_chars or 0)
+    tokens = int(request_tokens or 0)
+    if chars <= 0 or tokens <= 0:
+        return
+    entry = _LEARNED_WINDOWS.setdefault(key, {})
+    ratio = float(chars) / float(tokens)
+    known_ratio = float(entry.get("ratio") or 0.0)
+    entry["ratio"] = ratio if not known_ratio else min(known_ratio, ratio)
+
+
 def remember_provider_window(model: str, window_tokens: int,
                              request_chars: int = 0,
                              request_tokens: int = 0) -> None:
