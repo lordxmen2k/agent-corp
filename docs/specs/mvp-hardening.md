@@ -22375,3 +22375,139 @@ tokens.
 * The one that passes on BOTH trees is the kept invariant: whatever
   else happens, the trimmed request fits the provider's window.
 
+## 11.50 THE REVIEWER GETS THE CUSTOMER'S CHANGE, NOT THE WORKER'S ASSIGNMENT
+
+### 11.50.1 THE DEFECT
+
+The reviewer refused to rule on the round-3 revision of the operator's own
+Northwind Labs job (``48f3ba8f``). It said exactly why:
+
+    Cannot judge the revision: this request does not contain
+    `previous_draft` (it is empty), so I cannot verify that only the
+    requested change was made and the rest of main.py was left intact;
+    also the visible content ends mid-line in the body of
+    `fetch_quotes_batch`, so the tail of the file could not be
+    inspected. Worker, please resubmit with the full current file
+    content attached as previous_draft (the entire file, uncut) so the
+    revision can be judged.
+
+**TWO COMPLAINTS, ONE CAUSE.**
+
+The review request's ``brief`` was the piece's own brief -- and for a
+revision that brief is the WORK ORDER:
+
+    1. WRITE TO THIS ONE PATH -- the file the customer's change is about:
+       jobs/<id>/server/main.py
+    2. THE CURRENT CONTENT IS ALREADY IN THIS MESSAGE:
+       - the delivered text is in this message as `previous_draft`;
+
+``previous_draft`` is the field the WORKER's dispatch carries. The review
+request carries the before-state under a different name
+(``deliverable_previous_content``), so the reviewer went looking for a
+field that is not there.
+
+And the work order is **4,728 characters** of instructions the reviewer
+has no use for -- which ate the window the reviewer needed. The
+customer's change (757) and the job's original brief (460) are
+**1,360 characters** of contract: 3,368 characters of the window back.
+
+### 11.50.2 WHY
+
+Two questions were being asked with one brief.
+
+The WORKER needs to know where to write, that the current content is
+already in the message, and that the kernel builds the package. The
+REVIEWER needs to know what the customer asked for and what the
+deliverable was supposed to be. Those are different contracts, and one
+of them was standing in for the other.
+
+The cost was not only confusion: the work order was charged against the
+window in front of the file the reviewer had to judge, so the before map
+-- the ONE thing that makes a revision a revision -- arrived cut, and
+the reviewer said so:
+
+    the visible content ends mid-line in the body of
+    `fetch_quotes_batch`, so the tail of the file could not be
+    inspected
+
+A reviewer that cannot see the file it is comparing against cannot
+rule, and a revision that cannot be ruled does not ship.
+
+### 11.50.3 THE RULE
+
+**1. THE REVIEWER GETS THE CUSTOMER'S CHANGE.**
+
+One reader: ``changes.the_review_brief(spec)``. For a revision it is
+the customer's own words plus the job's ORIGINAL brief -- the contract
+the change must keep -- read through the ONE reader of the original
+brief (``changes._original_brief_of``), never an earlier revision's
+assignment. For a FIRST delivery it is the job's own brief, unchanged:
+a first delivery is judged against the job's brief, and there is nothing
+else to judge it against.
+
+The brief is set in **ONE** place -- ``tools.attach_review_input``,
+which is the ONE builder of the reviewer's view -- so the auto
+hand-over, the worker's own hand-over, the stall recovery and the
+re-ask after an empty verdict all show the reviewer the same thing.
+
+**2. THE FILE UNDER REVIEW'S OWN PREVIOUS VERSION IS NOT CUT BY A CAP.**
+
+The before map capped EVERY file at 8,000 characters. The window is the
+one limit, and it says what it cut (see v2.2.343 and
+``tools._mark_fragment``); a second, smaller cap does not get to,
+because it cuts without saying anything and it cuts the ONE file the
+revision is about. So the file under review's before-state gets the
+same bound the file under review itself gets
+(``MAX_REVIEW_FILE_CHARS``), and the other files of the set stay
+context: they give way.
+
+### 11.50.4 THE MEASUREMENT
+
+Measured on the LIVE request for the round-3 revision, with the
+kernel's own cost readers (``_the_json_cost``, ``_the_text_that_fits``,
+``_the_map_entry_overhead``), the operator's own 16,384-token window
+(25,884 characters of budget) and the trim's own service order.
+
+    THE BRIEF
+       as published (the worker's assignment):   4,728 chars
+       the reviewer's own brief:                   1,360 chars
+       names `previous_draft`:  published=True   reviewer's=False
+
+    THE BEFORE MAP -- the deliverable's files, on disk
+       server/main.py                             9,605
+       data/fetcher.py                           16,260
+       as published (cut at the cap):
+          server/main.py                           8,206
+          data/fetcher.py                          8,208
+
+    WHAT THE REVIEWER GETS
+       TODAY  overhead  7,638  room 17,846
+          THE FILE UNDER REVIEW              9,609 of  9,609 WHOLE
+          server/main.py                     7,451 of  9,605 CUT
+          data/fetcher.py                        0 of 16,260 CUT
+
+       NOW    overhead  4,221  room 21,263
+          THE FILE UNDER REVIEW              9,609 of  9,609 WHOLE
+          server/main.py                     9,605 of  9,605 WHOLE
+          data/fetcher.py                    1,132 of 16,260 CUT
+
+The file under review's own previous version is now WHOLE -- which is
+the one thing the reviewer said it could not see. The other file of the
+set is still cut, and that is right: it is context, the manifest
+already names it, and the cut says so.
+
+### 11.50.5 THE TESTS
+
+``agentkernel/tests/test_v2378_the_reviewer_gets_the_customers_change.py``
+-- 5 checks on the REAL request: the hand-over the live job took
+(``tools._auto_hand_off_to_qc``), the body the kernel actually
+published, and the before map it actually published.
+
+* **RED on the old tree:** **3 failed / 2 passed / 0 errors**, every
+  failure an ASSERTION -- the failure text reproduces the live defect
+  verbatim ("this is 8000 of 12012 characters of server/main.py").
+* **GREEN:** 5/5.
+* The two that pass on BOTH trees are the kept invariants: a first
+  delivery is still judged against the job's own brief, and the
+  reviewer's before map is still the deliverable's files.
+

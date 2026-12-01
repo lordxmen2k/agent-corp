@@ -1368,6 +1368,69 @@ def _original_brief_of(spec: dict[str, Any]) -> str:
     return _recover_original_brief(brief_contract.brief_text(spec))
 
 
+def the_review_brief(spec: Any) -> str:
+    """THE BRIEF THE REVIEWER IS SHOWN.
+
+    v2.2.378. ONE reader, so every path that asks for a review shows the
+    reviewer the SAME contract.
+
+    For a REVISION it is the CUSTOMER'S CHANGE -- their own words -- plus
+    the job's ORIGINAL brief, which is the contract the change must keep.
+
+    It is NOT the worker's assignment. The assignment is the work order
+    ("WRITE TO THIS ONE PATH", "the delivered text is in this message as
+    `previous_draft`"), and the review request carries NO
+    ``previous_draft``: the before-state travels under
+    ``deliverable_previous_content``. So a brief that names it sends the
+    reviewer looking for a field that is not there -- and it eats the
+    window the reviewer needs for the file it has to judge.
+
+    Live proof -- the operator's own Northwind Labs job (``48f3ba8f``),
+    round 3, 2026-12-01. The reviewer refused to rule, and it said
+    exactly why:
+
+        Cannot judge the revision: this request does not contain
+        `previous_draft` (it is empty), so I cannot verify that only the
+        requested change was made and the rest of main.py was left
+        intact; also the visible content ends mid-line in the body of
+        `fetch_quotes_batch`, so the tail of the file could not be
+        inspected.
+
+    The assignment was 4,728 characters of work orders; the customer's
+    change and the original brief are 1,217. The difference is what the
+    window needs.
+
+    For a FIRST DELIVERY it is the job's own brief -- unchanged, because
+    a first delivery is judged against the job's brief and there is
+    nothing else to judge it against.
+    """
+    if not isinstance(spec, dict):
+        return ""
+    current = brief_contract.brief_text(spec)
+    change = str(spec.get("qc_feedback") or "").strip()
+    if not change:
+        # Not a revision: the job's own brief IS the contract.
+        return current
+    # The contract the change must keep -- the ORIGINAL brief of the job,
+    # never an earlier revision's assignment (see ``_original_brief_of``).
+    contract = _original_brief_of(spec) or current
+    out: list[str] = [
+        "THE CUSTOMER'S CHANGE (in their words -- this is what was asked "
+        "for):",
+        "",
+        change,
+    ]
+    if contract:
+        out += [
+            "",
+            "--- THE CONTRACT THE CHANGE MUST KEEP (the job's original "
+            "brief) ---",
+            "",
+            contract,
+        ]
+    return "\n".join(out).strip()
+
+
 def _job_relative(company_id: str, task_id: str, raw: str) -> str:
     """The ONE path of a declared file: ``jobs/<task_id>/<file>``.
 

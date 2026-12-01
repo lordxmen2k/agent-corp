@@ -4681,6 +4681,55 @@ which is right, and which the customer should never have been offered.
   package the customer already has cannot.
 
 
+## v2.2.378 -- THE REVIEWER GETS THE CUSTOMER'S CHANGE, NOT THE WORKER'S ASSIGNMENT -- 2026-12-01
+
+**The reviewer refused to rule on a good revision -- because the request's brief was
+the WORKER's work order, and the work order names a field the request does not
+carry.**
+
+Found live on the operator's own Northwind Labs job (`48f3ba8f`), round 3,
+2026-12-01. The reviewer said:
+
+> Cannot judge the revision: this request does not contain `previous_draft` (it is
+> empty), so I cannot verify that only the requested change was made and the rest
+> of main.py was left intact; also the visible content ends mid-line in the body of
+> `fetch_quotes_batch`, so the tail of the file could not be inspected.
+
+**TWO COMPLAINTS, ONE CAUSE.** The review request's `brief` was the piece's own
+brief -- and for a revision that brief is the WORK ORDER ("WRITE TO THIS ONE
+PATH", "the delivered text is in this message as `previous_draft`"). The review
+request carries the before-state as `deliverable_previous_content`, so the
+reviewer went looking for a field that is not there. And the work order is 4,728
+characters of instructions the reviewer has no use for, charged against the
+window the reviewer needed.
+
+- **The rule.** THE REVIEWER GETS THE CUSTOMER'S CHANGE. One reader,
+  `changes.the_review_brief(spec)`: for a revision it is the customer's own words
+  plus the job's ORIGINAL brief -- the contract the change must keep -- read
+  through the ONE reader of the original brief, never an earlier revision's
+  assignment. For a FIRST delivery it is the job's own brief, unchanged. The
+  brief is set in ONE place -- `tools.attach_review_input`, the ONE builder of
+  the reviewer's view -- so the auto hand-over, the worker's own hand-over, the
+  stall recovery and the re-ask all show the reviewer the same thing.
+- **The rule.** THE FILE UNDER REVIEW'S OWN PREVIOUS VERSION IS NOT CUT BY A
+  CAP. The before map capped every file at 8,000 characters. The window is the one
+  limit and it says what it cut; a second, smaller cap does not get to, because it
+  cuts without saying anything and it cuts the ONE file the revision is about. The
+  file under review's before-state now gets the same bound the file under review
+  itself gets, and the other files of the set stay context: they give way.
+- **The measurement.** The same live request, before and after: the brief 4,728 ->
+  1,360 characters, overhead 7,638 -> 4,221, room 17,846 -> 21,263 -- and the
+  previous version of the file under review goes from **7,451 of 9,605 characters
+  (cut)** to **9,605 of 9,605 (whole)**. The file under review itself stays whole
+  at 9,609. The other file of the set is still cut (1,132 of 16,260), which is
+  right: it is context, and the cut says so.
+- **The tests.**
+  `agentkernel/tests/test_v2378_the_reviewer_gets_the_customers_change.py`
+  (5 checks), on the real hand-over and the real published body.
+  **RED on the old tree: 3 failed / 2 passed / 0 errors, every failure an
+  ASSERTION** -- the failure text reproduces the live defect verbatim ("this is
+  8000 of 12012 characters of server/main.py"). GREEN: 5/5.
+
 ## v2.2.377 -- THE FILE UNDER REVIEW GETS THE ROOM, AND THE CONTEXT GIVES WAY -- 2026-12-01
 
 **The reviewer was asked to judge a file that arrived with no characters -- because

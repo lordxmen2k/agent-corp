@@ -1656,6 +1656,35 @@ def attach_review_input(ctx: Any, body: dict[str, Any], sub: Any,
         _missing = []
     body["set_state"] = "complete" if not _missing else "incomplete"
     body["set_missing"] = [str(m) for m in _missing]
+    # v2.2.378. THE REVIEWER GETS THE CUSTOMER'S CHANGE, NOT THE WORKER'S
+    # ASSIGNMENT.
+    #
+    # The brief in a review request WAS the piece's own brief -- and for a
+    # revision that brief is the WORK ORDER: "WRITE TO THIS ONE PATH",
+    # "the delivered text is in this message as `previous_draft`". The
+    # review request carries no `previous_draft` (the before-state
+    # travels as `deliverable_previous_content`), so the reviewer was
+    # sent looking for a field that is not there -- and the work orders
+    # ate the window the reviewer needed for the file it had to judge.
+    #
+    # Live proof -- the operator's own Northwind Labs job (48f3ba8f),
+    # round 3, 2026-12-01. The reviewer refused to rule: "Cannot judge
+    # the revision: this request does not contain `previous_draft` (it is
+    # empty) ... the visible content ends mid-line in the body of
+    # `fetch_quotes_batch`, so the tail of the file could not be
+    # inspected."
+    #
+    # So the reviewer's brief is the CUSTOMER'S CHANGE plus the job's
+    # ORIGINAL brief -- the contract the change must keep -- read by the
+    # ONE reader (changes.the_review_brief). This is the ONE place the
+    # reviewer's view is built, so every path that asks for a review
+    # shows it the same thing.
+    try:
+        from . import changes as change_contract
+        body["brief"] = change_contract.the_review_brief(
+            getattr(sub, "spec", None) or {})
+    except Exception:  # noqa: BLE001 -- a brief must never crash a review
+        log.exception("could not read the brief the reviewer is shown")
     # The content is attached AGAIN when the file list says there is more
     # than one file: the first attachment happened BEFORE the manifest
     # existed, so it carried the entry point and none of the other
@@ -1818,6 +1847,28 @@ def _the_deliverable_files_of_a_version(prev: Path) -> list[str]:
     return out
 
 
+def _the_target_rel(names: list[str], target: str) -> str:
+    """Which of a version's files is THE FILE UNDER REVIEW.
+
+    The exact path first, then the file with the same NAME in another
+    folder -- the customer says "main.py" and the deliverable holds
+    "server/main.py". Empty when the target names no file of the set.
+    """
+    wanted = str(target or "").replace("\\", "/").strip("/")
+    if not wanted:
+        return ""
+    for n in names:
+        if n == wanted:
+            return n
+    base = wanted.split("/")[-1]
+    if not base:
+        return ""
+    for n in names:
+        if n.split("/")[-1] == base:
+            return n
+    return ""
+
+
 def _previous_version_files(prev: Path, target: str = "") -> dict[str, str]:
     """THE BEFORE OF A REVISION IS THE DELIVERABLE'S FILES.
 
@@ -1848,19 +1899,7 @@ def _previous_version_files(prev: Path, target: str = "") -> dict[str, str]:
     names = [n for n in _the_deliverable_files_of_a_version(prev)
              if not _is_not_the_deliverable(n)]
     # THE FILE UNDER REVIEW FIRST.
-    wanted = str(target or "").replace("\\", "/").strip("/")
-    first = ""
-    if wanted:
-        for n in names:
-            if n == wanted:
-                first = n
-                break
-        if not first:
-            base = wanted.split("/")[-1]
-            for n in names:
-                if n.split("/")[-1] == base:
-                    first = n
-                    break
+    first = _the_target_rel(names, target)
     ordered = ([first] + [n for n in names if n != first] if first
                else sorted(names))
     out: dict[str, str] = {}
@@ -1921,7 +1960,35 @@ def _attach_previous_version(ctx: Any) -> dict[str, str]:
         target = ""
     out: dict[str, str] = {}
     budget = 16000
-    for rel, text in _previous_version_files(prev, target).items():
+    files = _previous_version_files(prev, target)
+    # v2.2.378. THE FILE UNDER REVIEW'S OWN PREVIOUS VERSION IS NOT CUT
+    # BY A CAP.
+    #
+    # The map used to cap EVERY file at 8,000 characters, so the previous
+    # version of the file the revision is about arrived at 83% -- and the
+    # reviewer said the truth about what it could see: "the visible
+    # content ends mid-line in the body of `fetch_quotes_batch`, so the
+    # tail of the file could not be inspected".
+    #
+    # The WINDOW is the one limit, and it says what it cut (see
+    # ``agent._trim_the_turn_input`` and ``_mark_fragment``). A second,
+    # smaller cap does not get to: it cuts without saying anything, and
+    # it cuts the ONE file the revision is about -- which is the file the
+    # reviewer has to compare the new one against.
+    #
+    # So the file under review's before-state gets the SAME bound the file
+    # under review itself gets (``MAX_REVIEW_FILE_CHARS``), and the other
+    # files of the set stay context: they give way.
+    target_rel = _the_target_rel(list(files.keys()), target)
+    for rel, text in files.items():
+        if target_rel and rel == target_rel:
+            take = min(len(text), MAX_REVIEW_FILE_CHARS)
+            if take < len(text):
+                out[rel] = _mark_fragment(text, take, len(text), rel)
+            else:
+                out[rel] = text
+            budget -= take
+            continue
         if budget <= 0:
             break
         take = min(len(text), 8000)
