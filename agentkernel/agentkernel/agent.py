@@ -363,6 +363,50 @@ def _repeat_call_detected(entries, names: set[str], times: int) -> bool:
     return len({e[2] for e in window}) == len(window)
 
 
+def _the_json_cost(text: str) -> int:
+    """What a string costs in the JSON that carries it.
+
+    v2.2.377. The window is counted in the characters of the REQUEST, and
+    the request is JSON: every newline in a file costs two characters
+    there. So the room is spent in JSON characters, not in file
+    characters -- otherwise a file of 9,261 characters arrives as 9,631
+    and the request goes over the window it was cut for.
+    """
+    try:
+        return max(0, len(json.dumps(text, ensure_ascii=False, default=str)) - 2)
+    except Exception:  # noqa: BLE001
+        return len(text)
+
+
+def _the_text_that_fits(text: str, room: int) -> int:
+    """The longest prefix of ``text`` that fits in ``room`` JSON characters."""
+    if room <= 0:
+        return 0
+    if _the_json_cost(text) <= room:
+        return len(text)
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _the_json_cost(text[:mid]) <= room:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def _the_map_entry_overhead(key: str) -> int:
+    """What a map entry costs in the JSON, besides its value.
+
+    v2.2.377. ``{"a": "x"}`` -- the key, the colon, the comma and the
+    braces are all room the request spends. The first entry carries the
+    braces and the later ones the comma, which come to the same thing.
+    """
+    try:
+        return len(json.dumps(str(key), ensure_ascii=False, default=str)) + 4
+    except Exception:  # noqa: BLE001
+        return len(str(key)) + 4
+
+
 def _history_chars(history: list[dict[str, Any]]) -> int:
     """Rough size of a history list, in characters."""
     total = 0
@@ -7103,14 +7147,32 @@ class Agent:
             return turn_input
         out = list(turn_input)
         others = out[1:]
-        shell = {k: v for k, v in body.items()
-                 if k not in ("deliverable_content", "deliverable_files_content")}
-        overhead = len(json.dumps(shell, ensure_ascii=False, default=str))
+        # v2.2.377. THE BEFORE MAP IS CONTEXT, NOT OVERHEAD.
+        #
+        # The map used to be charged in full, ahead of the file under
+        # review, and it was never cut: on the operator's own round-3 job
+        # (48f3ba8f) the map took 17,200 of the 25,884 characters the
+        # provider could take, and the file the reviewer had to judge was
+        # left 752 characters of its 9,261. The reviewer said so: "the
+        # `deliverable_content` in the review request is empty ("0 of 9261
+        # characters of main.py")".
+        #
+        # So the map is not overhead: it is trimmed, AFTER the file under
+        # review has been given what it needs.
+        #
+        # The overhead is measured with the CONTENT VALUES EMPTY, so the
+        # keys, the colons, the commas and the quotes are already paid
+        # for and the room is spent on the file text itself.
+        content_keys = ("deliverable_content", "deliverable_files_content",
+                        "deliverable_previous_content")
+        probe = {k: ("" if k in content_keys else v) for k, v in body.items()}
+        overhead = len(json.dumps(probe, ensure_ascii=False, default=str))
         room = max(0, limit - _history_chars(others) - overhead - 400)
         new_body = dict(body)
+        # 1. THE FILE UNDER REVIEW GETS THE ROOM.
         content = body.get("deliverable_content")
         if isinstance(content, str) and content:
-            take = min(len(content), room)
+            take = _the_text_that_fits(content, room)
             if take < len(content):
                 name = str(body.get("deliverable_path")
                            or "the deliverable").split("/")[-1]
@@ -7118,22 +7180,33 @@ class Agent:
                     content, take, len(content), name)
             else:
                 new_body["deliverable_content"] = content
-            room = max(0, room - len(str(new_body["deliverable_content"])))
-        files = body.get("deliverable_files_content")
-        if isinstance(files, dict) and files:
+            room = max(0, room - _the_json_cost(
+                str(new_body["deliverable_content"])))
+        # 2. THE BEFORE MAP: A REVISION IS JUDGED AS A CHANGE.
+        #
+        # The reviewer is asked "is the requested change actually made?",
+        # and the map is what it answers that with -- so the map is
+        # served before the other files of the set, which are context.
+        # 3. THE OTHER FILES OF THE SET: context, and they give way.
+        for key in ("deliverable_previous_content", "deliverable_files_content"):
+            source = body.get(key)
+            if not isinstance(source, dict) or not source:
+                continue
             kept: dict[str, str] = {}
-            for rel, chunk in files.items():
+            for rel, chunk in source.items():
                 if room <= 0:
                     break
                 text = str(chunk)
-                take = min(len(text), room)
+                entry_room = room - _the_map_entry_overhead(str(rel))
+                take = _the_text_that_fits(text, entry_room)
                 if take < len(text):
                     kept[str(rel)] = tools_mod._mark_fragment(
                         text, take, len(text), str(rel))
                 else:
                     kept[str(rel)] = text
-                room = max(0, room - len(kept[str(rel)]))
-            new_body["deliverable_files_content"] = kept
+                room = max(0, room - (_the_map_entry_overhead(str(rel))
+                                      + _the_json_cost(kept[str(rel)])))
+            new_body[key] = kept
         out[0] = {"role": "user", "content": _format_event(event, new_body)}
         # v2.2.343. The anchor follows the cut: the boundary is located
         # by this message, and this is now a DIFFERENT message.

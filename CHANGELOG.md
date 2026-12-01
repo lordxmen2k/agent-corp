@@ -4681,6 +4681,58 @@ which is right, and which the customer should never have been offered.
   package the customer already has cannot.
 
 
+## v2.2.377 -- THE FILE UNDER REVIEW GETS THE ROOM, AND THE CONTEXT GIVES WAY -- 2026-12-01
+
+**The reviewer was asked to judge a file that arrived with no characters -- because
+the kernel spent the window on the job's chat log.**
+
+Found live on the operator's own Northwind Labs job (`48f3ba8f`), round 3,
+2026-12-01. The customer asked for a change to `server/main.py`; the Engineer
+repaired it (9,605 bytes that raise on import -> 9,261 that run) and handed it to
+the reviewer. The reviewer said:
+
+> QC request for revision 2: I cannot judge this. The `deliverable_content` in
+> the review request is empty ("0 of 9261 characters of main.py"). This is a
+> REVISION ...
+
+The company's model is a LOCAL one with a 16,384-token window, and the request
+for that revision carried 102,887 characters. The measured numbers on the
+deployed build:
+
+- **budget 25,884** -- 16,384 tokens x 0.85 x 2.0 chars per token, less the
+  QC's 1,968-character tool schema.
+- **overhead 24,732** -- the shell of the body, 17,200 of those characters being
+  the "BEFORE" map, charged IN FULL and ahead of the deliverable.
+- **room 752** -- what was left for the 9,261-character file the reviewer had to
+  judge.
+
+And the "before" map was not the deliverable: it is built by walking the version
+snapshot in sorted order, and `conversation.jsonl` sorts FIRST -- so the map held
+8,213 characters of the job's CHAT LOG and 8,231 characters of a draft sidecar,
+while the previous version of `server/main.py` was not in it at all. (The snapshot
+itself carries a 1,046,618-byte `conversation.jsonl`.)
+
+- **The rule.** THE FILE UNDER REVIEW GETS THE ROOM; THE CONTEXT GIVES WAY. The
+  trim serves the room in order -- the file under review, then the "before" map
+  (a revision is judged as a CHANGE), then the other files of the set (context) --
+  and each is cut to what is left, with the cut marked. The before map is no
+  longer overhead, and it is no longer passed through whole.
+- **The rule.** THE "BEFORE" OF A REVISION IS THE DELIVERABLE'S FILES. One
+  reader, `tools._previous_version_files(prev, target)`: the snapshot's own
+  manifest names the files that version delivered, and the chat log, the archive,
+  the `__pycache__` and the `.revisions` draft sidecars are not the deliverable.
+  The file under review's own previous version comes FIRST.
+- **The measurement.** The same request, before and after: overhead 24,732 ->
+  7,498, room 752 -> 17,986, and the file under review goes from 752 of 9,261
+  characters to ALL 9,261 of them.
+- **The tests.**
+  `agentkernel/tests/test_v2377_a_revision_can_be_reviewed_on_a_small_window.py`
+  (7 checks), on the real request shape, with the window taken from the kernel's
+  own budget reader and the operator's own 16,384 tokens.
+  **RED on the old tree: 6 failed / 1 passed / 0 errors, every failure an
+  ASSERTION** -- the failure text reproduces the live defect verbatim ("this is
+  3360 of 9261 characters of main.py"). GREEN: 7/7.
+
 ## v2.2.376 -- THE REVIEWER JUDGES ITS OWN PIECE -- 2026-12-01
 
 **The kernel failed a good file because another piece's file had not been written

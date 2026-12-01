@@ -583,27 +583,29 @@ def version_files(company_id: str, task_id: str,
     FORWARD slashes: ``"index.html"`` for a flat set, ``"css/site.css"``
     for a nested one.
 
+    v2.2.377. THE BEFORE OF A REVISION IS THE DELIVERABLE'S FILES, and
+    this is the SAME fact the reviewer is shown (``tools.
+    _previous_version_files``), so it is read through the ONE reader:
+    the snapshot also holds the job's chat log -- the Northwind Labs
+    round-3 snapshot carries a 1,046,618-byte ``conversation.jsonl`` --
+    the archive the kernel built, and the draft sidecars, and none of
+    those is a file of the deliverable.
+
     It never raises. A version that was never snapshotted has no files,
     and a folder that cannot be read has no files either -- the caller
     gets ``{}`` and decides what that means.
     """
     snap = version_dir(company_id, task_id, version)
-    out: dict[str, str] = {}
     try:
         if not snap.is_dir():
             return {}
-        found = sorted(snap.rglob("*"))
     except OSError:
         return {}
-    for f in found:
-        try:
-            if not f.is_file():
-                continue
-            out[_rel_posix(f, snap)] = f.read_text(encoding="utf-8",
-                                                   errors="replace")
-        except OSError:
-            continue
-    return out
+    try:
+        from .tools import _previous_version_files
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        return {}
+    return _previous_version_files(snap, "")
 
 
 def restore_version(company_id: str, task_id: str, version: int) -> list[str]:

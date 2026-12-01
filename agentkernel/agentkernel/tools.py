@@ -1741,11 +1741,149 @@ def attach_review_input(ctx: Any, body: dict[str, Any], sub: Any,
     return body
 
 
+#: v2.2.377: the files of a version snapshot that are NOT the deliverable.
+#:
+#: A version snapshot is the whole job folder as the customer received it:
+#: the deliverable, the job's chat log, the archive the kernel built, the
+#: draft sidecars the workers left behind, and the byte-code the
+#: interpreter wrote while the files were being tested. Only the
+#: deliverable is what a reviewer compares a change against.
+_NOT_THE_DELIVERABLE = ("conversation.jsonl", "deliverable.zip",
+                         "deliverable.zip.manifest.json")
+
+
+def _is_not_the_deliverable(rel: str) -> bool:
+    """Is this file of a version snapshot something nobody ever receives?"""
+    name = str(rel or "").replace("\\", "/").strip("/")
+    if not name:
+        return True
+    low = name.lower()
+    if low in _NOT_THE_DELIVERABLE:
+        return True
+    parts = low.split("/")
+    if any(p == "__pycache__" for p in parts):
+        return True
+    if any(p.startswith(".") for p in parts[:-1]):
+        return True
+    return low.endswith((".pyc", ".pyo", ".zip", ".tmp", ".swp"))
+
+
+def _the_deliverable_files_of_a_version(prev: Path) -> list[str]:
+    """The files a version snapshot holds AS THE DELIVERABLE.
+
+    The snapshot's own manifest is that version's contract: it names the
+    files the customer received. When there is no manifest -- an older
+    snapshot -- every file that is not a chat log, an archive or a draft
+    sidecar is taken to be the deliverable.
+    """
+    names: list[str] = []
+    binary: set[str] = set()
+    try:
+        data = json.loads(
+            (prev / "deliverable.zip.manifest.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        data = {}
+    if isinstance(data, dict):
+        contract = data.get("contract") or {}
+        if isinstance(contract, dict):
+            for f in (contract.get("required_files") or []):
+                if str(f):
+                    names.append(str(f))
+        for entry in (data.get("files") or []):
+            if not isinstance(entry, dict):
+                continue
+            p = str(entry.get("path") or "")
+            if not p:
+                continue
+            names.append(p)
+            if str(entry.get("kind") or "") == "binary":
+                binary.add(p)
+    if not names:
+        try:
+            for f in sorted(prev.rglob("*")):
+                if not f.is_file():
+                    continue
+                rel = f.relative_to(prev).as_posix()
+                if not _is_not_the_deliverable(rel):
+                    names.append(rel)
+        except OSError:
+            return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for n in names:
+        if n in seen or n in binary:
+            continue
+        seen.add(n)
+        out.append(n)
+    return out
+
+
+def _previous_version_files(prev: Path, target: str = "") -> dict[str, str]:
+    """THE BEFORE OF A REVISION IS THE DELIVERABLE'S FILES.
+
+    v2.2.377. ONE reader of that question, so the map the reviewer is
+    shown is the same map every time.
+
+    The map used to be built by walking the version snapshot in sorted
+    order, and ``conversation.jsonl`` sorts FIRST -- so the map held
+    8,213 characters of the job's CHAT LOG and 8,231 characters of a
+    draft sidecar, and the previous version of the file the reviewer had
+    to compare against was not in it at all.
+
+    Live proof -- the operator's own round-3 job (``48f3ba8f``), the
+    deployed v2.2.375 build, 2026-12-01: the reviewer was asked "is the
+    requested change actually made?" and given a map that held no
+    version of the file the change was about.
+
+    So the map is the DELIVERABLE's files -- the snapshot's own manifest
+    names them -- and the file under review's own previous version comes
+    FIRST, so it is never crowded out by the rest of the set.
+    """
+    try:
+        prev = Path(prev)
+        if not prev.is_dir():
+            return {}
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        return {}
+    names = [n for n in _the_deliverable_files_of_a_version(prev)
+             if not _is_not_the_deliverable(n)]
+    # THE FILE UNDER REVIEW FIRST.
+    wanted = str(target or "").replace("\\", "/").strip("/")
+    first = ""
+    if wanted:
+        for n in names:
+            if n == wanted:
+                first = n
+                break
+        if not first:
+            base = wanted.split("/")[-1]
+            for n in names:
+                if n.split("/")[-1] == base:
+                    first = n
+                    break
+    ordered = ([first] + [n for n in names if n != first] if first
+               else sorted(names))
+    out: dict[str, str] = {}
+    for rel in ordered:
+        f = prev / rel
+        try:
+            if not f.is_file():
+                continue
+            out[rel] = f.read_text(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 def _attach_previous_version(ctx: Any) -> dict[str, str]:
     """The version the change was asked against, file by file.
 
     v2.2.98. Empty when this is not a revision -- there is no before-state
     for work that was done once.
+
+    v2.2.377. The map is the DELIVERABLE's files (see
+    ``_previous_version_files``), and the file under review's own previous
+    version comes first.
     """
     from . import changes as change_contract
     sub_id = getattr(ctx, "current_subtask_id", None)
@@ -1776,22 +1914,22 @@ def _attach_previous_version(ctx: Any) -> dict[str, str]:
         return {}
     if not prev.is_dir():
         return {}
+    target = ""
+    try:
+        target = change_contract.the_target_path(spec, task_id)
+    except Exception:  # noqa: BLE001
+        target = ""
     out: dict[str, str] = {}
     budget = 16000
-    try:
-        for f in sorted(prev.rglob("*")):
-            if not f.is_file() or budget <= 0:
-                continue
-            rel = f.relative_to(prev).as_posix()
-            try:
-                text = f.read_text(encoding="utf-8", errors="replace")
-            except Exception:  # noqa: BLE001
-                continue
-            out[rel] = (text[:8000] if len(text) <= 8000
-                        else _mark_fragment(text, 8000, len(text), rel))
-            budget -= 8000
-    except OSError:
-        pass
+    for rel, text in _previous_version_files(prev, target).items():
+        if budget <= 0:
+            break
+        take = min(len(text), 8000)
+        if take < len(text):
+            out[rel] = _mark_fragment(text, take, len(text), rel)
+        else:
+            out[rel] = text
+        budget -= take
     return out
 
 

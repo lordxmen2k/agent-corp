@@ -22252,3 +22252,126 @@ with a three-file set.
   failure an ASSERTION.
 * **GREEN:** 5/5.
 
+## 11.49 THE FILE UNDER REVIEW GETS THE ROOM, AND THE CONTEXT GIVES WAY
+
+### 11.49.1 THE DEFECT
+
+The customer asked for a change to ``server/main.py``. The Engineer
+repaired it -- the file went from 9,605 bytes that raise on import to
+9,261 bytes that RUN (v2.2.373) -- and handed it to the reviewer. The
+reviewer answered:
+
+    QC request for revision 2: I cannot judge this. The
+    `deliverable_content` in the review request is empty ("0 of 9261
+    characters of main.py"). This is a REVISION ...
+
+**THE FILE UNDER REVIEW ARRIVED WITH NO CHARACTERS.** Not because it
+was cut: because the window was already spent when the kernel got to
+it.
+
+The review request for that revision carried 102,887 characters, and
+the company's provider is a LOCAL one with a 16,384-token window. The
+measured numbers, on the deployed build:
+
+    budget   25,884   16,384 tokens x 0.85 x 2.0 chars per token,
+                       less the QC's 1,968-character tool schema
+    overhead 24,732   the shell of the body -- 17,200 of those
+                       characters are the "BEFORE" map
+    room       752   what was left for the file under review
+
+So the ONE thing the reviewer had to judge -- 9,261 characters -- was
+cut to 752 of them, and the "BEFORE" map was charged IN FULL, ahead of
+it, and was never cut at all. The trim's own words:
+
+    shell = {k: v for k, v in body.items()
+             if k not in ("deliverable_content", "deliverable_files_content")}
+    room = max(0, limit - _history_chars(others) - overhead - 400)
+
+**AND THE "BEFORE" MAP WAS THE WRONG THING.** It is built by walking
+the version snapshot in sorted order, and ``conversation.jsonl`` sorts
+FIRST. The map the kernel actually sent was:
+
+    conversation.jsonl                       8,213
+    data/.revisions/fetcher.candidate-1.py   8,231
+
+-- 8,213 characters of the job's CHAT LOG and 8,231 characters of a
+draft sidecar. The previous version of ``server/main.py`` -- the one
+file the reviewer had to compare against -- was not in it at all. The
+snapshot itself holds a **1,046,618-byte** ``conversation.jsonl``.
+
+### 11.49.2 WHY
+
+Two questions were being asked with one budget.
+
+The reviewer is asked "is the requested change actually made?", and the
+"BEFORE" map is what it answers that with. So the map is not overhead
+-- it is the one piece of context that makes a revision a revision.
+And the file under review is the one thing the reviewer cannot judge
+without: it has no ``read_file`` (v2.2.15), so the kernel puts the
+bytes in the request, and a file that arrives cut is a file the
+reviewer CANNOT judge.
+
+But the map was charged FIRST, at full length, and it was never
+trimmed -- so the context spent the room the deliverable needed, and
+the deliverable arrived as a fragment of itself. And the map it spent
+it on was not even the deliverable.
+
+### 11.49.3 THE RULE
+
+**1. THE FILE UNDER REVIEW GETS THE ROOM. THE CONTEXT GIVES WAY.**
+
+The trim serves the room in this order, and each one is cut to what is
+left:
+
+    1. the file under review        -- the thing that is judged
+    2. the "before" map              -- a revision is judged as a CHANGE
+    3. the other files of the set   -- context
+
+The map is served before the other files because a revision is judged as
+a CHANGE and the map is what answers that; the other files are context,
+and the manifest already tells the reviewer what is in the set.
+
+**2. THE "BEFORE" OF A REVISION IS THE DELIVERABLE'S FILES.**
+
+One reader: ``tools._previous_version_files(prev, target)``. The
+snapshot's own manifest names the files that version delivered; the chat
+log, the archive, the manifest itself, the ``__pycache__`` and the
+``.revisions`` draft sidecars are not the deliverable and are not what a
+reviewer compares a change against. **The file under review's own
+previous version comes FIRST**, so it is never crowded out by the rest
+of the set.
+
+**3. THE ROOM IS SPENT IN JSON CHARACTERS.**
+
+The window is counted in the characters of the REQUEST, and the request
+is JSON: every newline in a file costs two characters there. So the
+overhead is measured with the content values EMPTY (so the keys, the
+colons, the commas and the quotes are already paid for), and the room
+is spent on the file text itself -- measured in the JSON it will
+occupy. Otherwise a file of 9,261 characters arrives as 9,631 and the
+request goes over the window it was cut for.
+
+### 11.49.4 THE MEASUREMENT
+
+The same request, before and after:
+
+    overhead TODAY   24,732   (the before map charged in full)
+    overhead NOW      7,498   (the before map is context)
+    room TODAY          752   -> the file gets  752 of 9,261
+    room NOW         17,986   -> the file gets 9,261 of 9,261
+
+### 11.49.5 THE TESTS
+
+``agentkernel/tests/test_v2377_a_revision_can_be_reviewed_on_a_small_window.py``
+-- 7 checks, on the REAL request shape: the real body sizes, the real
+before map (the chat log and the draft sidecar), and the window taken
+from the kernel's own budget reader with the operator's own 16,384
+tokens.
+
+* **RED on the old tree:** **6 failed / 1 passed / 0 errors**, every
+  failure an ASSERTION -- the failure text reproduces the live defect
+  verbatim ("this is 3360 of 9261 characters of main.py").
+* **GREEN:** 7/7.
+* The one that passes on BOTH trees is the kept invariant: whatever
+  else happens, the trimmed request fits the provider's window.
+
