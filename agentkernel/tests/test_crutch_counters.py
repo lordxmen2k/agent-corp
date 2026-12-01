@@ -229,6 +229,14 @@ class TestCrutchCounters(unittest.TestCase):
             # v2.2.312: the CAP on asking the reviewer again was reached
             # and the piece failed with the truth.
             "fail_without_a_defect_capped",
+            # v2.2.380: a FAIL that said the deliverable does not start,
+            # when the kernel's own import gate says the file imports
+            # cleanly, was refused and the reviewer was asked again with
+            # the fact. Same shape again.
+            "fail_contradicting_the_import_check",
+            # v2.2.380: the CAP on asking the reviewer again was reached
+            # and the piece failed with the truth.
+            "fail_contradicting_the_import_check_capped",
             # v2.2.336: a PASS whose notes said the review did not happen
             # was refused, and the reviewer was asked again. Same shape.
             "pass_without_a_review_refused",

@@ -3427,6 +3427,33 @@ _OWNERSHIP_CLAIM = re.compile(
 #: asked for.
 _FILE_LIKE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,8}\b")
 
+#: v2.2.381. THE KERNEL'S OWN WORDS ARE NOT A CLAIM.
+#:
+#: This paragraph is appended to EVERY piece's brief::
+#:
+#:     The kernel builds deliverable.zip and deliverable.zip.manifest.json
+#:     itself, at delivery, from the files you write. Write ONLY the
+#:     deliverable files named above. NEVER write a zip, an archive, a
+#:     manifest, or a second copy of the files anywhere else.
+#:
+#: It names two file-like things, so a reader that counts it as a claim
+#: makes EVERY piece in the job look like the piece that ships the
+#: package -- including the piece that was told "NEVER write a zip".
+_KERNEL_SPEAKS = re.compile(
+    r"\bthe\s+kernel\s+(?:builds|creates|writes|packs|ships|makes)\b",
+    re.IGNORECASE,
+)
+
+#: v2.2.381. A sentence that gives the file to SOMEBODY ELSE. The claim
+#: belongs to that worker, not to this piece -- "You own app.js. Another
+#: worker owns styles.css." claims app.js and nothing else.
+_ANOTHER_OWNS = re.compile(
+    r"\b(?:another|some\s+other|the\s+other|each|every|other)\s+"
+    r"(?:worker|piece|agent|role|team|one)\b[^.!?]*"
+    r"\b(?:owns?|writes?|produces?|delivers?|handles?|builds?)\b",
+    re.IGNORECASE,
+)
+
 #: v2.2.302. A line of a LIST: "- deliverable.zip", "* README.md",
 #: "1. app.js". The ownership claim is very often the HEAD of a list
 #: ("Deliverables you own (you may write these, and only these):") and
@@ -3540,6 +3567,208 @@ def piece_owns_a_folder(spec: Any, deliverable_path: str = "",
         return False
 
 
+#: The heading that marks a revision's inherited requirements as the
+#: PREVIOUS change's work list -- already done, and not to be redone.
+#:
+#: v2.2.379. It lives here because the reader of a file's CONTRACT has
+#: to recognise it: a labelled work list is not the contract of the
+#: file, and a rescue that carries it is told to preserve work that is
+#: already gone.
+REVISION_REQUIREMENTS_LABEL = (
+    "WHAT THE DELIVERED VERSION ALREADY SATISFIES -- PRESERVE IT, "
+    "DO NOT RE-DO IT.")
+
+
+def _the_requirements_of(spec: Any) -> list[str]:
+    """The requirements a piece carries, whichever shape they are in."""
+    raw = (spec or {}).get("requirements") if isinstance(spec, dict) else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        return [text] if text else []
+    if isinstance(raw, (list, tuple)):
+        return [str(r).strip() for r in raw if str(r).strip()]
+    return []
+
+
+def _the_real_requirements(req: Any, name: str) -> list[str]:
+    """The requirements that are NOT the rescue planner's placeholder.
+
+    The rescue planner writes ``"<file> produced"`` -- a statement that
+    a file exists, not what the file IS. A piece that carries only that
+    carries no contract, and a contract has to be recovered from further
+    back in the file's history.
+    """
+    base = str(name or "").replace("\\", "/").split("/")[-1].strip().lower()
+    whole = str(name or "").replace("\\", "/").strip().lower()
+    out: list[str] = []
+    for text in req or []:
+        low = str(text).strip().lower()
+        if not low:
+            continue
+        if low in ("%s produced" % base, "%s produced" % whole):
+            continue
+        if low.startswith(REVISION_REQUIREMENTS_LABEL.lower()):
+            # The PREVIOUS change's work list -- already done. It is not
+            # the contract of the file.
+            continue
+        out.append(str(text).strip())
+    return out
+
+
+def the_contract_of_a_file(tasks: Any, task_id: str, name: str) -> list[str]:
+    """THE CONTRACT OF A FILE -- what the job asked that file to be.
+
+    v2.2.379. ONE reader.
+
+    The piece that OWNED a file carried the requirements -- the contract.
+    The rescue pieces that replaced it carry the PLACEHOLDER the rescue
+    planner writes ("<file> produced"), so the contract has to be
+    recovered through the chain of ``revision_of``: the newest piece in
+    the file's history that carries a real requirement.
+
+    Live proof -- the operator's own Northwind Labs job (``0e411279``),
+    round 4, 2026-12-01. The job's ``server/main.py`` was owned by a
+    piece whose requirements were the contract::
+
+        Exposes /api/quote/{symbol} returning {"symbol", "price",
+        "previousClose"}.
+
+    Every rescue that touched the file after that carried the
+    placeholder, so the worker that rebuilt the file was told "build it
+    to the job's own requirements -- the brief, the acceptance rules and
+    the other files of the set" and was given NONE of them. It wrote a
+    server with ``/health``, ``/api/quotes`` and ``/favicon.ico`` -- no
+    ``/api/quote/{symbol}`` -- and the reviewer passed it, because the
+    reviewer judges its own piece (v2.2.376). The customer's package
+    answers 404 for the quote route.
+
+    Empty when no piece ever planned the file: then the job has no
+    contract for it, and the kernel says so rather than inventing one.
+    """
+    if tasks is None:
+        return []
+    want = str(name or "").replace("\\", "/").strip("/").lower()
+    if not want:
+        return []
+    try:
+        subs = tasks.all_subtasks(parent_id=task_id)
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        return []
+    by_id: dict[str, Any] = {}
+    for s in subs or []:
+        sid = str(getattr(s, "id", "") or "")
+        if sid:
+            by_id[sid] = s
+    # The pieces that NAMED this file, newest first.
+    owners: list[Any] = []
+    for s in subs or []:
+        spec = getattr(s, "spec", None) or {}
+        for path in piece_output_paths(
+                spec, str(getattr(s, "deliverable_path", "") or "")):
+            rel = job_relative_name(path, task_id)
+            if rel and rel.replace("\\", "/").strip("/").lower() == want:
+                owners.append(s)
+                break
+    owners.sort(key=lambda s: (float(getattr(s, "created_at", 0) or 0),
+                               float(getattr(s, "updated_at", 0) or 0)),
+                reverse=True)
+    # The chain: a piece's ``revision_of`` is the piece it replaces.
+    seen: set[str] = set()
+    for owner in owners:
+        current: Any = owner
+        while current is not None:
+            cid = str(getattr(current, "id", "") or "")
+            if cid in seen:
+                break
+            seen.add(cid)
+            spec = getattr(current, "spec", None) or {}
+            real = _the_real_requirements(_the_requirements_of(spec), want)
+            if real:
+                return real
+            prev = str(spec.get("revision_of") or "") if isinstance(spec, dict) \
+                else ""
+            current = by_id.get(prev) if prev else None
+    return []
+
+
+def the_claims_of(spec: Any) -> list[str]:
+    """The CLAIMS this piece makes about what it owns. ONE reader.
+
+    v2.2.381. A claim is a sentence of a piece's brief (or of its
+    assignment) that says what the piece owns. Two sentences are NOT
+    claims of this piece:
+
+    * the KERNEL's own paragraph about the package, which is appended to
+      EVERY piece ("The kernel builds deliverable.zip ... from the files
+      you write. Write ONLY the deliverable files named above. NEVER
+      write a zip, an archive, a manifest ..."). The kernel is not the
+      piece, and the file-like things in that paragraph are the ones the
+      piece was told NOT to write;
+    * a sentence that gives the file to somebody ELSE ("Another worker
+      owns styles.css").
+
+    Live proof -- the Northwind Labs job 48f3ba8f, measured on the
+    deployed v2.2.380 build. The revision piece for ``server/main.py``
+    says "The customer asked for a change in main.py. THAT is the file
+    you write." -- that is the piece's claim. The kernel's paragraph
+    follows it. The old reader counted BOTH as claims, and the piece
+    came out as the piece that ships the PACKAGE.
+    """
+    out: list[str] = []
+    for block in _ownership_sentences(spec):
+        for sentence in re.split(r"(?<=[.!?])\s+", block):
+            text = str(sentence).strip()
+            if not text:
+                continue
+            if _KERNEL_SPEAKS.search(text):
+                continue
+            if _ANOTHER_OWNS.search(text):
+                continue
+            out.append(text)
+    return out
+
+
+def _the_claim_names_the_file(claim: str, declared_path: str) -> bool:
+    """Does this claim name this declared file?
+
+    v2.2.381. The PATH first, then the file's own NAME.
+
+    The customer says "main.py" and the deliverable holds
+    "server/main.py", so a reader that looks for the PATH only does not
+    see the file the customer is talking about. The same rule as
+    ``tools._the_target_rel`` (v2.2.377): the path, then the name.
+
+    A BARE name has to BE the token, so "app.json" is not a claim on
+    "app.js". And a claim that names a DIFFERENT path with the same
+    name ("tests/main.py") is a claim on that file, not on this one.
+    """
+    text = str(claim or "").lower().replace("\\", "/")
+    want = str(declared_path or "").replace("\\", "/").strip("/").lower()
+    if not text or not want:
+        return False
+    base = want.split("/")[-1]
+    tokens = [t.strip("./") for t in re.findall(r"[a-z0-9_./-]+", text)]
+    if "/" in want:
+        if want in text:
+            return True
+        for tok in tokens:
+            if "/" in tok and tok.split("/")[-1] == base:
+                return False
+    return base in tokens
+
+
+def _the_claimed_declared_files(claims: list[str], declared: Any) -> list[str]:
+    """The declared files these claims name. ONE reader."""
+    names = [str(d) for d in (declared or []) if str(d)]
+    out: list[str] = []
+    for name in names:
+        for claim in claims:
+            if _the_claim_names_the_file(claim, name):
+                out.append(name)
+                break
+    return out
+
+
 def piece_is_a_packaging_piece(spec: Any, declared: Any) -> bool:
     """Does this piece deliver the PACKAGE instead of a file of the set?
 
@@ -3555,13 +3784,20 @@ def piece_is_a_packaging_piece(spec: Any, declared: Any) -> bool:
     The answer has THREE states, and the reader returns the one that
     matters:
 
-    * the piece names a DECLARED file in an ownership sentence -- it
-      owns that file (``claims``);
-    * the piece names files in an ownership sentence and NONE of them
-      is declared -- it owns the PACKAGE (``packages``);
-    * the piece names no file at all in an ownership sentence -- it owns
-      the file its ``output_path`` names, which is what the kernel has
-      always believed (``silent``).
+    * the piece claims a DECLARED file -- it owns that file;
+    * the piece claims files and NONE of them is declared -- it owns the
+      PACKAGE;
+    * the piece claims no file at all -- it owns the file its
+      ``output_path`` names, which is what the kernel has always
+      believed.
+
+    v2.2.381. THE CLAIM NAMES THE FILE BY ITS PATH OR BY ITS NAME, and
+    the kernel's own paragraph is not a claim. Before this, the claim
+    was read as the declared PATH only, so a piece that said "the
+    customer asked for a change in main.py" -- about the file
+    "server/main.py" -- claimed NOTHING, and the reader's second branch
+    made it the packager. The replacement for that piece was then handed
+    the JOB FOLDER instead of the file.
 
     Live proof -- the customer's LumiGreet job (8d350c8a), measured on
     the deployed build. The job declared 28 files and 27 of them were on
@@ -3573,18 +3809,14 @@ def piece_is_a_packaging_piece(spec: Any, declared: Any) -> bool:
     not ship: the entry was owned by the one piece in the job that was
     forbidden to write it.
     """
-    sentences = _ownership_sentences(spec)
-    if not sentences:
+    claims = the_claims_of(spec)
+    if not claims:
         return False
-    names = [str(d) for d in (declared or []) if str(d)]
-    for sentence in sentences:
-        low = sentence.lower()
-        for name in names:
-            if name.lower() in low:
-                return False
+    if _the_claimed_declared_files(claims, declared):
+        return False
     # It claims SOMETHING. If what it claims is not a file at all, the
     # claim is too vague to take a file away from anybody else.
-    return any(_FILE_LIKE.search(sentence) for sentence in sentences)
+    return any(_FILE_LIKE.search(claim) for claim in claims)
 
 
 def piece_claimed_files(spec: Any, declared: Any) -> list[str]:
@@ -3605,20 +3837,12 @@ def piece_claimed_files(spec: Any, declared: Any) -> list[str]:
     ``declared`` is the job's list of files it must deliver. A file
     that is not declared is not counted: naming it is not a claim on
     the deliverable.
+
+    v2.2.381. The reader now reads the CLAIMS (the brief AND the
+    assignment, minus the kernel's own paragraph, minus the sentences
+    that give a file to somebody else) and matches a declared file by
+    its PATH or by its NAME. It is the same reader that
+    ``piece_is_a_packaging_piece`` uses, so the two cannot disagree
+    about what a piece owns.
     """
-    names = [str(d) for d in (declared or []) if str(d)]
-    if not names:
-        return []
-    if not isinstance(spec, dict):
-        return []
-    brief = str(spec.get("brief") or "")
-    if not brief:
-        return []
-    claimed: list[str] = []
-    for sentence in re.split(r"(?<=[.!?\n])\s+", brief):
-        if not _OWNERSHIP_CLAIM.search(sentence):
-            continue
-        for name in names:
-            if name in sentence and name not in claimed:
-                claimed.append(name)
-    return claimed
+    return _the_claimed_declared_files(the_claims_of(spec), declared)

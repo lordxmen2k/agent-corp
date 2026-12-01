@@ -1656,6 +1656,20 @@ def attach_review_input(ctx: Any, body: dict[str, Any], sub: Any,
         _missing = []
     body["set_state"] = "complete" if not _missing else "incomplete"
     body["set_missing"] = [str(m) for m in _missing]
+    # v2.2.380. THE REVIEWER IS TOLD WHAT THE KERNEL FOUND.
+    #
+    # The reviewer reads bytes; it cannot RUN them, and it used to guess:
+    # on the operator's own round-3 job the reviewer rejected a file that
+    # imports cleanly because it believed the file "does not start" --
+    # and the kernel accepted the invention, failed the piece, and rolled
+    # the customer's change back.
+    #
+    # So the kernel's own import check -- the ONE reader, which RUNS the
+    # file the way the customer does -- travels with the request. It is a
+    # FACT about the file, not an instruction.
+    _fact = _the_import_check_fact(ctx, parent_id, body.get("deliverable_path"))
+    if _fact:
+        body["deliverable_import_check"] = _fact
     # v2.2.378. THE REVIEWER GETS THE CUSTOMER'S CHANGE, NOT THE WORKER'S
     # ASSIGNMENT.
     #
@@ -3386,7 +3400,8 @@ def _qc_judged_file_hash(ctx: Any, sub: Any, path: str) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-async def _ask_the_reviewer_again(ctx: Any, sub: Any, notes: str) -> bool:
+async def _ask_the_reviewer_again(ctx: Any, sub: Any, notes: str,
+                                  fact: str = "") -> bool:
     """Ask the reviewer to rule again -- with what it needs to rule.
 
     v2.2.312. A verdict that named no defect is refused, and this is
@@ -3434,6 +3449,21 @@ async def _ask_the_reviewer_again(ctx: Any, sub: Any, notes: str) -> bool:
                   or spec.get("assignment") or ""),
         "re_asked_after_an_empty_verdict": True,
     }
+    # v2.2.380. The ask carries the FACT the kernel measured, when the
+    # verdict was refused for contradicting it: the kernel RAN the file,
+    # and the reviewer reads bytes.
+    if fact:
+        body["text"] = (
+            "Your verdict was NOT RECORDED: it says the deliverable does "
+            "not start, and the kernel RAN the file the way the customer "
+            "does -- it imported cleanly. " + fact + " The deliverable is "
+            "STILL with you and it has NOT changed. Rule again on it. If "
+            "it is not right for some OTHER reason, say exactly WHAT is "
+            "wrong -- the file, the requirement it breaks and how to fix "
+            "it -- because your notes are the only thing the worker can "
+            "act on. The brief and the file are attached below.")
+        body["deliverable_import_check"] = fact
+        body["re_asked_after_a_contradicting_verdict"] = True
     if spec.get("requirements"):
         body["requirements"] = spec["requirements"]
     # The reviewer's view: the package, the manifest and the files'
@@ -3695,6 +3725,85 @@ async def _record_qc_verdict(sub: Any, verdict: str, notes: str,
             "defect %d times. Failing the piece with the truth.",
             str(getattr(sub, "id", ""))[:8], _refusals,
         )
+
+    # v2.2.380. A FAIL THAT SAYS THE FILE DOES NOT START, WHEN THE
+    # KERNEL RAN IT AND IT DID, IS REFUSED.
+    #
+    # The reviewer reads bytes; the kernel RUNS them. The kernel's own
+    # gate -- ``importable.the_import_check`` -- runs the file the way
+    # the customer does, BEFORE the reviewer sees it, and the answer
+    # travels with the request (``deliverable_import_check``). So the
+    # reviewer does not have to guess, and when it guesses WRONG the
+    # kernel does not have to believe it.
+    #
+    # Live proof -- the operator's own Northwind Labs job (48f3ba8f),
+    # round 3, 2026-12-01. The Engineer repaired the file that raised
+    # on import, and the reviewer rejected it with:
+    #
+    #   server/main.py does not start: the route /api/quotes/{symbols}
+    #   declares 'symbols' as a plain string, but FastAPI 0.115 resolves
+    #   that name to a path parameter and rejects it ...
+    #
+    # The kernel's gate, on the VERY BYTES the reviewer judged:
+    #
+    #   IMPORTED OK
+    #   routes: ['/', '/api/quote/{symbol}', '/api/quotes/{symbols}', ...]
+    #
+    # The repair was RIGHT. The verdict failed the piece anyway, the
+    # change was rolled back, and the customer kept the version that
+    # does not start.
+    #
+    # So the verdict is REFUSED -- the piece is not failed, the worker is
+    # not sent back, and the REVIEWER is asked again with the fact.
+    if verdict == "fail" and _the_fail_contradicts_the_import_check(
+            ctx, str(path or ""), notes):
+        _refusals = int(getattr(sub, "verdict_refusals", 0) or 0) + 1
+        sub.verdict_refusals = _refusals
+        ctx.bus.crutch_counters["fail_contradicting_the_import_check"] = (
+            ctx.bus.crutch_counters.get(
+                "fail_contradicting_the_import_check", 0) + 1)
+        log.warning(
+            "qc fail REFUSED for %s: the verdict says the file does not "
+            "start, and the kernel RAN it: it imported cleanly (%r).",
+            str(getattr(sub, "id", ""))[:8], notes[:200],
+        )
+        _fact = _the_import_check_fact(
+            ctx, str(getattr(ctx, "current_task_id", "") or ""),
+            str(path or ""))
+        if _refusals < MAX_VERDICT_REFUSALS:
+            _asked = await _ask_the_reviewer_again(ctx, sub, notes,
+                                                   fact=_fact)
+            try:
+                ctx.tasks.save_subtask(sub)
+            except Exception:  # noqa: BLE001
+                log.exception("could not save the refusal count of %s",
+                              str(getattr(sub, "id", ""))[:8])
+            return {
+                "recorded": False,
+                "refused": "fail_contradicting_the_import_check",
+                "note": (
+                    "the verdict was REFUSED: it says the deliverable does "
+                    "not start, and the kernel RAN the file the way the "
+                    "customer does -- it imported cleanly. " + _fact + " "
+                    "Your notes were " + repr(notes) + ". The deliverable "
+                    "is still with you and it has NOT changed: rule again "
+                    "on it, and if it is not right for some OTHER reason, "
+                    "say exactly what is wrong with it."
+                ),
+                "refusals": _refusals,
+                "reviewer_re_asked": bool(_asked),
+            }
+        # The cap. The piece fails with the TRUTH: the reviewer kept
+        # saying the file does not start, and the kernel kept running it.
+        notes = (
+            f"the reviewer rejected this piece {MAX_VERDICT_REFUSALS} "
+            "times saying the deliverable does not start, and the kernel "
+            "ran the file every time: it imported cleanly. The piece is "
+            f"failed on that truth (the last verdict was {notes!r})."
+        )
+        ctx.bus.crutch_counters["fail_contradicting_the_import_check_capped"] = (
+            ctx.bus.crutch_counters.get(
+                "fail_contradicting_the_import_check_capped", 0) + 1)
 
     # v2.2.336. A PASS THAT SAYS THE REVIEW DID NOT HAPPEN IS NOT A PASS.
     #
@@ -9997,6 +10106,80 @@ def _the_file_cannot_be_imported(ctx: Any, task_id: str,
     except Exception:  # noqa: BLE001 -- a missing volume is not a crash
         log.exception("could not read the importability of %s", target[:60])
         return False
+
+
+def _the_import_check(ctx: Any, task_id: str, rel_path: str) -> dict[str, Any]:
+    """WHAT THE KERNEL FOUND WHEN IT RAN THE FILE. (v2.2.380)
+
+    The ONE reader of that question is ``importable.the_import_check``;
+    this only says WHERE the file is.
+
+    An EMPTY dict means the reader has NO OPINION -- the file is not
+    there, it is not a Python program, it is too big, or the operator
+    has switched the check off. **An answer with no opinion is not an
+    answer**, and the kernel must not refuse a verdict on the strength
+    of a check that never ran.
+    """
+    target = str(rel_path or "").strip()
+    if not target:
+        return {}
+    company_id = str(getattr(ctx, "company_id", "") or "")
+    if not company_id:
+        return {}
+    try:
+        from . import importable as _importable
+        from . import paths as _job_paths
+        found = _resolve_workspace_file(company_id, target, str(task_id or ""))
+        if found is None:
+            return {}
+        root = _job_paths.job_dir(company_id, str(task_id or ""))
+        return dict(_importable.the_import_check(found, root))
+    except Exception:  # noqa: BLE001 -- a missing volume is not a crash
+        log.exception("could not read the importability of %s", target[:60])
+        return {}
+
+
+def _the_import_check_fact(ctx: Any, task_id: str, rel_path: str) -> str:
+    """The import check, in a sentence the reviewer can read.
+
+    v2.2.380. A FACT about the file, not an instruction: the reviewer
+    reads bytes and cannot run them, so the kernel runs them and says
+    what happened.
+    """
+    check = _the_import_check(ctx, task_id, rel_path)
+    if not check.get("ran"):
+        return ""
+    if check.get("ok"):
+        return ("the kernel RAN this file the way the customer does -- it "
+                "imported cleanly. Do not report that it does not start: "
+                "the kernel has run it.")
+    return ("the kernel RAN this file the way the customer does and it "
+            "raised: %s" % str(check.get("reason") or "")[:300])
+
+
+def _the_fail_contradicts_the_import_check(ctx: Any, path: str,
+                                           notes: str) -> bool:
+    """The verdict says the file does not start -- and the kernel ran it.
+
+    v2.2.380. The reviewer reads bytes; the kernel RUNS them. So this
+    is the ONE question: does the verdict claim something the kernel
+    has already measured to be false?
+
+    Live proof -- the operator's own Northwind Labs job (``48f3ba8f``),
+    round 3, 2026-12-01. The Engineer repaired the file that raised on
+    import. The reviewer said "server/main.py does not start: ... FastAPI
+    0.115 resolves that name to a path parameter and rejects it", and the
+    kernel's own gate -- run on the very bytes the reviewer judged --
+    said the file imports cleanly and serves ``/api/quote/{symbol}``.
+    The verdict was accepted, the piece failed, and the customer kept
+    the version that does not start.
+    """
+    from .verdicts import the_verdict_says_the_file_does_not_start
+    if not the_verdict_says_the_file_does_not_start(notes):
+        return False
+    task_id = str(getattr(ctx, "current_task_id", "") or "")
+    check = _the_import_check(ctx, task_id, path)
+    return bool(check.get("ran")) and bool(check.get("ok"))
 
 
 

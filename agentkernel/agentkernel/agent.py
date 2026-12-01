@@ -1323,13 +1323,42 @@ def _owed_file_plan_items(tasks: Any, task_id: str,
             continue
         role = _role_for_an_owed_file(name, str(entry.get("role") or ""))
         path = job_rel_path(task_id, name)
+        # v2.2.379. THE RESCUE PIECE CARRIES THE CONTRACT OF THE FILE IT
+        # REBUILDS.
+        #
+        # The rescue used to carry the PLACEHOLDER ("<file> produced") and
+        # a brief that says "build it to the job's own requirements" --
+        # and gave the worker NONE of them. So the worker built the file
+        # blind.
+        #
+        # Live proof -- the operator's own Northwind Labs job (0e411279),
+        # round 4, 2026-12-01: the job's server file was owned by a piece
+        # whose requirements were the contract ("Exposes
+        # /api/quote/{symbol} returning {...}"). Every rescue after it
+        # carried the placeholder, so the worker that rebuilt the file
+        # wrote a server with no /api/quote/{symbol} at all -- and the
+        # reviewer passed it, because the reviewer judges its own piece.
+        # The customer's package answers 404 for the quote route.
+        #
+        # So the contract is recovered -- ONE reader, through the chain of
+        # revision_of -- and it goes into the piece's requirements AND
+        # into its brief, because a brief that names a contract and does
+        # not show it names nothing.
+        contract = job_paths.the_contract_of_a_file(tasks, task_id, name)
+        contract_text = ""
+        if contract:
+            contract_text = (
+                "\n\nWHAT THIS FILE IS -- the contract it has to meet (the "
+                "job's own requirements for this file):\n\n"
+                + "\n".join("- " + str(c) for c in contract) + "\n")
         ispec: dict[str, Any] = {
             "output_path": path,
             # v2.2.227. The marker that says this piece is NEW WORK, so
             # the rescue that carries it refreshes the job's rescue
             # budget instead of spending it on the same work twice.
             "owed_by_job": True,
-            "requirements": [f"{name} produced"],
+            "requirements": list(contract) if contract
+            else [f"{name} produced"],
             # v2.2.245. THE BRIEF NAMES THE PATH.
             #
             # The brief said "write it into the job folder" and never said
@@ -1344,6 +1373,7 @@ def _owed_file_plan_items(tasks: Any, task_id: str,
                 f"is yours. Build it to the job's own requirements -- the "
                 f"brief, the acceptance rules and the other files of the "
                 f"set -- and write it to that exact path with write_file. "
+                + contract_text
                 # v2.2.334. THE BRIEF MUST SAY WHAT THE FILE IS.
                 #
                 # The old sentence was "The file may not exist yet: that

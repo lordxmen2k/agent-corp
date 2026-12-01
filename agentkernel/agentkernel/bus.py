@@ -5156,6 +5156,20 @@ class MessageBus:
             # the same reason: an unregistered counter is dropped by the
             # loader and its count resets on every restart.
             "fail_without_a_defect_capped": 0,
+            # v2.2.380: a FAIL that said the deliverable DOES NOT START,
+            # when the kernel's own import gate says the file imports
+            # cleanly. The verdict contradicted a fact the kernel had
+            # measured, so it was refused: the piece was not failed, the
+            # worker was not sent back with nothing to fix, and the
+            # reviewer was asked again with the fact attached. REGISTERED
+            # here for the same reason: an unregistered counter is
+            # dropped by the loader and its count resets on every
+            # restart.
+            "fail_contradicting_the_import_check": 0,
+            # v2.2.380: the CAP on asking the reviewer again was reached,
+            # and the piece failed with the truth. REGISTERED here for
+            # the same reason.
+            "fail_contradicting_the_import_check_capped": 0,
             # v2.2.336: a PASS whose notes said the review did not happen
             # was refused -- the piece was not passed, the worker was not
             # sent back, and the reviewer was asked again with the brief

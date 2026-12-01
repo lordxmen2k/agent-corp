@@ -22511,3 +22511,298 @@ published, and the before map it actually published.
   delivery is still judged against the job's own brief, and the
   reviewer's before map is still the deliverable's files.
 
+## 11.51 THE RESCUE PIECE CARRIES THE CONTRACT OF THE FILE IT REBUILDS
+
+### 11.51.1 THE DEFECT
+
+Live, the operator's own Northwind Labs job (``0e411279``), round 4, 2026-12-01.
+
+The job declared six files. The piece that FIRST owned ``server/main.py`` carried the contract::
+
+    Exposes /api/quote/{symbol} returning {"symbol", "price", "previousClose"}.
+    Uses importable data layer (Engineer's fetcher) with graceful
+    external-API failure handling.
+
+Every rescue that replaced it carried the PLACEHOLDER the rescue planner
+writes::
+
+    "server/main.py produced"
+
+and a brief that says::
+
+    Build it to the job's own requirements -- the brief, the acceptance
+    rules and the other files of the set -- and write it to that exact
+    path with write_file.
+
+That sentence names four things -- the brief, the acceptance rules, the
+other files, the exact path -- and the piece was given NONE of them. So
+the worker rebuilt the file blind, and wrote a server with ``/health``,
+``/api/quotes`` and ``/favicon.ico``: no ``/api/quote/{symbol}``. The
+reviewer PASSED it, because the reviewer judges its own piece (v2.2.376).
+
+The customer's package answers **404** for ``/api/quote/AAPL`` -- and the
+front end the customer received calls exactly that.
+
+### 11.51.2 WHY
+
+The rescue planner writes a PLACEHOLDER where a CONTRACT used to be.
+"``server/main.py`` produced" is a statement that a file exists, not what
+the file IS. The contract is further back in the file's history: the
+newest piece in that file's chain of ``revision_of`` that carried a real
+requirement.
+
+And a brief that names a contract and does not show it names nothing.
+
+### 11.51.3 THE RULE
+
+**THE RESCUE PIECE CARRIES THE CONTRACT OF THE FILE IT REBUILDS.**
+
+One reader: ``paths.the_contract_of_a_file(tasks, task_id, name)``. It
+walks the chain of ``revision_of`` for that file and returns the newest
+real requirements, skipping
+
+* the rescue planner's placeholder ("``<file>`` produced") -- a
+  statement that a file exists, not what the file IS;
+* the revision label ``REVISION_REQUIREMENTS_LABEL`` -- the PREVIOUS
+  change's work list, which is already done and is not to be redone.
+
+The contract goes into the rescue piece's ``requirements`` AND into its
+brief, under "WHAT THIS FILE IS -- the contract it has to meet",
+because a brief that names a contract and does not show it names
+nothing.
+
+Empty when no piece ever planned the file: then the job has no contract
+for that file, and the kernel says so rather than inventing one.
+
+### 11.51.4 THE MEASUREMENT
+
+Measured on the LIVE data with the new reader, against the two jobs' own
+pieces::
+
+    ROUND 3 -- 48f3ba8f
+      server/main.py            -> 6 lines
+      tests/test_fetcher.py     -> 5 lines
+      data/fetcher.py           -> 1 line
+      frontend/index.html       -> 1 line
+      frontend/styles.css       -> 1 line
+      packaging/build.py        -> 1 line
+
+    THE CONTRACT OF server/main.py -- 6 line(s)
+      * Output: jobs/48f3ba8f-.../server/main.py
+      * Exposes /api/quote/{symbol} returning {"symbol", "price", "previousClose"}.
+      * Uses importable data layer (Engineer's fetcher) with graceful external-API failure handling.
+      * On unreachable Yahoo Finance API, returns last close from bundled fixtures so the browser always gets real numbers - no network stall.
+      * Must be runnable and use only stdlib deps where possible; minimal Pydantic/Pydantic v2 models for request/response schemas.
+      * Quality bar: 0.90 out of 1.00.
+
+Before: the rescue piece's requirements were ``["server/main.py produced"]``
+-- one line, and not a contract.
+
+### 11.51.5 THE TESTS
+
+``agentkernel/tests/test_v2379_the_rescue_piece_carries_the_contract.py``
+-- 7 checks.
+
+* **RED on the old tree:** 5 failed / 2 passed -- four of the five failures
+  an ASSERTION, and the fifth an ImportError (``REVISION_REQUIREMENTS_LABEL``
+  does not exist yet), which is the honest shape of a reader that did not
+  exist. The failure text reproduces the live defect verbatim: "it is told
+  'server/main.py produced' instead".
+* **GREEN:** 7/7.
+
+## 11.52 THE KERNEL RUNS THE FILE BEFORE THE REVIEWER RULES ON IT
+
+### 11.52.1 THE DEFECT
+
+Live, the operator's own Northwind Labs job (``48f3ba8f``), round 3, 2026-12-01.
+
+The Engineer's repair was RIGHT. The kernel's own import gate, run on
+the very bytes the reviewer judged, said::
+
+    IMPORTED OK
+    routes: ['/', '/api/quote/{symbol}', '/api/quotes/{symbols}', '/healthz', ...]
+
+The reviewer said::
+
+    server/main.py does not start: the route /api/quotes/{symbols}
+    declares 'symbols' as a plain string, but FastAPI 0.115 resolves
+    that name to a path parameter and rejects it ...
+
+The reviewer reads BYTES. It cannot know whether they import. The kernel
+CAN: it runs the file, in a child process, on every tick.
+
+So the verdict was WRONG, the piece failed anyway, the change was rolled
+back -- and the customer kept the version that does not start.
+
+### 11.52.2 WHY
+
+The reviewer was judging a fact about the RUNNING of the file, from the
+text of the file. The kernel had that fact and did not say it, so the
+reviewer guessed -- and guessed wrong, in a way that cost the customer a
+version of the deliverable.
+
+### 11.52.3 THE RULE
+
+**THE KERNEL RUNS THE FILE BEFORE THE REVIEWER RULES ON IT. THE GATE IS
+THE AUTHORITY ON IMPORTABILITY.**
+
+1. **The reader has THREE states, and the third one matters.**
+   ``importable.the_import_check(path, root)`` returns
+   ``{"ran": True, "ok": True}`` (the file imported),
+   ``{"ran": True, "ok": False, "reason": ...}`` (it raised), or
+   ``{"ran": False, "ok": None}`` -- **no opinion**: not Python, not
+   there, too big, or the operator's off-switch.
+   ``the_file_cannot_be_imported`` stays as this reader's string form,
+   so the ONE reader of "can this be imported?" is still one reader.
+
+   **AN ANSWER WITH NO OPINION IS NOT AN ANSWER**, and it must never be
+   used to refuse a verdict.
+
+2. **The reviewer is TOLD the fact.** ``tools.attach_review_input``
+   attaches ``body["deliverable_import_check"]`` -- the result of
+   running the file under review -- so the reviewer rules on a fact
+   instead of guessing it.
+
+3. **A verdict that CONTRADICTS the gate is REFUSED.**
+   ``tools._record_qc_verdict`` checks the verdict against the gate: if
+   the verdict says the file does not start
+   (``verdicts.the_verdict_says_the_file_does_not_start``) and the gate
+   says the file imports, the verdict is refused, the refusal is
+   recorded under ``fail_contradicting_the_import_check`` (capped at
+   ``MAX_VERDICT_REFUSALS``), and the reviewer is asked AGAIN -- with
+   the fact in hand (``tools._ask_the_reviewer_again(ctx, sub, notes,
+   fact=...)``).
+
+Both counters are REGISTERED in ``bus.py`` (``fail_contradicting_the_import_check``
+and ``fail_contradicting_the_import_check_capped``): the loader restores only
+known counter names, so an unregistered counter is dropped and its count resets
+on every restart -- and a refusal count that resets on every restart is not a
+cap. The suite's counter test found this before the commit did.
+
+### 11.52.4 THE MEASUREMENT
+
+On the live round-3 revision piece ``ec25b572``::
+
+    THE KERNEL'S GATE      ran=True   ok=True   reason=""
+    THE REVIEWER'S VERDICT "server/main.py does not start: ..."
+    THE VERDICT WAS REFUSED -- it contradicts the gate.
+
+### 11.52.5 THE TESTS
+
+``agentkernel/tests/test_v2380_the_kernel_runs_the_file_before_the_reviewer_does.py``
+-- 3 checks: the reader's three states, the fact that reaches the
+reviewer's request, and the refusal of a verdict that contradicts the
+gate.
+
+* **RED on the old tree:** 2 failed / 1 passed, both failures an ASSERTION
+  -- the failure text reproduces the live defect verbatim ("the verdict
+  must be REFUSED, not recorded").
+* **GREEN:** 3/3.
+
+## 11.53 A CLAIM NAMES THE FILE BY ITS PATH OR BY ITS NAME
+
+### 11.53.1 THE DEFECT
+
+Live, the operator's own Northwind Labs job (``48f3ba8f``), round 3,
+2026-12-01, measured on the deployed v2.2.380 build.
+
+The job declared six files: ``data/fetcher.py``, ``server/main.py``,
+``frontend/index.html``, ``frontend/styles.css``,
+``tests/test_fetcher.py``, ``packaging/build.py``.
+
+The customer's change was about ``server/main.py``, so the kernel built a
+REVISION piece for that file. The piece's own brief says, word for word::
+
+    The customer asked for a change in main.py. THAT is the file you write.
+
+``paths.piece_is_a_packaging_piece`` decided that piece was the PACKAGER.
+It looks for the declared file's PATH ("server/main.py") inside the
+ownership sentence, and the sentence names the file by its NAME
+("main.py"). So no declared file was claimed -- and the reader's other
+branch ("the claim names a file-like thing, so this piece ships the
+package") said yes.
+
+And the SECOND claim in that same brief is the KERNEL's own paragraph,
+which is appended to EVERY piece::
+
+    The kernel builds deliverable.zip and deliverable.zip.manifest.json
+    itself, at delivery, from the files you write. Write ONLY the
+    deliverable files named above. NEVER write a zip, an archive, a
+    manifest, or a second copy of the files anywhere else.
+
+That paragraph names two file-like things, so it made the answer true
+for the wrong reason: the piece did not claim the archive -- the KERNEL
+told it not to write one.
+
+The consequence was not cosmetic. A replacement piece for a packaging
+piece is handed the JOB FOLDER, so the way out of the failed revision
+was::
+
+    The output_path each replacement MUST reuse is:
+    ec25b572 -> jobs/48f3ba8f-e02f-4f17-9d46-4a391bb33de7/
+
+-- a folder, not the file the customer asked about. The COO was told to
+plan a piece that owns no file of the set.
+
+### 11.53.2 WHY
+
+The customer says "main.py" and the deliverable holds "server/main.py". A
+reader that looks for the PATH only does not see the file the customer
+is talking about. It is the same rule as v2.2.377's
+``tools._the_target_rel``: the path, then the name.
+
+And the kernel's own paragraph is not the piece's claim. It is the
+kernel's instruction, sent to every piece in the job.
+
+### 11.53.3 THE RULE
+
+1. **A CLAIM NAMES A DECLARED FILE BY ITS PATH OR BY ITS NAME.** One
+   matcher: ``paths._the_claim_names_the_file``. A bare name has to BE
+   the token, so "app.json" is not a claim on "app.js"; and a claim that
+   names a DIFFERENT path with the same name ("tests/main.py") is a
+   claim on that file, not on this one.
+2. **THE KERNEL'S OWN WORDS ARE NOT THE PIECE'S CLAIM.** One claim
+   reader: ``paths.the_claims_of`` -- the brief AND the assignment, minus
+   the kernel's paragraph, minus the sentences that give a file to
+   somebody ELSE ("Another worker owns styles.css").
+3. **ONE reader for both questions.** ``piece_claimed_files`` and
+   ``piece_is_a_packaging_piece`` read the SAME claims through the SAME
+   matcher, so they cannot disagree about what a piece owns.
+
+### 11.53.4 THE MEASUREMENT
+
+Measured on the LIVE data with the new readers -- the way out of the
+failed pieces of the two jobs::
+
+    ROUND 3 -- 48f3ba8f
+      73dd1738 (frontend/index.html)  -> jobs/48f3ba8f-.../frontend/index.html
+      d21be4fa (server/main.py)        -> jobs/48f3ba8f-.../server/main.py
+      3f63e56b (server/main.py)        -> jobs/48f3ba8f-.../server/main.py
+      67bdad6f (server/main.py)        -> jobs/48f3ba8f-.../server/main.py
+      ec25b572 (server/main.py)        -> jobs/48f3ba8f-.../server/main.py
+
+Before this, all FOUR server revisions were handed
+``jobs/48f3ba8f-.../`` -- the job FOLDER.
+
+And on round 4, the reader now says which declared file each piece
+claims, instead of calling the pieces that name a file by its NAME the
+packager::
+
+      f26bcf1a (PASSED, server/main.py)   CLAIMS ['server/main.py']
+      b1a36779 (rescue, server/main.py)   CLAIMS ['server/main.py']
+      dd7fdc7d (fetcher.py)               CLAIMS ['data/fetcher.py']
+
+### 11.53.5 THE TESTS
+
+``agentkernel/tests/test_v2381_the_claim_names_the_file_by_its_path_or_by_its_name.py``
+-- 11 checks, on the REAL brief text of the live piece.
+
+* **RED on the old tree:** **5 failed / 6 passed / 0 errors**, every
+  failure an ASSERTION -- the failure text reproduces the live defect
+  verbatim ("'jobs/<id>/' != 'jobs/<id>/server/main.py'").
+* **GREEN:** 11/11.
+* The ones that pass on BOTH trees are the kept invariants: the
+  packaging piece of the customer's LumiGreet job is STILL the packager
+  (v2.2.302), and a file given to another worker is still not claimed
+  (v2.2.213).
+

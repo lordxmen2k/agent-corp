@@ -296,6 +296,75 @@ def fail_names_no_defect(notes: str) -> bool:
     return False
 
 
+#: A verdict that says THE FILE DOES NOT START.
+#:
+#: v2.2.380. The reviewer reads bytes; the kernel RUNS them. So a
+#: verdict that says the file cannot be imported is a claim about
+#: something the reviewer cannot know -- and the kernel's own gate
+#: knows it.
+#:
+#: Live proof -- the operator's own Northwind Labs job (``48f3ba8f``),
+#: round 3, 2026-12-01. The Engineer repaired the file that raised on
+#: import and handed it over. The reviewer said:
+#:
+#:   server/main.py does not start: the route /api/quotes/{symbols}
+#:   declares 'symbols' as a plain string, but FastAPI 0.115 resolves
+#:   that name to a path parameter and rejects it ...
+#:
+#: And the kernel's gate, run on the VERY BYTES the reviewer judged,
+#: said the file imports cleanly:
+#:
+#:   IMPORTED OK
+#:   routes: ['/', '/api/quote/{symbol}', '/api/quotes/{symbols}', ...]
+#:
+#: The repair was RIGHT. The verdict was refused, the piece failed
+#: anyway, the change was rolled back -- and the customer kept the
+#: version that does not start.
+NOTES_THAT_SAY_THE_FILE_DOES_NOT_START = (
+    "does not start",
+    "doesn't start",
+    "does not startup",
+    "cannot start",
+    "can't start",
+    "will not start",
+    "won't start",
+    "fails to start",
+    "failed to start",
+    "does not import",
+    "doesn't import",
+    "cannot import",
+    "can't import",
+    "will not import",
+    "cannot be imported",
+    "can't be imported",
+    "fails to import",
+    "failed to import",
+    "raises on import",
+    "raises at import",
+    "does not run",
+    "doesn't run",
+    "cannot be run",
+    "cannot run",
+    "assertionerror: cannot use",
+)
+
+
+def the_verdict_says_the_file_does_not_start(notes: str) -> bool:
+    """True when the verdict says the deliverable does not START.
+
+    v2.2.380. ONE reader of that question, so the kernel and the
+    reviewer cannot disagree about what the verdict is about.
+
+    It is deliberately about the FILE'S OWN ability to run. A note that
+    says "the response body has no price" is a finding about the
+    content and is not one of these.
+    """
+    low = str(notes or "").strip().lower()
+    if not low:
+        return False
+    return any(marker in low for marker in NOTES_THAT_SAY_THE_FILE_DOES_NOT_START)
+
+
 def actionable_notes(notes: str) -> str:
     """The notes a worker can act on, or "" when there are none.
 

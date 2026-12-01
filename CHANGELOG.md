@@ -4681,6 +4681,141 @@ which is right, and which the customer should never have been offered.
   package the customer already has cannot.
 
 
+## v2.2.381 -- A CLAIM NAMES THE FILE BY ITS PATH OR BY ITS NAME -- 2026-12-01
+
+**The kernel handed the job FOLDER to the piece that was supposed to rewrite one
+file.** Found live on the operator's own Northwind Labs job (`48f3ba8f`), round 3,
+2026-12-01, measured on the deployed v2.2.380 build.
+
+The customer asked for a change in `server/main.py`, so the kernel built a revision
+piece for that file. The piece's own brief says, word for word:
+
+> The customer asked for a change in main.py. THAT is the file you write.
+
+`paths.piece_is_a_packaging_piece` called that piece the PACKAGER. It looks for the
+declared file's PATH ("server/main.py") inside the ownership sentence, and the
+sentence names the file by its NAME ("main.py") -- so no declared file was claimed,
+and the reader's other branch ("the claim names a file-like thing, so this piece
+ships the package") said yes. The SECOND claim in that same brief is the kernel's
+own paragraph, which is appended to EVERY piece ("The kernel builds
+deliverable.zip ... NEVER write a zip, an archive, a manifest ..."), and it names two
+file-like things, so the answer was true for the wrong reason: the piece did not
+claim the archive -- the kernel told it not to write one.
+
+The consequence was not cosmetic. A replacement piece for a packaging piece is
+handed the JOB FOLDER, so the way out of the failed revision was:
+
+> The output_path each replacement MUST reuse is: ec25b572 -> jobs/48f3ba8f-.../
+
+-- a folder, not the file the customer asked about.
+
+- **The rule.** A claim names a declared file by its PATH **or by its NAME** -- the
+  same rule as v2.2.377's `tools._the_target_rel`. A bare name has to BE the token,
+  so "app.json" is not a claim on "app.js", and a claim that names a DIFFERENT path
+  with the same name ("tests/main.py") is a claim on that file, not on this one.
+- **The rule.** THE KERNEL'S OWN WORDS ARE NOT THE PIECE'S CLAIM. One claim reader,
+  `paths.the_claims_of`: the brief AND the assignment, minus the kernel's paragraph,
+  minus the sentences that give a file to somebody ELSE ("Another worker owns
+  styles.css").
+- **The rule.** ONE reader for both questions. `piece_claimed_files` and
+  `piece_is_a_packaging_piece` now read the SAME claims through the SAME matcher, so
+  they cannot disagree about what a piece owns.
+- **The measurement.** On the live data, the way out of round 3's four failed server
+  revisions is now `jobs/48f3ba8f-.../server/main.py` -- the FILE. Before this, all
+  four were handed `jobs/48f3ba8f-.../`, the job FOLDER. On round 4 the reader now
+  says which declared file each piece claims (`f26bcf1a` -> `['server/main.py']`,
+  `dd7fdc7d` -> `['data/fetcher.py']`) instead of calling the pieces that name a file
+  by its NAME the packager.
+- **The tests.**
+  `agentkernel/tests/test_v2381_the_claim_names_the_file_by_its_path_or_by_its_name.py`
+  (11 checks), on the REAL brief text of the live piece. **RED on the old tree: 5
+  failed / 6 passed / 0 errors, every failure an ASSERTION** -- the failure text
+  reproduces the live defect verbatim ("'jobs/<id>/' != 'jobs/<id>/server/main.py'").
+  GREEN: 11/11. The kept invariants still hold: the customer's LumiGreet packaging
+  piece is STILL the packager (v2.2.302), and a file given to another worker is
+  still not claimed (v2.2.213). [11.53]
+
+## v2.2.380 -- THE KERNEL RUNS THE FILE BEFORE THE REVIEWER RULES ON IT -- 2026-12-01
+
+**The reviewer rejected a repair that was RIGHT, and the customer kept the version
+that does not start.** Found live on the operator's own Northwind Labs job
+(`48f3ba8f`), round 3, 2026-12-01.
+
+The Engineer's repair of `server/main.py` imported cleanly. The kernel's own gate,
+run on the very bytes the reviewer judged, said:
+
+> IMPORTED OK
+> routes: ['/', '/api/quote/{symbol}', '/api/quotes/{symbols}', '/healthz', ...]
+
+The reviewer said:
+
+> server/main.py does not start: the route /api/quotes/{symbols} declares 'symbols'
+> as a plain string, but FastAPI 0.115 resolves that name to a path parameter and
+> rejects it ...
+
+The reviewer reads BYTES; it cannot know whether they import. The kernel can -- it
+runs the file, in a child process, on every tick.
+
+- **The rule.** THE KERNEL RUNS THE FILE BEFORE THE REVIEWER RULES ON IT. The gate
+  is the authority on importability. The reader now has THREE states --
+  `{"ran": True, "ok": True}`, `{"ran": True, "ok": False, "reason": ...}` and
+  `{"ran": False, "ok": None}` -- and the third one matters: **an answer with no
+  opinion is not an answer**, and it must never be used to refuse a verdict.
+  `the_file_cannot_be_imported` stays as this reader's string form.
+- **The rule.** The reviewer is TOLD the fact: `tools.attach_review_input` attaches
+  `deliverable_import_check`, so the reviewer rules on a fact instead of guessing it.
+- **The rule.** A verdict that CONTRADICTS the gate is REFUSED. `tools._record_qc_verdict`
+  compares the verdict against the gate (via
+  `verdicts.the_verdict_says_the_file_does_not_start`), records the refusal under
+  `fail_contradicting_the_import_check`, and asks the reviewer again -- with the
+  fact in hand.
+- **The tests.**
+  `agentkernel/tests/test_v2380_the_kernel_runs_the_file_before_the_reviewer_does.py`
+  (3 checks): the reader's three states, the fact that reaches the reviewer's
+  request, and the refusal of a verdict that contradicts the gate. **RED on the
+  old tree: 2 failed / 1 passed, both failures an ASSERTION** -- the failure text
+  reproduces the live defect verbatim ("the verdict must be REFUSED, not
+  recorded"). GREEN: 3/3.
+  [11.52]
+
+## v2.2.379 -- THE RESCUE PIECE CARRIES THE CONTRACT OF THE FILE IT REBUILDS -- 2026-12-01
+
+**The worker rebuilt the file blind, because the rescue carried a placeholder where
+the contract used to be.** Found live on the operator's own Northwind Labs job
+(`0e411279`), round 4, 2026-12-01.
+
+The piece that first owned `server/main.py` carried the contract ("Exposes
+/api/quote/{symbol} returning {...}"). Every rescue that replaced it carried the
+placeholder the rescue planner writes -- `"server/main.py produced"` -- and a brief
+that says "Build it to the job's own requirements -- the brief, the acceptance rules
+and the other files of the set" and gives the worker NONE of them. The file was
+rebuilt with `/health`, `/api/quotes` and `/favicon.ico` and no
+`/api/quote/{symbol}`; the reviewer passed it, because the reviewer judges its own
+piece (v2.2.376). The customer's package answers **404** for `/api/quote/AAPL` --
+and the front end the customer received calls exactly that.
+
+- **The rule.** THE RESCUE PIECE CARRIES THE CONTRACT OF THE FILE IT REBUILDS. One
+  reader, `paths.the_contract_of_a_file(tasks, task_id, name)`: it walks the chain of
+  `revision_of` and returns the newest real requirements, skipping the rescue
+  planner's placeholder ("`<file> produced") and the revision label
+  `REVISION_REQUIREMENTS_LABEL` (the PREVIOUS change's work list -- already done,
+  not to be redone). The contract goes into the rescue piece's `requirements` AND
+  into its brief, because a brief that names a contract and does not show it names
+  nothing. Empty when no piece ever planned the file: then the job has no contract
+  for it, and the kernel says so rather than inventing one.
+- **The measurement.** On the live data, round 3's `server/main.py` carries a
+  6-line contract that names the route ("Exposes /api/quote/{symbol} returning
+  {"symbol", "price", "previousClose"}"), and `tests/test_fetcher.py` carries 5
+  lines. Before this, the rescue carried one line -- `"server/main.py produced"` --
+  which is a statement that a file exists, not what the file IS.
+- **The tests.**
+  `agentkernel/tests/test_v2379_the_rescue_piece_carries_the_contract.py` (7
+  checks). **RED on the old tree: 5 failed / 2 passed** -- four of the five
+  failures an ASSERTION, and the fifth an ImportError (the new reader and its
+  constant do not exist yet, which is the honest shape of a reader that did not
+  exist). The failure text reproduces the live defect verbatim ("it is told
+  'server/main.py produced' instead"). GREEN: 7/7. [11.51]
+
 ## v2.2.378 -- THE REVIEWER GETS THE CUSTOMER'S CHANGE, NOT THE WORKER'S ASSIGNMENT -- 2026-12-01
 
 **The reviewer refused to rule on a good revision -- because the request's brief was

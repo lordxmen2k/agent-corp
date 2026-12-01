@@ -91,6 +91,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 log = logging.getLogger("agent-corp.kernel.importable")
 
@@ -160,7 +161,7 @@ _LAST_ERROR = re.compile(
 #: bytes it had. A file that has not changed is not run again: the
 #: delivery gate asks on every tick, and a subprocess per tick is a
 #: company that never finishes a tick.
-_CACHE: dict[tuple[str, int, int], str] = {}
+_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 _CACHE_MAX = 256
 
 
@@ -235,6 +236,69 @@ def _it_is_a_module(source: str, path: Path) -> bool:
     return True
 
 
+def the_import_check(path: str | Path,
+                     root: str | Path | None = None) -> dict[str, Any]:
+    """What the kernel found when it RAN the file. THE ONE reader.
+
+    v2.2.380. The answer has THREE states, and the third one matters:
+
+    * ``{"ran": True, "ok": True}`` -- the kernel ran the file and it
+      imported cleanly. This is a FACT about the file, and the reviewer
+      is told it, because the reviewer reads bytes and cannot know it.
+    * ``{"ran": True, "ok": False, "reason": ...}`` -- the kernel ran
+      the file and it raised. The reason is the exception.
+    * ``{"ran": False, "ok": None}`` -- the reader has NO OPINION: the
+      file is not a Python program, it is not there, it is too big, or
+      the operator has switched the check off. **An answer with no
+      opinion is not an answer**, and the kernel must not treat it as
+      one: it must not refuse a verdict on the strength of a check that
+      never ran.
+
+    ``the_file_cannot_be_imported`` is this reader's string form, and
+    it stays the ONE reader of "can this be imported?".
+    """
+    out: dict[str, Any] = {"ran": False, "ok": None, "reason": ""}
+    if the_check_is_disabled():
+        _say_the_check_is_off()
+        return out
+    try:
+        p = Path(path)
+    except Exception:  # noqa: BLE001 -- a broken path is not a crash
+        return out
+    if p.suffix.lower() not in PYTHON_SUFFIXES:
+        return out
+    try:
+        if not p.is_file():
+            return out
+        stat = p.stat()
+        if stat.st_size > MAX_IMPORT_BYTES:
+            return out
+    except OSError:
+        return out
+    file_dir = p.parent
+    if root is None:
+        job_root = file_dir
+    else:
+        try:
+            job_root = Path(root)
+        except Exception:  # noqa: BLE001
+            return out
+
+    key = (str(p), int(stat.st_mtime_ns), int(stat.st_size))
+    cached = _CACHE.get(key)
+    if cached is not None:
+        return dict(cached)
+
+    reason = _run_the_import(p, job_root, file_dir)
+    answer = {"ran": True, "ok": not reason, "reason": reason}
+    if len(_CACHE) >= _CACHE_MAX:
+        # The oldest key goes first. A dict keeps insertion order.
+        for old in list(_CACHE)[:len(_CACHE) - _CACHE_MAX + 1]:
+            _CACHE.pop(old, None)
+    _CACHE[key] = answer
+    return dict(answer)
+
+
 def the_file_cannot_be_imported(path: str | Path,
                                 root: str | Path | None = None) -> str:
     """The reason the file cannot be imported, or "" when it can.
@@ -247,46 +311,11 @@ def the_file_cannot_be_imported(path: str | Path,
     not at the call sites: a gate that some callers honour and others
     do not is a gate that cannot be trusted, and the operator has to be
     able to turn it off in ONE place.
+
+    v2.2.380. The answer of ``the_import_check`` -- which also says
+    whether the kernel RAN the file at all.
     """
-    if the_check_is_disabled():
-        _say_the_check_is_off()
-        return ""
-    try:
-        p = Path(path)
-    except Exception:  # noqa: BLE001 -- a broken path is not a crash
-        return ""
-    if p.suffix.lower() not in PYTHON_SUFFIXES:
-        return ""
-    try:
-        if not p.is_file():
-            return ""
-        stat = p.stat()
-        if stat.st_size > MAX_IMPORT_BYTES:
-            return ""
-    except OSError:
-        return ""
-    file_dir = p.parent
-    if root is None:
-        job_root = file_dir
-    else:
-        try:
-            job_root = Path(root)
-        except Exception:  # noqa: BLE001
-            return ""
-
-    key = (str(p), int(stat.st_mtime_ns), int(stat.st_size))
-    cached = _CACHE.get(key)
-    if cached is not None:
-        return cached
-
-    reason = _run_the_import(p, job_root, file_dir)
-
-    if len(_CACHE) >= _CACHE_MAX:
-        # The oldest key goes first. A dict keeps insertion order.
-        for old in list(_CACHE)[:len(_CACHE) - _CACHE_MAX + 1]:
-            _CACHE.pop(old, None)
-    _CACHE[key] = reason
-    return reason
+    return str(the_import_check(path, root).get("reason") or "")
 
 
 def _run_the_import(path: Path, root: Path, file_dir: Path) -> str:

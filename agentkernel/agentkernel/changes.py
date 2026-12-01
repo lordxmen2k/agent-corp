@@ -1893,8 +1893,8 @@ def _revision_spec(old_spec: dict[str, Any], change: str, out_path: str,
     req = spec.get("requirements")
     if isinstance(req, str) and req.strip():
         spec["requirements"] = (
-            "WHAT THE DELIVERED VERSION ALREADY SATISFIES -- PRESERVE IT, "
-            "DO NOT RE-DO IT.\n"
+            paths.REVISION_REQUIREMENTS_LABEL
+            + "\n"
             "(These were the previous revision's work; they are DONE. The "
             "work now is ONLY the customer's change, above. The lines "
             "below are what you must NOT break.)\n\n"
