@@ -9710,6 +9710,41 @@ def _the_file_is_not_a_whole_file(ctx: Any, task_id: str,
         return False
 
 
+def _the_file_cannot_be_imported(ctx: Any, task_id: str,
+                                 rel_path: str) -> bool:
+    """True when the file on disk cannot be imported (v2.2.373).
+
+    The ONE reader of that question is
+    ``importable.the_file_cannot_be_imported``; this only says WHERE the
+    file is. A file that is not there, a file that is not Python and a
+    file this reader has nothing to say about all answer False: the
+    reader has nothing to say about them, and the kernel must not treat
+    a file it cannot judge as broken.
+
+    A file that raises on import is not something a customer can run.
+    Measured on the operator's own two rounds of the same job: BOTH
+    shipped a ``server/main.py`` that cannot be imported, and the round-3
+    QC PASSED the file that raises.
+    """
+    target = str(rel_path or "").strip()
+    if not target:
+        return False
+    company_id = str(getattr(ctx, "company_id", "") or "")
+    if not company_id:
+        return False
+    try:
+        from . import importable as _importable
+        from . import paths as _job_paths
+        found = _resolve_workspace_file(company_id, target, str(task_id or ""))
+        if found is None:
+            return False
+        root = _job_paths.job_dir(company_id, str(task_id or ""))
+        return bool(_importable.the_file_cannot_be_imported(found, root))
+    except Exception:  # noqa: BLE001 -- a missing volume is not a crash
+        log.exception("could not read the importability of %s", target[:60])
+        return False
+
+
 
 
 def _the_file_on_disk_is_the_rejected_version(ctx: Any, task_id: str,
@@ -9985,6 +10020,11 @@ def _settled_deliverable_path(ctx: Any, task_id: str, path: str) -> str:
                 #
                 # A file that is not a whole file was never shipped.
                 if _the_file_is_not_a_whole_file(ctx, task_id, target):
+                    return ""
+                # v2.2.373. A file that cannot be IMPORTED was never
+                # shipped either -- the same rule, the same reason: the
+                # customer cannot run it, so it is still owed.
+                if _the_file_cannot_be_imported(ctx, task_id, target):
                     return ""
                 return target
     return ""
@@ -11375,6 +11415,30 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
             if broken:
                 log.warning(
                     "declared file %s is on disk but is not a whole file: %s "
+                    "-- the deliverable is not ready", name, broken[:160])
+                present = False
+        if present:
+            # v2.2.373. A FILE THAT CANNOT BE IMPORTED IS NOT A DELIVERABLE.
+            #
+            # The whole-file rule asks whether the bytes are WHOLE. This asks
+            # whether the file RUNS -- and the two are different questions:
+            # the round-3 package the customer has is whole, and its
+            # ``server/main.py`` raises on import.
+            #
+            # The reader is ``importable.the_file_cannot_be_imported`` -- the
+            # SAME reader the QC's deterministic check and the owed-file
+            # reader ask, so the three cannot disagree about which files
+            # cannot run.
+            try:
+                from . import importable as _importable
+                broken = _importable.the_file_cannot_be_imported(path, folder)
+            except Exception:  # noqa: BLE001 -- a check must never crash
+                log.exception("could not read the importability of %s",
+                              name[:60])
+                broken = ""
+            if broken:
+                log.warning(
+                    "declared file %s is on disk but cannot be imported: %s "
                     "-- the deliverable is not ready", name, broken[:160])
                 present = False
         if not present and name not in missing:
@@ -13963,6 +14027,30 @@ def _run_deterministic_checks(
         del e
     if reason:
         failures.append(reason)
+    # v2.2.373. A FILE THAT CANNOT BE IMPORTED IS NOT A DELIVERABLE.
+    #
+    # The whole-file rule above asks whether the bytes are WHOLE. This asks
+    # whether the file RUNS, and the two are different questions: the
+    # round-3 package the customer has is whole, and its ``server/main.py``
+    # raises ``AssertionError: Cannot use `Query` for path param
+    # 'symbols'`` -- so the app the customer was sold never starts. The
+    # round-3 QC PASSED that file.
+    #
+    # The check runs HERE, before the reviewer ever sees the file, and it
+    # fails the piece: the reviewer reads bytes, and it cannot run them.
+    # The reader is ``importable.the_file_cannot_be_imported`` -- the same
+    # reader the delivery gate and the owed-file reader ask.
+    try:
+        from . import importable as _importable
+        from . import paths as _job_paths
+        root = _job_paths.job_dir(str(company_id or ""), str(task_id or ""))
+        broken = _importable.the_file_cannot_be_imported(file_found, root)
+    except Exception:  # noqa: BLE001 -- a check must never crash
+        log.exception("could not read the importability of %s",
+                      str(deliverable_path)[:60])
+        broken = ""
+    if broken:
+        failures.append(broken)
     # v2.2.32: the text-level rules live in ``agentkernel.drafts`` so the
     # keep-the-best scorer and the QC path can never disagree about what
     # "good" means. One implementation, two callers.

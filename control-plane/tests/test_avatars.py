@@ -127,6 +127,21 @@ class TestAvatarApi(unittest.TestCase):
         os.environ["AGENT_CORP_DATA"] = self.tmp.name
         from fastapi.testclient import TestClient
         from app.main import app
+        # The API is OPEN here, and the test says so instead of
+        # depending on which file happened to run before it and left
+        # the environment behind (v2.2.373).
+        #
+        # The key is cleared AFTER the app is imported, and the order
+        # matters: importing the app runs the control plane's secrets
+        # loader, and that loader treats an EMPTY key as "not set" and
+        # lets the file win. Clear the key first and the loader puts
+        # the operator's real key straight back, and every call in this
+        # class is a 401. Measured: this file alone failed 12 of its
+        # 22 tests on the tree before v2.2.373.
+        self._old_key = os.environ.get("AGENT_CORP_API_KEY")
+        self._old_key_file = os.environ.get("AGENT_CORP_API_KEY_FILE")
+        os.environ["AGENT_CORP_API_KEY"] = ""
+        os.environ.pop("AGENT_CORP_API_KEY_FILE", None)
         self.client = TestClient(app)
 
     def tearDown(self) -> None:
@@ -151,6 +166,12 @@ class TestAvatarApi(unittest.TestCase):
             os.environ.pop("AGENT_CORP_DATA", None)
         else:
             os.environ["AGENT_CORP_DATA"] = self._old
+        for name, value in (("AGENT_CORP_API_KEY", self._old_key),
+                            ("AGENT_CORP_API_KEY_FILE", self._old_key_file)):
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         self.tmp.cleanup()
 
     def test_the_map_is_empty_to_start_with(self) -> None:

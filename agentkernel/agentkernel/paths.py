@@ -2184,6 +2184,23 @@ def file_state_on_disk(company_id: str, task_id: str, name: str) -> dict:
         reason = ""
     out["reason"] = reason
     out["whole"] = not reason
+    # v2.2.373. A FILE THAT CANNOT BE IMPORTED IS NOT A DELIVERABLE.
+    #
+    # "Whole" and "runs" are different questions, and the round-3 package
+    # the customer has is WHOLE and does not run: its ``server/main.py``
+    # raises on import. So the state of the file carries both.
+    #
+    # The reader is ``importable.the_file_cannot_be_imported`` -- the SAME
+    # reader the QC's deterministic check and the delivery gate ask, so they
+    # cannot disagree about which files cannot run.
+    try:
+        from .importable import the_file_cannot_be_imported
+        import_reason = str(the_file_cannot_be_imported(
+            p, job_dir(company_id, str(task_id or ""))) or "")
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        import_reason = ""
+    out["import_reason"] = import_reason
+    out["importable"] = not import_reason
     return out
 
 
@@ -2321,6 +2338,13 @@ def file_owes_work(tasks: Any, task_id: str, name: str,
         if state.get("exists"):
             if not state.get("whole"):
                 # INCOMPLETE: it was cut off, so it is not a deliverable.
+                return True
+            # v2.2.373. A file that cannot be IMPORTED is not a deliverable
+            # either -- and it is OWED, even when a piece owns it, so a
+            # replacement piece is planned for it. The round-3 package the
+            # customer has is whole and does not run: its
+            # ``server/main.py`` raises on import.
+            if state.get("import_reason"):
                 return True
         else:
             # NOT ON DISK: the file was never written, so the work is to

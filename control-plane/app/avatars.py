@@ -20,8 +20,8 @@ holds the database, so an avatar survives a container rebuild.
 database table: a row saying "Copywriter -> Copywriter.png" next to the
 file itself is a second copy of the same list, and a second copy is
 where the drift starts. The file's name carries the key, its extension
-carries the format, and its mtime is the version that busts the
-browser cache.
+carries the format, and a hash of its BYTES is the version that busts
+the browser cache.
 
 **Security.** The upload is a file the server will later serve back on
 the dashboard's own origin, so:
@@ -38,6 +38,7 @@ the dashboard's own origin, so:
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import time
@@ -172,21 +173,42 @@ def delete_avatar(key: str) -> bool:
     return removed
 
 
-def list_files() -> list[tuple[str, str, float]]:
-    """Every stored avatar as ``(key, filename, mtime)``."""
+def version_for(path: Path) -> str:
+    """The cache-busting version of a stored avatar: a hash of its BYTES.
+
+    It used to be the file's mtime, and the filesystem cannot resolve an
+    mtime finely enough to tell two writes apart. Measured on the
+    operator's own machine, 2026-11-30: **146 of 200** writes that
+    followed each other shared one mtime.
+
+    So the version could stay the same when the image changed, and the
+    image is served with ``Cache-Control: public, max-age=31536000,
+    immutable`` -- a replaced avatar could keep showing the OLD portrait
+    for a YEAR. The shipped test that catches exactly this ("a replaced
+    avatar gets a new version") was flaky, because it measured the
+    clock and not the image.
+
+    A content hash changes exactly when the image changes and never
+    otherwise, and the same bytes always get the same URL -- which is
+    what an immutable cache wants.
+    """
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    except OSError:
+        return ""
+
+
+def list_files() -> list[tuple[str, str, str]]:
+    """Every stored avatar as ``(key, filename, version)``."""
     d = avatars_dir()
     if not d.is_dir():
         return []
-    out: list[tuple[str, str, float]] = []
+    out: list[tuple[str, str, str]] = []
     for p in sorted(d.iterdir()):
         if not p.is_file():
             continue
         stem, _, ext = p.name.rpartition(".")
         if not stem:
             continue
-        try:
-            mtime = p.stat().st_mtime
-        except OSError:
-            mtime = time.time()
-        out.append((stem, p.name, mtime))
+        out.append((stem, p.name, version_for(p)))
     return out

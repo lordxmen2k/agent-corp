@@ -96,6 +96,13 @@ PAIRS: list[tuple[str, str]] = [
     # kernel imports at run time and the image does not carry is a feature
     # that exists only on the developer's machine.
     ("agentkernel/agentkernel/complete.py", f"{KERNEL}/complete.py"),
+    # v2.2.373: A FILE THAT CANNOT BE IMPORTED IS NOT A DELIVERABLE. The
+    # one reader of "can this file be imported?" -- the QC's deterministic
+    # check, the delivery gate and the owed-file reader all go through it,
+    # so they cannot disagree about which files cannot run. A module the
+    # kernel imports at run time and the image does not carry is a check
+    # that exists only on the developer's machine.
+    ("agentkernel/agentkernel/importable.py", f"{KERNEL}/importable.py"),
     ("agentkernel/agentkernel/drafts.py", f"{KERNEL}/drafts.py"),
     ("agentkernel/agentkernel/pools.py", f"{KERNEL}/pools.py"),
     ("agentkernel/agentkernel/model_client.py", f"{KERNEL}/model_client.py"),

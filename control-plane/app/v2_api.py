@@ -2968,10 +2968,11 @@ def list_avatars() -> dict[str, Any]:
     portrait.
     """
     out: dict[str, str] = {}
-    for key, filename, mtime in avatars.list_files():
+    for key, filename, version in avatars.list_files():
         # The version query is what busts the browser cache when the
-        # image is replaced, so an uploaded avatar appears at once.
-        out[key] = f"/api/v2/avatars/{_url_quote(key)}/image?v={mtime:.3f}"
+        # image is replaced, so an uploaded avatar appears at once. It is
+        # a hash of the image's BYTES -- see ``avatars.version_for``.
+        out[key] = f"/api/v2/avatars/{_url_quote(key)}/image?v={version}"
     return {"avatars": out}
 
 
@@ -2982,7 +2983,7 @@ def get_avatar_image(key: str) -> Any:
         safe = avatars.safe_key(key)
     except ValueError:
         raise HTTPException(status_code=404, detail="no such portrait")
-    for k, filename, _mtime in avatars.list_files():
+    for k, filename, _version in avatars.list_files():
         if k != safe:
             continue
         try:
@@ -3029,12 +3030,15 @@ async def upload_avatar(key: str, request: Request) -> dict[str, Any]:
         filename, content_type = avatars.save_avatar(safe, body)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    now = time.time()
+    # The SAME version the map hands out: a hash of the bytes that were
+    # just saved. The upload response and the map must agree, or the
+    # browser is told to cache one image and shown another.
+    version = avatars.version_for(avatars.path_for(filename))
     return {
         "key": safe,
         "filename": filename,
         "content_type": content_type,
-        "url": f"/api/v2/avatars/{_url_quote(safe)}/image?v={now:.3f}",
+        "url": f"/api/v2/avatars/{_url_quote(safe)}/image?v={version}",
     }
 
 
