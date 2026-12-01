@@ -1458,6 +1458,68 @@ def _resolve_target(change: str, files: list[str], target: str = "") -> str:
     return _named_target_file(change, files)
 
 
+def the_target_path(spec: dict[str, Any], task_id: str = "") -> str:
+    """The PATH of the file a revision is about, relative to the job folder.
+
+    ONE reader of that question. ``""`` when the file cannot be found.
+
+    v2.2.374. A revision carries its target as a NAME, because the
+    customer's words name a file by its name -- and every reader that
+    needed the FILE rebuilt the path as ``jobs/<id>/<name>``. That is
+    the wrong path for every file that lives in a SUBFOLDER, and it was
+    wrong in THREE readers at once:
+
+    * the dispatch gave the worker no current content, because the draft
+      path it looked for was not there;
+    * the QC's "has the change been made?" check compared a file that is
+      not there, and a file that is not there reads as "unchanged" --
+      so a revision that had done the work was judged as work not done;
+    * the revision's own ``output_path`` was the file of whichever piece
+      the fallback picked, so the QC judged one file while the worker
+      wrote another.
+
+    Live proof -- the customer's own round-3 job (``48f3ba8f``), whose
+    change was about ``data/fetcher.py``: the draft path became
+    ``jobs/<id>/fetcher.py``, which does not exist.
+
+    So the path is resolved ONCE, against the DECLARED set -- which
+    carries the paths -- and every reader asks this one.
+    """
+    spec = spec if isinstance(spec, dict) else {}
+    target = str(spec.get("target_file") or "").strip()
+    declared: list[str] = []
+    try:
+        contract = spec.get("deliverable_spec") or {}
+        if isinstance(contract, dict):
+            declared = [str(f) for f in (contract.get("required_files") or [])]
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        declared = []
+    if not target:
+        try:
+            target = _named_target_file(str(spec.get("qc_feedback") or ""),
+                                        declared)
+        except Exception:  # noqa: BLE001
+            target = ""
+    if not target:
+        return ""
+    name = _file_name(target)
+    if not name:
+        return ""
+    for declared_file in declared:
+        if _file_name(declared_file) != name:
+            continue
+        for spelling in (str(declared_file),
+                         _norm(declared_file)[len("workspace/"):]
+                         if _norm(declared_file).startswith("workspace/")
+                         else ""):
+            if not spelling:
+                continue
+            rel = paths.job_relative_name(spelling, str(task_id or ""))
+            if rel:
+                return rel
+    return ""
+
+
 def _revision_brief(change: str, out_path: str, files: list[str],
                     context: str, live: int, company_id: str = "",
                     task_id: str = "", target: str = "") -> str:
@@ -2031,6 +2093,21 @@ async def open_change_request(
         # The request records it, so the customer's Changes panel shows
         # WHICH file the change was about.
         cr.target = target_file
+        # v2.2.374. THE REVISION IS ABOUT THIS FILE, so this is the file
+        # it writes and the file the QC judges.
+        #
+        # The piece the fallback picked may own a DIFFERENT file: a file
+        # whose QC never passed has NO passed piece, and the fallback
+        # then hands over whichever piece did pass. A revision that
+        # writes one file and is judged on another is a change that can
+        # never succeed -- and it is the change the customer asked for.
+        rel = the_target_path(
+            {"target_file": target_file,
+             "deliverable_spec": {"required_files": declared},
+             "qc_feedback": body},
+            str(task_id or ""))
+        if rel:
+            out_path = paths.job_rel_path(str(task_id or ""), rel)
     old_spec = _revision_spec(old_spec, body, out_path, live,
                               company_id=company_id, task_id=task_id,
                               target=target_file)

@@ -14468,6 +14468,21 @@ async def _dispatch(sub, ctx, from_role: str = "harness") -> None:
                     _target = ""
             if _target and sub.parent_id:
                 _draft_path = "jobs/%s/%s" % (sub.parent_id, _target)
+                # v2.2.374: THE PATH OF THE FILE, not its name.
+                #
+                # A file in a SUBFOLDER is not at the root of the job
+                # folder, so a draft path built from the name alone points
+                # at a file that does not exist -- and the worker was
+                # handed no current content to change. The path is
+                # resolved by the ONE reader, against the declared set.
+                try:
+                    from .changes import the_target_path
+                    _target_rel = the_target_path(spec, str(sub.parent_id))
+                    if _target_rel:
+                        _draft_path = "jobs/%s/%s" % (sub.parent_id,
+                                                      _target_rel)
+                except Exception:  # noqa: BLE001
+                    pass
             if not _draft_path:
                 try:
                     _draft_path = str(piece_output_path(spec) or "")

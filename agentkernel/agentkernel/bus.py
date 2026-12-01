@@ -4154,12 +4154,27 @@ class MessageBus:
             before = version_files(company_id, task_id, base)
         except Exception:  # noqa: BLE001
             return False
-        old = before.get(str(name).split("/")[-1])
+        # v2.2.374: THE PATH OF THE FILE, not its name.
+        #
+        # The BEFORE is keyed by the path inside the snapshot folder, and
+        # the AFTER is at the path inside the job folder. A file in a
+        # SUBFOLDER is at neither of the two paths the name alone builds,
+        # so the BEFORE came back empty -- and a revision that had done
+        # the work was judged as work not done, because a file that is
+        # not there reads as "unchanged".
+        target_rel = ""
+        try:
+            from .changes import the_target_path
+            target_rel = the_target_path(spec, str(task_id or ""))
+        except Exception:  # noqa: BLE001
+            target_rel = ""
+        key = target_rel or str(name).split("/")[-1]
+        old = before.get(key)
         if old is None:
             return False
         try:
             from .tools import _resolve_workspace_file
-            rel = "jobs/%s/%s" % (task_id, str(name).split("/")[-1])
+            rel = "jobs/%s/%s" % (task_id, key)
             p = _resolve_workspace_file(company_id, rel, task_id)
             if p is None or not p.exists():
                 return True
