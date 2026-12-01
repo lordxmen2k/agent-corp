@@ -22806,3 +22806,114 @@ packager::
   (v2.2.302), and a file given to another worker is still not claimed
   (v2.2.213).
 
+## 11.54 THE DELIVERED VERSION THE CUSTOMER ASKED TO CHANGE IS NOT A DRAFT WORTH KEEPING
+
+### 11.54.1 THE DEFECT
+
+Live symptom -- the operator's own Northwind Labs job (company
+`178ad5f5cb64`, job `48f3ba8f-e02f-4f17-9d46-4a391bb33de7`), round 3,
+measured on the deployed v2.2.381 build on 2026-12-01.
+
+The customer asked for a change in `server/main.py`: the quote route
+answered 500 because the server awaited a data layer that is not
+awaitable::
+
+    File ".../server/main.py", line 169, in get_quote
+      rows = await fetch_quotes([clean])
+    TypeError: object list can't be used in 'await' expression
+
+The Engineer did exactly what was asked -- it took the `await` off. The
+file it wrote was CORRECT, and the kernel threw it away::
+
+    kept the best draft for jobs/48f3ba8f-.../server/main.py: the
+        candidate was worse (it is shorter than the draft already on
+        disk (1014 words < 1016 words))
+
+Two words. The delivered version stayed on disk, the fix was never made,
+and the customer's package kept answering 500.
+
+### 11.54.2 WHY
+
+The keep-the-best rule keeps what is on disk when the candidate is
+STRICTLY WORSE. With no deterministic checks to compare -- and the
+Engineer role card has none -- the only signal is SIZE, so a shorter
+candidate is "worse". For a DRAFT that is the right rule: a draft grows
+towards the deliverable.
+
+But the file on disk was not a draft. It was the version the customer
+RECEIVED and asked to change -- the BASELINE of the change. And a change
+that removes code is SUPPOSED to be shorter: taking an `await` off a
+call makes the file two words shorter and makes it CORRECT.
+
+The family already knew this in two other cases:
+
+* v2.2.329 -- a file that is not WHOLE is not a draft worth keeping;
+* v2.2.331 -- a file that is the version the QC REJECTED is not a draft
+  worth keeping.
+
+The third member was missing: the version the CUSTOMER asked to change.
+
+### 11.54.3 THE RULE
+
+**THE DELIVERED VERSION THE CUSTOMER ASKED TO CHANGE IS NOT A DRAFT WORTH
+KEEPING.**
+
+One reader: `tools._the_file_on_disk_is_the_version_the_customer_asked_to_change(ctx, task_id, rel_path)`.
+It answers True only when all THREE facts hold:
+
+1. **THE PIECE IS A CUSTOMER-CHANGE PIECE.** Its `spec` carries the
+   `change_request` the kernel wrote when it built the piece, and that
+   request is still WORKING (`changes.STATUS_WORKING`) -- the same fact
+   `_change_request_may_rewrite` (v2.2.85) asks before it lets a
+   delivered file be written again.
+2. **THE FILE ON DISK STILL HOLDS THE DELIVERED BYTES.** Byte for byte
+   the file of the BASE version -- the version the customer had when
+   they asked. The two facts are read through the ONE readers:
+   `changes.base_version_of` and `changes.version_files`.
+3. **THE WORKER HAS NOT WRITTEN THIS PATH IN THIS TURN.** So the file on
+   disk is not its OWN draft, which IS a draft worth keeping and IS
+   compared.
+
+A file that fails any one of them answers False: do not guess.
+
+The rule is a MEMBER of the keep-the-best branch, not a replacement of
+it: the file that is not WHOLE (v2.2.329), the file the QC REJECTED
+(v2.2.331) and the file the customer asked to change (v2.2.382) are
+three ways of saying "the bytes on disk are not a draft worth keeping".
+
+### 11.54.4 THE MEASUREMENT
+
+On the live data, before the fix, the customer's own change was thrown
+away by the comparison -- the log line above is the measurement, taken
+from the deployed v2.2.381 build:
+
+    kept the best draft for jobs/48f3ba8f-.../server/main.py: the
+        candidate was worse (it is shorter than the draft already on
+        disk (1014 words < 1016 words))
+
+And the same rule, reproduced on a fixture of the same shape (the
+delivered version holds the `await`; the worker's rewrite takes it
+off), on the OLD tree:
+
+    kept the best draft for jobs/<id>/server/main.py: the candidate
+        was worse (it is shorter than the draft already on disk
+        (12 words < 13 words))
+
+One word of `await`, and the customer's fix never lands.
+
+### 11.54.5 THE TESTS
+
+`agentkernel/tests/test_v2382_the_delivered_version_the_customer_asked_to_change_is_not_a_draft_worth_keeping.py`
+-- 6 checks.
+
+* **RED on the old tree:** **5 failed / 1 passed**, and the failure
+  that matters is an ASSERTION, not an import: the live case reproduces
+  the live log line verbatim ("it is shorter than the draft already on
+  disk (12 words < 13 words)"). The other four failures are
+  ImportErrors -- the reader did not exist yet, which is the honest
+  shape of a reader that did not exist.
+* **GREEN:** 6/6.
+* The check that passes on BOTH trees is the kept invariant: a file
+  nobody asked to change is still protected by keep-the-best (a shorter
+  rewrite of a good draft is still refused).
+

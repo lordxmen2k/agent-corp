@@ -24,7 +24,8 @@ from .budgets import (EXT_LIMIT, EXT_MAX, HARD_CAP, MAX_REVIEW_EVENT_CHARS,
 from .bus import MAX_WORKER_GUIDANCE
 from .message import Message, MessageKind
 from .paths import (REVISION_REFUSAL_RULE, failed_piece_replacements,
-                    file_owes_work, is_an_archive_file, job_relative_name,
+                    file_owes_work, is_an_archive_file, job_abs_path,
+                    job_relative_name,
                     piece_claimed_files, piece_is_exhausted,
                     piece_is_not_over, piece_output_path,
                     piece_output_path_names_a_folder, piece_output_paths,
@@ -9586,6 +9587,43 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
                 # reader the hand-over gate asks, so the rule and the
                 # gate cannot disagree about which bytes are rejected.
                 existing_score = None
+            elif _the_file_on_disk_is_the_version_the_customer_asked_to_change(
+                    ctx, current_task, path):
+                # v2.2.382. THE DELIVERED VERSION THE CUSTOMER ASKED TO
+                # CHANGE IS NOT A DRAFT WORTH KEEPING.
+                #
+                # The keep-the-best rule keeps what is on disk when the
+                # candidate is STRICTLY WORSE -- and with no
+                # deterministic checks to compare, the only signal is
+                # SIZE, so a shorter candidate is "worse".
+                #
+                # But the file on disk here is not a draft: it is the
+                # version the customer RECEIVED and asked to change. It
+                # is the BASELINE of the change, and a change that
+                # removes code is SUPPOSED to be shorter.
+                #
+                # Live proof -- the operator's own Northwind Labs job
+                # (48f3ba8f), round 3, measured on the deployed
+                # v2.2.381 build, 2026-12-01. The customer's quote route
+                # answered 500 because the server awaited a data layer
+                # that is not awaitable. The Engineer took the ``await``
+                # off -- and the kernel threw the fix away:
+                #
+                #     kept the best draft for jobs/48f3ba8f-.../
+                #         server/main.py: the candidate was worse (it is
+                #         shorter than the draft already on disk
+                #         (1014 words < 1016 words))
+                #
+                # Two words. The delivered version stayed on disk, the
+                # fix was never made, and the customer's package kept
+                # answering 500.
+                #
+                # The reader is ``_the_file_on_disk_is_the_version_the_
+                # customer_asked_to_change`` -- the SAME reader the
+                # write gate and the change-request gate ask, so the
+                # rule and the gates cannot disagree about which bytes
+                # are the delivered ones.
+                existing_score = None
             else:
                 existing_score = drafts.score_content(
                     existing_content, checks, path=path)
@@ -10242,6 +10280,124 @@ def _the_file_on_disk_is_the_rejected_version(ctx: Any, task_id: str,
     except Exception:  # noqa: BLE001 -- a missing volume is not a crash
         log.exception("could not read the rejected hash of %s", target[:60])
         return False
+
+
+def _the_file_on_disk_is_the_version_the_customer_asked_to_change(
+        ctx: Any, task_id: str, rel_path: str) -> bool:
+    """True when the file on disk is the DELIVERED version the CUSTOMER
+    asked to change (v2.2.382).
+
+    THE THIRD MEMBER OF ONE FAMILY.
+
+    * v2.2.329 -- a file that is not WHOLE is not a draft worth keeping;
+    * v2.2.331 -- a file that is the version the QC REJECTED is not a
+      draft worth keeping;
+    * **v2.2.382 -- a file that is the DELIVERED version the CUSTOMER
+      asked to change is not a draft worth keeping.**
+
+    The keep-the-best rule keeps what is on disk when the candidate is
+    STRICTLY WORSE -- and with no deterministic checks to compare, the
+    only signal is SIZE, so a SHORTER candidate reads as "worse". For a
+    DRAFT that is right: a draft grows towards the deliverable.
+
+    But the file on disk here is not a draft. It is the version the
+    customer RECEIVED and asked to change. It is the BASELINE of the
+    change -- and a change that REMOVES code is SUPPOSED to be shorter.
+    Taking an ``await`` off a call makes a file two words shorter and
+    makes it CORRECT.
+
+    Live proof -- the operator's own Northwind Labs job (company
+    ``178ad5f5cb64``, job ``48f3ba8f-e02f-4f17-9d46-4a391bb33de7``),
+    round 3, measured on the deployed v2.2.381 build on 2026-12-01.
+    The customer's quote route answered 500 because the server awaited a
+    data layer that is not awaitable::
+
+        File ".../server/main.py", line 169, in get_quote
+          rows = await fetch_quotes([clean])
+        TypeError: object list can't be used in 'await' expression
+
+    The Engineer did exactly what was asked -- it took the ``await`` off
+    -- and the kernel threw the fix away::
+
+        kept the best draft for jobs/48f3ba8f-.../server/main.py: the
+            candidate was worse (it is shorter than the draft already on
+            disk (1014 words < 1016 words))
+
+    Two words. The delivered version stayed on disk, the fix was never
+    made, and the customer's package kept answering 500.
+
+    THE MARKER IS A FACT, NOT A GUESS. Three of them, and all three
+    have to hold:
+
+    * the piece is a CUSTOMER-CHANGE piece -- its ``spec`` carries the
+      ``change_request`` the kernel wrote when it built the piece, and
+      that request is still WORKING;
+    * the file on disk still holds the DELIVERED bytes -- byte for byte
+      the file of the base version, the version the customer had when
+      they asked (``changes.base_version_of`` and
+      ``changes.version_files``, the ONE readers of both facts);
+    * the worker has NOT written this path in this turn -- so the file
+      on disk is not its OWN draft, which IS a draft worth keeping and
+      IS compared.
+
+    A file that fails any one of those answers False: do not guess.
+    """
+    target = str(rel_path or "").strip()
+    if not target:
+        return False
+    # THE WORKER'S OWN DRAFT IS A DRAFT WORTH KEEPING.
+    written = getattr(ctx, "turn_written_paths", None) or set()
+    for item in written:
+        if str(item or "") == target:
+            return False
+    sub_id = str(getattr(ctx, "current_subtask_id", "") or "")
+    if not sub_id:
+        return False
+    try:
+        sub = ctx.tasks.get_subtask(sub_id)
+    except Exception:  # noqa: BLE001
+        return False
+    if sub is None:
+        return False
+    spec = getattr(sub, "spec", None)
+    spec = spec if isinstance(spec, dict) else {}
+    cr_id = str(spec.get("change_request") or "")
+    if not cr_id:
+        return False
+    company_id = str(getattr(ctx, "company_id", "") or "")
+    job = str(task_id or "")
+    try:
+        from . import changes as changes_contract
+        cr = changes_contract.store_for(company_id).get(cr_id)
+    except Exception:  # noqa: BLE001
+        log.exception("could not read the change request %s", cr_id[:8])
+        return False
+    if cr is None:
+        return False
+    if str(getattr(cr, "status", "")) != changes_contract.STATUS_WORKING:
+        return False
+    try:
+        base = changes_contract.base_version_of(company_id, job, spec)
+    except Exception:  # noqa: BLE001
+        return False
+    if base <= 0:
+        return False
+    rel = job_relative_name(target, job)
+    if not rel:
+        return False
+    try:
+        before = changes_contract.version_files(company_id, job, base)
+    except Exception:  # noqa: BLE001
+        return False
+    delivered = before.get(rel)
+    if delivered is None:
+        return False
+    try:
+        current = job_abs_path(company_id, job, rel).read_text(
+            encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return False
+    return current == delivered
 
 
 async def _ask_the_ceo(ctx: Any, task_id: str, reason: str, detail: str,

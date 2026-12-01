@@ -4681,6 +4681,49 @@ which is right, and which the customer should never have been offered.
   package the customer already has cannot.
 
 
+## v2.2.382 -- THE DELIVERED VERSION THE CUSTOMER ASKED TO CHANGE IS NOT A DRAFT WORTH KEEPING -- 2026-12-01
+
+**The kernel threw away the customer's fix because it was two words shorter.**
+Found live on the operator's own Northwind Labs job (`48f3ba8f`), round 3, 2026-12-01,
+measured on the deployed v2.2.381 build.
+
+The customer's quote route answered 500 because the server awaited a data layer that is
+not awaitable:
+
+> `rows = await fetch_quotes([clean])` -> `TypeError: object list can't be used in 'await' expression`
+
+The Engineer did exactly what was asked -- it took the `await` off -- and the kernel threw
+the fix away:
+
+> kept the best draft for jobs/48f3ba8f-.../server/main.py: the candidate was worse (it
+> is shorter than the draft already on disk (1014 words < 1016 words))
+
+Two words. Removing `await` makes a file SHORTER, and the keep-the-best rule -- with no
+deterministic checks to compare, the only signal is SIZE -- calls a shorter candidate
+strictly worse. The delivered version stayed on disk, the fix was never made, and the
+customer's package kept answering 500.
+
+- **The rule.** THE DELIVERED VERSION THE CUSTOMER ASKED TO CHANGE IS NOT A DRAFT WORTH
+  KEEPING. It is the BASELINE of the change, not a candidate for it, and a change that
+  removes code is SUPPOSED to be shorter. This is the third member of one family:
+  v2.2.329 (a file that is not WHOLE), v2.2.331 (a file the QC REJECTED), v2.2.382 (a
+  file the CUSTOMER asked to change).
+- **The rule.** One reader, `tools._the_file_on_disk_is_the_version_the_customer_asked_to_change`.
+  It answers True only on three facts: the piece is a CUSTOMER-CHANGE piece (its `spec`
+  carries the `change_request` and that request is still WORKING); the file on disk still
+  holds the DELIVERED bytes, byte for byte the file of the base version (read through
+  `changes.base_version_of` and `changes.version_files`); and the worker has NOT written
+  that path in this turn -- so its own draft is still compared as a draft. A file that
+  fails any one of them answers False: do not guess.
+- **The tests.**
+  `agentkernel/tests/test_v2382_the_delivered_version_the_customer_asked_to_change_is_not_a_draft_worth_keeping.py`
+  (6 checks). **RED on the old tree: 5 failed / 1 passed** -- the live case fails on the
+  ASSERTION and reproduces the live log line verbatim ("it is shorter than the draft
+  already on disk (12 words < 13 words)"); the other four are ImportErrors, because the
+  reader did not exist yet. GREEN: 6/6. The check that passes on BOTH trees is the kept
+  invariant: a file nobody asked to change is still protected by keep-the-best.
+  [11.54]
+
 ## v2.2.381 -- A CLAIM NAMES THE FILE BY ITS PATH OR BY ITS NAME -- 2026-12-01
 
 **The kernel handed the job FOLDER to the piece that was supposed to rewrite one
