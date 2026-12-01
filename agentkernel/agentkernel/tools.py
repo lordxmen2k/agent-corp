@@ -5138,6 +5138,15 @@ async def _send_message(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 failures.extend(_banned_phrases_in_owned_files(
                     ctx, parent_id, sub, getattr(sub, "spec", None) or {},
                     checks, str(deliv)))
+                # v2.2.384. THE ENDPOINT THE CUSTOMER NAMED IS CALLED.
+                #
+                # Every other check in this hand-over looks at bytes. This
+                # one RUNS the delivered files and asks the question the
+                # customer asked -- and the piece that owns the file the
+                # customer named with the endpoint is the piece that is
+                # told when it does not answer.
+                failures.extend(_the_customer_endpoint_failures(
+                    ctx, parent_id, sub, str(deliv)))
                 # The checks that need the WHOLE deliverable, not one
                 # file: every required file present, the page served and
                 # fetched, the file contents the brief named.
@@ -12953,6 +12962,106 @@ def _job_folder(ctx: Any, parent_id: str) -> "Path":
     """The folder a job's deliverable lives in."""
     from pathlib import Path
     return _workspace_root(ctx.company_id) / "jobs" / str(parent_id)
+
+
+# v2.2.384. THE ENDPOINT THE CUSTOMER NAMED IS CALLED.
+#
+# Every reader the kernel had looked at BYTES: is the file whole, can
+# it be imported, does it carry a banned phrase. None of them ever RAN
+# the deliverable, and the customer paid for an endpoint that answered
+# 422 (round 3) and one that did not exist (round 4).
+#
+# The check belongs to the piece that OWNS the file the customer named
+# with the endpoint, because that is the piece whose work can change
+# the answer. An endpoint the customer named in the BRIEF belongs to
+# the piece that owns the server, because that is the piece that can
+# answer it.
+def _the_files_of_the_piece(ctx: Any, parent_id: str, sub: Any,
+                            deliverable_path: str = "") -> list[str]:
+    """The job-relative files a piece owns."""
+    from . import paths as job_paths
+    try:
+        spec = getattr(sub, "spec", None) or {}
+        owned = job_paths.piece_output_paths(spec, deliverable_path)
+    except Exception:  # noqa: BLE001 -- a reader must not crash
+        return []
+    out: list[str] = []
+    for name in owned or []:
+        rel = job_paths.job_relative_name(str(name), parent_id)
+        if rel and rel not in out:
+            out.append(rel)
+    return out
+
+
+def _the_piece_serves_the_endpoint(endpoint: Any, owned: list[str]) -> bool:
+    """True when this piece is the one that carries this endpoint.
+
+    A change request that names an endpoint names it WITH a file, and
+    that file is the piece the check belongs to. An endpoint the
+    customer named in the brief belongs to the piece that owns the
+    server -- the piece that can answer it.
+    """
+    named = str(getattr(endpoint, "file", "") or "")
+    if named:
+        for name in owned:
+            if name == named or name.endswith("/" + named):
+                return True
+            if named.endswith("/" + name) or name.endswith("/" + named):
+                return True
+        return False
+    for name in owned:
+        lowered = name.lower()
+        if lowered.startswith("server/"):
+            return True
+        base = lowered.rsplit("/", 1)[-1]
+        if base in ("main.py", "app.py", "api.py", "server.py",
+                    "application.py", "asgi.py", "wsgi.py"):
+            return True
+    return False
+
+
+def _the_customer_endpoint_failures(ctx: Any, parent_id: str, sub: Any,
+                                    deliverable_path: str = "") -> list[str]:
+    """The endpoints the customer named, CALLED against the delivered files.
+
+    v2.2.384. The answer is a FACT about the deliverable, in the same
+    way "the file imports" is a fact: the kernel runs it and reports
+    what happened. A deliverable that does not answer the customer's
+    endpoint is not a deliverable, and the worker is told exactly what
+    happened so it can fix it.
+    """
+    from . import endpoint as endpoint_contract
+    try:
+        job = ctx.tasks.get(parent_id)
+    except Exception:  # noqa: BLE001
+        job = None
+    spec = getattr(job, "spec", None) or {}
+    try:
+        endpoints = endpoint_contract.the_named_endpoints_of_a_job(
+            ctx.company_id, parent_id, spec)
+    except Exception:  # noqa: BLE001 -- a reader must not crash
+        log.exception("could not read the endpoints the customer named")
+        return []
+    if not endpoints:
+        return []
+    owned = _the_files_of_the_piece(ctx, parent_id, sub, deliverable_path)
+    folder = _job_folder(ctx, parent_id)
+    failures: list[str] = []
+    for endpoint in endpoints:
+        if not _the_piece_serves_the_endpoint(endpoint, owned):
+            continue
+        try:
+            answer = endpoint_contract.the_endpoint_answers(
+                folder, endpoint.method, endpoint.path)
+        except Exception:  # noqa: BLE001 -- a check must never crash
+            log.exception("the endpoint check could not run")
+            continue
+        # No opinion is not an answer: the kernel must not fail a good
+        # deliverable on the strength of a check that never ran.
+        if answer.get("ok") is False:
+            failures.append(
+                endpoint_contract.the_failure_sentence(endpoint, answer))
+    return failures
 
 
 def _package_target_name(spec: dict[str, Any], primary_path: str) -> str:

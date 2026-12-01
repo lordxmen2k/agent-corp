@@ -23017,3 +23017,180 @@ the data layer does not.
   that file's contract, and the revision still writes the path the
   customer named (v2.2.374).
 
+## 11.56 THE ENDPOINT THE CUSTOMER NAMED IS CALLED BEFORE THE PACKAGE IS DELIVERED
+
+### 11.56.1 THE DEFECT
+
+Live symptom -- the operator's own Northwind Labs job (company
+`178ad5f5cb64`), BOTH rounds of it, measured on the deployed v2.2.383
+build on 2026-12-01. The two packages the customer received were wrong
+in a way no check in the product could see.
+
+    round 3 (48f3ba8f)   GET /api/quote/AAPL answered **422** --
+        {"detail": {"error": "no valid quote", "symbol": "AAPL"}}
+    round 4 (0e411279)   the deliverable had NO /api/quote/{symbol} at
+        all (it served /health, /api/quotes, /favicon.ico), and its
+        handler called `await fetch_quotes()` with no arguments while
+        the data layer declares `symbols` -- so the call raised
+        `TypeError: fetch_quotes() missing 1 required positional
+        argument: 'symbols'` and the route answered **502**.
+
+### 11.56.2 WHY
+
+Every reader the kernel had looked at BYTES:
+
+    complete.py    is the file a WHOLE file?
+    importable.py  can the file be IMPORTED?
+    drafts.py      does the file carry a banned phrase?
+
+None of them ever RAN the deliverable. The reviewer is a model: it
+reads the bytes and judges them against the brief, and a file full of
+`await` and a route decorator looks like a good file. So the answer
+to "does this endpoint work?" was never asked by anything.
+
+The evidence that the deliverable was wrong was already inside the
+job. Round 3 ships `tests/test_fetcher.py`, and the customer's own
+brief asks for it:
+
+    ... a test suite (tests/test_fetcher.py) that checks the fetcher
+    against recorded fixtures ...
+
+That test file asserts the `chart` shape (`"chart"`, and
+`regularMarketPrice`, and ZERO occurrences of `quoteResponse`) -- and
+the shipped `data/fetcher.py` reads `payload["quoteResponse"]`. The
+crew's own suite would have FAILED against the crew's own data layer,
+and the harness never ran it.
+
+### 11.56.3 THE RULE
+
+**The endpoint the customer named is CALLED, against the delivered
+files, before the package is delivered.** The answer is a FACT about
+the deliverable, in the same way "the file imports" is a fact: the
+kernel runs it and reports what happened.
+
+A deliverable that answers the customer's endpoint with a real value
+is what the customer pays for. One that answers with an error, or does
+not have the endpoint at all, is not a deliverable -- it is a draft.
+
+Two readers, and only two:
+
+* `endpoint.the_endpoints_the_customer_named(text)` -- WHICH endpoint
+  did the customer name? The customer's own words are the only
+  source: the brief and the change requests. The kernel never invents
+  an endpoint.
+* `endpoint.the_endpoint_answers(job_dir, method, path)` -- DOES the
+  delivered app answer it? Three states: it answered, it did not, and
+  the reader has NO OPINION.
+
+### 11.56.4 THE NARROW, AND WHY IT IS NARROW
+
+* Only an endpoint the CUSTOMER named counts. A path the customer did
+  not introduce is prose, and calling it would fail a good deliverable
+  for a reason that has nothing to do with the work. The reader
+  requires the path to be introduced -- by a method (`GET
+  /api/quote/AAPL`) or by the word that names one ("the endpoint
+  /api/quote/{symbol}") -- and ignores a URL.
+* **No opinion is not an answer.** A deliverable with no application
+  object, one that cannot be loaded, a machine with no network: the
+  reader says "I could not tell", and the kernel does NOT fail the
+  piece. A check that never ran must never be the reason a good
+  deliverable is refused.
+* The call is made in a CHILD PROCESS, against the delivered files,
+  the way `importable.py` runs a file: the deliverable is the
+  customer's code and must not run inside the kernel.
+* The call speaks raw ASGI and needs no third-party package. The
+  kernel must not depend on FastAPI or starlette being installed to
+  check a customer's deliverable.
+* The answer is about ONE endpoint and ONE call. It does not judge
+  whether the price is the RIGHT price -- that is the customer's
+  runtime and the crew's own recorded fixtures. It answers whether the
+  endpoint ANSWERS.
+
+### 11.56.5 WHERE THE CHECK SITS
+
+In the hand-over to the QC, next to the other deterministic checks.
+The check belongs to the piece that OWNS the file the customer named
+WITH the endpoint, because that is the piece whose work can change
+the answer. An endpoint the customer named in the BRIEF belongs to the
+piece that owns the server, because that is the piece that can answer
+it. When the check fails, the piece is auto-failed with the sentence
+
+    the customer named GET /api/quote/AAPL and the deliverable did not
+    answer it: the endpoint answered 422: {"detail": {"error": "no
+    valid quote", "symbol": "AAPL"}}
+
+which is what the worker is told. The worker cannot see the
+customer's HTTP call, so that sentence IS what it knows about it.
+
+### 11.56.6 THE MEASUREMENT
+
+On the live round-4 deliverable, before the fix, the reader found no
+endpoint to call at all: the customer's brief named six FILES and not
+one URL, so there was nothing to call. With the change request that
+names the endpoint in the customer's own words, the reader finds it:
+
+    the_endpoints_the_customer_named(customer_text)
+      -> GET /api/quote/AAPL
+
+and the call against the delivered files answers, for the three live
+shapes:
+
+    the endpoint answered 422: {"detail": {"error": "no valid quote",
+                                           "symbol": "AAPL"}}
+    the deliverable has no endpoint at /api/quote/AAPL (it serves:
+      /api/quotes, /health)
+    the endpoint raised TypeError: fetch_quotes() missing 1 required
+      positional argument: 'symbols'
+
+### 11.56.7 THE TESTS
+
+`agentkernel/tests/test_v2384_the_endpoint_the_customer_named_is_called_before_the_package_is_delivered.py`
+-- 16 checks.
+
+* **RED on the old tree:** **16 failed**, every failure an ASSERTION
+  -- the module did not exist there, and every check says so in words.
+* **GREEN:** 16/16.
+* The kept invariant that passes on BOTH trees is the narrow: the
+  live job's brief names six files and NO endpoint, and the reader
+  must not invent one.
+
+### 11.56.8 THE DELIVERABLE THAT CANNOT BE LOADED
+
+The narrow in 11.56.4 has a second edge, and it is the round-3
+defect.
+
+The worker wrote a `data/fetcher.py` whose quotes were ALL
+backslash-escaped -- 212 of 218 -- so the file did not parse, and the
+`server/main.py` that imports it could not be loaded at all. The
+package was built with that file in it, and the customer received it.
+
+So "the deliverable could not be loaded" is NOT "no opinion". A file of
+the JOB's own that cannot be imported is a BROKEN deliverable, and the
+worker is told:
+
+    the deliverable could not be loaded: server/main.py: SyntaxError:
+    unexpected character after line continuation character (main.py,
+    line 6)
+
+A THIRD-PARTY package the customer has to install is not the job's
+business -- the customer's environment is not the kernel's environment
+-- so it is not counted as a problem, and a deliverable that needs one
+still gets "no opinion".
+
+The line between the two is the same line ``importable.py`` draws: a
+module that is a FILE IN THE JOB is the job's own business, and
+anything else is the customer's.
+
+The measurement, against the live shape:
+
+    the_endpoint_answers(<the escaped-quote fetcher>)
+      -> ran=False  ok=False
+         reason: the deliverable could not be loaded: server/main.py:
+                 SyntaxError: unexpected character after line
+                 continuation character (main.py, line 6)
+
+    the_endpoint_answers(<a server that needs a package the customer
+                         has to install>)
+      -> ran=False  ok=None
+         reason: no application object was found in the deliverable
+

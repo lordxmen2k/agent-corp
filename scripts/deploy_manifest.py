@@ -55,6 +55,12 @@ PAIRS: list[tuple[str, str]] = [
     # container, and the live runtime would keep refusing to change a
     # shipped job.
     ("agentkernel/agentkernel/changes.py", f"{KERNEL}/changes.py"),
+    # v2.2.384: THE ENDPOINT THE CUSTOMER NAMED IS CALLED. The reader of
+    # the endpoints the customer named, and the reader that CALLS the
+    # delivered app. A module that is not in this list does not reach the
+    # container, and the live runtime would keep shipping packages whose
+    # endpoint answers 422.
+    ("agentkernel/agentkernel/endpoint.py", f"{KERNEL}/endpoint.py"),
     # v2.2.90: the ONE place that knows where a job's files live. The
     # kernel and the worker used to disagree about the folder -- the
     # worker's CWD is the company root, so a relative "jobs/<task>/x"

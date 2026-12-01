@@ -8896,3 +8896,62 @@ agents through a complete job lifecycle.
 *This file is maintained by hand. If a release is not listed here, it
 is not released: the commit is the release, and the spec is the
 story.*
+## v2.2.384 -- THE ENDPOINT THE CUSTOMER NAMED IS CALLED BEFORE THE PACKAGE IS DELIVERED -- 2026-12-01
+
+**Nothing in the product ever RAN the deliverable.** Found live on the operator's own
+Northwind Labs job (`178ad5f5cb64`), BOTH rounds of it, 2026-12-01, measured on the
+deployed v2.2.383 build.
+
+Every reader the kernel had looked at BYTES: is the file a WHOLE file (`complete.py`), can it
+be IMPORTED (`importable.py`), does it carry a banned phrase (`drafts.py`). None of them ever
+ran the deliverable, so the two packages the customer received were wrong in a way no check
+could see -- round 3's `GET /api/quote/AAPL` answered **422** (`no valid quote`), and round
+4's deliverable had no `/api/quote/{symbol}` at all and called `await fetch_quotes()` with
+no arguments, so the route raised `TypeError` and answered **502**.
+
+The evidence was already inside the job: round 3 ships `tests/test_fetcher.py`, and the
+customer's own brief asks for it -- "a test suite (tests/test_fetcher.py) that checks the
+fetcher against recorded fixtures". That file asserts the `chart` shape and the shipped
+`data/fetcher.py` reads `quoteResponse`, so the crew's own suite would have failed against the
+crew's own data layer. The harness never ran it.
+
+- **The rule.** The endpoint the customer named is CALLED, against the delivered files, before
+  the package is delivered. The answer is a FACT about the deliverable, in the same way "the
+  file imports" is a fact: the kernel runs it and reports what happened. Two readers, and only
+  two -- `endpoint.the_endpoints_the_customer_named` (which endpoint did the customer name?)
+  and `endpoint.the_endpoint_answers` (does the delivered app answer it?). The kernel never
+  invents an endpoint: only the brief and the change requests are read, and only a path the
+  customer introduced ("GET /api/quote/AAPL", "the endpoint /api/quote/{symbol}") counts.
+- **No opinion is not an answer.** A deliverable with no application, one that cannot be
+  loaded, a machine with no network: the reader says "I could not tell" and the piece is NOT
+  failed. A check that never ran must never be the reason a good deliverable is refused. The
+  call is made in a child process, against the delivered files, and speaks raw ASGI -- the
+  kernel does not need FastAPI or starlette installed to check a customer's deliverable.
+- **A deliverable that cannot be LOADED is not a deliverable.** This is the narrow taken one
+  step further, and it is the round-3 defect: the worker wrote a `data/fetcher.py` whose
+  quotes were all backslash-escaped, so the file did not parse, the server that imports it
+  could not be loaded, and the customer got that package. So a file of the job's own that
+  cannot be imported is a BROKEN deliverable and the worker is told:
+  "the deliverable could not be loaded: server/main.py: SyntaxError: unexpected character
+  after line continuation character". A THIRD-PARTY package the customer has to install is not
+  the job's business -- the customer's environment is not the kernel's -- and it is not
+  counted as a problem.
+- **The check sits in the hand-over**, next to the other deterministic checks, and it belongs
+  to the piece that owns the file the customer named WITH the endpoint -- the piece whose work
+  can change the answer. The worker is told exactly what happened: "the customer named
+  GET /api/quote/AAPL and the deliverable did not answer it: the endpoint answered 422: ..."
+- **The measurement.** Against the live round-4 deliverable, the reader found no endpoint to
+  call at all -- the customer's brief named six FILES and not one URL. With the endpoint named
+  in the customer's own words, it finds it and the call answers with the three live shapes:
+  `the endpoint answered 422: {"detail": {"error": "no valid quote", "symbol": "AAPL"}}`,
+  `the deliverable has no endpoint at /api/quote/AAPL (it serves: /api/quotes, /health)`, and
+  `the endpoint raised TypeError: fetch_quotes() missing 1 required positional argument:
+  'symbols'`.
+- **The tests.**
+  `agentkernel/tests/test_v2384_the_endpoint_the_customer_named_is_called_before_the_package_is_delivered.py`
+  (16 checks). **RED on the old tree: 16 failed, every failure an ASSERTION** -- the module
+  did not exist there and every check says so in words. GREEN: 16/16. The kept invariant that
+  passes on BOTH trees is the narrow: the live job's brief names six files and NO endpoint,
+  and the reader must not invent one.
+  [11.56]
+
