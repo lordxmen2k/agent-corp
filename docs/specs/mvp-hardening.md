@@ -23537,3 +23537,108 @@ And the hole, still closed:
 * The three kept invariants that pass on BOTH trees are the ones that
   must not move: a null price is still refused, a blank price is still
   refused, and a body with no number in it is still not an answer.
+
+## 11.60 A CHANGE REQUEST IS A NEW ATTEMPT, AND A SPENT COUNTER MUST NOT MAKE A JOB MUTE
+
+### 11.60.1 THE DEFECT
+
+Live symptom -- the operator's own Northwind Labs job (company
+`178ad5f5cb64`, job `48f3ba8f-e02f-4f17-9d46-4a391bb33de7`), round 3,
+measured on the deployed v2.2.387 build on 2026-12-01.
+
+The company's own log says:
+
+    09:51:58  asked the COO to re-plan it (ask 1 of 3)
+    09:57:00  asked the COO to re-plan it (ask 2 of 3)
+    10:02:02  asked the COO to re-plan it (ask 3 of 3)
+
+The cap then ended in a STATE: the job FAILED with the truth in a note.
+The customer asked for a change -- the job came back to life and the
+crew was told to do the work again -- and the NEXT failure of a piece
+produced NO ask at all.
+
+The job was ALIVE and MUTE. It could not ship (the piece was still
+owed) and it could not be asked about (the count was past the cap).
+
+### 11.60.2 WHY
+
+**THE COUNTER BELONGS TO THE ATTEMPT, AND A CHANGE REQUEST IS AN
+ATTEMPT.** v2.2.299 said it; `changes.open_change_request` never did
+it. The counter is durable -- a cap that resets on a restart is not a
+cap -- so a change request that revives a job WITHOUT resetting the
+count revives a job whose cap is already spent.
+
+**A SPENT COUNTER USED TO BE SILENT.** The branch
+
+    if asked > max_asks:
+        # The job has already been failed. Asking again is the loop.
+        return False
+
+said "the job has already been failed". That is true of the job the cap
+failed and FALSE of a job that was brought back to life afterwards: it
+asked nothing and failed nothing, and the customer had no way in.
+
+**THE MARKERS WERE SUBSTRINGS.** `changes.the_terms_the_customer_forbids`
+looked for its negation markers with `mark in lowered`. The customer's
+own words --
+
+    Reading chart.result[0].regularMarketPrice finds NOTHING, because
+    the number is one level deeper, under the "meta" key.
+
+-- contain "not" inside "nothing", so the sentence was read as a
+NEGATION and "meta" was marked as a thing the customer FORBIDS. The key
+the customer was telling the crew to USE became a key the crew must not
+use, and the crew's own stale requirement (which named "meta" inside
+"quoteResponse") survived for one more round.
+
+### 11.60.3 THE RULE
+
+1. **A CHANGE REQUEST IS A NEW ATTEMPT.**
+   `changes.open_change_request` calls `bus._start_a_new_attempt` -- the
+   SAME reset the customer's resume does -- so the re-plan asks of the
+   new attempt are counted from zero, and the give-up marker is cleared
+   with them. The counter belongs to the ATTEMPT (v2.2.299), and a
+   change request is one.
+
+2. **A SPENT COUNTER MUST NOT MAKE A LIVE JOB MUTE.** A job that is
+   ALIVE, QUIET, and still owes a failed piece ENDS IN A STATE, with the
+   truth in a note. `bus._a_live_job_that_owes_a_failed_piece` asks the
+   three questions -- is the job alive, does it owe a failed piece, is
+   anything still in flight -- and `bus._the_pieces_still_working` is the
+   ONE reader of "still working" that the ask and the giving-up share.
+   The give-up happens ONCE per attempt (`bus._replan_give_up`), because
+   the cap ends a job once (v2.2.290).
+
+3. **THE MARKERS ARE WORDS.** `changes._NEGATION_MARKERS` matches the
+   markers on word boundaries: "nothing" is not "not", "stopped" is not
+   "stop", and "cannot" is a contraction of its own. The list of markers
+   is still ONE list (`changes._NEGATIONS`) and the pattern is built from
+   it.
+
+### 11.60.4 THE MEASUREMENT
+
+    the change request is opened with the count at 99
+      -> the count is 0, and the give-up marker is clear
+
+    a live job with the count at 99 and a failed piece
+      -> the job is FAILED (a state), not IN_PROGRESS (mute)
+
+    "finds nothing ... under the "meta" key"
+      -> "meta" is NOT forbidden
+      -> "quoteResponse" still is
+
+### 11.60.5 THE TESTS
+
+`agentkernel/tests/test_v2388_a_change_request_is_a_new_attempt.py`
+-- 13 checks.
+
+* **RED on the old tree:** **6 failed, 7 passed**, and every failure is
+  an ASSERTION. Zero attribute errors, zero import errors: the checks
+  that need the new reader say so in words instead of blowing up.
+* **GREEN:** 13/13.
+* The kept invariants that pass on BOTH trees are the ones that must
+  not move: a job with nothing failed is left alone, a job with a worker
+  still writing is left alone, a real negation is still a negation, and
+  a path in prose is still not a forbidden thing.
+* The v2.2.290 invariant still holds: the cap ends a job ONCE, and a job
+  the kernel has already given up on is not given up on for ever.

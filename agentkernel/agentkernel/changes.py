@@ -1512,10 +1512,61 @@ def _file_name(declared: str) -> str:
 #: sentence that NEGATES it counts. A path in prose ("the endpoint
 #: /api/quote/{symbol}") is not a forbidden thing, and neither is a
 #: file the customer names ("data/fetcher.py is wrong").
+#: A negation marker, as a WORD.
+#:
+#: v2.2.388. THE MARKERS ARE WORDS, NOT SUBSTRINGS.
+#:
+#: Live proof -- the operator's own Northwind Labs job (``48f3ba8f``),
+#: round 3, measured on the deployed v2.2.387 build, 2026-12-01. The
+#: customer wrote:
+#:
+#:     Reading chart.result[0].regularMarketPrice finds NOTHING, because
+#:     the number is one level deeper, under the "meta" key.
+#:
+#: "nothing" CONTAINS "not" -- so the sentence was read as a NEGATION,
+#: and "meta" was marked as a thing the customer FORBIDS. The key the
+#: customer was telling the crew to USE became a key the crew must not
+#: use, and the crew's own stale requirement (which named "meta" inside
+#: "quoteResponse") survived for one more round.
+#:
+#: So a marker is a WORD: "nothing" is not "not", "stopped" is not
+#: "stop", and "cannot" is a contraction of its own.
 _NEGATIONS: tuple[str, ...] = (
-    "not", "never", "don't", "dont", "do not", "no ", "stop", "without",
+    "not", "never", "don't", "dont", "do not", "no", "stop", "without",
     "instead of", "rather than", "remove", "drop",
 )
+
+#: The markers that carry an inflection of their own: "stop" is also
+#: "stopped" and "stopping".
+_NEGATION_STEMS: tuple[str, ...] = ("stop", "drop", "remove")
+
+#: The markers that hold their words together.
+_NEGATION_PHRASES: tuple[str, ...] = ("cannot", "can not")
+
+
+def _the_negation_pattern() -> "re.Pattern[str]":
+    """ONE pattern for the markers, matched as WORDS.
+
+    v2.2.388. A marker may never be a PART of a longer word, and a
+    contraction counts as one ("doesn't", "won't", "cannot").
+
+    The list of markers is ``_NEGATIONS`` -- there is ONE list of the
+    things that negate, and the pattern is built from it.
+    """
+    parts: list[str] = []
+    for mark in _NEGATIONS:
+        if mark in _NEGATION_STEMS:
+            parts.append(re.escape(mark) + r"[a-z]*")
+        else:
+            parts.append(re.escape(mark))
+    parts.extend(re.escape(phrase) for phrase in _NEGATION_PHRASES)
+    parts.append(r"[A-Za-z]+n't")
+    body = "|".join(parts)
+    return re.compile(r"(?<![A-Za-z])(?:" + body + r")(?![A-Za-z])")
+
+
+#: THE pattern the reader uses.
+_NEGATION_MARKERS = _the_negation_pattern()
 
 #: A quoted literal: "like this" or 'like this'.
 _QUOTED_LITERAL = re.compile(r"[\"`]([^\"`'\n]{2,80})[\"`]")
@@ -1531,7 +1582,8 @@ def the_terms_the_customer_forbids(text: str) -> list[str]:
     out: list[str] = []
     for sentence in re.split(r"(?<=[.!?;\n])", str(text or "")):
         lowered = sentence.lower()
-        if not any(mark in lowered for mark in _NEGATIONS):
+        # v2.2.388. The markers are WORDS. "nothing" is not "not".
+        if not _NEGATION_MARKERS.search(lowered):
             continue
         for match in _QUOTED_LITERAL.finditer(sentence):
             term = match.group(1).strip()
@@ -2429,6 +2481,35 @@ async def open_change_request(
                     note=("re-opened by change request %s (%s)"
                           % (cr.id[:8], body[:80])))
     tasks.save(task)
+
+    # v2.2.388. A CHANGE REQUEST IS A NEW ATTEMPT.
+    #
+    # The re-plan counter (v2.2.290) is DURABLE, and it must be: a cap
+    # that resets on a restart is not a cap. But a durable cap that
+    # survives a REVIVE is a cap that has already been spent (v2.2.299
+    # says the counter belongs to the ATTEMPT, not to the job's id for
+    # ever) -- and a change request IS a new attempt: the customer asked
+    # for the work to be done again.
+    #
+    # Live proof -- the operator's own Northwind Labs job (48f3ba8f),
+    # round 3, measured on the deployed v2.2.387 build, 2026-12-01. The
+    # gate asked the COO to re-plan three times ("ask 1 of 3" at 09:51:58,
+    # "ask 2 of 3" at 09:57:00, "ask 3 of 3" at 10:02:02), the cap ended
+    # in a STATE and the job FAILED -- and a change request brought the
+    # job back to life with the count still spent. So the NEXT failure
+    # produced NO ask at all: the job was alive and mute. It could not
+    # ship (the piece was still owed) and it could not be asked about
+    # (the count was past the cap).
+    #
+    # The reset is the SAME one the customer's resume does, and it MUST
+    # NOT RAISE: a change request that raises here would lose the
+    # customer's request -- the class of bug this project keeps meeting.
+    try:
+        from .bus import _start_a_new_attempt
+        _start_a_new_attempt(bus, task_id)
+    except Exception:  # noqa: BLE001
+        log.exception("change request %s: could not start a new attempt "
+                      "for job %s", cr.id[:8], str(task_id or "")[:12])
 
     st.save(cr)
     await _dispatch_revision(company_id, task_id, new_sub, sub, body, bus,

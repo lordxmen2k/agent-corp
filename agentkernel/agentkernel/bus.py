@@ -933,7 +933,20 @@ def _start_a_new_attempt(bus: Any, task_id: str) -> None:
     is the class of bug this project keeps meeting.
     """
     asked = getattr(bus, "_replan_asked", None)
+    # v2.2.388. The GIVE-UP belongs to the attempt too, so it is cleared
+    # with the count -- and it is cleared even when the job has no count
+    # at all, because a marker that outlives the attempt it belongs to
+    # is a job the customer can never try again.
+    gave_up = getattr(bus, "_replan_give_up", None)
+    if isinstance(gave_up, dict):
+        gave_up.pop(task_id, None)
     if not isinstance(asked, dict) or task_id not in asked:
+        if isinstance(gave_up, dict):
+            try:
+                bus._save_state()
+            except Exception:  # noqa: BLE001
+                log.exception("could not save the new attempt of %s",
+                              task_id[:8])
         return
     asked[task_id] = 0
     at = getattr(bus, "_replan_asked_at", None)
@@ -3552,6 +3565,40 @@ class MessageBus:
         max_asks = _max_replan_asks()
         if asked > max_asks:
             # The job has already been failed. Asking again is the loop.
+            #
+            # v2.2.388. A SPENT COUNTER MUST NOT MAKE A LIVE JOB MUTE.
+            #
+            # That sentence is true of the job the cap failed -- and
+            # FALSE of a job that was brought back to life afterwards
+            # with the counter still spent. Such a job asks NOTHING (the
+            # count is past the cap) and fails NOTHING (the job is not
+            # the one the cap failed), so it sits there alive, owing a
+            # piece it cannot get, for ever.
+            #
+            # Live proof -- the operator's own Northwind Labs job
+            # (48f3ba8f), round 3, measured on the deployed v2.2.387
+            # build, 2026-12-01: the gate asked the COO to re-plan three
+            # times ("ask 1 of 3" at 09:51:58, "ask 2 of 3" at 09:57:00,
+            # "ask 3 of 3" at 10:02:02), the cap ended in a STATE and the
+            # job FAILED -- and a change request brought the job back to
+            # life with the count still spent. The NEXT failure produced
+            # NO ask at all: the job was alive and mute.
+            #
+            # So the branch asks the ONE question that matters: is this
+            # job still ALIVE? If it is, the cap ends it NOW, with the
+            # truth. If it is not, the job is already in a state and there
+            # is nothing to do.
+            #
+            # And it ends it ONCE: the give-up has a marker of its own
+            # (v2.2.388), because the cap ends a job once (v2.2.290) and
+            # a job that HAS been given up on must not be given up on
+            # for ever.
+            if (not self._replan_give_up.get(task_id, False)
+                    and self._a_live_job_that_owes_a_failed_piece(task_id)):
+                self._replan_give_up[task_id] = True
+                await self._fail_a_job_that_cannot_be_replanned(task_id)
+                self._replan_asked[task_id] = asked + 1
+                self._save_state()
             return False
         if asked >= max_asks:
             # v2.2.290. THE CAP ENDS IN A STATE.
@@ -3560,6 +3607,11 @@ class MessageBus:
             # loop. The job cannot ship while a piece is FAILED, so the
             # job FAILS -- with the truth, so the customer is not left
             # waiting for a delivery that is never coming.
+            #
+            # v2.2.388. The give-up is MARKED, so the job is not given up
+            # on twice in one attempt (v2.2.290: the cap ends the job,
+            # not ask again).
+            self._replan_give_up[task_id] = True
             await self._fail_a_job_that_cannot_be_replanned(task_id)
             # One past the cap: the job is failed and must not be failed
             # again on the next tick.
@@ -3590,54 +3642,10 @@ class MessageBus:
         # So the ask waits for the job to be QUIET. The failed piece is
         # still owed and the job still cannot ship -- but the plan is
         # asked for when there is nothing in flight to throw away.
-        try:
-            # v2.2.350. A PIECE THAT OWNS A FOLDER IS NOT WORKING. It is
-            # a check no worker can do, so the re-plan must not wait for
-            # it -- or the job waits for ever for a piece that will never
-            # be handed over.
-            # v2.2.352. A REVIEW THAT IS LOST IS NOT WORK IN PROGRESS.
-            #
-            # The ask waits for the job to be QUIET. A piece in ``in_qc``
-            # is not a worker writing a file -- it is a review that is owed
-            # -- and a review that has been owed for longer than the stall
-            # window is a review that is LOST: the reviewer is not coming.
-            # Waiting for it is waiting for ever, and the job's only
-            # escape (the re-plan) was behind that wait.
-            #
-            # Live proof -- the Beacon & Form eval job (6fc6d094),
-            # measured on the v2.2.351 build, 2026-11-25: the job sat in
-            # qc_review for 55 minutes. The delivery gate said "a subtask
-            # QC has not ruled on yet", the re-plan ask said "1 piece(s)
-            # still working", and the two of them said it for ever.
-            try:
-                from .budgets import default_stall_seconds as _stall_seconds
-                _lost_after = float(_stall_seconds())
-            except Exception:  # noqa: BLE001
-                _lost_after = 420.0
-            _now = time.time()
-            _working = []
-            for s in (self._task_store.all_subtasks(parent_id=task_id)
-                      if self._task_store is not None else []):
-                _state = str(getattr(getattr(s, "state", None), "value",
-                               getattr(s, "state", "")) or "")
-                if _state not in ("running", "in_qc"):
-                    continue
-                if _piece_owns_a_folder(
-                        s, str(getattr(self, "_company_id", "") or ""),
-                        str(task_id or "")):
-                    continue
-                if _state == "in_qc":
-                    try:
-                        _since = float(getattr(s, "updated_at", 0) or 0) or \
-                            float(getattr(s, "created_at", 0) or 0)
-                    except (TypeError, ValueError):
-                        _since = 0.0
-                    if _since and (_now - _since) >= _lost_after:
-                        continue
-                _working.append(s)
-        except Exception:  # noqa: BLE001
-            log.exception("could not read the pieces of %s", str(task_id)[:8])
-            _working = []
+        # v2.2.388. ONE reader of "still working" -- the ask and the
+        # giving-up have to agree on what it means, so both read the
+        # SAME method.
+        _working = self._the_pieces_still_working(task_id)
         if _working:
             log.info(
                 "auto-deliver: task %s has %d piece(s) still working; the "
@@ -3665,6 +3673,91 @@ class MessageBus:
                 task_id[:8], asked + 1, max_asks,
             )
         return published
+
+    def _the_pieces_still_working(self, task_id: str) -> list[Any]:
+        """The pieces of a job that are still being worked on.
+
+        v2.2.388. ONE reader of "still working", so the ask and the
+        giving-up agree on what it means.
+
+        A piece in ``running`` is a worker writing a file. A piece in
+        ``in_qc`` is a review that is owed -- and a review that has been
+        owed for longer than the stall window is LOST: the reviewer is
+        not coming (v2.2.352). A piece that owns a FOLDER is a check no
+        worker can do, so it never counts as work in progress (v2.2.350).
+        """
+        try:
+            from .budgets import default_stall_seconds as _stall_seconds
+            _lost_after = float(_stall_seconds())
+        except Exception:  # noqa: BLE001
+            _lost_after = 420.0
+        _now = time.time()
+        _working: list[Any] = []
+        try:
+            for s in (self._task_store.all_subtasks(parent_id=task_id)
+                      if self._task_store is not None else []):
+                _state = str(getattr(getattr(s, "state", None), "value",
+                               getattr(s, "state", "")) or "")
+                if _state not in ("running", "in_qc"):
+                    continue
+                if _piece_owns_a_folder(
+                        s, str(getattr(self, "_company_id", "") or ""),
+                        str(task_id or "")):
+                    continue
+                if _state == "in_qc":
+                    try:
+                        _since = float(getattr(s, "updated_at", 0) or 0) or \
+                            float(getattr(s, "created_at", 0) or 0)
+                    except (TypeError, ValueError):
+                        _since = 0.0
+                    if _since and (_now - _since) >= _lost_after:
+                        continue
+                _working.append(s)
+        except Exception:  # noqa: BLE001
+            log.exception("could not read the pieces of %s", str(task_id)[:8])
+            _working = []
+        return _working
+
+    def _a_live_job_that_owes_a_failed_piece(self, task_id: str) -> bool:
+        """True when the job is ALIVE and still owes a failed piece.
+
+        v2.2.388. A SPENT COUNTER MUST NOT MAKE A LIVE JOB MUTE.
+
+        The question has three parts, and all three must be true:
+
+        1. THE JOB IS ALIVE. A job that is already in a state (delivered,
+           failed, declined, retired) needs nothing.
+        2. IT OWES A FAILED PIECE. A job with nothing failed is working.
+        3. NOTHING IS IN FLIGHT. The ask waits for the job to be QUIET
+           (v2.2.313), and so does the giving-up: a job whose workers are
+           still writing is not a job to be given up on.
+        """
+        from .task import TaskState
+        try:
+            store = getattr(self, "_task_store", None)
+            if store is None:
+                return False
+            task = store.get(str(task_id or ""))
+        except Exception:  # noqa: BLE001
+            return False
+        if task is None:
+            return False
+        try:
+            if getattr(task, "state", None) in TaskState.terminal():
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        try:
+            failed, _feedback = self._failed_subtasks(task_id)
+        except Exception:  # noqa: BLE001
+            return False
+        if not failed:
+            return False
+        try:
+            working = self._the_pieces_still_working(task_id)
+        except Exception:  # noqa: BLE001
+            return False
+        return not working
 
     async def _fail_a_job_that_cannot_be_replanned(self, task_id: str) -> None:
         """End a job whose piece failed and whose plan nobody would fix.
@@ -5582,6 +5675,20 @@ class MessageBus:
         # out instead of arriving every fifteen seconds.
         self._replan_asked_at: dict[str, float] = {}
 
+        # v2.2.388. HAS THE KERNEL ALREADY GIVEN UP ON THIS JOB IN THIS
+        # ATTEMPT?
+        #
+        # The cap ends a job ONCE (v2.2.290: "the cap must end the job,
+        # not ask again"). So the give-up needs a marker of its own: a
+        # job that is alive and quiet with a spent count must not be
+        # given up on for ever, and a job that HAS been given up on must
+        # not be given up on again.
+        #
+        # It belongs to the ATTEMPT (v2.2.299), so a new attempt -- the
+        # customer's resume, or a change request (v2.2.388) -- clears
+        # it, and the customer gets to try again.
+        self._replan_give_up: dict[str, bool] = {}
+
         # v2.2.19: restore the persisted kernel state LAST, so every
         # dictionary it writes into already exists. See the note at
         # _state_path above.
@@ -7008,6 +7115,10 @@ class MessageBus:
                     self._replan_asked_at[str(task_id)] = float(when)
                 except (TypeError, ValueError):
                     continue
+            # v2.2.388. The give-up is durable for the same reason: a
+            # marker that resets on a restart is not a marker.
+            for task_id, gave_up in (state.get("replan_give_up") or {}).items():
+                self._replan_give_up[str(task_id)] = bool(gave_up)
         except Exception as e:
             import logging
             logging.getLogger("agentkernel").warning(
@@ -7033,6 +7144,9 @@ class MessageBus:
                 # resets on a restart is not a cap.
                 "replan_asked": self._replan_asked,
                 "replan_asked_at": self._replan_asked_at,
+                # v2.2.388. Whether the kernel has already given up on
+                # this job in this attempt. Durable, like the count.
+                "replan_give_up": self._replan_give_up,
                 "all_final_passed_emitted": self._all_final_passed_emitted,
                 "quality_budget_escalated": sorted(self._quality_budget_escalated),
                 "crutch_per_task": self.crutch_counters.per_task,

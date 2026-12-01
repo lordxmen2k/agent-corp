@@ -9083,3 +9083,34 @@ answered 200 but carried no symbol"*.
   still refused, a blank price is still refused, and a body with no number in it is still not an
   answer.
   [11.59]
+
+## v2.2.388 -- A CHANGE REQUEST IS A NEW ATTEMPT, AND A SPENT COUNTER MUST NOT MAKE A JOB MUTE -- 2026-12-01
+
+**A live job could not ship and could not be asked about.** Found live on the operator's own Northwind Labs job
+(`178ad5f5cb64`), round 3, 2026-12-01, measured on the deployed v2.2.387 build.
+
+The kernel asked the COO to re-plan three times ("ask 1 of 3" at 09:51:58, "ask 2 of 3" at 09:57:00, "ask 3 of 3"
+at 10:02:02), the cap failed the job with the truth in a note, and the customer asked for a change. The job came
+back to life -- and the NEXT failure of a piece produced NO ask at all. The job was alive and mute: it could not
+ship and it could not be asked about.
+
+- **THE COUNTER BELONGS TO THE ATTEMPT, AND A CHANGE REQUEST IS AN ATTEMPT.** `changes.open_change_request` now
+  calls `bus._start_a_new_attempt` -- the same reset the customer's resume does -- so the re-plan asks of the new
+  attempt are counted from zero again, and the give-up marker is cleared with them.
+- **A SPENT COUNTER MUST NOT MAKE A LIVE JOB MUTE.** A job that is ALIVE, QUIET and still owes a failed piece now
+  ENDS IN A STATE, with the truth in a note, instead of sitting there for ever. The give-up happens ONCE per
+  attempt (`bus._replan_give_up`), because the cap ends a job once -- the v2.2.290 invariant still holds. The ask
+  and the giving-up now share ONE reader of "still working" (`bus._the_pieces_still_working`).
+- **THE MARKERS ARE WORDS.** `changes.the_terms_the_customer_forbids` used to look for its negation markers as
+  SUBSTRINGS, so "nothing" contained "not" and the customer's own words -- *"Reading chart.result[0].regularMarketPrice
+  finds nothing, because the number is one level deeper, under the "meta" key"* -- were read as a NEGATION.
+  "meta" was marked as a thing the customer forbids: the key the customer was telling the crew to USE became a
+  key the crew must not use. The markers are matched on word boundaries now, and the list of markers is still ONE
+  list.
+- **The tests.**
+  `agentkernel/tests/test_v2388_a_change_request_is_a_new_attempt.py` (13 checks). **RED on the old tree: 6 failed,
+  7 passed, every failure an ASSERTION** -- zero attribute errors, zero import errors. GREEN: 13/13. The kept
+  invariants that pass on BOTH trees are the ones that must not move: a job with nothing failed is left alone, a
+  job with a worker still writing is left alone, a real negation is still a negation, and a path in prose is
+  still not a forbidden thing.
+  [11.60]
