@@ -9198,7 +9198,7 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             # reader the delivery gate, the owed-file reader and the
             # write gate ask, so the four cannot disagree about which
             # files are broken.
-            if _the_file_is_not_a_whole_file(ctx, current_task, path):
+            if _the_file_on_disk_is_not_deliverable(ctx, current_task, path):
                 existing_score = None
             elif _the_file_on_disk_is_the_rejected_version(
                     ctx, current_task, path):
@@ -9307,7 +9307,8 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     # ``complete.file_incomplete_reason`` -- the SAME reader the delivery
     # gate, the owed-file reader and the keep-the-best rule ask.
     if (path in _wrote and path not in _rejected
-            and not _the_file_is_not_a_whole_file(ctx, current_task, path)):
+            and not _the_file_on_disk_is_not_deliverable(ctx, current_task,
+                                                         path)):
         ctx.bus.crutch_counters["duplicate_write_blocked"] = (
             ctx.bus.crutch_counters.get("duplicate_write_blocked", 0) + 1
         )
@@ -9487,10 +9488,31 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     # A revision is NOT blocked by this: the reviewer only ever sees a
     # COMPLETE set, so by the time a revision runs the rule does not
     # fire. And a subtask that declares ONE file is not a set at all.
+    #
+    # v2.2.375. A FILE THAT IS ON DISK BUT NOT DELIVERABLE IS NOT
+    # BLOCKED BY THIS EITHER.
+    #
+    # That claim was true until v2.2.373 made "on disk" mean "on disk
+    # AND a deliverable" -- and the write gate read the new answer as
+    # "it does not exist yet". So the set looked unfinished because the
+    # file could not be imported, the repair write was refused, and the
+    # refusal named the file as the action AND as a file not to write.
+    #
+    # Live proof -- the Northwind Labs job (178ad5f5cb64), round 3,
+    # 2026-11-30: the customer's ``server/main.py`` raises on import
+    # (``AssertionError: Cannot use 'Query' for path param 'symbols'``),
+    # the change request asked for exactly that repair, and the Engineer's
+    # write was refused with "redraft_while_set_incomplete".
+    #
+    # So the exception is the ONE reader: a file that is on disk and is
+    # not a deliverable may ALWAYS be written again. It is the work the
+    # job owes.
     _set = _current_declared_set(ctx)
     _set_missing_paths = list((_set or {}).get("missing_paths") or [])
     if (len((_set or {}).get("names") or []) > 1
-            and _set_missing_paths and p.is_file()):
+            and _set_missing_paths and p.is_file()
+            and not _the_file_on_disk_is_not_deliverable(ctx, current_task,
+                                                          path)):
         try:
             ctx.bus.crutch_counters["redraft_while_set_incomplete"] = (
                 ctx.bus.crutch_counters.get("redraft_while_set_incomplete", 0) + 1
@@ -9745,6 +9767,28 @@ def _the_file_cannot_be_imported(ctx: Any, task_id: str,
         return False
 
 
+
+
+def _the_file_on_disk_is_not_deliverable(ctx: Any, task_id: str,
+                                        rel_path: str) -> bool:
+    """True when the file is on disk but is NOT a deliverable (v2.2.375).
+
+    THE ONE READER of that question for the WRITE side. It is the sum of
+    the two readers that already exist -- the file is not a WHOLE file,
+    or the file cannot be imported -- and every gate that decides whether
+    a write is allowed asks THIS one, so the write gate and the delivery
+    gate cannot disagree about what "on disk" means.
+
+    A file that is on disk and is not a deliverable is not a file the
+    worker already has: it is the work the job still owes. Live proof --
+    the Northwind Labs job (178ad5f5cb64), round 3, 2026-11-30: the
+    customer's ``server/main.py`` could not be imported, the crew was
+    asked to repair it, and the kernel refused the repair because the
+    file was "already on disk" while the set was unfinished.
+    """
+    if _the_file_is_not_a_whole_file(ctx, task_id, rel_path):
+        return True
+    return bool(_the_file_cannot_be_imported(ctx, task_id, rel_path))
 
 
 def _the_file_on_disk_is_the_rejected_version(ctx: Any, task_id: str,
@@ -11310,17 +11354,32 @@ def _lies_about_what_it_is(path: Path, name: str) -> str:
     return info.fmt
 
 
-def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> list[str]:
-    """The declared files of this deliverable that are NOT on disk yet.
+def _the_declared_files_on_disk(ctx: Any, parent_id: str,
+                                 spec: dict[str, Any]) -> dict[str, Any]:
+    """The declared set, read against the disk -- THREE answers.
+
+    v2.2.375. "Is the file there?" and "is the file a DELIVERABLE?" are
+    different questions, and the kernel needs both:
+
+    * ``missing``  -- the declared files that are not a deliverable;
+    * ``broken``   -- the missing files that ARE on disk: the bytes are
+      there and the file is not one the customer can run;
+    * ``present``  -- the declared files that are on disk and are a
+      deliverable.
+
+    The ``broken`` list is new, and it is what the message the worker
+    reads needs: a file that is on disk and broken is not a file that
+    "does not exist yet", and telling the worker that is how the kernel
+    ends up asking for a file it has just told the worker not to write.
 
     v2.2.58. The contract comes from the brief (one reader:
     ``brief.contract_for``), and the files live in the job folder -- the
     same folder the package is built from, so "the set is complete" and
     "the package contains the set" are the same truth.
 
-    A brief that declares no files returns an empty list, and the caller
-    falls back to the old behaviour: hand over as soon as a file is
-    written.
+    A brief that declares no files returns three empty lists, and the
+    caller falls back to the old behaviour: hand over as soon as a file
+    is written.
 
     v2.2.297. THE CHECK READS THE BYTES, NOT ONLY THE NAME.
 
@@ -11331,17 +11390,20 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
     bytes are a picture is OWED -- the worker is told to write it, and
     the reason is in the log, naming the file.
     """
+    out: dict[str, Any] = {"missing": [], "broken": [], "present": []}
     try:
         from . import brief as brief_contract
         contract = brief_contract.contract_for(spec)
     except Exception:  # noqa: BLE001
-        return []
+        return out
     required = contract.get("required_files") or []
     if not isinstance(required, (list, tuple)) or not required:
-        return []
+        return out
     folder = _job_folder(ctx, parent_id)
     workspace = _workspace_root(ctx.company_id)
     missing: list[str] = []
+    broken: list[str] = []
+    present: list[str] = []
     for raw in required:
         name = str(raw or "").strip()
         if not name:
@@ -11351,10 +11413,10 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
         else:
             path = folder / name
         try:
-            present = path.is_file()
+            on_disk = path.is_file()
         except OSError:
-            present = False
-        if not present:
+            on_disk = False
+        if not on_disk:
             # v2.2.328. THE GATE READS THE FILE THAT SHIPS.
             #
             # The packer re-roots a path that names the job folder twice
@@ -11379,8 +11441,16 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
                 shipped = None
             if shipped is not None:
                 path = shipped
-                present = True
-        if present:
+                on_disk = True
+        # v2.2.375. THE FILE IS THERE AND THE FILE IS A DELIVERABLE ARE
+        # TWO ANSWERS.
+        #
+        # Everything below asks the second one, and the first one is kept:
+        # a file that is on disk and is not a deliverable is a file the
+        # job still OWES, and the message the worker reads has to say so
+        # honestly.
+        deliverable = on_disk
+        if deliverable:
             # v2.2.297: the file is there. Is it the file the job
             # declared?
             lying = _lies_about_what_it_is(path, name)
@@ -11390,8 +11460,8 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
                     "image: the name claims text and the contents are a "
                     "picture, so the declared file is still owed",
                     name, lying.upper())
-                present = False
-        if present:
+                deliverable = False
+        if deliverable:
             # v2.2.327. THE DELIVERY GATE READS THE BYTES.
             #
             # The gate asked "is the file there?" -- and a file that was
@@ -11407,17 +11477,17 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
             # missing answers "" and is never blocked here.
             try:
                 from . import complete as _complete
-                broken = _complete.file_incomplete_reason(path)
+                reason = _complete.file_incomplete_reason(path)
             except Exception:  # noqa: BLE001 -- a check must never crash
                 log.exception("could not read the completeness of %s",
                               name[:60])
-                broken = ""
-            if broken:
+                reason = ""
+            if reason:
                 log.warning(
                     "declared file %s is on disk but is not a whole file: %s "
-                    "-- the deliverable is not ready", name, broken[:160])
-                present = False
-        if present:
+                    "-- the deliverable is not ready", name, reason[:160])
+                deliverable = False
+        if deliverable:
             # v2.2.373. A FILE THAT CANNOT BE IMPORTED IS NOT A DELIVERABLE.
             #
             # The whole-file rule asks whether the bytes are WHOLE. This asks
@@ -11431,19 +11501,42 @@ def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> l
             # cannot run.
             try:
                 from . import importable as _importable
-                broken = _importable.the_file_cannot_be_imported(path, folder)
+                reason = _importable.the_file_cannot_be_imported(path, folder)
             except Exception:  # noqa: BLE001 -- a check must never crash
                 log.exception("could not read the importability of %s",
                               name[:60])
-                broken = ""
-            if broken:
+                reason = ""
+            if reason:
                 log.warning(
                     "declared file %s is on disk but cannot be imported: %s "
-                    "-- the deliverable is not ready", name, broken[:160])
-                present = False
-        if not present and name not in missing:
+                    "-- the deliverable is not ready", name, reason[:160])
+                deliverable = False
+        if deliverable:
+            if name not in present:
+                present.append(name)
+            continue
+        if name not in missing:
             missing.append(name)
-    return missing
+        if on_disk and name not in broken:
+            broken.append(name)
+    out["missing"] = missing
+    out["broken"] = broken
+    out["present"] = present
+    return out
+
+
+def _missing_declared_files(ctx: Any, parent_id: str, spec: dict[str, Any]) -> list[str]:
+    """The declared files of this deliverable that are NOT a deliverable.
+
+    v2.2.375. This is ONE of the three answers the ONE reader gives, kept
+    as a function of its own because six callers want exactly this list.
+    The other two -- the files that are on disk and are NOT a deliverable,
+    and the files that are on disk and ARE one -- live in
+    ``_the_declared_files_on_disk``, so no caller can get one of the
+    answers without the others.
+    """
+    read = _the_declared_files_on_disk(ctx, parent_id, spec)
+    return [str(n) for n in (read.get("missing") or [])]
 
 
 def _declared_file_path(parent_id: str, name: str) -> str:
@@ -11492,6 +11585,7 @@ def _current_declared_set(ctx: Any) -> dict[str, Any]:
         "names": [],
         "missing": [],
         "missing_paths": [],
+        "missing_on_disk": [],
     }
     try:
         sub = ctx.tasks.get_subtask(
@@ -11516,6 +11610,18 @@ def _current_declared_set(ctx: Any) -> dict[str, Any]:
         if path and path not in paths:
             paths.append(path)
     out["missing_paths"] = paths
+    # v2.2.375. THE MISSING FILES THAT ARE ON DISK.
+    #
+    # The message the worker reads says what to do NEXT, and "that file
+    # does not exist yet" is only true of a file that is not there. A
+    # file that is there and cannot be run is the work the job owes, and
+    # the worker has to be told THAT.
+    on_disk: list[str] = []
+    for name in (piece.get("broken") or []):
+        path = _declared_file_path(parent_id, name)
+        if path and path not in on_disk:
+            on_disk.append(path)
+    out["missing_on_disk"] = on_disk
     return out
 
 
@@ -11768,7 +11874,7 @@ def _piece_declared_set(ctx: Any, parent_id: str, sub: Any) -> dict[str, Any]:
     whole-set, and so does the consistency check: a set that is missing a
     file cannot be judged for consistency (v2.2.104).
     """
-    out: dict[str, Any] = {"names": [], "missing": []}
+    out: dict[str, Any] = {"names": [], "missing": [], "broken": []}
     spec = getattr(sub, "spec", None)
     spec = spec if isinstance(spec, dict) else {}
     try:
@@ -11783,12 +11889,20 @@ def _piece_declared_set(ctx: Any, parent_id: str, sub: Any) -> dict[str, Any]:
         return out
     scoped = {"deliverable_spec": {"required_files": list(owned)}}
     try:
-        missing = _missing_declared_files(ctx, parent_id, scoped)
+        read = _the_declared_files_on_disk(ctx, parent_id, scoped)
     except Exception:  # noqa: BLE001
         log.exception("could not read the missing files of %s",
                       str(parent_id)[:8])
-        missing = []
+        read = {}
+    missing = [str(m) for m in (read.get("missing") or [])]
     out["missing"] = [str(m) for m in missing if str(m) in owned]
+    # v2.2.375. THE FILES THAT ARE ON DISK AND ARE NOT A DELIVERABLE.
+    #
+    # These are the files the job still owes even though the bytes are
+    # there, and the message the worker reads has to be able to tell the
+    # two apart.
+    out["broken"] = [str(b) for b in (read.get("broken") or [])
+                     if str(b) in owned]
     return out
 
 
@@ -12123,8 +12237,8 @@ def _one_thing_to_do(state: dict[str, Any]) -> str:
     v2.2.105. The ONE builder for "what is the worker told to do next".
 
     ``state`` is what the ONE declared-set reader returns: the declared
-    NAMES, the missing NAMES, the missing PATHS, and (optionally) the
-    paths that are already on disk.
+    NAMES, the missing NAMES, the missing PATHS, the missing PATHS that
+    are ON DISK, and (optionally) the paths that are already on disk.
 
     The rules, in the order the model reads them:
 
@@ -12133,10 +12247,22 @@ def _one_thing_to_do(state: dict[str, Any]) -> str:
     * the rest are listed as what comes AFTER that one;
     * a file that is already on disk is named as DONE -- "do not write
       it again" -- so the model cannot pick it as the action;
-    * a missing file is a file that does not exist YET. It is never
+    * a missing file is a file the job still owes. It is never
       described as "not part of the deliverable", and the message never
       says "write the file again": "the file" is the file the worker
       already has, and that is how the worker got stuck.
+
+    v2.2.375. TWO RULES THAT THE TWO KINDS OF MISSING FILE NEED.
+
+    * A file that is missing is NOT always a file that is absent. Since
+      v2.2.373 a file that is on disk and cannot be imported is missing
+      too -- and "that file does not exist yet" is a lie about it. So
+      the action is described by what is TRUE: on disk but not a
+      deliverable, rewrite it.
+    * A file is NEVER both the action and a file not to write. The
+      kernel telling a worker "write this one" and "do not write this
+      one" in the same breath is how the round-3 repair of a file that
+      could not be imported never happened.
 
     Returns "" when there is nothing missing -- there is no action to
     name, and a message without an action is a message that costs a
@@ -12163,10 +12289,34 @@ def _one_thing_to_do(state: dict[str, Any]) -> str:
         p = _declared_file_path(parent_id, name)
         if p and p not in on_disk:
             on_disk.append(p)
+    on_disk_paths: list[str] = []
     for raw in (state.get("on_disk_paths") or []):
         p = str(raw or "").strip()
-        if p and p not in on_disk:
+        if p and p not in on_disk_paths:
+            on_disk_paths.append(p)
+    # v2.2.375. A FILE IS NEVER BOTH THE ACTION AND THE FORBIDDEN FILE.
+    #
+    # The action is the FIRST missing path. A path that is missing cannot
+    # be in the "already on disk -- do not write it again" list, or the
+    # kernel tells the worker to write a file it has just told it not to
+    # write.
+    #
+    # Live proof -- the Northwind Labs job (178ad5f5cb64), round 3,
+    # 2026-11-30. The write gate refused the repair of a ``server/main.py``
+    # that could not be imported, and the refusal said:
+    #
+    #     THE NEXT FILE IS: .../server/main.py (that file does not exist
+    #     yet). Do this now: write_file(path=".../server/main.py", ...)
+    #     Do not write .../data/fetcher.py, .../frontend/index.html,
+    #     .../packaging/build.py, .../server/main.py again -- it is already
+    #     written and was NOT changed.
+    #
+    # The SAME path, twice, in opposite senses. The Engineer answered in
+    # prose and the file was never repaired.
+    for p in on_disk_paths:
+        if p not in on_disk and p not in paths:
             on_disk.append(p)
+    on_disk = [p for p in on_disk if p not in paths]
     first = paths[0]
     rest = paths[1:]
     lines: list[str] = []
@@ -12189,8 +12339,18 @@ def _one_thing_to_do(state: dict[str, Any]) -> str:
                      "finished.")
     if on_disk:
         lines.append(f"{', '.join(on_disk)} is already on disk.")
-    lines.append(f"THE NEXT FILE IS: {first} (that file does not exist "
-                 "yet).")
+    # v2.2.375. THE ACTION IS NAMED HONESTLY.
+    #
+    # "that file does not exist yet" is true of a file that is not there.
+    # A file that IS there and cannot be run is the work the job owes,
+    # and the worker has to be told that it has to REWRITE it.
+    missing_on_disk = [str(p) for p in (state.get("missing_on_disk") or [])]
+    if first in missing_on_disk or first in on_disk_paths:
+        lines.append(f"THE NEXT FILE IS: {first} (it is on disk, but it is "
+                     "not a deliverable -- rewrite it).")
+    else:
+        lines.append(f"THE NEXT FILE IS: {first} (that file does not exist "
+                     "yet).")
     lines.append(f'Do this now: write_file(path="{first}", content=...)')
     if rest:
         lines.append(f"After that one is on disk: {', '.join(rest)}")

@@ -21907,3 +21907,275 @@ selector shows.
 3. **THE ROUND-3 PACKAGE IS STILL THE PACKAGE THE CUSTOMER HAS.** This
    release fixes what the selector OFFERS. It does not un-ship what has
    already shipped.
+
+## 11.45 A FILE THAT CANNOT BE IMPORTED IS NOT A DELIVERABLE
+
+### 11.45.1 THE MEASUREMENT
+
+The same brief, the same company, run twice on the operator's own
+machine, and BOTH rounds shipped a ``server/main.py`` that cannot be
+imported:
+
+    round 3 (the package the customer already has)
+        AssertionError: Cannot use `Query` for path param 'symbols'
+    round 4
+        ImportError: cannot import name 'get_history' from 'data.fetcher'
+
+Both were proven by EXECUTION, not by reading: the package was
+extracted, the server imported the way the customer imports it, and the
+traceback was the one the customer would see. The round-3 QC PASSED
+the file that raises, with the words "runnable via uvicorn in
+__main__ and FastAPI lifespan".
+
+### 11.45.2 WHY NOTHING CAUGHT IT
+
+Three questions, and the product asked none of them:
+
+* **the shipping gate asked "do the declared files exist"** -- and
+  ``server/main.py`` existed, whole, and raised on import;
+* **the QC's deterministic checks had no import check at all** -- the
+  reviewer is a model that reads bytes and cannot run them, so the
+  only thing that could have run the file was the kernel;
+* **nothing asked whether a file still imports its SIBLINGS** -- the
+  round-4 fetcher was rewritten without ``get_quote``/``get_history``
+  and the server that imported them was never re-checked.
+
+And one reader was missing entirely: there was no reader of "can this
+file be imported?". ``complete.py`` answers whether a file is a WHOLE
+file -- its brackets balance -- and it is not a compiler, and it says
+so.
+
+### 11.45.3 THE RULE
+
+**A FILE THAT CANNOT BE IMPORTED IS NOT A DELIVERABLE.**
+
+``agentkernel/agentkernel/importable.py`` is the ONE reader of that
+question: ``the_file_cannot_be_imported(path, root)``. It runs the
+file in a CHILD process -- ``runpy.run_path`` under a name that is not
+``__main__``, so the deliverable's own entry point does not start a
+server inside the kernel -- and says what happened.
+
+It is deliberately narrow, and every narrowing is there for a measured
+reason:
+
+* **a file that is not Python is not its business** -- running
+  TypeScript needs ``tsc``; ``complete.py`` already answers whether
+  those bytes are a whole file;
+* **a file whose bytes do not PARSE is not a module** -- it is a file
+  with a ``.py`` name and something else in it. Live, on the v2.2.363
+  tree, the shipped test writes the body ``# data/fetcher.py\\n\\nthe
+  work\\n`` into every one of the six files it declares, including the
+  four ``.py`` ones; those bytes do not parse. A reader that judged
+  them reported FOUR broken files, the job owed them again, and a job
+  that had done its work could not ship. **A reader that reports a good
+  file as broken sends the job round the loop for ever** -- that is how
+  one job reached 1,391 pieces;
+* **a third-party module the customer has to install is not the job's
+  business** -- the customer's environment is not the kernel's
+  environment. Only a module that is a FILE IN THE JOB is;
+* **a file that does not finish importing in time is slow, not broken**;
+* **SystemExit and KeyboardInterrupt are a script, not a broken
+  module** -- the child catches both and says so on stderr, because
+  Python prints no traceback for either.
+
+### 11.45.4 ONE READER, FOUR PLACES
+
+* the **QC's deterministic check** -- the piece fails BEFORE the
+  reviewer ever sees it, because the reviewer cannot run the file;
+* the **owed-file reader** -- a file that cannot be imported is still
+  OWED even when a piece owns it, so a replacement piece is planned;
+* the **write gate** -- a PASSED piece does not SETTLE a file that
+  cannot be imported, so the replacement is allowed to write it;
+* the **delivery gate** -- the package is not ready, so the job does
+  not ship.
+
+All four ask the same reader, so they cannot disagree about which
+files cannot run.
+
+The operator's off-switch (``AGENT_CORP_SKIP_IMPORT_CHECK``) is
+honoured by the ONE reader, and it says so ONCE in the log: a gate
+that is off must never be a silent gate that is off.
+
+### 11.45.5 THE REPLAY: THE GATE CATCHES BOTH HISTORICAL PACKAGES
+
+The two broken packages were replayed through the DEPLOYED gate --
+the bytes as they are on disk, in the job folders, with the customer
+in no way involved:
+
+    round 3   server/main.py   BROKEN  the file cannot be imported:
+                                 AssertionError: Cannot use `Query` for
+                                 path param 'symbols'
+    round 4   server/main.py   BROKEN  the file cannot be imported:
+                                 ImportError: cannot import name
+                                 'get_history' from 'data.fetcher'
+
+And the DEPLOYED stack said it out loud, on its own, about the
+customer's own package:
+
+    declared file server/main.py is on disk but cannot be imported:
+    the file cannot be imported: AssertionError: Cannot use `Query` for
+    path param 'symbols' -- the deliverable is not ready
+
+### 11.45.6 THE TESTS
+
+``agentkernel/tests/test_v2373_a_file_that_cannot_be_imported_is_not_a_
+deliverable.py`` -- 21 checks.
+
+* **RED on the old tree:** **17 failed / 4 passed / 0 errors**, every
+  failure an ASSERTION -- never an import of a module that was not
+  there yet.
+* **GREEN:** 21/21, and the kernel suite is 2,966 passed / 6 skipped /
+  46 subtests with no slowdown against the old tree (335 s against
+  334 s).
+
+### 11.45.7 WHAT IS STILL OPEN
+
+1. **AN IMPORT CHECK IS NOT A TEST RUN.** The container has no pytest,
+   so the kernel cannot run the customer's own test suite. A file that
+   imports cleanly and returns the wrong answer is still a broken
+   deliverable, and the only reader of that is the reviewer.
+2. **THE ROUND-3 PACKAGE THE CUSTOMER ALREADY HAS IS STILL BROKEN**
+   until the product redoes the work under this gate -- §11.46.
+
+## 11.46 A REVISION CARRIES THE PATH OF THE FILE IT IS ABOUT
+
+### 11.46.1 THE DEFECT
+
+The customer asks for a change, the kernel sends a piece to do it, and
+the piece writes ONE file. The change request carries that file as a
+NAME -- because the customer's words name a file by its name -- and
+every reader that needed the FILE rebuilt the path as
+``jobs/<id>/<name>``.
+
+That is the wrong path for every file that lives in a SUBFOLDER, and
+the round-3 job's data layer is ``data/fetcher.py``. Three readers
+were wrong at once:
+
+* the dispatch built the draft path as ``jobs/<id>/fetcher.py`` -- a
+  file that does not exist -- so the worker was handed NO current
+  content to change;
+* the QC's "has the change been made?" check looked the BEFORE up by
+  name in the version snapshot (which is keyed by the path inside the
+  folder) and the AFTER up by name in the job folder. Both came back
+  empty, and **a file that is not there reads as "unchanged"** -- so a
+  revision that had done the work was judged as work NOT done;
+* the revision's own ``output_path`` was the file of whichever PASSED
+  piece the fallback picked. ``data/fetcher.py`` has NO passed piece --
+  the QC never passed it -- so the fallback handed over the piece for
+  ``server/main.py``, and the revision was set up to write one file and
+  be judged on another. A change that can never succeed.
+
+### 11.46.2 THE RULE
+
+**A REVISION CARRIES THE PATH OF THE FILE IT IS ABOUT.** The path is
+resolved ONCE, against the DECLARED set -- which carries the paths --
+and every reader asks the same reader:
+``changes.the_target_path(spec, task_id)``.
+
+The declared set is the union of the declaration block, the structured
+``deliverable_spec`` and the customer's own sentence (v2.2.363), so it
+is the one list that knows where the files live.
+
+### 11.46.3 THE TESTS
+
+``agentkernel/tests/test_v2374_a_revision_carries_the_path_of_the_file_it_
+is_about.py`` -- 8 checks, on the live job's own brief (the six files
+named in prose, with no structured spec).
+
+* **RED on the old tree:** **6 failed / 2 passed / 0 errors**, every
+  failure an ASSERTION.
+* **GREEN:** 8/8.
+* The two that pass on BOTH trees are the kept invariants: a change
+  about a file that HAS a passed piece still lands on that file, and
+  the assignment still names the exact path to write.
+
+## 11.47 A FILE THAT IS ON DISK BUT NOT DELIVERABLE MAY ALWAYS BE WRITTEN AGAIN
+
+### 11.47.1 THE DEFECT
+
+v2.2.373 made the DELIVERY gate answer NO for a file that cannot be
+imported -- and the WRITE gate read that answer as "it does not exist
+yet".
+
+Measured live on the operator's own Northwind Labs job (`178ad5f5cb64`),
+round 3, 2026-11-30. The customer's `server/main.py` raises on import
+(`AssertionError: Cannot use 'Query' for path param 'symbols'`). The
+customer asked for the repair, the kernel sent the Engineer a piece to
+do it, and the Engineer's `write_file` was REFUSED:
+
+    Your deliverable is a SET of 4 files and it is not finished.
+    .../data/fetcher.py, .../frontend/index.html, .../packaging/build.py,
+    .../server/main.py is already on disk. THE NEXT FILE IS:
+    .../server/main.py (that file does not exist yet). Do this now:
+    write_file(path=".../server/main.py", content=...)
+    Do not write .../data/fetcher.py, .../frontend/index.html,
+    .../packaging/build.py, .../server/main.py again -- it is already
+    written and was NOT changed.
+
+THREE defects in one message:
+
+1. **THE REPAIR WAS REFUSED.** The set looked unfinished because the
+   file could not be imported, and the write gate -- whose question is
+   "does this file exist YET?" -- read the delivery gate's answer
+   ("is this file DELIVERABLE?") as "no, it is not there yet".
+2. **THE MESSAGE CONTRADICTED ITSELF.** The SAME path is the one
+   action and the one forbidden file. The Engineer answered in prose
+   and the file was never repaired.
+3. **THE MESSAGE LIED.** "that file does not exist yet", about a file
+   that is on disk.
+
+The code even said so, in a comment that was true when it was written
+and stopped being true at v2.2.373: *"A revision is NOT blocked by
+this: the reviewer only ever sees a COMPLETE set, so by the time a
+revision runs the rule does not fire."*
+
+### 11.47.2 THE RULE
+
+**A FILE THAT IS ON DISK BUT NOT DELIVERABLE MAY ALWAYS BE WRITTEN
+AGAIN.** It is not a file the worker already has: it is the work the
+job still owes.
+
+* **THE ONE READER.** `tools._the_file_on_disk_is_not_deliverable` is
+  the write side's answer, and it is the sum of the two readers that
+  already exist -- the file is not a WHOLE file, or the file cannot be
+  imported. Every gate that decides whether a write is allowed asks
+  THAT one, so the write gate and the delivery gate cannot disagree
+  about what "on disk" means.
+* **THREE GATES, ONE ANSWER.** The keep-the-best rule (a file that is
+  not a deliverable is not a DRAFT worth keeping -- its bytes must not
+  survive a repair), the same-turn duplicate-write guard, and the
+  incomplete-set guard (the one that refused the round-3 repair).
+* **THE MESSAGE NEVER CONTRADICTS ITSELF.** A path is never both the
+  action and a file not to write, and the action is described by what
+  is TRUE: on disk but not a deliverable, rewrite it -- or not there
+  yet, write it.
+* **THE READER GIVES THREE ANSWERS, NOT ONE.** The declared set is
+  read against the disk ONCE, and the reader says which files are
+  missing, which of those are ON DISK, and which are a deliverable.
+  Six callers want the first list and kept it as a function of its
+  own; the other two answers live with the reader, so no caller can
+  get one without the others.
+
+### 11.47.3 THE TESTS
+
+`agentkernel/tests/test_v2375_a_file_that_is_on_disk_but_not_deliverable_may_always_be_written_again.py`
+-- 12 checks, on a real temp data root, a real task store and a real
+bus, with the job's own shape: three Python files in three folders and
+one of them that raises when it is imported.
+
+* **RED on the old tree:** **7 failed / 5 passed / 0 errors**, every
+  failure an ASSERTION. The seven are: the repair of a file that
+  cannot be imported does not land; the repair of a file that is not a
+  whole file does not land; a SHORTER repair of a file that cannot be
+  imported does not land (the keep-the-best rule kept the broken
+  bytes); the repair is refused as a re-draft; the refusal says a file
+  that is on disk "does not exist yet"; the ONE builder calls an
+  on-disk file absent; and the ONE builder names the action in the
+  "do not write it again" list.
+* **GREEN:** 12/12.
+* The five that pass on BOTH trees are the kept invariants: a healthy
+  file on disk in an unfinished set is still refused, the file on disk
+  is still untouched by that refusal, a file that is still missing may
+  still be written, a complete set may still be rewritten, and the
+  refusal never forbids the file it asks for.
+

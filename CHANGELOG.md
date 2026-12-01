@@ -4681,6 +4681,151 @@ which is right, and which the customer should never have been offered.
   package the customer already has cannot.
 
 
+## v2.2.375 -- A FILE THAT IS ON DISK BUT NOT DELIVERABLE MAY ALWAYS BE WRITTEN AGAIN -- 2026-12-01
+
+**The kernel refused the repair of a broken file -- and told the worker to write
+a file it had just told it not to write.**
+
+Found live on the operator's own Northwind Labs job (`178ad5f5cb64`), round 3,
+2026-11-30 -- the job whose package the customer already has. Its
+`server/main.py` raises on import (`AssertionError: Cannot use 'Query' for
+path param 'symbols'`). The customer asked for the repair, the kernel sent the
+Engineer a piece to do it, and the Engineer's `write_file` was refused with a
+message that contradicted itself:
+
+    Your deliverable is a SET of 4 files and it is not finished.
+    .../data/fetcher.py, .../frontend/index.html, .../packaging/build.py,
+    .../server/main.py is already on disk. THE NEXT FILE IS:
+    .../server/main.py (that file does not exist yet). Do this now:
+    write_file(path=".../server/main.py", content=...)
+    Do not write .../data/fetcher.py, .../frontend/index.html,
+    .../packaging/build.py, .../server/main.py again -- it is already
+    written and was NOT changed.
+
+v2.2.373 made the DELIVERY gate answer NO for a file that cannot be imported,
+and the WRITE gate -- whose question is "does this file exist YET?" -- read
+that answer as "no, it is not there yet". So the set looked unfinished, the
+repair write was refused, the same path was the one action and the one
+forbidden file, and the message called a file that is on disk a file that
+"does not exist yet". The Engineer answered in prose and the file was never
+repaired. [11.47]
+
+- **The rule.** A FILE THAT IS ON DISK BUT NOT DELIVERABLE MAY ALWAYS BE
+  WRITTEN AGAIN. It is not a file the worker already has: it is the work the
+  job still owes.
+- **One reader, three gates.** `tools._the_file_on_disk_is_not_deliverable` is
+  the write side's answer, and it is the sum of the two readers that already
+  exist (the file is not a WHOLE file, or the file cannot be imported). The
+  keep-the-best rule (a file that is not a deliverable is not a DRAFT worth
+  keeping), the same-turn duplicate-write guard and the incomplete-set guard
+  all ask THAT one, so the write gate and the delivery gate cannot disagree
+  about what "on disk" means.
+- **The message never contradicts itself.** A path is never both the action
+  and a file not to write, and the action is described by what is TRUE: on
+  disk but not a deliverable, rewrite it -- or not there yet, write it. The
+  declared-set reader now gives THREE answers instead of one (missing, missing
+  AND on disk, present), so no caller can get one answer without the others.
+- **The tests.**
+  `agentkernel/tests/test_v2375_a_file_that_is_on_disk_but_not_deliverable_may_always_be_written_again.py`
+  (12 checks), on a real temp data root, a real task store and a real bus,
+  with the job's own shape: three Python files in three folders and one of
+  them that raises when it is imported. **RED on the old tree: 7 failed / 5
+  passed / 0 errors, every failure an ASSERTION.** GREEN: 12/12. The five
+  that pass on BOTH trees are the kept invariants: a healthy file on disk in
+  an unfinished set is still refused and is left untouched, a file that is
+  still missing may still be written, and a complete set may still be
+  rewritten.
+
+## v2.2.374 -- A REVISION CARRIES THE PATH OF THE FILE IT IS ABOUT -- 2026-12-01
+
+**A change request that writes one file and is judged on another can never
+succeed.**
+
+Found live on the operator's own Northwind Labs job (`48f3ba8f`) -- the job
+whose package the customer already has. The customer asks for a change, the
+kernel sends a piece to do it, and the piece writes ONE file. The change
+request carries that file as a NAME, because the customer's words name a file
+by its name -- and every reader that needed the FILE rebuilt the path as
+`jobs/<id>/<name>`. That is the wrong path for every file that lives in a
+SUBFOLDER, and the round-3 job's data layer is `data/fetcher.py`. Three
+readers were wrong at once: the dispatch built the draft path as
+`jobs/<id>/fetcher.py` (a file that does not exist, so the worker was handed
+NO current content to change); the QC's "has the change been made?" check
+looked the before and the after up by NAME, so both came back empty -- and a
+file that is not there reads as "unchanged", which judged a revision that had
+done the work as work NOT done; and the revision's own `output_path` was the
+file of whichever PASSED piece the fallback picked, and `data/fetcher.py` has
+none. [11.46]
+
+- **The rule.** A REVISION CARRIES THE PATH OF THE FILE IT IS ABOUT. The path
+  is resolved ONCE, against the DECLARED set -- the one list that knows where
+  the files live -- and every reader asks the same reader,
+  `changes.the_target_path(spec, task_id)`.
+- **The tests.**
+  `agentkernel/tests/test_v2374_a_revision_carries_the_path_of_the_file_it_is_about.py`
+  (8 checks), on the live job's own brief: the six files named in prose, with
+  no structured spec. **RED on the old tree: 6 failed / 2 passed / 0 errors,
+  every failure an ASSERTION.** GREEN: 8/8. The two that pass on BOTH trees
+  are the kept invariants: a change about a file that HAS a passed piece still
+  lands on that file, and the assignment still names the exact path to write.
+
+## v2.2.373 -- A FILE THAT CANNOT BE IMPORTED IS NOT A DELIVERABLE -- 2026-12-01
+
+**The customer received a server that cannot start.**
+
+The same brief, the same company, run twice on the operator's own machine, and
+BOTH rounds shipped a `server/main.py` that cannot be imported:
+
+    round 3 (the package the customer already has)
+        AssertionError: Cannot use `Query` for path param 'symbols'
+    round 4
+        ImportError: cannot import name 'get_history' from 'data.fetcher'
+
+Both were proven by EXECUTION -- the package was extracted, the server
+imported the way the customer imports it -- and the round-3 QC PASSED the file
+that raises. Nothing caught it, and the reason was structural: the shipping
+gate asked "do the declared files exist", the QC's deterministic checks had no
+import check at all (the reviewer is a model that reads bytes and cannot run
+them), and nothing asked whether a file still imports its SIBLINGS. There was
+no reader of "can this file be imported?" at all -- `complete.py` answers
+whether a file is a WHOLE file, and it is not a compiler. [11.45]
+
+- **The rule.** A FILE THAT CANNOT BE IMPORTED IS NOT A DELIVERABLE.
+  `agentkernel/agentkernel/importable.py` is the ONE reader of that question:
+  it runs the file in a CHILD process, under a name that is not `__main__` so
+  the deliverable's own entry point does not start a server inside the kernel.
+  The scope is narrow on purpose: a file that is not Python is not its
+  business; a file whose bytes do not PARSE is not a module (a reader that
+  reports a good file as broken sends the job round the loop for ever -- that
+  is how one job reached 1,391 pieces); a third-party module the customer has
+  to install is not the job's business; a file that is slow is not broken; and
+  SystemExit is a script, not a broken module.
+- **One reader, four places.** The QC's deterministic check (the piece fails
+  before the reviewer sees it), the owed-file reader (the file is still owed,
+  so a replacement piece is planned), the write gate (a passed piece does not
+  settle a file that cannot run) and the delivery gate (the package is not
+  ready). The operator's off-switch is honoured by that one reader, and says
+  so once in the log.
+- **The tests.**
+  `agentkernel/tests/test_v2373_a_file_that_cannot_be_imported_is_not_a_deliverable.py`
+  (21 checks). **RED on the old tree: 17 failed / 4 passed / 0 errors, every
+  failure an ASSERTION.** GREEN: 21/21, and the kernel suite is 2,966 passed
+  / 6 skipped / 46 subtests with no slowdown against the old tree.
+- **The avatar's version was the CLOCK, not the image.** The same CI run went
+  red on one shipped test: the avatar's cache-busting version was the file's
+  mtime, and the filesystem cannot resolve an mtime finely enough to tell two
+  writes apart -- measured on this machine, 146 of 200 rapid writes shared one
+  mtime. The image is served with `Cache-Control: immutable` for a YEAR, so a
+  replaced avatar could keep showing the OLD portrait for a year. The version
+  is now a hash of the image's BYTES, and the map and the upload response use
+  ONE reader of it (they used to use two: the file's mtime and `time.time()`).
+  The shipped test was also ORDER-DEPENDENT -- it passed only because another
+  file left an empty API key in the environment, and on its own 12 of its 22
+  tests failed with a 401.
+  `control-plane/tests/test_v2373_the_avatar_version_is_the_image_not_the_clock.py`
+  (5 checks): **RED on the old tree: 5 failed, every one an ASSERTION**, and
+  the RED is forced with `os.utime`, so it cannot come back as a flake.
+
 ## v2.2.371 -- THE COMPANY THE CUSTOMER NAMED -- 2026-11-30
 
 **A job is done BY a company, so the customer says which one.**
