@@ -4681,6 +4681,47 @@ which is right, and which the customer should never have been offered.
   package the customer already has cannot.
 
 
+## v2.2.376 -- THE REVIEWER JUDGES ITS OWN PIECE -- 2026-12-01
+
+**The kernel failed a good file because another piece's file had not been written
+yet -- and then charged the job a full rewrite for the privilege.**
+
+Found live on the operator's own Northwind Labs job (`0e411279`), round 4,
+2026-12-01. The deliverable is a SET of six files and the job builds it ONE
+PIECE AT A TIME. Two pieces were written and handed over while three of the
+others had not been written yet, and the reviewer failed BOTH of them for a
+reason that had nothing to do with the file it was shown:
+
+    FAIL -- the deliverable set is still incomplete against the brief's
+    required_files contract: only 3 of 6 files are present (data/fetcher.py,
+    frontend/index.html, server/main.py). The server itself satisfies its own
+    requirements...
+
+    FAIL -- deliverable set is incomplete against the brief: only 2 of the 6
+    required files are present (data/fetcher.py, frontend/index.html).
+
+Both pieces were re-planned and rewritten -- two whole document generations
+each -- to be failed for exactly the same reason again. [11.48]
+
+- **The rule.** THE REVIEWER JUDGES ITS OWN PIECE, AND THE KERNEL SAYS WHICH OF
+  THE TWO IT IS. The review request now carries `set_state` -- `complete` when
+  every declared file is on disk and is a deliverable, `incomplete` when other
+  pieces are still writing theirs -- and `set_missing`, the names of the files
+  that are not there yet. The reader is the SAME one the delivery gate asks, so
+  the reviewer and the gate cannot disagree about what is missing.
+- **The prompt obeys the fact.** While the set is incomplete, a file another
+  piece owns is NOT the piece's failure. The production bar -- the rule that a
+  set of static files for a product the brief says runs on a server is a
+  picture of the product -- speaks only when the set is complete, because while
+  the other pieces are still writing, the server may be the file that has not
+  landed yet. What stays: a file that the file under review POINTS AT and that
+  does not exist is still a FAIL, because that is a defect in the file.
+- **The tests.**
+  `agentkernel/tests/test_v2376_the_reviewer_judges_its_own_piece.py`
+  (5 checks), on a real temp data root, a real task store and a real bus.
+  **RED on the old tree: 5 failed / 0 passed / 0 errors, every failure an
+  ASSERTION.** GREEN: 5/5.
+
 ## v2.2.375 -- A FILE THAT IS ON DISK BUT NOT DELIVERABLE MAY ALWAYS BE WRITTEN AGAIN -- 2026-12-01
 
 **The kernel refused the repair of a broken file -- and told the worker to write

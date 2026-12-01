@@ -22179,3 +22179,76 @@ one of them that raises when it is imported.
   still be written, a complete set may still be rewritten, and the
   refusal never forbids the file it asks for.
 
+## 11.48 THE REVIEWER JUDGES ITS OWN PIECE
+
+### 11.48.1 THE MEASUREMENT
+
+The same Northwind Labs job, run again (``0e411279``, round 4), and the
+deliverable is a SET of six files that the job builds ONE PIECE AT A
+TIME. Two pieces were written and handed over while three of the
+others had not been written yet -- and the reviewer failed BOTH of
+them, for a reason that had nothing to do with the file it was shown:
+
+    FAIL -- the deliverable set is still incomplete against the brief's
+    required_files contract: only 3 of 6 files are present
+    (data/fetcher.py, frontend/index.html, server/main.py). The server
+    itself satisfies its own requirements...
+
+    FAIL -- deliverable set is incomplete against the brief: only 2 of
+    the 6 required files are present (data/fetcher.py,
+    frontend/index.html). Missing and must be built: (1) server/main.py
+    -- FastAPI server serving /api/quote...
+
+The reviewer's own words about the file it was shown were "The server
+itself satisfies its own requirements". Both pieces were then
+re-planned and rewritten -- two whole document generations each -- to be
+failed for exactly the same reason again.
+
+### 11.48.2 WHY
+
+The reviewer's prompt said:
+
+    Judge the WHOLE set against the brief -- is every file the brief
+    asked for actually there ... A file that is listed but missing ...
+    is a FAIL.
+
+and the body handed it the JOB's contract (six files) next to the files
+that existed (two or three). So the kernel asked the reviewer to fail a
+piece for a file that ANOTHER PIECE WAS STILL WRITING -- and then
+charged the job a full rewrite for the privilege.
+
+The reviewer was not wrong about what it was shown. It was wrong about
+what it was being asked. **A PIECE IS JUDGED BY ITS OWN FILE. THE SET IS
+JUDGED WHEN THE SET IS COMPLETE.**
+
+### 11.48.3 THE RULE
+
+**THE REVIEWER JUDGES ITS OWN PIECE, AND THE KERNEL SAYS WHICH OF THE
+TWO IT IS.**
+
+* **THE FACT.** The review request carries ``set_state`` --
+  ``"complete"`` when every declared file is on disk and is a
+  deliverable, ``"incomplete"`` when other pieces are still writing
+  theirs -- and ``set_missing``, the names of the files that are not
+  there yet. The reader is the SAME one the delivery gate asks, so the
+  reviewer and the gate cannot disagree about what is missing.
+* **THE INSTRUCTION.** While the set is incomplete, a file another
+  piece owns is NOT the piece's failure. The production bar -- the rule
+  that a set of static files for a product the brief says runs on a
+  server is a picture of the product -- speaks only when the set is
+  complete, because while the other pieces are still writing, the
+  server may be the file that has not landed yet.
+* **WHAT STAYS.** A file that the file under review POINTS AT and that
+  does not exist is still a FAIL. That is a defect in the file, not a
+  fact about the job.
+
+### 11.48.4 THE TESTS
+
+``agentkernel/tests/test_v2376_the_reviewer_judges_its_own_piece.py`` --
+5 checks, on a real temp data root, a real task store and a real bus,
+with a three-file set.
+
+* **RED on the old tree:** **5 failed / 0 passed / 0 errors**, every
+  failure an ASSERTION.
+* **GREEN:** 5/5.
+

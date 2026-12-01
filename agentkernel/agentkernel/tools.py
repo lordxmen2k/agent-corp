@@ -1629,6 +1629,33 @@ def attach_review_input(ctx: Any, body: dict[str, Any], sub: Any,
         body["deliverable_manifest"] = manifest
         body["deliverable_package"] = archive
         body["package_problems"] = problems
+    # v2.2.376. THE REVIEWER IS TOLD WHETHER THE SET IS COMPLETE.
+    #
+    # The deliverable is built ONE PIECE AT A TIME, and the reviewer's
+    # prompt asks it to judge the WHOLE set. So a piece that was handed
+    # over while its siblings were still being written was failed for a
+    # file ANOTHER piece owns -- and then rewritten from scratch, in full,
+    # to be failed for exactly the same reason again.
+    #
+    # Live proof -- the operator's own Northwind Labs job (0e411279),
+    # round 4, 2026-12-01. Two pieces were failed for the set being
+    # unfinished, and the reviewer's own words about the file it was
+    # shown were "The server itself satisfies its own requirements".
+    #
+    # The kernel is the only thing that knows, so it says: the set is
+    # complete, or it is not, and which files are still owed. The reader
+    # is the SAME one the delivery gate asks -- so the reviewer and the
+    # gate cannot disagree about what is missing.
+    try:
+        _set_spec = _effective_set_spec(ctx, parent_id,
+                                         getattr(sub, "spec", None) or {})
+        _missing = _missing_declared_files(ctx, parent_id, _set_spec)
+    except Exception:  # noqa: BLE001 -- a check must never crash
+        log.exception("could not read the declared set of %s",
+                      str(parent_id)[:8])
+        _missing = []
+    body["set_state"] = "complete" if not _missing else "incomplete"
+    body["set_missing"] = [str(m) for m in _missing]
     # The content is attached AGAIN when the file list says there is more
     # than one file: the first attachment happened BEFORE the manifest
     # existed, so it carried the entry point and none of the other
