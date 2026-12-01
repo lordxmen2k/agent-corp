@@ -2046,6 +2046,43 @@ def _deliverable_subtask(tasks: Any, task_id: str,
     return None
 
 
+def _the_piece_that_produced(tasks: Any, task_id: str,
+                              rel: str) -> Any:
+    """THE PIECE THAT PRODUCED A NAMED FILE. v2.2.383.
+
+    The newest piece that named that file -- whatever its state.
+
+    v2.2.374 made a revision carry the PATH of the file the customer
+    named. This makes it carry the PIECE that produced that file, so the
+    revision is built on the file's own history: its contract and its
+    chain.
+
+    Live proof -- the operator's own Northwind Labs job (``48f3ba8f``),
+    round 3, measured on the deployed v2.2.382 build on 2026-12-01. The
+    customer's data layer (``data/fetcher.py``) shipped WITHOUT the QC
+    ever passing it, so it has NO passed piece, and the fallback above
+    handed over a piece for ``server/main.py``. The revision was built on
+    it: the worker's requirements said "Output:
+    jobs/<id>/server/main.py" and "Exposes /api/quote/{symbol}", while
+    the brief said to write ``data/fetcher.py``.
+
+    A file that shipped without being certified still has a piece that
+    produced it, and a change about that file is a revision OF that
+    piece.
+
+    One reader: ``paths.the_pieces_that_named``.
+    """
+    if not rel:
+        return None
+    try:
+        owners = paths.the_pieces_that_named(tasks, task_id, rel)
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        return None
+    for owner in owners or []:
+        return owner
+    return None
+
+
 async def open_change_request(
     company_id: str,
     task_id: str,
@@ -2154,6 +2191,10 @@ async def open_change_request(
     except Exception:  # noqa: BLE001
         declared = []
     target_file = str(target or "").strip() or _named_target_file(body, declared)
+    # v2.2.383. The PATH of the file the customer named, when there is
+    # one. A request that names no file leaves it empty, and then the
+    # fallback piece is the right one.
+    rel = ""
     if target_file:
         # The request records it, so the customer's Changes panel shows
         # WHICH file the change was about.
@@ -2173,6 +2214,31 @@ async def open_change_request(
             str(task_id or ""))
         if rel:
             out_path = paths.job_rel_path(str(task_id or ""), rel)
+    # v2.2.383. THE REVISION IS BUILT ON THE PIECE THAT PRODUCED THE FILE
+    # THE CUSTOMER NAMED.
+    #
+    # The path is right (v2.2.374), but the PIECE was not: the fallback
+    # above picks a PASSED piece, and a file whose QC never passed it has
+    # no passed piece -- so the fallback handed over a piece for ANOTHER
+    # file, and the revision inherited that file's contract and that
+    # file's chain. The worker was handed "Output:
+    # jobs/<id>/server/main.py" and "Exposes /api/quote/{symbol}" in a
+    # work order that said to write data/fetcher.py.
+    #
+    # Live proof -- the operator's own Northwind Labs job (48f3ba8f),
+    # round 3, measured on the deployed v2.2.382 build, 2026-12-01: the
+    # customer's data layer shipped WITHOUT the QC ever passing it.
+    #
+    # So the piece that produced the NAMED file is the piece the
+    # revision replaces, and the contract of that file is the contract
+    # the revision carries.
+    if rel:
+        owner = _the_piece_that_produced(tasks, task_id, rel)
+        if owner is not None:
+            sub = owner
+            contract = paths.the_contract_of_a_file(tasks, task_id, rel)
+            if contract:
+                old_spec["requirements"] = list(contract)
     old_spec = _revision_spec(old_spec, body, out_path, live,
                               company_id=company_id, task_id=task_id,
                               target=target_file)

@@ -3615,6 +3615,54 @@ def _the_real_requirements(req: Any, name: str) -> list[str]:
     return out
 
 
+def the_pieces_that_named(tasks: Any, task_id: str, name: str) -> list[Any]:
+    """THE PIECES THAT NAMED A FILE, newest first. ONE reader.
+
+    v2.2.383. A piece names a file by its output path -- in
+    ``spec.output_path`` and in ``deliverable_path``. Every reader that
+    asks "which pieces are about this file?" asks THIS one, so the
+    contract of a file and the piece a revision is built on cannot
+    disagree about which pieces are about it.
+
+    Live proof -- the operator's own Northwind Labs job (``48f3ba8f``),
+    round 3, measured on the deployed v2.2.382 build on 2026-12-01. The
+    customer's data layer (``data/fetcher.py``) was shipped WITHOUT the
+    QC ever passing it -- its pieces were all superseded -- so a change
+    request about that file had no PASSED piece to pick and fell back to
+    a piece for ``server/main.py``. The revision was then built on that
+    piece: the worker's requirements said "Output:
+    jobs/<id>/server/main.py" and "Exposes /api/quote/{symbol}", while
+    the brief said to write ``data/fetcher.py``. TWO file paths and TWO
+    contracts in one work order, and the contract was about another file.
+
+    A file that was shipped without being certified still has a piece
+    that produced it, and a change about that file is a revision OF that
+    piece.
+    """
+    if tasks is None:
+        return []
+    want = str(name or "").replace("\\", "/").strip("/").lower()
+    if not want:
+        return []
+    try:
+        subs = list(tasks.all_subtasks(parent_id=task_id))
+    except Exception:  # noqa: BLE001 -- a reader must never crash
+        return []
+    owners: list[Any] = []
+    for s in subs or []:
+        spec = getattr(s, "spec", None) or {}
+        for path in piece_output_paths(
+                spec, str(getattr(s, "deliverable_path", "") or "")):
+            rel = job_relative_name(path, task_id)
+            if rel and rel.replace("\\", "/").strip("/").lower() == want:
+                owners.append(s)
+                break
+    owners.sort(key=lambda s: (float(getattr(s, "created_at", 0) or 0),
+                               float(getattr(s, "updated_at", 0) or 0)),
+                reverse=True)
+    return owners
+
+
 def the_contract_of_a_file(tasks: Any, task_id: str, name: str) -> list[str]:
     """THE CONTRACT OF A FILE -- what the job asked that file to be.
 
@@ -3659,19 +3707,8 @@ def the_contract_of_a_file(tasks: Any, task_id: str, name: str) -> list[str]:
         sid = str(getattr(s, "id", "") or "")
         if sid:
             by_id[sid] = s
-    # The pieces that NAMED this file, newest first.
-    owners: list[Any] = []
-    for s in subs or []:
-        spec = getattr(s, "spec", None) or {}
-        for path in piece_output_paths(
-                spec, str(getattr(s, "deliverable_path", "") or "")):
-            rel = job_relative_name(path, task_id)
-            if rel and rel.replace("\\", "/").strip("/").lower() == want:
-                owners.append(s)
-                break
-    owners.sort(key=lambda s: (float(getattr(s, "created_at", 0) or 0),
-                               float(getattr(s, "updated_at", 0) or 0)),
-                reverse=True)
+    # The pieces that NAMED this file, newest first. ONE reader (v2.2.383).
+    owners = the_pieces_that_named(tasks, task_id, want)
     # The chain: a piece's ``revision_of`` is the piece it replaces.
     seen: set[str] = set()
     for owner in owners:

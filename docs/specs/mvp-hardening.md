@@ -22917,3 +22917,103 @@ One word of `await`, and the customer's fix never lands.
   nobody asked to change is still protected by keep-the-best (a shorter
   rewrite of a good draft is still refused).
 
+## 11.55 A CHANGE REQUEST IS BUILT ON THE PIECE THAT PRODUCED THE FILE THE CUSTOMER NAMED
+
+### 11.55.1 THE DEFECT
+
+Live symptom -- the operator's own Northwind Labs job (company
+`178ad5f5cb64`, job `48f3ba8f-e02f-4f17-9d46-4a391bb33de7`), round 3,
+measured on the deployed v2.2.382 build on 2026-12-01.
+
+v2.2.374 made a revision carry the PATH of the file the customer named.
+The path was right. The PIECE the revision was built on was not.
+
+`changes._deliverable_subtask` picks a PASSED piece -- the one the
+customer received. But a file the QC never passed has NO passed piece,
+and the customer's data layer is exactly that file: its pieces were all
+superseded, so it shipped without ever being certified. The fallback
+handed over a piece for `server/main.py`.
+
+So a change request about `data/fetcher.py` produced a revision that
+
+* carried the SERVER's contract -- `Exposes /api/quote/{symbol}
+  returning {"symbol", "price", "previousClose"}`;
+* carried the SERVER's output line -- `Output:
+  jobs/<id>/server/main.py`;
+* and pointed its chain at the SERVER's piece (`revision_of`);
+
+while its own brief said:
+
+> WRITE TO THIS ONE PATH -- the file the customer's change is about ...
+> `jobs/<id>/data/fetcher.py`
+
+TWO file paths and TWO contracts in one work order, and the contract was
+about another file.
+
+### 11.55.2 WHY
+
+A revision is a revision OF a piece. Which piece? The one that produced
+the file the customer is talking about -- because that piece carries the
+file's CONTRACT (what the job asked that file to be) and the file's
+CHAIN (what the earlier attempts already did).
+
+The fallback answers a different question: "which piece did the customer
+receive?" That is the right question when the customer names no file,
+and the wrong one when they do. A file that shipped without being
+certified still has a piece that produced it.
+
+### 11.55.3 THE RULE
+
+**A change request is built on the piece that produced the file the
+customer named.** The revision replaces THAT piece, carries THAT file's
+contract, and its chain is that file's chain.
+
+One reader: `paths.the_pieces_that_named(tasks, task_id, name)` -- the
+pieces that named a file, newest first. The contract of a file is read
+through the SAME reader (`paths.the_contract_of_a_file`, v2.2.379), so
+the contract of a file and the piece a revision is built on cannot
+disagree about which pieces are about it.
+
+The fallback is kept for a request that names no file: then "which piece
+did the customer receive?" is still the right question.
+
+### 11.55.4 THE MEASUREMENT
+
+On the live data, before the fix, the reader asked for the piece behind
+a change about `data/fetcher.py` and answered with the SERVER's:
+
+    _deliverable_subtask(tasks, job, 'data/fetcher.py')
+      -> 942c50ad  (passed)   output_path: jobs/<id>/server/main.py
+
+and the revision it produced carried the server's requirements:
+
+    Output: jobs/<id>/server/main.py
+    Exposes /api/quote/{symbol} returning {"symbol", "price", "previousClose"}.
+
+The same reader, asked the right question -- which pieces are about
+`data/fetcher.py` -- finds the data layer's own contract:
+
+    the_contract_of_a_file(tasks, job, 'data/fetcher.py')
+      -> ["Must-have 1: _extract_quote reads from the documented Yahoo
+           endpoint /v8/finance/chart/{symbol} ...", "Must-have 2: every
+           entry returned by fetch_quotes includes a "symbol" key ...",
+           "Keep _load_fixtures()/graceful-degradation intact."]
+
+So the facts were in the job all along. The revision was just built on
+the wrong piece.
+
+### 11.55.5 THE TESTS
+
+`agentkernel/tests/test_v2383_a_change_request_is_built_on_the_piece_that_produced_the_file.py`
+-- 7 checks, on the live job's shape: the server has a PASSED piece and
+the data layer does not.
+
+* **RED on the old tree:** **5 failed / 2 passed**, every failure an
+  ASSERTION -- the failure text reproduces the live defect verbatim
+  (the revision's `revision_of` is the server's piece id).
+* **GREEN:** 7/7.
+* The two that pass on BOTH trees are the kept invariants: a change about
+  a file that HAS a passed piece still replaces that piece and carries
+  that file's contract, and the revision still writes the path the
+  customer named (v2.2.374).
+

@@ -4681,6 +4681,46 @@ which is right, and which the customer should never have been offered.
   package the customer already has cannot.
 
 
+## v2.2.383 -- A CHANGE REQUEST IS BUILT ON THE PIECE THAT PRODUCED THE FILE THE CUSTOMER NAMED -- 2026-12-01
+
+**The customer asked about the data layer, and the revision came back carrying the server's
+contract.** Found live on the operator's own Northwind Labs job (`48f3ba8f`), round 3,
+2026-12-01, measured on the deployed v2.2.382 build.
+
+v2.2.374 made a revision carry the PATH of the file the customer named. The path was right.
+The PIECE the revision was built on was not: `changes._deliverable_subtask` picks a PASSED
+piece -- the one the customer received -- and a file the QC never passed has no passed
+piece. The customer's `data/fetcher.py` is exactly that file (its pieces were all
+superseded, so it shipped uncertified), so the fallback handed over a piece for
+`server/main.py`.
+
+A change request about `data/fetcher.py` therefore produced a revision that carried the
+server's contract (`Exposes /api/quote/{symbol} returning {...}`), the server's output line
+(`Output: jobs/<id>/server/main.py`) and the server's chain -- while its own brief said
+`WRITE TO THIS ONE PATH ... jobs/<id>/data/fetcher.py`. Two file paths and two contracts in
+one work order, and the contract was about another file.
+
+- **The rule.** A change request is built on the piece that produced the file the customer
+  named. The revision replaces THAT piece, carries THAT file's contract, and its chain is
+  that file's chain. One reader, `paths.the_pieces_that_named` -- the same reader the
+  contract of a file is read through (v2.2.379), so the two cannot disagree about which
+  pieces are about it. The fallback ("which piece did the customer receive?") is kept for a
+  request that names no file.
+- **The measurement.** On the live data, the reader answered `942c50ad` (the server's piece)
+  for a change about `data/fetcher.py`; the same job's data layer contract -- read through
+  the right reader -- was there all along: "Must-have 1: `_extract_quote` reads from the
+  documented Yahoo endpoint `/v8/finance/chart/{symbol}` ...". The facts were in the job;
+  the revision was built on the wrong piece.
+- **The tests.**
+  `agentkernel/tests/test_v2383_a_change_request_is_built_on_the_piece_that_produced_the_file.py`
+  (7 checks), on the live job's shape: the server has a PASSED piece and the data layer
+  does not. **RED on the old tree: 5 failed / 2 passed, every failure an ASSERTION** -- the
+  failure text reproduces the live defect verbatim (the revision's `revision_of` is the
+  server's piece id). GREEN: 7/7. The two that pass on BOTH trees are the kept
+  invariants: a change about a file that HAS a passed piece is unchanged, and the revision
+  still writes the path the customer named (v2.2.374).
+  [11.55]
+
 ## v2.2.382 -- THE DELIVERED VERSION THE CUSTOMER ASKED TO CHANGE IS NOT A DRAFT WORTH KEEPING -- 2026-12-01
 
 **The kernel threw away the customer's fix because it was two words shorter.**
