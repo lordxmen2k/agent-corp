@@ -286,7 +286,9 @@ PATCH  /api/v2/threads/{thread_id}     # set { pinned: true } to float a job to 
 POST   /api/v2/threads/{thread_id}/dispatch   # send to a legacy company runtime
 GET    /api/v2/threads/{thread_id}/live       # poll latest task event
 GET    /api/v2/threads/{thread_id}/activity  # the crew + the inter-agent conversation for this job
-POST   /api/v2/threads/{thread_id}/release   # release a job parked for a human (operator override)
+# v2.2.390: POST /api/v2/threads/{thread_id}/release is GONE. A person may
+# not decide whether a job ships -- the CEO is the decider, and the job runs
+# to completion on its own.
 
 GET    /api/v2/routines                # list cron + interval routines
 POST   /api/v2/routines                # create (name, schedule_kind, schedule_expr, instruction, assigned_bots)

@@ -9179,3 +9179,57 @@ The long story is [11.62](docs/specs/mvp-hardening.md). The short one:
   again. The ladder recovers on its own -- the round-3 revision was cut
   off once and handed the file over twenty seconds later -- but the
   seed does not survive a restart, and it should.
+
+## v2.2.390 -- ZERO HUMAN IN THE LOOP EVER: NO BUTTON, NO ENDPOINT, NO PARK -- 2026-12-01
+
+**The decider is the CEO. The CEO may not hand the job to a person, and
+the product offers no button for one.**
+
+The customer ruled on this in v2.2.244: "all jobs and decisions are to be
+fully automated and decisions made by the bots", "ZERO HUMAN IN THE LOOP
+EVER", "even though he is the decider he does not get to stop the
+completion of the project, that is the ultimate goal, to deliver a
+complete and working project, nothing else matters more than that".
+
+The kernel obeyed -- it stopped parking jobs for a person. But the loop
+still had a human in it, in three places, and both of the operator's own
+Northwind Labs rounds walked straight into the first one: BOTH rounds
+ended in `awaiting_user_approval` on 2026-12-01, and both sat there until
+a person carried them on by hand.
+
+- **THE CEO MAY NOT PARK A JOB.** `awaiting_user_approval` is out of
+  `MODEL_SETTABLE_STATES`, whose four outcomes are now exactly
+  `delivered`, `declined`, `failed`, `retired`. The tool no longer offers
+  the park, and a model that names it anyway is refused with
+  `refused: parked_for_a_human` -- and the refusal NAMES the four
+  outcomes, because a refusal that names the way out ends the turn and
+  one that only says "no" costs another one. The count is a STATISTIC
+  (`parked_for_a_human`): the kernel caught it before the customer did.
+- **NO PATH FROM THE KERNEL TO A PARKED JOB.** The branch that parked
+  the task and woke the decider is gone from `_update_task`. Dead code
+  that asks a human to decide is the thing this release removes.
+- **NO BUTTON.** "Approve & ship" and the `needsRelease` reader are gone
+  from the threads view -- in EVERY state, not only a parked one.
+- **NO ENDPOINT.** `POST /api/v2/threads/{id}/release` is gone from the
+  control plane and `releaseThread` is gone from the API client: hiding a
+  button and leaving the door open is the same product twice.
+- **NO CARD MAY HOLD A DELIVERABLE FOR A PERSON.** The Report Writer's
+  card no longer says `approval: human_before_delivery`, and the prompt
+  no longer says "held for human approval".
+
+A job that IS parked -- an old record, or the operator's own manual write
+-- is judged like any other job: the auto-deliver watchdog ships it if
+its deliverable is ready (v2.2.244). Nothing waits for a person.
+
+- **The tests.** `agentkernel/tests/test_v2390_no_human_in_the_loop_ever.py`
+  (8 checks). **RED on the old tree: 7 failed, 1 passed, every failure an
+  ASSERTION** -- zero attribute errors, zero import errors. GREEN: 8/8. The
+  rewritten `control-plane/tests/test_release_endpoint.py` asserts the endpoint
+  is GONE (404, the job did not move, the route is not even registered) --
+  RED on the old tree: 2 failed, 1 passed, every failure an assertion -- and
+  the rewritten `dashboard/tests/v2-parked-state.test.ts` asserts there is no
+  Release button in any state and that the API client cannot release a job by
+  hand -- RED on the old tree: 3 assertions, 0 errors. The tests that encoded
+  the OLD contract were rewritten too: `test_phase_ownership.py`,
+  `test_task_context.py` and `test_v2360_the_call_changes_the_task_it_names.py`.
+  [11.63]

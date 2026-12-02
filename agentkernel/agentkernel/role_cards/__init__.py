@@ -432,19 +432,24 @@ def render_worker_prompt(card: dict[str, Any]) -> str:
             + "\n".join(f"- {c}" for c in checklist)
         )
     tools = _tools_for(role, card)
-    approval = card.get("approval", "none")
     output_fields_text = ""
     if output_fields:
         output_fields_text = (
             f"\n\nRequired fields (CSV/structured output): "
             f"{', '.join(output_fields)}"
         )
-    approval_text = ""
-    if approval == "human_before_delivery":
-        approval_text = (
-            "\n\nYour deliverable is held for human approval before "
-            "it is released. Still complete your work normally."
-        )
+    # v2.2.390. NO ROLE IS HELD FOR A HUMAN.
+    #
+    # The card used to be able to say "your deliverable is held for human
+    # approval before it is released", and the Report Writer's card said
+    # exactly that. So a worker was told, in its own prompt, that a
+    # person would decide whether its work counted -- and the job could
+    # sit there waiting for that person, which is what happened to both
+    # of the operator's own Northwind Labs rounds on 2026-12-01.
+    #
+    # ZERO HUMAN IN THE LOOP EVER (v2.2.244). A worker's work is judged
+    # by the QC -- a bot -- and it ships. There is no card that can hold
+    # a deliverable for a person any more.
     output_notes_text = ""
     if output_notes:
         output_notes_text = (
@@ -553,7 +558,6 @@ broken is worse.
 # TOOLS
 
 You may use only: {', '.join(tools)}. Any other tool call is rejected.
-{approval_text}
 
 If spec.qc_feedback is present this is a revision: redo the work,
 address EVERY point of feedback, then do steps 3-5. Same one-call rule

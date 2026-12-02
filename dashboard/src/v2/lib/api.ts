@@ -981,11 +981,12 @@ export const api = {
       `/api/v2/threads/${id}/resume`,
       { method: "POST" },
     ),
-  releaseThread: (id: string, body?: { state?: string; note?: string }) =>
-    http<{ thread_id: string; from: string; to: string; released: boolean }>(
-      `/api/v2/threads/${id}/release`,
-      { method: "POST", body: JSON.stringify(body || {}) },
-    ),
+  // v2.2.390. `releaseThread` IS GONE.
+  //
+  // It called POST /api/v2/threads/{id}/release -- the operator's
+  // override that shipped a job by hand. Zero human in the loop ever
+  // (v2.2.244): the CEO is the decider, so there is nothing for a person
+  // to release, and the endpoint is gone with the button.
 
   // v2.2.78: the CHANGES area of a finished job. A change request
   // re-opens the job and produces the next version of the deliverable;

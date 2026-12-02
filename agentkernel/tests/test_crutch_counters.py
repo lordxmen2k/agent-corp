@@ -115,6 +115,8 @@ class TestCrutchCounters(unittest.TestCase):
             "backward_phase_blocked",
             # v2.2.41
             "phase_write_refused",
+            # v2.2.390: a model tried to park a job for a person to decide.
+            "parked_for_a_human",
             # v2.2.42
             "stall_recovery_gave_up",
             "stale_task_id_corrected",

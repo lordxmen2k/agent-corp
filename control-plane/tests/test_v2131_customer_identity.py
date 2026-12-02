@@ -250,7 +250,6 @@ class TestTheIsolationHole(_CustomerTestCase):
 
         writes = [
             (f"/api/v2/threads/{job}/dispatch", None),
-            (f"/api/v2/threads/{job}/release", {"state": "delivered"}),
             (f"/api/v2/threads/{job}/changes",
              {"text": "make it blue", "kind": "change"}),
         ]

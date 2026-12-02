@@ -258,14 +258,29 @@ _PROGRESS: tuple[TaskState, ...] = (
 # ``declined``    -- the work should not happen (Sales said red).
 # ``failed``      -- the work could not be done.
 # ``retired``     -- the job is being abandoned on purpose.
-# ``awaiting_user_approval`` -- a HUMAN has to decide. The kernel pings
-#                   the owner and the dashboard offers the release.
+#
+# v2.2.390. ``awaiting_user_approval`` IS NOT ONE OF THEM.
+#
+# The customer ruled on this in v2.2.244 ("ZERO HUMAN IN THE LOOP EVER")
+# and the kernel obeyed -- it stopped parking jobs for a person -- but
+# the MODEL could still set the state, and the dashboard still offered
+# a person a button.
+#
+# Live proof, 2026-12-01, on the operator's own Northwind Labs rounds:
+# BOTH rounds ended in ``awaiting_user_approval`` and both sat there
+# until a person carried them on by hand. The CEO is the decider, so
+# the CEO may not park a job for somebody else to decide -- and there
+# is no somebody else.
+#
+# The four outcomes above are the whole of a decider's vocabulary: the
+# work is done, it should not happen, it could not be done, or it is
+# being abandoned on purpose. A decider that wants more time keeps
+# working; it does not hand the job to a person.
 MODEL_SETTABLE_STATES: tuple[TaskState, ...] = (
     TaskState.DELIVERED,
     TaskState.DECLINED,
     TaskState.FAILED,
     TaskState.RETIRED,
-    TaskState.AWAITING_USER_APPROVAL,
 )
 
 # DELIVERED is on the ladder (it is the last rung) AND it is an

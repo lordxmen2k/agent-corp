@@ -5752,6 +5752,38 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
             "state": old.value,
             "refused": "phase_write",
         }
+    # v2.2.390. NO HUMAN DECIDES. THE CEO MAY NOT PARK A JOB FOR ONE.
+    #
+    # The tool no longer OFFERS this state -- it is out of
+    # ``MODEL_SETTABLE_STATES`` -- but a model can still name one, the
+    # way it can still name a phase. And before v2.2.390 it did: the
+    # CEO parked both of the operator's own Northwind Labs rounds in
+    # ``awaiting_user_approval``, and both sat there until a person
+    # carried them on by hand. That is a human in the loop, and the
+    # loop is empty.
+    #
+    # So the refusal names the way out, the way the phase refusal does:
+    # a refusal that names the options ends the turn; a refusal that
+    # only says "no" costs another one.
+    if new_state == TaskState.AWAITING_USER_APPROVAL:
+        ctx.bus.count_crutch("parked_for_a_human", task_id)
+        options = ", ".join(s.value for s in task_flow.MODEL_SETTABLE_STATES)
+        forwards = task_flow.forward_options(old)
+        return {
+            "error": (
+                f"task {task_id[:8]} may not be parked for a person. You are "
+                f"the decider: nobody waits for a human here, and nothing "
+                f"stops the completion of the work. Decide it yourself -- the "
+                f"outcome you may set is: {options}."
+                + (f" The task can still move forward to: "
+                   f"{', '.join(forwards)}." if forwards else "")
+                + " If you need more time, keep working: do NOT park the "
+                  "job, and do NOT call update_task again to park it."
+            ),
+            "task_id": task_id,
+            "state": old.value,
+            "refused": "parked_for_a_human",
+        }
     # v2.2.13: a task may only be delivered once QC has ruled on it.
     #
     # Live failure: the worker never received its subtask id (the
@@ -5926,28 +5958,23 @@ async def _update_task(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]
         task_id=t.id,
         company_id=ctx.company_id,
     ))
-    # v2.2.41: parking a task for a human is a first-class outcome.
+    # v2.2.390. THERE IS NO PATH FROM HERE TO A PARKED JOB.
     #
-    # The kernel used to leave a job that needed a human in whatever
-    # phase it happened to be in, ping the owner, and leave it there.
-    # The operator then had to call the company runtime's API by hand
-    # to release it -- the last mile of every escalated job was manual.
+    # v2.2.41 made parking a first-class outcome: the task moved to
+    # ``awaiting_user_approval``, the owner was told what to decide, and
+    # the dashboard offered the release button -- the last mile of every
+    # escalated job was a person.
     #
-    # Now the task PARKS in awaiting_user_approval, the owner is told
-    # what to decide, and the dashboard offers the release button.
-    if new_state == TaskState.AWAITING_USER_APPROVAL:
-        # v2.2.244. THE CEO DECIDES. NOT A PERSON.
-        await _ask_the_ceo(
-            ctx, task_id,
-            reason="a job was parked",
-            detail=note or "an agent parked this job for a decision.",
-            suggested_action=(
-                "This job was parked for a decision. You are the decider: "
-                "review it in the dashboard and direct what happens next. "
-                "Nobody is waiting for a person, and nothing stops the "
-                "completion of the work."
-            ),
-        )
+    # v2.2.244 put the decision in the CEO, a bot. v2.2.390 removed the
+    # parking itself: the CEO may not set the state -- the refusal
+    # above names the four outcomes it MAY set -- so this branch is
+    # unreachable. Dead code that asks a human to decide is exactly the
+    # thing this release is removing.
+    #
+    # A job that IS in that state (an old record, or the operator's own
+    # manual write) is judged like any other job: the auto-deliver
+    # watchdog ships it if its deliverable is ready (see ``bus.py``).
+    # Nothing waits for a person.
     return {"task_id": t.id, "state": new_state.value}
 
 

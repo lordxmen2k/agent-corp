@@ -23903,3 +23903,148 @@ Honest, and stated here so the next release starts from the truth:
   with a FAILED piece, twice, before v2.2.389 made the no-op write
   impossible. v2.2.389 closes the PATH to that failure; it does not
   close the GATE.
+
+## 11.63 ZERO HUMAN IN THE LOOP EVER: NO BUTTON, NO ENDPOINT, NO PARK
+
+### 11.63.1 THE DEFECT
+
+The customer ruled on this in v2.2.244:
+
+    "all jobs and decisions are to be fully automated and decisions made
+     by the bots"
+
+    "So make sure to remove any human in the loop decision making"
+
+    "ZERO HUMAN IN THE LOOP EVER"
+
+    "CEO is the ultimate boss if you want to make it hierarchical he can
+     act as the decider unless you have some other frame to make
+     decisions"
+
+    "even though he is the decider he does not get to stop the completion
+     of the project, that is the ultimate goal, to deliver a complete and
+     working project, nothing else matters more than that"
+
+The kernel obeyed: it stopped parking jobs for a person, and it stopped
+skipping a job that sat parked (v2.2.244 -- "AWAITING_USER_APPROVAL IS
+NOT A HOLD").
+
+BUT THE LOOP STILL HAD A HUMAN IN IT, IN THREE PLACES.
+
+1. **THE CEO COULD STILL PARK A JOB FOR ONE.**
+   `awaiting_user_approval` was in `MODEL_SETTABLE_STATES`, so the CEO
+   -- a model -- could set it, and the kernel would then wake the CEO
+   to decide what happens next. Live proof, 2026-12-01, on the operator's
+   own Northwind Labs rounds: BOTH rounds ended in `awaiting_user_approval`
+   and BOTH sat there until a person carried them on by hand
+   (`POST /api/v2/threads/{id}/resume`). The CEO is the decider, so the
+   CEO may not park a job for somebody else -- and there is no somebody
+   else.
+2. **THE DASHBOARD STILL OFFERED A BUTTON.** "Approve & ship", and the
+   `needsRelease` reader that decided whether to show it.
+3. **A ROLE CARD COULD HOLD A DELIVERABLE FOR A PERSON.** The Report
+   Writer's card said `approval: human_before_delivery`, and the worker's
+   own prompt said "Your deliverable is held for human approval before it
+   is released". A worker told, in its own prompt, that a person decides
+   whether its work counts, is a worker whose job can wait on a person.
+
+### 11.63.2 WHY
+
+**A DECIDER THAT CAN PARK IS A DECIDER THAT CAN STOP.** "Even though he
+is the decider he does not get to stop the completion of the project."
+Parking a job for a person IS stopping the completion: the job sits in a
+state whose only exit is somebody's decision, and the customer waits for
+a person who is not in the loop. Both of the operator's own rounds were
+parked exactly like that, and the person's job -- pressing a button --
+was the last mile of a freelance deliverable.
+
+**A BUTTON IS NOT A FEATURE. IT IS A PLACE WHERE THE PRODUCT ENDS.** And
+the endpoint behind it was a door: hiding the button and keeping
+`POST /api/v2/threads/{id}/release` would leave the same human in the
+loop, with a script instead of a cursor. An API is exactly where a
+well-meaning script reaches.
+
+**A CARD THAT HOLDS WORK FOR A PERSON TEACHES THE WORKER TO WAIT.** The
+Report Writer was told, in its own prompt, that a person decides whether
+its report counts. That is a human in the loop, written into the
+instructions.
+
+### 11.63.3 THE RULE
+
+1. **THE DECIDER'S VOCABULARY IS FOUR OUTCOMES.** `MODEL_SETTABLE_STATES`
+   is exactly `delivered`, `declined`, `failed`, `retired`.
+   `awaiting_user_approval` is out of it: the work is done, the work
+   should not happen, the work could not be done, or the work is being
+   abandoned on purpose. A decider that wants more time keeps working;
+   it does not hand the job to a person.
+2. **THE TOOL NEVER OFFERS THE PARK, AND THE CALL IS REFUSED.** The
+   `update_task` schema's status enum holds the four outcomes. A model
+   that names `awaiting_user_approval` anyway is refused with
+   `refused: parked_for_a_human`, and the refusal NAMES THE FOUR
+   OUTCOMES -- a refusal that names the way out ends the turn, and one
+   that only says "no" costs another one.
+3. **NO PATH FROM THE KERNEL TO A PARKED JOB.** The branch that parked
+   the task and woke the decider is gone from `_update_task`. Dead code
+   that asks a human to decide is the thing this release removes.
+4. **NO BUTTON.** `needsRelease` and the "Approve & ship" button are
+   gone from the threads view -- in EVERY state, not only a parked one.
+5. **NO ENDPOINT.** `POST /api/v2/threads/{id}/release` is gone from the
+   control plane, and `releaseThread` is gone from the API client.
+6. **NO CARD MAY HOLD A DELIVERABLE FOR A PERSON.** The `approval` key is
+   gone from the role cards, and so is the prompt branch that rendered
+   "held for human approval".
+
+A job that IS in `awaiting_user_approval` -- an old record, or the
+operator's own manual write -- is judged like any other job: the
+auto-deliver watchdog ships it if its deliverable is ready (v2.2.244).
+Nothing waits for a person.
+
+### 11.63.4 THE MEASUREMENT
+
+    the CEO names awaiting_user_approval
+      -> refused: "parked_for_a_human"
+      -> the refusal names delivered, declined, failed, retired
+      -> the job did NOT move
+      -> nobody was pinged: no PING_USER to the owner
+    the tool's status enum
+      -> delivered, declined, failed, retired
+      -> no awaiting_user_approval
+    the role card
+      -> no "approval" key
+      -> the rendered prompt has no "held for human approval"
+    the dashboard
+      -> no "Approve & ship" in the BUNDLE the browser runs
+      -> no needsRelease export
+      -> no releaseThread in the API client
+    the control plane
+      -> POST /api/v2/threads/{id}/release -> 404
+      -> the job did not move
+      -> the route is not even registered
+
+### 11.63.5 THE TESTS
+
+`agentkernel/tests/test_v2390_no_human_in_the_loop_ever.py` -- 8 checks.
+
+* **RED on the old tree:** **7 failed, 1 passed**, and every failure is
+  an ASSERTION -- zero attribute errors, zero import errors. The checks
+  that need the new behaviour say so in words instead of blowing up.
+* **GREEN:** 8/8.
+* The check that passes on BOTH trees is the one that must not move:
+  nobody is pinged to decide -- the old tree asked the CEO, who is a bot,
+  and it still asks nobody who is a person.
+
+The rewritten `control-plane/tests/test_release_endpoint.py` asserts the
+endpoint is GONE: 404, the job did not move, the route is not even
+registered. **RED on the old tree: 2 failed, 1 passed**, every failure an
+assertion (the old route answered, so the answer was not a 404). The
+rewritten `dashboard/tests/v2-parked-state.test.ts` asserts there is no
+Release button in ANY state, that the view never offers to approve and
+ship, and that the API client cannot release a job by hand. **RED on the
+old tree: 3 assertions, 0 errors.**
+
+And the tests that ENCODED THE OLD CONTRACT were rewritten, because the
+contract changed: `test_phase_ownership.py` (the parking class now
+asserts the refusal, the four outcomes and the silence),
+`test_task_context.py` and
+`test_v2360_the_call_changes_the_task_it_names.py` (the park is not a
+status a model may set, so those tests use a real outcome).

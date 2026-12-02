@@ -1,33 +1,40 @@
-"""Tests for releasing a job that is waiting for a human.
+"""THE RELEASE ENDPOINT IS GONE (v2.2.390).
 
-v2.1.5. A job can end up parked in ``awaiting_user_approval`` -- the
-Report Writer's card needs sign-off, or the quality-budget gate
-escalates it -- and releasing one used to mean calling the company
-runtime's API by hand. That is exactly the kind of thing an operator
-should never have to know.
+``POST /api/v2/threads/{id}/release`` was the operator's override: the
+dashboard's "Approve & ship" button called it, and it moved a job out of
+``awaiting_user_approval`` by hand.
 
-``POST /api/v2/threads/{id}/release`` does it: it resolves the legacy
-binding, asks the company runtime to move the task, and mirrors the
-state back onto the thread so the dashboard follows.
+The customer ruled on this in v2.2.244::
 
-The interesting part is that it is an OPERATOR OVERRIDE. It uses the
-company runtime's own force=True transition, so it may move a task
-out of a terminal state -- that is the point. What it must NOT do is
-paper over a missing binding or a dead runtime: those have to be
-errors, not a silent no-op.
+    "all jobs and decisions are to be fully automated and decisions made
+     by the bots"
 
-The tests below use a REAL local HTTP server standing in for the
-company runtime, because the shape of the request and the response
-are the contract.
+    "ZERO HUMAN IN THE LOOP EVER"
+
+    "CEO is the ultimate boss ... even though he is the decider he does
+     not get to stop the completion of the project"
+
+The kernel obeyed -- it stopped parking jobs for a person -- but the
+dashboard kept offering a person a button, and this endpoint kept
+answering it.
+
+Live proof, 2026-12-01, on the operator's own Northwind Labs rounds:
+BOTH rounds ended in ``awaiting_user_approval`` and both sat there until
+a person carried them on by hand. The button was the last mile of a
+human in the loop.
+
+So the endpoint is gone WITH the button. Hiding a button and leaving the
+door open is the same product twice: an API is exactly where a
+well-meaning script would reach for it.
+
+These tests fail on the old tree: there, the endpoint answers 200 and
+ships a job by hand.
 """
-
 import json
 import os
 import sys
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -39,36 +46,16 @@ LEGACY_ID = "co-release"
 TASK_ID = "task-release-1"
 THREAD_ID = "thread-release-1"
 
-
-class _FakeCompanyRuntime(BaseHTTPRequestHandler):
-    """Stands in for the company runtime's task-state endpoint."""
-
-    calls: list[dict] = []
-    status = 200
-    body: dict = {}
-
-    def do_POST(self) -> None:  # noqa: N802 -- BaseHTTPRequestHandler
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length else b"{}"
-        try:
-            payload = json.loads(raw.decode("utf-8", "replace"))
-        except Exception:  # noqa: BLE001
-            payload = {"_raw": raw.decode("utf-8", "replace")}
-        type(self).calls.append({"path": self.path, "payload": payload})
-        data = json.dumps(type(self).body or {
-            "task_id": TASK_ID, "from": "awaiting_user_approval",
-            "to": "delivered", "by": "kernel"}).encode()
-        self.send_response(type(self).status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_message(self, *args) -> None:  # noqa: ANN002
-        pass
+#: The key this test presents. The control plane's API is behind the
+#: operator's key, and a 404 has to mean "there is no such route" --
+#: not "you did not authenticate". So the test authenticates and then
+#: asks for the route.
+API_KEY = "s3cret-key"
 
 
-class TestReleaseEndpoint(unittest.TestCase):
+class TestTheReleaseEndpointIsGone(unittest.TestCase):
+    """NO HUMAN RELEASES A JOB. THE CEO DOES."""
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -86,24 +73,20 @@ class TestReleaseEndpoint(unittest.TestCase):
 
         os.environ["AGENT_CORP_DATA"] = str(data)
         os.environ["AGENT_CORP_BOT_DB"] = str(data / "bot.sqlite")
+        cls._old_key = os.environ.get("AGENT_CORP_API_KEY")
+        os.environ["AGENT_CORP_API_KEY"] = API_KEY
         import app.bot_models as bm
         bm._bot_engine = None
         bm._bot_SessionLocal = None
         get_bot_engine()
-
-        cls.server = HTTPServer(("127.0.0.1", 0), _FakeCompanyRuntime)
-        cls.port = cls.server.server_address[1]
-        cls.thread = threading.Thread(target=cls.server.serve_forever,
-                                      daemon=True)
-        cls.thread.start()
 
         import app.db as db
         with db.make_session() as s:
             s.add(db.Company(
                 id=LEGACY_ID, name="fake",
                 volume_path=str(company), network_alias=LEGACY_ID,
-                base_url=f"http://127.0.0.1:{cls.port}",
-                container_port=cls.port, status="running"))
+                base_url="http://127.0.0.1:9",
+                container_port=9, status="running"))
             s.commit()
 
         with get_bot_session() as s:
@@ -112,16 +95,16 @@ class TestReleaseEndpoint(unittest.TestCase):
                 assigned_bots=[f"legacy:{LEGACY_ID}"],
                 legacy_job_id=TASK_ID, state="awaiting_user",
             ))
-            s.add(Thread(id="thread-orphan", title="no job", brief="",
-                         assigned_bots=[], state="open"))
             s.commit()
 
     @classmethod
     def tearDownClass(cls) -> None:
-        cls.server.shutdown()
-        cls.server.server_close()
         os.environ.pop("AGENT_CORP_DATA", None)
         os.environ.pop("AGENT_CORP_BOT_DB", None)
+        if getattr(cls, "_old_key", None) is None:
+            os.environ.pop("AGENT_CORP_API_KEY", None)
+        else:
+            os.environ["AGENT_CORP_API_KEY"] = cls._old_key
         import app.bot_models as bm
         import app.db as db
         for mod in (bm, db):
@@ -134,71 +117,49 @@ class TestReleaseEndpoint(unittest.TestCase):
             setattr(mod, "_bot_SessionLocal", None)
         cls.tmp.cleanup()
 
-    def setUp(self) -> None:
-        _FakeCompanyRuntime.calls = []
-        _FakeCompanyRuntime.status = 200
-        _FakeCompanyRuntime.body = {}
-
-    def _release(self, thread_id: str, **body):
+    def _client(self):
         from fastapi.testclient import TestClient
         from app.main import app
-        client = TestClient(app)
-        with get_bot_session() as s:
-            s.query(Thread).filter_by(id=thread_id).first()
-        return client.post(f"/api/v2/threads/{thread_id}/release", json=body)
+        return TestClient(app)
 
-    def test_it_asks_the_company_runtime_to_move_the_task(self) -> None:
-        r = self._release(THREAD_ID, state="delivered")
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(len(_FakeCompanyRuntime.calls), 1)
-        call = _FakeCompanyRuntime.calls[0]
-        self.assertEqual(call["path"], f"/api/tasks/{TASK_ID}/state")
-        self.assertEqual(call["payload"]["state"], "delivered")
+    def test_there_is_no_release_endpoint(self) -> None:
+        """THE RULE. A person may not release a job.
 
-    def test_it_reports_what_it_did(self) -> None:
-        r = self._release(THREAD_ID, state="delivered")
-        data = r.json()
-        self.assertTrue(data["released"])
-        self.assertEqual(data["thread_id"], THREAD_ID)
-        self.assertEqual(data["legacy_task_id"], TASK_ID)
+        The request is AUTHENTICATED on purpose: a 404 then means "no
+        such route", not "you did not present the key". A 401 would be
+        the key wall and would say nothing about the route.
+        """
+        client = self._client()
+        r = client.post(f"/api/v2/threads/{THREAD_ID}/release",
+                        json={"state": "delivered"},
+                        headers={"X-API-Key": API_KEY})
+        self.assertEqual(
+            r.status_code, 404,
+            "the release endpoint still answers: a person can ship a job by "
+            "hand, which is a human in the loop. The status was %s"
+            % (r.status_code,))
 
-    def test_the_thread_follows_the_task(self) -> None:
-        self._release(THREAD_ID, state="delivered")
-        with get_bot_session() as s:
-            row = s.query(Thread).filter_by(id=THREAD_ID).first()
-            self.assertEqual(row.state, "done")
-
-    def test_a_decline_follows_too(self) -> None:
-        self._release(THREAD_ID, state="declined")
+    def test_the_job_was_not_moved(self) -> None:
+        """THE CONSEQUENCE. Nothing changed when the button was pressed."""
+        client = self._client()
+        client.post(f"/api/v2/threads/{THREAD_ID}/release",
+                    json={"state": "delivered"})
         with get_bot_session() as s:
             row = s.query(Thread).filter_by(id=THREAD_ID).first()
-            self.assertEqual(row.state, "failed")
+            self.assertNotEqual(
+                row.state, "done",
+                "the job was shipped by a person: the CEO is the decider")
 
-    def test_the_note_reaches_the_company_runtime(self) -> None:
-        self._release(THREAD_ID, state="delivered", note="looks good")
-        self.assertEqual(_FakeCompanyRuntime.calls[0]["payload"].get("note"),
-                         "looks good")
-
-    def test_a_thread_with_no_legacy_job_is_an_error(self) -> None:
-        """Not a silent no-op. The operator pressed a button and nothing
-        happened -- they have to be told."""
-        r = self._release("thread-orphan", state="delivered")
-        self.assertEqual(r.status_code, 409)
-        self.assertEqual(_FakeCompanyRuntime.calls, [])
-
-    def test_an_unknown_thread_is_a_404(self) -> None:
-        r = self._release("thread-does-not-exist", state="delivered")
-        self.assertEqual(r.status_code, 404)
-
-    def test_a_dead_company_runtime_is_reported(self) -> None:
-        _FakeCompanyRuntime.status = 500
-        _FakeCompanyRuntime.body = {"error": "boom"}
-        r = self._release(THREAD_ID, state="delivered")
-        self.assertGreaterEqual(r.status_code, 400)
-        # The thread must NOT be marked done when the task did not move.
-        with get_bot_session() as s:
-            row = s.query(Thread).filter_by(id=THREAD_ID).first()
-            self.assertNotEqual(row.state, "done")
+    def test_the_route_is_not_even_registered(self) -> None:
+        """THE SOURCE. The route is gone, not merely refused."""
+        source = (Path(__file__).resolve().parents[1] / "app" / "v2_api.py"
+                  ).read_text(encoding="utf-8")
+        self.assertNotIn(
+            '@router.post("/threads/{thread_id}/release")', source,
+            "the release route is still registered")
+        self.assertNotIn(
+            "async def release_thread(", source,
+            "the release endpoint is still there")
 
 
 if __name__ == "__main__":

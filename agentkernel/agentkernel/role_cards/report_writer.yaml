@@ -19,7 +19,6 @@ deliverable_standard: >
   Issues are flagged for a human accountant, not answered. No field is
   left as a template slot such as [TOTAL] or [PERIOD].
 tools: [read_file, send_message, update_task, write_file, npm_lockfile]
-approval: human_before_delivery
 thinking: false
 guidance: |
   - Every dollar figure must trace to the reconciliation file.

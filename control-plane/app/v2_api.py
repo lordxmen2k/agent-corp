@@ -50,12 +50,15 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote as _url_quote
 
-# v2.2.94: this module had NO logger, and ``release_thread`` used one
+# v2.2.94: this module had NO logger, and the release path used one
 # (``log.warning(...)``) on the path where the thread's mirror update
 # fails. That was a NameError, not a warning: the release had already
 # SUCCEEDED against the company runtime, and then the bookkeeping
 # failure turned the whole endpoint into a 500 -- telling the operator
 # that the release failed when it did not.
+#
+# v2.2.390: that release endpoint is GONE (zero human in the loop ever),
+# and the logger it needed is used by every endpoint that follows.
 log = logging.getLogger("agent-corp.v2")
 
 # v2.2.276: THE QUALITY BAR -- the score a job's work has to reach.
@@ -1010,96 +1013,21 @@ def thread_activity_status(thread_id: str, request: Request = None):
     return thread_activity(thread_id)
 
 
-@router.post("/threads/{thread_id}/release")
-async def release_thread(thread_id: str, request: Request = None,
-                         body: dict[str, Any] | None = None):
-    """Release a job that is waiting for a human to sign it off.
-
-    A job can end up in ``awaiting_user_approval`` -- the Report
-    Writer's card requires a human to release the final report, and the
-    quality-budget gate parks a job that needed too many kernel
-    interventions. Until now, releasing one meant calling the company
-    runtime's API by hand, which is not a thing an operator should have
-    to know.
-
-    This is the operator's explicit override, so it uses the same
-    ``force=True`` transition the company's own release path uses.
-
-    Scoped (v2.1.31): a customer may release their own job."""
-    from app.db import Company, make_session
-    from app.thread_activity import resolve_legacy_binding
-
-    body = body or {}
-    target_state = (body.get("state") or "delivered").strip()
-    note = (body.get("note")
-            or "released by the operator from the dashboard").strip()
-
-    with get_bot_session() as s:
-        principal = tenancy.resolve_principal(request)
-        t = tenancy.get_scoped_thread(s, thread_id, principal)
-        thread_state = t.state
-        recorded = (getattr(t, "legacy_job_id", "") or "").strip()
-
-    # v2.2.145: a job PARKED on the provider's plan limit is not
-    # releasable.
-    #
-    # It is waiting for the provider's window to reset, and the kernel
-    # resumes it by itself. Releasing it would ship whatever happened
-    # to be in the job folder -- a job with no deliverable, signed off
-    # as if it had one. The dashboard hides the button; this is the
-    # same rule at the API, because an API is exactly where a
-    # well-meaning script would reach for it.
-    if (thread_state or "").strip() == "parked":
-        raise HTTPException(
-            409,
-            "this job is parked on the provider's plan limit; it resumes "
-            "by itself when the provider answers again",
-        )
-
-    legacy_id, task_id = resolve_legacy_binding(thread_id)
-    task_id = task_id or recorded
-    if not legacy_id or not task_id:
-        raise HTTPException(409, "this thread has no legacy job to release")
-
-    with make_session() as s:
-        legacy = s.query(Company).filter_by(id=legacy_id).first()
-        if not legacy:
-            raise HTTPException(404, "company not found")
-        base = (legacy.base_url
-                or f"http://localhost:{legacy.container_port}").rstrip("/")
-
-    import httpx
-    url = f"{base}/api/tasks/{task_id}/state"
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            r = await client.post(url, json={"state": target_state,
-                                             "note": note})
-    except Exception as e:
-        raise HTTPException(502, f"company runtime unreachable: {e}")
-    if r.status_code >= 400:
-        raise HTTPException(r.status_code, r.text)
-
-    # The thread mirrors the legacy task's state, so it has to follow.
-    mapped = {"delivered": "done", "declined": "failed",
-              "retired": "done", "failed": "failed"}.get(target_state)
-    if mapped:
-        try:
-            with make_bot_session() as bs:
-                row = bs.query(Thread).filter_by(id=thread_id).first()
-                if row is not None:
-                    row.state = mapped
-                    row.updated_at = datetime.now().timestamp()
-                    bs.commit()
-        except Exception as e:  # noqa: BLE001
-            log.warning("release_thread: could not update the thread state: %s", e)
-
-    return {
-        "thread_id": thread_id,
-        "legacy_task_id": task_id,
-        "from": thread_state,
-        "to": target_state,
-        "released": True,
-    }
+# v2.2.390. POST /threads/{thread_id}/release IS GONE.
+#
+# It was the operator's override: the button said "Approve & ship", and
+# this was what it called. Zero human in the loop ever (v2.2.244) -- the
+# CEO is the decider, so there is nothing for a person to release, and
+# a job in ``awaiting_user_approval`` is a job the kernel still owns.
+#
+# Live proof, 2026-12-01: both of the operator's own Northwind Labs
+# rounds ended in ``awaiting_user_approval`` and both sat there until a
+# person carried them on by hand. The button was the last mile of a
+# human in the loop, and the endpoint was where a well-meaning script
+# would have reached for it.
+#
+# The endpoint is gone WITH the button, because hiding a button and
+# leaving the door open is the same product twice.
 
 
 @router.get("/threads/{thread_id}/changes")

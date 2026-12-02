@@ -21,10 +21,12 @@ So the contract is now split in the kernel, not in a prompt:
 * a refusal that NAMES the legal options, because a refusal that only
   says "no" is a loop and a refusal that names the way out is not.
 
-The same change closes the human-approval gap: parking a job in
-``awaiting_user_approval`` now pings the owner, and the auto-deliver
-watchdog leaves a parked job alone -- so "waiting for a human" means
-it, and the dashboard can offer the release button.
+The same change closed the human-approval gap -- and v2.2.390 closed
+it for good. Parking a job in ``awaiting_user_approval`` used to ping
+the owner and leave the job alone; v2.2.244 made the CEO the decider;
+v2.2.390 stops the parking altogether: a decider that hands the job to
+a person has put a human back in the loop, and the loop is empty. The
+four outcomes are the whole of a decider's vocabulary.
 
 The rules these tests pin down:
 
@@ -189,7 +191,11 @@ class TestAModelNamingAPhase(unittest.TestCase):
         msg = self.h.update("quoted")["error"]
         self.assertIn("in_progress", msg)          # where it is
         self.assertIn("delivered", msg)            # what it may set
-        self.assertIn("awaiting_user_approval", msg)
+        self.assertIn("declined", msg)             # what it may set
+        self.assertIn("failed", msg)               # what it may set
+        self.assertIn("retired", msg)              # what it may set
+        self.assertNotIn("awaiting_user_approval", msg,
+                         "a human is still in the decider's vocabulary")
         self.assertIn("qc_review", msg)            # where it may still go
         self.assertIn("Do NOT call update_task again", msg)
 
@@ -245,7 +251,17 @@ class TestTheOutcomesStillWork(unittest.TestCase):
 
 
 class TestParkingForAHuman(unittest.TestCase):
-    """The last mile has to reach the operator."""
+    """NOBODY WAITS FOR A PERSON. (v2.2.390)
+
+    v2.2.41: parking a job pinged the owner and the dashboard offered
+    a release button -- the last mile of a human in the loop.
+
+    v2.2.244: the CEO became the decider, and a bot.
+
+    v2.2.390: the CEO may not park a job AT ALL. A decider who hands
+    the job to a person has put a human back into the loop, and the
+    loop is empty. The four outcomes are the whole vocabulary.
+    """
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -255,42 +271,45 @@ class TestParkingForAHuman(unittest.TestCase):
         self.h.bus.close()
         self.tmp.cleanup()
 
-    def test_parking_pings_the_owner(self) -> None:
+    def test_parking_is_refused(self) -> None:
+        """THE RULE. The job does not go into a state a person owns."""
         self.h.task.transition(TaskState.IN_PROGRESS, by="kernel")
         self.h.store.save(self.h.task)
         out = self.h.update("awaiting_user_approval")
-        self.assertNotIn("error", out)
+        self.assertIn("error", out,
+                      "the job was parked for a person: %r" % (out,))
+        self.assertEqual("parked_for_a_human", out.get("refused"),
+                         "the refusal must name itself: %r" % (out,))
         self.assertEqual(self.h.store.get(self.h.task.id).state,
-                         TaskState.AWAITING_USER_APPROVAL)
+                         TaskState.IN_PROGRESS,
+                         "the job was parked for a person")
 
-        msgs = self.h.drain(self.h.ceo_q)
-        asked = [m for m in msgs if m.kind == MessageKind.REQUEST]
-        self.assertTrue(asked, "the CEO must be told a job needs a decision")
-        self.assertEqual(asked[-1].body.get("reason"), "a job was parked")
-        self.assertEqual(
-            [], [m for m in self.h.drain(self.h.owner_q)
-                 if m.kind == MessageKind.PING_USER],
-            "a person was asked to decide")
+    def test_the_refusal_names_the_outcomes(self) -> None:
+        """A refusal that names the way out ends the turn."""
+        self.h.task.transition(TaskState.IN_PROGRESS, by="kernel")
+        self.h.store.save(self.h.task)
+        msg = self.h.update("awaiting_user_approval")["error"]
+        for option in ("delivered", "declined", "failed", "retired"):
+            self.assertIn(option, msg,
+                          "the refusal must name the outcomes the decider may "
+                          "set: %r" % (msg,))
+        self.assertNotIn("awaiting_user_approval", msg,
+                         "the refusal offers the park it just refused")
 
-    def test_parking_is_published_to_the_owner_inbox(self) -> None:
-        """The same ping, read off the bus instead of the queue.
-
-        The queue drain lives in ``_Harness.drain``; this test exists
-        so the ping is also checked against the audit log the dashboard
-        reads -- a ping that is not logged is a ping the operator never
-        sees.
-        """
+    def test_nobody_is_asked_to_decide(self) -> None:
+        """No ping to a person, and no request to release a parked job."""
         self.h.task.transition(TaskState.IN_PROGRESS, by="kernel")
         self.h.store.save(self.h.task)
         self.h.update("awaiting_user_approval")
-        msgs = self.h.drain(self.h.ceo_q)
-        asked = [m for m in msgs if m.kind == MessageKind.REQUEST]
-        self.assertTrue(asked)
-        self.assertEqual(asked[-1].body.get("reason"), "a job was parked")
         self.assertEqual(
             [], [m for m in self.h.drain(self.h.owner_q)
                  if m.kind == MessageKind.PING_USER],
             "a person was asked to decide")
+        self.assertEqual(
+            [], [m for m in self.h.drain(self.h.ceo_q)
+                 if m.kind == MessageKind.REQUEST
+                 and m.body.get("reason") == "a job was parked"],
+            "the job was parked for somebody to release it")
 
     def test_the_watchdog_leaves_a_parked_job_alone(self) -> None:
         """A job parked for a human must NOT be auto-delivered.

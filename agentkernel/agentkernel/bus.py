@@ -5427,6 +5427,12 @@ class MessageBus:
             "submit_plan_task_id_filled_in": 0,
             "backward_phase_blocked": 0,     # model tried to drag a task back down the phase ladder
             "phase_write_refused": 0,        # a model tried to set a kernel-owned phase
+            # v2.2.390: a model tried to PARK a job for a person to decide.
+            # The CEO is the decider and nobody waits for a human, so the
+            # park is refused and the decider is told the outcomes it may
+            # set instead. REGISTERED here: an unregistered counter is
+            # dropped on every restart, so the count would silently reset.
+            "parked_for_a_human": 0,
             "stall_recovery_gave_up": 0,     # the watchdog gave up on a job with no progress
             "stale_task_id_corrected": 0,    # a non-CEO role named a finished task instead of the current one
             "duplicate_qc_verdict_blocked": 0,  # QC re-ruled on an unchanged deliverable

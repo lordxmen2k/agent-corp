@@ -154,27 +154,14 @@ function listHumanLabel(thread: Thread, live: any | null): { label: string; tone
 }
 
 /**
- * Whether this job is waiting for the CUSTOMER to release it.
+ * v2.2.390. `needsRelease` IS GONE.
  *
- * v2.2.145: a job PARKED on the provider's plan limit is never one of
- * them. The provider is out of quota, so there is no deliverable to
- * ship -- a Release button there would ship an empty job, and the
- * customer has nothing to decide. The kernel resumes a parked job by
- * itself when the provider's window resets.
- *
- * A job parked waiting for a HUMAN is a different thing entirely:
- * there the customer really does have to decide, so the button stays.
+ * It answered "is this job waiting for the CUSTOMER to release it?", and
+ * the button it guarded said "Approve & ship". Zero human in the loop
+ * ever (v2.2.244): the CEO is the decider, so there is no release for a
+ * person to give, and a job in `awaiting_user_approval` is a job the
+ * kernel still owns.
  */
-export function needsRelease(thread: Thread, live: any | null): boolean {
-  const parked =
-    thread.state === "parked" ||
-    (!!live && String(live.state || "") === "parked");
-  if (parked) return false;
-  return (
-    thread.state === "awaiting_user" ||
-    !!(live && /awaiting_user_approval/.test(String(live.state || "")))
-  );
-}
 
 /**
  * THE ORDER OF THE JOB LIST: BY DATE AND TIME, NEWEST FIRST.
@@ -936,7 +923,6 @@ export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced
   const [err, setErr] = useState<string | null>(null);
   const [crewCount, setCrewCount] = useState(0);
   const [pinned, setPinned] = useState(!!thread.pinned);
-  const [releasing, setReleasing] = useState(false);
   const [resuming, setResuming] = useState(false);
 
   const bot_ = bots.find((b) => thread.assigned_bots.includes(b.id));
@@ -949,11 +935,20 @@ export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced
   // to work from.
   const contractParts = splitContract(briefParts.brief);
 
-  // A job can be parked waiting for a human: the Report Writer's card
-  // requires sign-off, or the quality-budget gate refused to ship it
-  // unattended. Releasing it used to mean calling the company
-  // runtime's API by hand.
-  const showRelease = needsRelease(thread, live);
+  // v2.2.390. THERE IS NO "APPROVE & SHIP" BUTTON.
+  //
+  // The customer ruled on this in v2.2.244 ("ZERO HUMAN IN THE LOOP
+  // EVER") and the kernel obeyed -- it stopped parking jobs for a
+  // person. The dashboard did not: it still offered a person a button
+  // to decide, and the button was the last mile of a human in the
+  // loop.
+  //
+  // Live proof, 2026-12-01: both of the operator's own Northwind Labs
+  // rounds ended in "awaiting_user_approval" and both sat there until a
+  // person carried them on by hand. The CEO is the decider, so there
+  // is nothing for a person to decide and nothing for them to press.
+  //
+  // So the button is gone, and the endpoint it called is gone with it.
 
   // v2.2.210. A job that STOPPED can be carried on.
   //
@@ -1026,19 +1021,6 @@ export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced
       setErr(String(e));
     } finally {
       setResuming(false);
-    }
-  };
-
-  const release = async () => {
-    setReleasing(true);
-    setErr(null);
-    try {
-      await api.releaseThread(thread.id, { state: "delivered" });
-      await refresh();
-    } catch (e: any) {
-      setErr(String(e));
-    } finally {
-      setReleasing(false);
     }
   };
 
@@ -1297,16 +1279,6 @@ export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced
             title="Carry on with this job — the brief, the files and the reviewer's notes all stay"
           >
             {resuming ? "Carrying on…" : "Carry on with this job"}
-          </button>
-        )}
-        {showRelease && (
-          <button
-            disabled={releasing}
-            onClick={release}
-            className="px-4 py-2 rounded-md bg-amber text-bg font-medium text-sm hover:bg-amber/90 disabled:opacity-50"
-            title="Approve this job and ship it"
-          >
-            {releasing ? "Releasing…" : "Approve & ship"}
           </button>
         )}
         {!live?.legacy_job_id && (

@@ -98,12 +98,18 @@ class _Harness(unittest.TestCase):
 class TestTheCallChangesTheTaskItNames(_Harness):
     """THE RULE."""
 
-    def test_a_park_of_another_task_parks_that_task(self) -> None:
+    # v2.2.390. The status these calls carry is "failed" -- an OUTCOME
+    # the decider may set -- and not the parking state. Parking a job
+    # for a person is refused now (the CEO may not hand the job away),
+    # and a test about "the call changes the task it names" must use a
+    # call the kernel ACCEPTS.
+
+    def test_an_outcome_on_another_task_changes_that_task(self) -> None:
         """THE RULE. The call named the other job, so the other job changed."""
-        out = self._call(self.other.id, "awaiting_user_approval")
+        out = self._call(self.other.id, "failed")
         self.assertNotIn("error", out, "the call was refused: %r" % (out,))
         self.assertEqual(
-            self._state(self.other.id), "awaiting_user_approval",
+            self._state(self.other.id), "failed",
             "the task the call NAMED was not the one that changed")
         self.assertEqual(
             self._state(self.live.id), "submitted",
@@ -111,7 +117,7 @@ class TestTheCallChangesTheTaskItNames(_Harness):
 
     def test_the_current_job_is_untouched_by_a_call_that_named_another(self) -> None:
         """THE LIVE PROOF. The record must not carry another job's state."""
-        self._call(self.other.id, "awaiting_user_approval")
+        self._call(self.other.id, "failed")
         live = self.store.get(self.live.id)
         notes = " ".join(str(n.get("text") or "") for n in (live.notes or []))
         self.assertEqual(live.state, TaskState.SUBMITTED,
@@ -121,7 +127,7 @@ class TestTheCallChangesTheTaskItNames(_Harness):
 
     def test_a_call_that_names_no_task_is_refused(self) -> None:
         """THE RULE. There is no job to change, so nothing is changed."""
-        out = self._call("not-a-task", "awaiting_user_approval")
+        out = self._call("not-a-task", "failed")
         self.assertIn("error", out,
                       "a call naming a task that is not there was accepted: %r"
                       % (out,))
@@ -133,7 +139,7 @@ class TestTheCallChangesTheTaskItNames(_Harness):
 
     def test_the_refusal_names_the_way_out(self) -> None:
         """A refusal that names the way out ends the loop."""
-        out = self._call("not-a-task", "awaiting_user_approval")
+        out = self._call("not-a-task", "failed")
         text = str(out.get("error") or "")
         self.assertIn(self.live.id[:8], text,
                       "the refusal does not name the job the CEO is on: %r"
@@ -157,14 +163,14 @@ class TestTheCallChangesTheTaskItNames(_Harness):
 
     def test_naming_the_current_task_is_unchanged(self) -> None:
         """THE OLD CASE STILL WORKS. The current job changes."""
-        out = self._call(self.live.id, "awaiting_user_approval")
+        out = self._call(self.live.id, "failed")
         self.assertNotIn("error", out, "the call was refused: %r" % (out,))
-        self.assertEqual(self._state(self.live.id), "awaiting_user_approval")
+        self.assertEqual(self._state(self.live.id), "failed")
 
     def test_the_counters_are_counted(self) -> None:
         """The behaviour is counted, so it survives a restart."""
-        self._call(self.other.id, "awaiting_user_approval")
-        self._call("not-a-task", "awaiting_user_approval")
+        self._call(self.other.id, "failed")
+        self._call("not-a-task", "failed")
         counters = self.bus.crutch_counters
         self.assertEqual(counters.get("ceo_task_id_named_another", 0), 1,
                          "the call that named another task was not counted")

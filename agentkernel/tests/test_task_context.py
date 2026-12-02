@@ -300,7 +300,10 @@ class TestBackwardPhaseIsRefused(unittest.TestCase):
         msg = out["error"]
         self.assertIn("in_progress", msg)
         self.assertIn("delivered", msg)
-        self.assertIn("awaiting_user_approval", msg)
+        self.assertIn("declined", msg)
+        self.assertIn("retired", msg)
+        self.assertNotIn("awaiting_user_approval", msg,
+                         "a human is still in the decider's vocabulary")
         self.assertIn("Do NOT call update_task again", msg)
 
 
