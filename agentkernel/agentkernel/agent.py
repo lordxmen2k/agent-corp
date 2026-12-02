@@ -7311,11 +7311,41 @@ class Agent:
                         "deliverable_previous_content")
         probe = {k: ("" if k in content_keys else v) for k, v in body.items()}
         overhead = len(json.dumps(probe, ensure_ascii=False, default=str))
-        room = max(0, limit - _history_chars(others) - overhead - 400)
         new_body = dict(body)
         # 1. THE FILE UNDER REVIEW GETS THE ROOM.
         content = body.get("deliverable_content")
         if isinstance(content, str) and content:
+            # v2.2.391. THE HISTORY GIVES WAY, NOT THE FILE.
+            #
+            # The room was the window MINUS the history, so a reviewer
+            # that had been in the job a long time left the file under
+            # review with NOTHING: the request that was supposed to
+            # carry the file came back as 440 characters of nothing.
+            #
+            # Live proof -- the operator's own Northwind Labs job
+            # (0fafa94f), measured on the deployed v2.2.390 build on
+            # 2026-12-01. The reviewer said:
+            #
+            #   "Cannot review: the CSS file content for
+            #    jobs/0fafa94f/.../frontend/styles.css was not included in
+            #    this review request. The message body contained only the
+            #    assignment text, no deliverable_content field, so there
+            #    is nothing to judge against the brief"
+            #
+            # It refused three times, the refusal cap fired, the piece
+            # failed, and the job ended FAILED with a package whose server
+            # answered 404. The same message appeared 28 times on round 3
+            # and 7 times on round 4 -- it is not a one-off.
+            #
+            # The history is CONTEXT and the file under review is the
+            # JOB, so the history gives way: the oldest messages are
+            # dropped -- by the kernel's OWN compaction, so there is one
+            # mechanism and one rule -- until the file fits whole.
+            need = _the_json_cost(content) + overhead + 400
+            if _history_chars(others) + need > limit:
+                others = _compact_history(others, max(0, limit - need))
+                out = [out[0]] + others
+            room = max(0, limit - _history_chars(others) - overhead - 400)
             take = _the_text_that_fits(content, room)
             if take < len(content):
                 name = str(body.get("deliverable_path")

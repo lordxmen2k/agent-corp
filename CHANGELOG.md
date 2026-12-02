@@ -9281,3 +9281,57 @@ happened next, measured on the packages the customer downloads.
   cost does not survive a restart. The auto-deliver crutch's own gate
   still ships a job with a failed piece.
   [11.62.6]
+
+
+## v2.2.391 -- THE HISTORY GIVES WAY, NOT THE FILE UNDER REVIEW -- 2026-12-01
+
+**The product was run on its own and it failed: the reviewer was asked
+to judge a file that was not in the request.** This release is the cause
+and the fix.
+
+The customer's own brief was run again from scratch -- same company,
+same quality bar, no change request, no hint, no rescue -- on the
+deployed v2.2.390 build. The ladder climbed itself (submitted, quoting,
+coo_assigned, in_progress, qc_review), thirteen pieces came and went
+(four passed, eight superseded, one failed), and the job reached
+**`failed` at 1560 seconds**. The package it would have shipped answers
+`GET /api/quote/AAPL` with **404**.
+
+- **THE REVIEWER'S OWN WORDS.** "Cannot review: the CSS file content
+  for jobs/0fafa94f/.../frontend/styles.css was not included in this
+  review request. The message body contained only the assignment text,
+  no deliverable_content field, so there is nothing to judge against
+  the brief." It said that three times; the refusal cap fired; the piece
+  failed; the job died. **The same message appeared 28 times on round 3
+  and 7 times on round 4.**
+- **THE CAUSE WAS ONE LINE OF ARITHMETIC.** The room left for the file
+  under review was the window MINUS the reviewer's own history
+  (`room = limit - _history_chars(others) - overhead - 400`), so the room
+  for the file was whatever the history did not use. Reproduced: a
+  160,144-char history against a 120,000 window collapsed the whole
+  review request to **440 characters**, and the file arrived as **"0 of
+  7712 characters"** -- the kernel cut a file it was holding, because the
+  history was counted first.
+- **THE RULE: THE HISTORY GIVES WAY, NOT THE FILE UNDER REVIEW.** The
+  history is context; the file under review is the job. The file's room
+  is taken first, and the history is compacted by the kernel's OWN
+  `_compact_history` -- one mechanism, one rule -- until the file fits
+  whole. The room is then recomputed against the compacted history, so
+  the request still fits the provider's window: a request that does not
+  fit is refused by the provider.
+- **A FILE TOO BIG FOR THE WINDOW STILL ARRIVES AS A MARKED FRAGMENT**
+  ("CUT BY THE KERNEL"). The kernel may not hand the reviewer a whole
+  file that does not fit, and it may not hand it a file it cannot judge
+  without saying so. That invariant was kept.
+- **RED ON THE OLD TREE, ON ASSERTIONS.** The new test
+  (`test_v2391_the_file_under_review_is_never_starved.py`, five checks)
+  was run against v2.2.390 with the source edit stashed: **2 failed, 3
+  passed, 2 assertion failures, 0 errors.** The failures say what the
+  defect was -- the file did not arrive, and the request was 160,440
+  characters against a 120,000 window.
+- **WHAT THIS DOES NOT FIX.** The harness still does not run the
+  customer's own suite, so a review that is now POSSIBLE is still not
+  necessarily a GOOD one; the packer still ships the job folder's
+  litter; and the reviewer now receives a shorter history, which is the
+  deliberate trade -- the file is the job, the history is context.
+  [11.64]

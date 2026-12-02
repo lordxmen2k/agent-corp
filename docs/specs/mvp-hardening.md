@@ -24197,3 +24197,143 @@ Everything else waited for the kernel to recover on its own.
   the job waits for the kernel to recover by itself.
 * **THE AUTO-DELIVER CRUTCH'S OWN GATE STILL SHIPS A JOB WITH A FAILED
   PIECE.** v2.2.389 closed the PATH; the GATE is a separate rule.
+
+
+### 11.64 THE HISTORY GIVES WAY, NOT THE FILE UNDER REVIEW (v2.2.391)
+
+**THE PRODUCT WAS MEASURED ON ITS OWN AND IT FAILED. THIS SECTION IS
+THE FAILURE, THE CAUSE, AND THE FIX.**
+
+#### 11.64.1 THE MEASUREMENT: THE JOB RUN AGAIN, WITH NO HELP
+
+The operator's own customer -- Northwind Labs -- sent the same brief a
+third time. The job was opened with the brief read VERBATIM from the
+customer's own record, the same company, the same quality bar, and no
+change request, no hint and no rescue:
+
+    job 0fafa94f-dd64-4cc9-8537-5dad8a6401c4
+    Northwind Labs (178ad5f5cb64)
+    quality_bar 0.9
+
+The product did the work on its own. The ladder climbed itself:
+
+    submitted (0s) -> quoting (240s) -> coo_assigned (300s)
+      -> in_progress (450s) -> qc_review (480s)
+
+Sales quoted, CFO priced, COO planned, Programmer wrote, QC reviewed.
+Thirteen pieces: four passed, eight superseded, one failed. The job
+reached **`failed` at 1560 seconds -- twenty-six minutes**.
+
+And the package it would have shipped answers `GET /api/quote/AAPL`
+with **404**. The deliverable was incomplete, and it got there on its
+own, with nobody watching.
+
+#### 11.64.2 THE REVIEWER'S OWN WORDS
+
+The QC refused to review, three times, and the refusals said why:
+
+    "Cannot review: the CSS file content for
+     jobs/0fafa94f/.../frontend/styles.css was not included in this
+     review request. The message body contained only the assignment
+     text, no deliverable_content field, so there is nothing to judge
+     against the brief"
+
+**THE REVIEWER WAS BEING ASKED TO JUDGE A FILE THAT WAS NOT IN THE
+REQUEST.** Not a bad file, not a wrong file, not a file it disliked: no
+file at all. The same message appeared **28 times on round 3** and **7
+times on round 4**. It is not a one-off on one job; it is the shape of
+every review in this product.
+
+Three refusals is the cap. The cap fired, the piece failed, and the job
+died with it.
+
+#### 11.64.3 THE CAUSE: ONE LINE OF ARITHMETIC
+
+In `agentkernel/agentkernel/agent.py::_trim_the_turn_input`, the room
+left for the file under review was the WINDOW MINUS THE HISTORY:
+
+    room = max(0, limit - _history_chars(others) - overhead - 400)
+
+So the room for the file was whatever the reviewer's own conversation
+history did not use. A reviewer that had been in the job a long time --
+and the QC on a thirteen-piece job is in it for the whole job -- left
+the file with nothing.
+
+The reproduction (`repro_starved_reviewer.py`) is exact:
+
+    history 160,144 chars, window 120,000
+      -> the whole review request collapsed to 440 characters
+    short history
+      -> the file arrived whole
+
+The file did not arrive in pieces. It arrived in **zero** pieces, and the
+kernel's own marker said so: on the old tree the review request carried
+
+    "deliverable_content": "\n\n[... CUT BY THE KERNEL: this is 0 of
+     7712 characters of styles.css. The rest of the file is NOT in this
+     request. ...]"
+
+**0 of 7712.** The kernel cut a file it had in its hand, because the room
+was computed before the file and the history was computed first.
+
+#### 11.64.4 THE RULE
+
+**THE HISTORY GIVES WAY, NOT THE FILE UNDER REVIEW.**
+
+The history is CONTEXT. The file under review is the JOB. A review that
+cannot see the file is not a review, so the file's room is taken first
+and the history is compacted -- by the kernel's OWN `_compact_history`,
+so there is still one mechanism and one rule -- until the file fits
+whole.
+
+    need = _the_json_cost(content) + overhead + 400
+    if _history_chars(others) + need > limit:
+        others = _compact_history(others, max(0, limit - need))
+        out  = [out[0]] + others
+    room = max(0, limit - _history_chars(others) - overhead - 400)
+
+The room is then recomputed against the COMPACTED history, so the file
+still fits the window it is in. The fix may not trade one failure for
+another: a request that does not fit the provider's window is refused by
+the provider, and the old code's own arithmetic was the reason it fit.
+
+**A FILE TOO BIG FOR THE WINDOW STILL ARRIVES AS A MARKED FRAGMENT.**
+The kernel may not hand the reviewer a whole file that does not fit, and
+it may not hand it a file it cannot judge without saying so: the
+fragment says what it is ("CUT BY THE KERNEL"), so the reviewer knows it
+is judging a part of the file. That invariant was kept, not traded away.
+
+#### 11.64.5 THE PROOF
+
+`agentkernel/tests/test_v2391_the_file_under_review_is_never_starved.py`
+-- five checks, one file:
+
+| check | what it holds |
+|---|---|
+| the file is not starved | a 40,000-char history does not take the file's room |
+| the request still fits | the whole request stays within the window |
+| the brief is still there | the reviewer still knows what to judge against |
+| a short history changes nothing | the kept invariant |
+| an oversized file is marked | "CUT BY THE KERNEL", and no fake whole file |
+
+**RED ON THE OLD TREE, ON ASSERTIONS.** The source edit was stashed and
+the new test was run against v2.2.390:
+
+    2 failed, 3 passed -- 2 assertion failures, 0 errors
+
+Both failures are `AssertionError`: the file the reviewer was asked to
+judge did not arrive, and the request was 160,440 characters against a
+120,000 window. No `ImportError`, no `AttributeError` -- the test ran,
+and the behaviour was wrong.
+
+#### 11.64.6 WHAT THIS DOES NOT FIX
+
+* **THE HARNESS STILL DOES NOT RUN THE CUSTOMER'S SUITE.** This fix
+  makes the review POSSIBLE; it does not make it good. The suite that
+  fails 1 of 13 would still be passed by a reviewer that could not see
+  it.
+* **THE PACKER STILL SHIPS THE JOB FOLDER'S LITTER.**
+* **THE REVIEWER NOW RECEIVES A SHORTER HISTORY.** A reviewer that
+  needed an earlier part of the conversation to judge may have less to
+  judge with. That is the deliberate trade: the file is the job, the
+  history is context.
