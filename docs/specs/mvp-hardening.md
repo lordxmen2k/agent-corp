@@ -23782,3 +23782,124 @@ something.
 * The kept invariants that pass on BOTH trees are the ones that must
   not move: a provider that never reasoned is never asked to stop, and a
   write of different bytes to the rejected file still lands.
+
+## 11.62 THE REPORT: TWO ROUNDS, ONE BROKEN ROOM, AND WHAT THE FIX WAS WORTH
+
+### 11.62.1 WHAT THE TWO ROUNDS WERE
+
+The operator's own Northwind Labs company (`178ad5f5cb64`) carries two
+jobs, and on 2026-12-01 BOTH of them were `delivered` and BOTH of them
+were broken:
+
+    round 3   48f3ba8f-e02f-4f17-9d46-4a391bb33de7
+              GET /api/quote/AAPL -> 422 {"detail": {"error": "no valid quote"}}
+    round 4   0e411279-5483-4dbf-ab04-4f745d986549
+              GET /api/quote/AAPL -> 404 (the route was never written)
+
+Round 3's data layer read Yahoo's price ONE LEVEL TOO HIGH -- it took
+`chart.result[0]` into a variable it called `meta` and read
+`regularMarketPrice` off it, when the number is one hop deeper, under
+`chart.result[0].meta`. Round 4's data layer called two addresses that
+answer 404 and read `quoteResponse`, which Yahoo's chart answer does not
+carry at all; and its server called `await fetch_quotes()` with NO
+symbols, so the batch route answered 502 and the dashboard's table was
+empty.
+
+### 11.62.2 WHY BOTH SHIPPED BROKEN
+
+The two rounds died of the SAME two defects, and neither of them was
+the crew's fault.
+
+1. **THE ROOM WAS SPENT BEFORE THE ANSWER STARTED.** The Engineer's
+   answer was cut off after 8,847 tokens of reasoning and never reached
+   the call. The ladder of sacrifices then gave the room back -- but only
+   AFTER the answer had already been lost. And the kernel REMEMBERS
+   what a model spends on reasoning
+   (`context_budget.provider_reasoning_tokens`) and never READ it, so
+   the next turn started at step 0 and spent the room the same way.
+   **v2.2.389** makes the ladder start where the provider left it.
+
+2. **A WRITE THAT CHANGES NOTHING LOOKED LIKE WORK.** The kernel let
+   the previous draft land over the file, discovered the truth at the
+   hand-over -- where the refusal was CHARGED to the file's refusal
+   budget and the third one ENDED the file's rework -- and because the
+   file had "moved", the failed piece stopped holding the job, so the
+   auto-deliver crutch SHIPPED the broken bytes.
+   **v2.2.389** refuses that write AT THE WRITE, where the worker can
+   still be told what to do, and the file on disk does not move.
+
+### 11.62.3 WHAT THE FIX WAS WORTH, MEASURED
+
+**Round 3.** Change request version 8 on `data/fetcher.py`. The crew
+wrote a data layer of 3,837 bytes -- a NEW file, not the previous draft
+(the old one was 3,741 bytes with the sha256 `fb8f940d4d30`; the new one
+is `1e4afd60f51e`) -- and it reads the price where Yahoo puts it:
+
+    result = (payload.get("chart") or {}).get("result", [None])
+    meta   = item.get("meta") if isinstance(item, dict) else {}
+    price_raw = meta.get("regularMarketPrice")
+    prev_raw  = meta.get("chartPreviousClose")
+
+Measured in the container, the way the customer will run it:
+
+    GET /api/quote/AAPL -> 200
+    {"symbol":"AAPL","price":351.19,"previousClose":354.0}
+    YAHOO LIVE: price=351.19 previousClose=354.0
+    MATCHES YAHOO: True
+
+The customer gets a REAL price, and it is the price Yahoo is quoting at
+that moment -- not a fixture, not a stale number.
+
+**Round 4.** Change request version 2 on `data/fetcher.py`. The crew
+wrote a data layer of 9,574 bytes that calls the chart endpoint ONLY
+(`https://query1.finance.yahoo.com/v8/finance/chart/{symbol}`), reads
+`chart.result[0].meta.regularMarketPrice` and
+`chart.result[0].meta.chartPreviousClose`, and whose
+`async def fetch_quotes(symbols) -> list[dict]` returns one entry per
+symbol, each carrying `"symbol"`, `"price"` and `"previousClose"`. That
+piece PASSED, and the job re-delivered. The server's change request
+(version 3) was armed to fire the moment it shipped -- and did -- so
+the single-symbol route could be written against a data layer that
+actually answers.
+
+### 11.62.4 THE GAP THIS MEASUREMENT FOUND, AND DID NOT CLOSE
+
+**THE REMEMBERED REASONING COST DOES NOT SURVIVE A RESTART.**
+`context_budget` keeps `_REASONING_COSTS` and `_LEARNED_WINDOWS` in
+PROCESS memory. A deploy restarts the company, so the SEED is gone, and
+the FIRST answer of every job asks for the full reasoning room again --
+which is exactly how round 3's turn died on v2.2.387.
+
+It is visible in the log of the round-3 revision on the v2.2.389 build:
+
+    23:59:27  Engineer: the model response was cut off by the output
+              token limit (truncation 1)
+    23:59:27  Engineer: the answer was cut off (the provider reasoned:
+              8290 tokens); the reasoning goes so the answer has room
+              to land
+    23:59:47  the next answer -- twenty seconds later -- handed the file
+              over, and the QC took it
+
+So the ladder WORKS -- it recovered the room and the file landed. But
+the SEED was lost to the restart, and that is the next release: a fact
+the kernel learned about a model must outlive the process that learned
+it, the way the re-plan counter does (v2.2.290: "a cap that resets on a
+restart is not a cap").
+
+### 11.62.5 WHAT WAS NOT FINISHED
+
+Honest, and stated here so the next release starts from the truth:
+
+* Round 3's QC review of the new data layer was still open when the
+  measurement window closed, so the job had not re-delivered and its
+  `deliverable.zip` had not been rebuilt. The SECOND change request --
+  the one for `tests/test_fetcher.py`, whose recorded answer still mocks
+  the `quoteSummary` shape -- is armed and fires the moment the job
+  ships.
+* Round 4's single-symbol route was in flight (piece `19aa9a16`) when
+  the window closed. Its data layer is done and its batch route still
+  has to read the query string.
+* The auto-deliver crutch's own gate is still open: it shipped a job
+  with a FAILED piece, twice, before v2.2.389 made the no-op write
+  impossible. v2.2.389 closes the PATH to that failure; it does not
+  close the GATE.

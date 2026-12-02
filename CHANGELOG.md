@@ -9148,3 +9148,34 @@ shipped the broken file to the customer.
 - RED on the old tree: 2 failed, 3 passed, every failure an ASSERTION
   (zero attribute errors, zero import errors). GREEN: 5/5.
   [11.61]
+
+## The report -- v2.2.389 -- 2026-12-02
+
+**Two rounds of the operator's own Northwind Labs job, both shipped
+broken, and what the fix was worth.**
+
+The long story is [11.62](docs/specs/mvp-hardening.md). The short one:
+
+- **v2.2.389 shipped** (`66addae`): the room ladder starts where the
+  provider left it, and a write that changes NOTHING is refused at the
+  write. CI green end to end (kernel 3085 passed / 6 skipped / 46
+  subtests, control-plane 474, company 39, evals 41/41 + 137, dashboard
+  212, deploy manifest 67 files, backup 27, ops 40, measurement 27),
+  built in 70 s, deployed, and verified inside the container with zero
+  problems.
+- **Round 3 now answers with a REAL price.** The crew rewrote
+  `data/fetcher.py` (3,837 bytes, a genuinely new file), and the
+  container measured `GET /api/quote/AAPL` -> 200 with
+  `{"symbol":"AAPL","price":351.19,"previousClose":354.0}` against
+  Yahoo's live `price=351.19 previousClose=354.0` -- an exact match.
+- **Round 4's data layer is done and PASSED.** It calls the chart
+  endpoint only, reads `chart.result[0].meta.regularMarketPrice` and
+  `.chartPreviousClose`, and returns one entry per symbol carrying
+  `"symbol"`, `"price"` and `"previousClose"`. Its server change
+  request fired the moment the job shipped.
+- **The gap this measurement found, and did not close:** the remembered
+  reasoning cost lives in PROCESS memory, so a deploy resets the ladder's
+  seed and the first answer of every job spends the reasoning room
+  again. The ladder recovers on its own -- the round-3 revision was cut
+  off once and handed the file over twenty seconds later -- but the
+  seed does not survive a restart, and it should.
