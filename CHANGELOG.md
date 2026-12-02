@@ -9233,3 +9233,51 @@ its deliverable is ready (v2.2.244). Nothing waits for a person.
   the OLD contract were rewritten too: `test_phase_ownership.py`,
   `test_task_context.py` and `test_v2360_the_call_changes_the_task_it_names.py`.
   [11.63]
+
+## The report -- v2.2.390 -- 2026-12-01
+
+**Both rounds are proven, and the button is gone.**
+
+The report of v2.2.389 said what was still unfinished. Here is what
+happened next, measured on the packages the customer downloads.
+
+- **BOTH ROUNDS ANSWER WITH THE LIVE PRICE.** Round 3's `deliverable.zip`
+  (53,258 bytes), extracted clean and started with `uvicorn
+  server.main:app`, answers `GET /api/quote/AAPL` with **200** and
+  `{"symbol":"AAPL","price":351.19,"previousClose":354.0}` -- an exact
+  match to Yahoo at that minute. Round 4's package (18,665 bytes) answers
+  the same route with 200, the same price, and
+  `"source":"yahoo_finance_live"`. Both jobs are `delivered`.
+- **TWO DEFECTS MEASURED, NOT GUESSED.** Yahoo answers **429** to a
+  browser User-Agent and **200** to a plain one -- same URL, same minute
+  -- and the data layer's `USER_AGENT = "NorthwindDashboard/1.0"` is the
+  one-line fix. And `httpx.Response` has no `.ok` (that is `requests`),
+  so the fetcher's failure branch raised an `AttributeError` that the
+  server reported as a 502 "No quote available for AAPL".
+- **THE CUSTOMER'S OWN SUITE, RUN FOR REAL: 7 passed, 6 failed.** The
+  harness had never run it -- which is how a QC passed a suite that fails.
+  Three of the six are in the suite itself (it patches
+  `urllib_request.urlopen` when the code uses `urllib.request.urlopen`,
+  it patches `fetch_quote` when the server has `fetch_quotes`, and one
+  check forbids a word its own file contains). The fourth is a real
+  defect in the deliverable: the page fetched
+  `const ENDPOINT = "../server/main.py"` -- the server's SOURCE FILE
+  instead of a route -- so the dashboard could not work at all.
+- **ZERO HUMAN IN THE LOOP EVER (v2.2.390).** The "Approve & ship"
+  button is gone, the `POST /api/v2/threads/{id}/release` endpoint is
+  gone, the API client cannot release a job by hand, and the CEO may not
+  park a job for a person: `awaiting_user_approval` is out of
+  `MODEL_SETTABLE_STATES` and a model that names it is refused with
+  `refused: parked_for_a_human`, naming the four outcomes it MAY set.
+  Verified in the deployed container: **PROBLEMS: 0**, and the live
+  control plane answers **404** for the release route with the operator's
+  key sent.
+- **WHAT IS STILL OPEN.** The harness does not run the customer's suite
+  (the most expensive item: every other defect here is one a test would
+  have found). The packer still ships `_cur/`, `_test_full.txt`,
+  `.revisions/` and `__pycache__/` beside the six files the brief names
+  (round 4's package is clean, so the packer is the cause). The
+  change-request panel lists the raw snapshot. The remembered reasoning
+  cost does not survive a restart. The auto-deliver crutch's own gate
+  still ships a job with a failed piece.
+  [11.62.6]

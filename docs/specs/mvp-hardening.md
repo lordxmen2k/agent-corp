@@ -24048,3 +24048,152 @@ asserts the refusal, the four outcomes and the silence),
 `test_task_context.py` and
 `test_v2360_the_call_changes_the_task_it_names.py` (the park is not a
 status a model may set, so those tests use a real outcome).
+
+### 11.62.6 BOTH ROUNDS, PROVEN, ON THE PACKAGE THE CUSTOMER DOWNLOADS
+
+The report above was written at the moment of the fix. The two rounds were
+then re-measured -- not against the files in the job folder, but against
+the `deliverable.zip` the customer actually downloads, extracted clean,
+started with `uvicorn server.main:app`, and asked for a real quote.
+
+    round 3   48f3ba8f-e02f-4f17-9d46-4a391bb33de7
+              package   53,258 bytes
+              GET /api/quote/AAPL -> 200
+              BODY      {"symbol":"AAPL","price":351.19,"previousClose":354.0}
+              YAHOO LIVE: price=351.19 previousClose=354.0
+              MATCHES YAHOO: True (package 351.19 vs live 351.19)
+
+    round 4   0e411279-5483-4dbf-ab04-4f745d986549
+              package   18,665 bytes
+              GET /api/quote/AAPL -> 200
+              BODY      {"symbol":"AAPL","price":351.19,"previousClose":354.0,
+                        "source":"yahoo_finance_live"}
+              YAHOO LIVE: price=351.19 previousClose=354.0
+              MATCHES YAHOO: True (package 351.19 vs live 351.19)
+
+So both rounds are `delivered` AND both answer with the price Yahoo is
+answering at that minute. That was the whole point of the two rounds: a
+freelance deliverable that answers 422 "no valid quote", or 404, is not a
+deliverable.
+
+### 11.62.7 THE TWO DEFECTS THE ROUNDS WALKED INTO, MEASURED
+
+Neither defect was the crew's fault, and neither was visible in the
+files.
+
+1. **YAHOO ANSWERS 429 TO A BROWSER.** Measured from the container, the
+   same URL, the same minute:
+
+       bare chart, browser UA                 -> HTTP 429
+       bare chart, plain UA                   -> HTTP 200 price=351.19
+       chart + range/interval, browser UA     -> HTTP 429
+       chart + range/interval, plain UA       -> HTTP 200 price=351.19
+
+   The data layer sent a browser User-Agent and Yahoo refused it. The
+   fix was one line -- `USER_AGENT = "NorthwindDashboard/1.0"` -- and
+   Yahoo answered 200 with the real price.
+
+2. **`httpx.Response` HAS NO `.ok`.** The fetcher's failure branch read
+   `if not response.ok:`, and `httpx` has no such attribute (that is
+   `requests`). The result was an `AttributeError` inside the request,
+   which the server turned into a 502
+   `{"status":"error","message":"No quote available for AAPL"}` -- a
+   refusal that said nothing about what actually went wrong.
+
+### 11.62.8 THE CUSTOMER'S OWN SUITE, RUN FOR REAL
+
+The suite that ships with a deliverable is the customer's own check on
+it. It had never been RUN by the harness -- which is how a QC passed a
+suite that fails -- so it was run here, with a real pytest, offline,
+against the extracted package:
+
+    7 passed, 6 failed
+
+Four distinct causes, and three of them are in the suite itself:
+
+1. Three checks patch `urllib_request.urlopen` on the data layer, which
+   uses `urllib.request.urlopen` -- the mock target does not exist:
+
+       AttributeError: <module 'data_fetcher' ...> does not have the
+       attribute 'urllib_request.urlopen'
+
+2. One check patches `fetch_quote` on the server, which has
+   `fetch_quotes`:
+
+       AttributeError: <module 'server_main' ...> does not have the
+       attribute 'fetch_quote'
+
+3. One check reads its OWN file and forbids the text `urlopen` -- and the
+   file's own text contains that word, in the comment that explains the
+   rule.
+
+4. And the one that is a real defect in the DELIVERABLE: the front end
+   fetched
+
+       const ENDPOINT = "../server/main.py";
+       const resp = await fetch(ENDPOINT, { cache: "no-cache" });
+
+   which is the server's SOURCE FILE, not a route. The browser would
+   have downloaded the Python source and tried to read it as JSON, so
+   the dashboard showed nothing at all.
+
+Both were sent to the crew as change requests -- the customer's words,
+through the product's own API, never a hand-written file. The first (the
+five checks in the suite) was rewritten by the crew: it patches
+`_request_json` and `fetch_quotes` -- the functions that exist -- and the
+offline check now looks for an actual CALL rather than for a word. The
+QC ruled it PASS. The second (the front end) was fired on the same job
+the moment it shipped.
+
+### 11.62.9 WHAT THE FIX COST, AND WHAT IT TOOK
+
+**THE ROOM LADDER'S SEED IS LOST ON EVERY RESTART, AND THE QC'S FIRST
+ANSWER SHOWS IT.** The QC's answer for the first revision was cut off by
+the output token limit:
+
+    QC: the model response was cut off by the output token limit
+        (truncation 1)
+        the answer was cut off (the provider reasoned: an unknown number
+        of tokens); the tool teaching goes so the answer has room to
+        land
+
+The kernel recovered by itself -- the ladder gave the room back and the
+QC ruled -- but the piece sat in `in_qc` for about ten minutes with no
+verdict, and the job could neither ship nor fail in the meantime. That
+is the cost of the open item below, paid in wall-clock time on a live
+customer job.
+
+**THE JOB WAS NOT RESUMABLE IN THE MEANTIME.** The operator's own way in
+was refused:
+
+    POST /api/v2/threads/5ee8fd5a0a22/resume -> 409
+      the kernel could not plan a replacement for this job: it has no
+      failed piece to replace, or the plan was refused
+
+which is right -- there is no failed piece to replace -- and also means a
+job that is stuck with a piece in `in_qc` has no operator's way out.
+Everything else waited for the kernel to recover on its own.
+
+### 11.62.10 WHAT IS STILL OPEN, STATED HERE
+
+* **THE HARNESS NEVER RUNS THE CUSTOMER'S SUITE.** The QC passed a suite
+  that fails six of thirteen. The rule that would have caught it -- "the
+  deliverable's own tests must pass" -- is not in the kernel. This is the
+  most expensive of the open items, because every other defect in this
+  report is a defect a test would have found.
+* **THE PACKER SHIPS EVERY FILE IN THE JOB FOLDER.** Round 3's package
+  still carries `_cur/`, `_test_full.txt`, `.revisions/` and
+  `__pycache__/` beside the six files the brief names. Round 4's package
+  is clean -- because that job folder never grew the litter -- which
+  proves the packer is the cause, not the crew.
+* **THE CHANGE-REQUEST PANEL LISTS THE RAW SNAPSHOT.**
+  `conversation.jsonl`, `__pycache__`, `.revisions/` and `_test_full.txt`
+  are shown to the customer as if they were deliverables.
+* **THE REMEMBERED REASONING COST DOES NOT SURVIVE A RESTART**
+  (`context_budget` keeps `_REASONING_COSTS` in process memory) -- the
+  next release, and 11.62.9 is what it cost.
+* **A PIECE IN `in_qc` WITH NO VERDICT CANNOT BE UNSTUCK BY THE
+  OPERATOR.** The resume route refuses a job with no failed piece, and
+  the job waits for the kernel to recover by itself.
+* **THE AUTO-DELIVER CRUTCH'S OWN GATE STILL SHIPS A JOB WITH A FAILED
+  PIECE.** v2.2.389 closed the PATH; the GATE is a separate rule.
