@@ -24577,3 +24577,152 @@ pins a claim the kernel does not make.
   still has to judge the result.
 * **THE JOB IS NOT RE-RUN.** It stays `345e8da2` with its five passed
   pieces, and is asked to carry on through the product's own resume route.
+
+
+
+### 11.67 A CHANGE REQUEST NAMES ONE FILE, OR IT IS REFUSED (v2.2.394)
+
+**THE CUSTOMER ASKED FOR TWO FILES TO BE FIXED, THE KERNEL PICKED A THIRD,
+AND THE PACKAGE SHIPPED WITH BOTH DEFECTS STILL IN IT.**
+
+#### 11.67.1 THE DEFECT
+
+The operator's Northwind Labs job `345e8da2` -- the stock dashboard on the
+local Qwen4-35B -- delivered a package that does not run. Measured on an
+extracted copy, never inside the job's own folder:
+
+| check | result |
+|---|---|
+| `pytest tests/` | 5 failed, 2 passed |
+| `python packaging/build.py` | exit 1, `TypeError: 'datetime.datetime' object is not subscriptable` |
+
+The operator sent a change request naming all of it. The kernel accepted it
+with `200`, opened version 2, and dispatched a revision. What it actually did
+was pick ONE file out of the request and forbid the worker from touching the
+rest.
+
+`_named_target_file` (`changes.py`) answers "which file of the deliverable is
+this change about?" with **the declared file whose name appears EARLIEST in
+the customer's words**. The request said `frontend/index.html` was already
+correct and then asked for `tests/test_fetcher.py` and `packaging/build.py`
+to be fixed -- so the earliest name was the file the customer had explicitly
+ruled out. The revision's brief read *"The customer asked for a change in
+index.html. THAT is the file you write... Write ONLY the file named above"*,
+and listed the two broken files under *"Do NOT rewrite them"*. Four minutes
+of model time were spent, the piece passed QC, and version 2 was delivered
+with both defects intact. The customer was told the change had been made.
+
+The same job's next three requests each named ONE file through the `target`
+field. Every one of them landed on the right file, and the deliverable was
+repaired across three versions: v3 `pytest tests/` 5 passed / 2 failed,
+v4 `python packaging/build.py` exit 0, v5 **7 passed**.
+
+#### 11.67.2 THE RULE
+
+**THE KERNEL DOES NOT GUESS WHICH FILE A CHANGE IS IN.**
+
+A change request is applied to ONE file, and a revision's brief forbids the
+worker from touching any other. So when the customer's words leave more than
+one candidate and no `target` was given, there is no honest answer: picking
+one spends the model on a guess, forbids the rest, and delivers a package the
+customer believes was fixed.
+
+Two readers were added beside `_named_target_file`, which is NOT changed --
+its behaviour is pinned by the suite and is right for the shape the product
+is built around.
+
+| reader | answers |
+|---|---|
+| `the_files_the_customer_names(change, files)` | EVERY declared file the words name, earliest mention first |
+| `the_files_the_customer_protects(change, files)` | the declared files named inside a sentence that protects them |
+
+The candidates are the named files that are NOT protected. The request is
+refused when that is not exactly one.
+
+#### 11.67.3 THE NAME IS A NAME, NOT A SUBSTRING
+
+`the_files_the_customer_names` matches a declared file's name on word
+boundaries. A declared `data/fetcher.py` is **not** named by a sentence about
+`tests/test_fetcher.py`, and a reader that thinks it is would refuse a request
+that names exactly one file. `_named_target_file` keeps its own plain search;
+this reader is the precise one the refusal is built on.
+
+#### 11.67.4 THE SENTENCE IS THE UNIT, AND A FILE NAME IS NOT A FULL STOP
+
+`the_files_the_customer_protects` splits the request into sentences at
+punctuation **followed by space** (or a newline). Splitting on the punctuation
+alone cuts a file name in half -- the `.` in `styles.css` and in `.hero-media`
+is not the end of a sentence -- and a splitter that thinks it is never finds
+the name in the sentence that protects it.
+
+#### 11.67.5 WHAT STILL WORKS
+
+The shape the product is built around names three files and has exactly one
+answer, because two of them are protected:
+
+    "In styles.css the .hero-media rule has no width rule... Add the single
+     declaration 'width: 100%' to that one rule and change nothing else:
+     every other rule, every line of index.html and every line of app.js
+     must stay exactly as they are."
+
+That still resolves to `styles.css`. So does a request that names one file, a
+request that names none (the fallback piece), and any request that carries an
+explicit `target`.
+
+| request | v2.2.393 | v2.2.394 |
+|---|---|---|
+| the canonical three-file shape | `styles.css` | `styles.css` |
+| names one file | that file | that file |
+| names no file | fallback | fallback |
+| explicit `target` | honoured | honoured |
+| **the live misrouted request** | **`index.html`** | **REFUSED** |
+
+#### 11.67.6 A REFUSAL CHANGES NOTHING
+
+`open_change_request` returns `{"error": ...}` before it creates a subtask or
+dispatches anything, which `company-image/app/main.py` turns into **HTTP 409**
+and `control-plane/app/v2_api.py` passes through with the kernel's own words.
+The version does not move. The message names every file the words named and
+says how to proceed: one request per file, with the file named in `target`.
+
+#### 11.67.7 RED ON THE OLD TREE, ON ASSERTIONS
+
+`agentkernel/tests/test_v2394_a_change_request_names_one_file_or_it_is_refused.py`
+-- 11 checks. Run against v2.2.393 with the source edit stashed:
+**8 failed, 3 passed, 8 assertion failures, 0 errors.** The new readers are
+reached through `getattr`, so the old tree answers the same questions and
+answers them wrongly rather than failing to import.
+
+One of those eight is the harm itself: on the old tree the misrouted request
+**moved the version from 1 to 2** -- the customer was told a new version
+existed when nothing had been fixed.
+
+#### 11.67.8 CI
+
+Full local suite, one run: kernel **3117 passed, 6 skipped, 46 subtests**
+(342.05 s); control-plane 475; company 39 + 8 subtests; evals 41/41 at
+1.000; scorer 137 + 47; dashboard 212, 0 failures; deploy manifest 67,
+`MANIFEST OK`; backup 27; ops 40; measurement 27.
+
+#### 11.67.9 WHAT THIS DOES NOT FIX
+
+Two further defects were measured on the same job and are NOT addressed here.
+
+1. **QC never runs the deliverable's own tests.** A fetcher and a test suite
+   that disagreed both passed QC individually and shipped; the first defect
+   masked the third. QC's tool allowlist is `{"qc_verdict", "send_message",
+   "update_task"}` -- it can neither read a file nor run one -- and `pytest`
+   is not installed in either image. Making the kernel execute the customer's
+   test suite is a change of kind, not a patch: it needs an image change, an
+   execution policy for untrusted code, and a rule for deliverables whose
+   suite is not Python.
+2. **An unjudged rewrite ships.** `qc_judged_file_hash` records the bytes the
+   reviewer was SHOWN and `_record_qc_verdict` adopts it without checking
+   those bytes are still on disk; for a PASSED piece nothing re-reads the hash
+   at ship time. The obvious fix -- refuse a verdict whose bytes have moved --
+   is pinned against by v2.2.352, whose test deliberately rewrites the file
+   before the verdict and asserts the verdict records the SHOWN hash. The
+   narrower fix is to record the verdict as v2.2.352 requires and not let it
+   carry the piece to PASSED, re-showing the current bytes instead. That is a
+   re-judge path and it has not been measured.
+   [11.67]

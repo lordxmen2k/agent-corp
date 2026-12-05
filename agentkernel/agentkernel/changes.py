@@ -1634,6 +1634,114 @@ def _named_target_file(change: str, files: list[str]) -> str:
     return best_name
 
 
+#: v2.2.394. THE WORDS THAT PROTECT A FILE INSTEAD OF NAMING IT.
+#:
+#: A customer who names three files is usually asking for a change in ONE
+#: of them and saying the other two must be left alone -- "In styles.css
+#: ... change nothing else: every line of index.html and every line of
+#: app.js must stay exactly as they are". A customer who names three files
+#: and asks for a change in TWO of them is asking for something a single
+#: revision cannot do.
+#:
+#: So the kernel has to tell the two apart, and the difference is in the
+#: sentence the name sits in. These are the phrases that make a sentence
+#: a PROTECTION. They are deliberately specific: a bare "not" is not one
+#: of them ("the photo does not fill its column" protects nothing).
+_PROTECTS_A_FILE = re.compile(
+    r"do not (?:change|touch|modify|edit|rewrite|alter)"
+    r"|don'?t (?:change|touch|modify|edit|rewrite|alter)"
+    r"|must (?:stay|remain|not change|not be changed)"
+    r"|(?:stay|remain)s? exactly"
+    r"|as (?:they|it) (?:are|is)"
+    r"|unchanged|untouched|unmodified"
+    r"|already (?:correct|right|fine|good|working|done)"
+    r"|leave\b[^.!?;]{0,40}\balone",
+    re.IGNORECASE)
+
+
+def _a_name_position(text: str, name: str) -> int:
+    """Where ``name`` is mentioned in ``text``, or -1.
+
+    v2.2.394. A NAME, not a substring: a declared ``data/fetcher.py`` is
+    not mentioned by a sentence about ``tests/test_fetcher.py``, and a
+    reader that thinks it is would refuse a request that names exactly
+    one file. ``_named_target_file`` keeps its own plain search -- its
+    behaviour is pinned by the suite -- and this reader is the precise
+    one the refusal is built on.
+    """
+    if not name:
+        return -1
+    pattern = (r"(?<![A-Za-z0-9_])" + re.escape(name.lower())
+               + r"(?![A-Za-z0-9_])")
+    match = re.search(pattern, str(text or "").lower())
+    return match.start() if match else -1
+
+
+def the_files_the_customer_names(change: str, files: list[str]) -> list[str]:
+    """EVERY declared file the customer's words name, earliest mention first.
+
+    v2.2.394. ``_named_target_file`` answers "which file is this about?"
+    and answers it with the file named EARLIEST -- which is right when
+    the customer leads with the subject and names the others only to
+    protect them, and wrong the moment they do not.
+
+    Live proof -- the operator's own Northwind Labs job (``345e8da2``),
+    measured on the deployed v2.2.393 build, 2026-12-05. The customer's
+    change request said ``frontend/index.html`` was already correct and
+    asked for two OTHER files to be fixed. The kernel picked
+    ``index.html`` because it was named first, dispatched a revision
+    whose brief said "The customer asked for a change in index.html.
+    THAT is the file you write", forbade the worker from touching the two
+    files that were actually broken, spent four minutes of model time,
+    and delivered a package with both defects still in it.
+
+    This reader does not choose. It lists, so the caller can see whether
+    there is one answer or several.
+    """
+    text = str(change or "")
+    found: list[tuple[int, str]] = []
+    for declared in files or []:
+        name = _file_name(declared)
+        if not name:
+            continue
+        at = _a_name_position(text, name)
+        if at < 0:
+            continue
+        found.append((at, name))
+    found.sort(key=lambda pair: pair[0])
+    out: list[str] = []
+    for _at, name in found:
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def the_files_the_customer_protects(change: str, files: list[str]) -> set[str]:
+    """The declared files the customer's words say to LEAVE ALONE.
+
+    v2.2.394. A file named only inside a sentence that protects it is not
+    a candidate for the change -- so a request that names three files and
+    protects two of them still has exactly one answer, and the request
+    that asks for two changes is the one that gets refused.
+    """
+    protected: set[str] = set()
+    names = the_files_the_customer_names(change, files)
+    if not names:
+        return protected
+    # A sentence ends at its punctuation FOLLOWED BY SPACE (or a newline).
+    # Splitting on the punctuation alone cuts a file name in half -- the
+    # "." in "styles.css" and in ".hero-media" is not the end of a
+    # sentence, and a splitter that thinks it is never finds the name in
+    # the sentence that protects it.
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+", str(change or "")):
+        if not _PROTECTS_A_FILE.search(sentence):
+            continue
+        for name in names:
+            if _a_name_position(sentence, name) >= 0:
+                protected.add(name)
+    return protected
+
+
 def _resolve_target(change: str, files: list[str], target: str = "") -> str:
     """The file of the deliverable the customer's change is about.
 
@@ -2315,7 +2423,47 @@ async def open_change_request(
             declared = [str(f) for f in (contract.get("required_files") or [])]
     except Exception:  # noqa: BLE001
         declared = []
-    target_file = str(target or "").strip() or _named_target_file(body, declared)
+    target_file = str(target or "").strip()
+    if not target_file:
+        # v2.2.394. THE KERNEL DOES NOT GUESS WHICH FILE THE CHANGE IS IN.
+        #
+        # A change request is applied to ONE file, and a revision's brief
+        # forbids the worker from touching any other. So when the
+        # customer's words name several declared files and more than one
+        # of them is a candidate, there is no honest answer: picking one
+        # spends the model on a guess, forbids the rest, and delivers a
+        # package the customer believes was fixed.
+        #
+        # Live proof -- the operator's own Northwind Labs job
+        # (``345e8da2``), measured on the deployed v2.2.393 build,
+        # 2026-12-05: a request naming ``frontend/index.html`` (already
+        # correct), ``tests/test_fetcher.py`` and ``packaging/build.py``
+        # was applied to ``index.html``, and both real defects shipped
+        # again. The same job's next three requests each named ONE file
+        # through ``target`` and every one of them landed correctly.
+        #
+        # A refusal changes nothing and never looks like a delivery: the
+        # customer is told which files their words named and asked to name
+        # the one to change.
+        _named = the_files_the_customer_names(body, declared)
+        if len(_named) > 1:
+            _protected = the_files_the_customer_protects(body, declared)
+            _candidates = [n for n in _named if n not in _protected]
+            if len(_candidates) != 1:
+                return {
+                    "error": (
+                        "this change request names %d files of the "
+                        "deliverable and a revision changes ONE file: %s. "
+                        "Send one change request per file and say which "
+                        "file it is about (the 'target' field), so the "
+                        "kernel does not have to guess -- a guess rewrites "
+                        "a file you did not ask for and leaves the broken "
+                        "ones alone."
+                        % (len(_named), ", ".join(_named)))
+                }
+            target_file = _candidates[0]
+        else:
+            target_file = _named_target_file(body, declared)
     # v2.2.383. The PATH of the file the customer named, when there is
     # one. A request that names no file leaves it empty, and then the
     # fallback piece is the right one.
