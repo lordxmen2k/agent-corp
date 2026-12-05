@@ -9385,3 +9385,72 @@ the direct company-jobs path wrote nothing.
   them. And the interface still only reads threads: the fix makes the
   JOB's path honest, it does not make the list complete.
   [11.65]
+
+
+
+## v2.2.393 -- THE NOTES NAME THE FILE -- 2026-12-05
+
+**The CEO asked for the right thing, the COO obeyed it three times, and
+the kernel threw the plan away every time.**
+
+The operator's Northwind Labs job `345e8da2` -- the stock dashboard on the
+local Qwen4-35B -- reached `qc_review` with five of seven pieces passed and
+two failed by the reviewer: `frontend/index.html` (the markup does not
+match the class names the sibling stylesheet defines) and
+`packaging/build.py` (the manifest omits the generated `requirements.txt`
+and `README.md`, and the return line carries a dead `if False`). Both
+failures are real. The Integrator depends on both, so the job could not
+finish. The CEO asked the COO for one replacement piece per failed piece,
+the COO submitted that plan three times (12:29, 12:30, 12:41), and every
+time the kernel dropped BOTH items with the same sentence: *the file is
+whole on disk and nobody has asked for it to change, so it owes no work*.
+The stall watchdog re-asked three times, then gave up and ended the job in
+a state -- its own cap, working as designed.
+
+- **THE RULE: A FILE NAMED WITHOUT ITS FOLDER IS STILL NAMED.**
+  `notes_are_about_this_file` looks for the piece's own file among the
+  PATH-LIKE mentions in the notes -- a folder and an extension, because
+  that is what its regex matches. The QC wrote about `frontend/index.html`
+  by its BARE name, six times, and the only path-like mention in those
+  1,592 characters was `frontend/styles.css`. So the reader answered
+  `False`, `file_owes_work` answered "owes no work", and a live rejection
+  -- the file on disk is still the rejected bytes, `67e11949` against
+  `67e11949` -- was read as a verdict about somebody else's file. The bare
+  name of the piece's own file now counts as naming it, looked for in what
+  is left of the notes once the path-like mentions are taken out, so
+  `other-styles.css` is never read as `styles.css`. Notes that name only
+  ANOTHER file are still not this piece's notes: v2.2.332 is kept whole.
+- **THE SECOND RULE WAS MEASURED AND REVERTED.** `packaging/build.py` was
+  rejected on `ae947be0`; the bytes on disk are now `445c5290` and no
+  verdict exists for them. A first version of this release made the
+  planner keep that work, and **the full suite refused it** on one test:
+  `test_a_rejection_of_bytes_that_are_gone_owes_no_work` -- *the file has
+  been rewritten since the reviewer ruled on it, so the rejection is
+  history*. That rule is deliberate, and its own live proof is a job where
+  the worker did exactly what the reviewer asked for, the file moved, and
+  the gate would otherwise have held the job for ever with six correct
+  files on disk. **There is no measured difference between "rewritten
+  correctly" and "rewritten and never judged"** -- both are a failed piece,
+  rejected for its own file, whose bytes have moved -- so reversing the
+  default for every such case is not supported by the measurement. The
+  rule was removed rather than kept, and the test that pins v2.2.337 was
+  not touched. The new test now PINS v2.2.337's answer for moved bytes, so
+  the next reader sees what the kernel actually does.
+- **RED ON THE OLD TREE, ON ASSERTIONS.** The new test (seven checks,
+  written through the two functions that exist on both trees so the RED
+  run cannot fail on an import) was run against v2.2.392 with the source
+  edit stashed: **1 failed, 6 passed, 1 assertion failure, 0 errors.** The
+  failure says what was missing -- *the QC's notes name index.html six
+  times and the reader said they are about another file*.
+- **THE CAP IS NOT PINNED HERE.** An earlier draft asserted that an
+  exhausted file owes nothing through `file_owes_work` and failed on the
+  new tree: that reader does not consult the cap, because the planner asks
+  `exhausted_files_for_a_job` separately. The check was removed rather
+  than bent to fit.
+- **WHAT THIS DOES NOT FIX.** `packaging/build.py` still owes nothing --
+  its bytes moved after the rejection and no verdict exists for them, and
+  v2.2.337's answer stands, so the job may still be blocked on that piece.
+  The failed `index.html` piece still owes its rework: this release lets
+  the plan carry it, it does not do the work. And the job is not re-run --
+  it stays `345e8da2` with its five passed pieces.
+  [11.66]

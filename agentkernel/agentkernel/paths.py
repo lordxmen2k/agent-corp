@@ -2538,6 +2538,7 @@ def failed_piece_is_still_owed(failed: Any, task_id: str = "",
     return current == rejected
 
 
+
 def _hash_reader_for_a_job(company_id: str, task_id: str) -> Any:
     """The reader that answers "are these the same bytes?" for a job.
 
@@ -2672,6 +2673,40 @@ def notes_are_about_this_file(notes: str, rel_path: str) -> bool:
             if (mentioned == name or mentioned.endswith("/" + name)
                     or mentioned.endswith(name)):
                 return True
+    # v2.2.393. A FILE NAMED WITHOUT ITS FOLDER IS STILL NAMED.
+    #
+    # The scan above only sees PATH-LIKE mentions -- a folder and an
+    # extension -- because that is what the regex matches. A reviewer who
+    # writes about ``frontend/index.html`` says "index.html" all the way
+    # through, and that bare name is not path-like, so the scan does not
+    # see it. The notes then named ANOTHER file by its full path, the
+    # reader concluded the verdict was about that other file, and the
+    # planner dropped the rework the reviewer had asked for.
+    #
+    # Live proof -- the operator's Northwind Labs job 345e8da2, measured
+    # on the deployed v2.2.392 build, 2026-12-05. The QC rejected
+    # ``frontend/index.html`` with 1,592 characters of notes that name
+    # "index.html" SIX times, and the reader found exactly one path-like
+    # mention in them: ``frontend/styles.css``. So
+    # ``notes_are_about_this_file`` answered False, ``file_owes_work``
+    # answered False, and the COO's plan -- which the CEO had asked for,
+    # with the failed piece's id in ``revision_of`` -- was dropped three
+    # times in a row while the job sat in qc_review.
+    #
+    # So the bare name of the piece's OWN file is looked for in what is
+    # left of the notes once the path-like mentions are taken out: a
+    # mention of ``other-styles.css`` must not be read as a mention of
+    # ``styles.css``, and a mention inside a path has already been
+    # answered above.
+    bare = wanted.rsplit("/", 1)[-1]
+    if bare:
+        try:
+            rest = _PATH_LIKE.sub(" ", text)
+        except Exception:  # noqa: BLE001 -- a reader must never crash
+            rest = text
+        if re.search(r"(?<![A-Za-z0-9_./-])" + re.escape(bare)
+                     + r"(?![A-Za-z0-9_-])", rest):
+            return True
     # No file named at all: the notes are about this one in general.
     if not _PATH_LIKE.findall(text):
         return True
