@@ -1161,7 +1161,7 @@ def recharge(company_id: str, body: RechargeIn):
 # ---- jobs ----
 
 @app.post("/api/companies/{company_id}/jobs")
-async def submit_job(company_id: str, body: JobSubmit):
+async def submit_job(company_id: str, body: JobSubmit, request: Request = None):
     s = get_session()
     c = s.query(Company).filter_by(id=company_id).first()
     if not c:
@@ -1172,6 +1172,54 @@ async def submit_job(company_id: str, body: JobSubmit):
     from app import budget_gate
 
     budget_gate.enforce(company_id, session=s)
+
+    # v2.2.392. EVERY JOB ALWAYS SHOWS.
+    #
+    # A job handed straight to a company had no v2 thread, and the
+    # dashboard reads THREADS -- so the job was running, billing and
+    # writing files while the interface could not show it. The
+    # operator's rule, in their own words: "when creating any job it
+    # should always show".
+    #
+    # So the thread is opened BEFORE the job is handed over, and the
+    # job's id is bound to it the moment the company answers. That
+    # order is the invariant: a job can never exist without a thread,
+    # and a hand-over that fails leaves no thread behind (see
+    # _abandon_job_thread) -- a thread with no job is the same lie in
+    # the other direction.
+    #
+    # The binding mirrors thread_dispatch exactly: assigned_bots
+    # carries the ONE ``legacy:<company_id>`` marker and legacy_job_id
+    # names the job. The state is left at "open" for the poller to
+    # move, exactly as a dispatched thread is.
+    from app import tenancy
+    from app.bot_models import Thread, get_bot_session
+    from app.v2_api import _read_quality_bar
+
+    thread_id = uuid.uuid4().hex[:12]
+    _spec = dict(body.spec or {})
+    try:
+        _principal = tenancy.resolve_principal(request)
+    except Exception:  # noqa: BLE001 -- an unauthenticated call still gets a thread
+        _principal = None
+    with get_bot_session() as bs:
+        bs.add(Thread(
+            id=thread_id,
+            owner_user_id=(getattr(_principal, "owner_user_id", None)
+                           or "local"),
+            title=body.title,
+            brief=str(_spec.get("text") or "").strip(),
+            kind="user_prompt",
+            assigned_bots=[f"legacy:{company_id}"],
+            state="open",
+            workspace_path=f"/data/users/local/threads/{thread_id}",
+            thinking_mode_override="inherit_from_bot",
+            quality_bar=_read_quality_bar(_spec.get("quality_bar")),
+            created_at=datetime.now().timestamp(),
+            updated_at=datetime.now().timestamp(),
+        ))
+        bs.commit()
+
     # Forward to the company container's HTTP API
     import httpx
     payload = {"title": body.title, "spec": body.spec, "submitted_by": "OWNER"}
@@ -1181,6 +1229,8 @@ async def submit_job(company_id: str, body: JobSubmit):
         async with httpx.AsyncClient(timeout=10.0) as client:
             r = await client.post(url, json=payload)
     except Exception as e:
+        # v2.2.392. No job was handed over, so no thread may stay.
+        _abandon_job_thread(thread_id, f"the company was unreachable: {e}")
         # Legacy pre-v0.8.4 companies: base_url is "" so we fall
         # back to localhost:{port}, which is wrong in Docker mode.
         # Surface a clear hint instead of a raw 502. v0.8.8 added
@@ -1201,13 +1251,57 @@ async def submit_job(company_id: str, body: JobSubmit):
             )
         raise HTTPException(502, f"company container unreachable: {e}")
     if r.status_code >= 400:
+        # v2.2.392. The company refused the job, so there is no job to
+        # show: the thread goes with it.
+        _abandon_job_thread(thread_id, f"the company refused the job: {r.text}")
         raise HTTPException(r.status_code, r.text)
     # v2.2.132: the job was really handed to the runtime. Count it here,
     # where the answer came back.
     from app import metrics as metrics_mod
 
     metrics_mod.incr("agent_corp_jobs_dispatched_total", company_id=company_id)
-    return r.json()
+    answer = r.json()
+    # v2.2.392. THE BINDING. The job now exists, so the thread names it
+    # -- and a job the company did not name cannot be shown, so its
+    # thread is abandoned rather than left pointing at nothing.
+    task_id = str((answer or {}).get("task_id") or "").strip()
+    if not task_id:
+        _abandon_job_thread(
+            thread_id, "the company answered without a job id")
+    else:
+        with get_bot_session() as bs:
+            row = bs.query(Thread).filter_by(id=thread_id).first()
+            if row is not None:
+                row.legacy_job_id = task_id
+                row.updated_at = datetime.now().timestamp()
+                bs.commit()
+    out = dict(answer or {})
+    out["thread_id"] = thread_id
+    return out
+
+
+def _abandon_job_thread(thread_id: str, reason: str) -> None:
+    """Leave no thread behind for a job that never started.
+
+    v2.2.392. The thread is opened BEFORE the job is handed to the
+    company, so that a job can never exist without one. When the
+    hand-over fails there is no job, so the thread must not stay
+    either: a thread with no job is the same lie in the other
+    direction, and the dashboard would show work nobody is doing.
+    """
+    if not thread_id:
+        return
+    try:
+        from app.bot_models import Thread, get_bot_session
+        with get_bot_session() as bs:
+            row = bs.query(Thread).filter_by(id=thread_id).first()
+            if row is not None:
+                row.state = "abandoned"
+                row.brief_failure_reason = str(reason)[:400]
+                row.updated_at = datetime.now().timestamp()
+                bs.commit()
+    except Exception as e:  # noqa: BLE001 -- never mask the original failure
+        log.warning("could not abandon thread %s: %s", thread_id, e)
 
 
 @app.post("/api/companies/{company_id}/jobs/{job_id}/retire")

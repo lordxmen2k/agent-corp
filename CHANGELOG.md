@@ -9335,3 +9335,53 @@ coo_assigned, in_progress, qc_review), thirteen pieces came and went
   litter; and the reviewer now receives a shorter history, which is the
   deliberate trade -- the file is the job, the history is context.
   [11.64]
+
+
+## v2.2.392 -- EVERY JOB ALWAYS SHOWS -- 2026-12-05
+
+**A job was running and the interface could not show it. The
+operator's rule, in their own words: "when creating any job it should
+always show".**
+
+`POST /api/companies/{company_id}/jobs` handed a job straight to a
+company and created NO v2 thread. The dashboard reads THREADS, so the
+job ran, billed and wrote files while it was invisible. Live proof --
+the operator's own Northwind Labs company: job `d88ffaf4` was submitted
+through the product's own API, answered **200** with a task id, and
+started work; the operator looked for it in the interface and it was not
+there. The job was not broken, it was INVISIBLE -- which is worse,
+because there was nothing wrong to report. The two surfaces had
+drifted: `thread_dispatch` (thread -> company) wrote the binding, and
+the direct company-jobs path wrote nothing.
+
+- **THE RULE: THE THREAD IS OPENED BEFORE THE JOB IS HANDED OVER, AND
+  THE JOB'S ID IS BOUND TO IT THE MOMENT THE COMPANY ANSWERS.** That
+  order is the invariant: a job can never exist without a thread to
+  show it, and a hand-over that fails leaves no live thread behind -- a
+  thread with no job is the same lie in the other direction. The binding
+  mirrors `thread_dispatch` exactly, so there is still one shape of the
+  record: `assigned_bots` carries the ONE `legacy:<company_id>` marker
+  and `legacy_job_id` names the job. The state is left at `open` for
+  the poller to move. The answer now carries `thread_id`.
+- **A FAILED HAND-OVER ABANDONS THE THREAD RATHER THAN DELETING IT.**
+  The failure is a thing that happened, and a product that forgets it
+  cannot be asked what went wrong. What must not survive is a thread
+  that still reads as a job.
+- **RED ON THE OLD TREE, ON ASSERTIONS.** The new test
+  (`test_v2392_every_job_shows.py`, six checks against the real
+  endpoint, the real database and a real HTTP server standing in for the
+  runtime) was run against v2.2.391 with the source edit stashed:
+  **4 failed, 2 passed, 4 assertion failures, 0 errors.** The failures
+  say what was missing -- *the job was created and no thread was opened
+  for it: the interface reads threads, so this job cannot be shown*.
+- **THE TEST'S OWN DEFECT, CAUGHT.** The first RED run reported 3
+  assertions and **1 other error**: a check read `.brief` off a row that
+  did not exist on the old tree and raised `AttributeError` -- a failure
+  that says "the test could not look", not "the behaviour is wrong". It
+  now asserts the row exists first. A regression test that fails on an
+  error rather than an assertion has not yet said what is missing.
+- **WHAT THIS DOES NOT FIX.** Jobs created before this release still
+  have no thread and will not appear in the job list; nothing backfills
+  them. And the interface still only reads threads: the fix makes the
+  JOB's path honest, it does not make the list complete.
+  [11.65]

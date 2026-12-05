@@ -24337,3 +24337,97 @@ and the behaviour was wrong.
   needed an earlier part of the conversation to judge may have less to
   judge with. That is the deliberate trade: the file is the job, the
   history is context.
+
+
+### 11.65 EVERY JOB ALWAYS SHOWS (v2.2.392)
+
+**A JOB WAS RUNNING AND THE INTERFACE COULD NOT SHOW IT. THE
+OPERATOR'S RULE, IN THEIR OWN WORDS: "when creating any job it should
+always show".**
+
+#### 11.65.1 THE DEFECT
+
+`POST /api/companies/{company_id}/jobs` handed a job straight to a
+company and created NO v2 thread. The dashboard reads THREADS, so the
+job ran, billed and wrote files while it was invisible.
+
+Live proof -- the operator's own Northwind Labs company, 2026-12-05.
+The job was submitted through the product's own API:
+
+    POST /api/companies/178ad5f5cb64/jobs
+    -> 200 {"task_id": "d88ffaf4-294b-4594-be9a-ea7fc61e91a2",
+            "state": "submitted"}
+
+The company accepted it and began work. The operator looked for it in
+the interface and it was not there. **The job was not broken -- it was
+INVISIBLE, which is worse: there was nothing wrong to report.**
+
+The two surfaces had drifted: `thread_dispatch` (thread -> company)
+wrote the binding, and the direct company-jobs path (company only)
+wrote nothing. Two paths into one concept, one of them silent.
+
+#### 11.65.2 THE RULE
+
+**THE THREAD IS OPENED BEFORE THE JOB IS HANDED OVER, AND THE JOB'S ID
+IS BOUND TO IT THE MOMENT THE COMPANY ANSWERS.**
+
+That order is the invariant:
+
+* a job can never exist without a thread to show it;
+* a hand-over that fails leaves no live thread behind -- a thread with
+  no job is the same lie in the other direction.
+
+The binding mirrors `thread_dispatch` exactly, so there is still one
+shape of the record: `assigned_bots` carries the ONE
+`legacy:<company_id>` marker and `legacy_job_id` names the job. The
+state is left at `open` for the poller to move, exactly as a dispatched
+thread is. The answer now carries `thread_id`, so the caller is told
+where the job lives.
+
+A failed hand-over ABANDONS the thread rather than deleting it: the
+failure is a thing that happened, and a product that forgets it cannot
+be asked what went wrong. What must not survive is a thread that still
+reads as a job.
+
+#### 11.65.3 THE PROOF
+
+`control-plane/tests/test_v2392_every_job_shows.py` -- six checks
+against the REAL endpoint, the REAL database and a real HTTP server
+standing in for the company runtime:
+
+| check | what it holds |
+|---|---|
+| the job has a thread that names it | one thread, `legacy_job_id` = the job, one `legacy:` marker |
+| the thread is in the list the interface reads | `GET /api/v2/threads` carries the customer's title |
+| the answer names the thread | `thread_id` comes back and that thread exists |
+| the thread carries the brief and the bar | the record is the job's, not an empty shell |
+| the job still reaches the company | the kept behaviour |
+| a failed hand-over leaves no live thread | the other half of the invariant |
+
+**RED ON THE OLD TREE, ON ASSERTIONS.** The source edit was stashed and
+the new test was run against v2.2.391:
+
+    4 failed, 2 passed -- 4 assertion failures, 0 errors
+
+The failures say what was missing: *the job was created and no thread
+was opened for it: the interface reads threads, so this job cannot be
+shown*; *'Create a stock dashboard using yahoo finance data' not found
+in []*; *the answer does not say which thread the job shows under*.
+
+**THE TEST'S OWN DEFECT, CAUGHT AND FIXED.** The first run of the RED
+proof reported 3 assertions and **1 other error**: one check read
+`.brief` off a row that did not exist on the old tree, so it raised
+`AttributeError` -- a failure that says "the test could not look", not
+"the behaviour is wrong". It now asserts the row exists first. A
+regression test that fails on an error rather than on an assertion has
+not yet said what is missing.
+
+#### 11.65.4 WHAT THIS DOES NOT FIX
+
+* **JOBS CREATED BEFORE THIS RELEASE STILL HAVE NO THREAD.** They are
+  still invisible, and nothing backfills them. A job that is already
+  `delivered` has its deliverable and its change-request path, and can
+  be found by id -- but it will not appear in the job list.
+* **THE INTERFACE STILL ONLY READS THREADS.** Anything a thread cannot
+  represent is still not shown; the fix makes the JOB's path honest,
+  it does not make the list complete.
