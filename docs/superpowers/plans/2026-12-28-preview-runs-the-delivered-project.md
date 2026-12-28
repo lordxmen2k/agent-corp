@@ -826,7 +826,7 @@ def main():
                             stderr=subprocess.DEVNULL)
     try:
         out["started"] = _wait_for(port, float(os.environ.get(
-            "AGENT_CORP_PREVIEW_START_S", "20")))
+            "PREVIEW_START_S", "20")))
         if not out["started"]:
             print(MARK + json.dumps(out))
             return
@@ -922,7 +922,7 @@ def the_preview_runs(job_dir: str | Path, run: str, entry: str,
                 "verdict": "", "files": [], "reasons": [], "external": [],
                 "facts": {}}
     env = the_child_environment(str(folder))
-    env["AGENT_CORP_PREVIEW_START_S"] = str(START_TIMEOUT_S)
+    env["PREVIEW_START_S"] = str(START_TIMEOUT_S)
     try:
         completed = subprocess.run(
             [sys.executable, "-I", "-c", _CHILD, str(folder),
@@ -1287,19 +1287,20 @@ class TestTheRepair(_DeliveredJob):
 
     def test_the_round_cap_stops_the_loop(self) -> None:
         from agentkernel import preview
+        from agentkernel.task import TaskState
         self._open(preview.BROKEN, ["app.js"])
         self.task = self.store.get(self.task.id)
         self.task.transition(
-            type(self.task.state)("in_progress"), by="CEO", force=True)
+            TaskState.IN_PROGRESS, by="CEO", force=True)
         self.task.transition(
-            type(self.task.state)("delivered"), by="CEO", force=True)
+            TaskState.DELIVERED, by="CEO", force=True)
         self.store.save(self.task)
         self._open(preview.BROKEN, ["app.js"])
         self.task = self.store.get(self.task.id)
         self.task.transition(
-            type(self.task.state)("in_progress"), by="CEO", force=True)
+            TaskState.IN_PROGRESS, by="CEO", force=True)
         self.task.transition(
-            type(self.task.state)("delivered"), by="CEO", force=True)
+            TaskState.DELIVERED, by="CEO", force=True)
         self.store.save(self.task)
         third = self._open(preview.BROKEN, ["app.js"])
         self.assertFalse(third["repaired"],
@@ -1511,7 +1512,7 @@ async def open_a_preview(*, company_id: str, task_id: str, answer: dict,
 
 Run: `C:\Python314\python.exe -m pytest agentkernel/tests/test_v2395_the_preview_runs_the_delivered_project.py -q`
 
-Expected: all passed. If `test_the_round_cap_stops_the_loop` fails on the `type(self.task.state)("in_progress")` construction, replace it with `from agentkernel.task import TaskState` and use `TaskState.IN_PROGRESS` / `TaskState.DELIVERED` — the enum is the real constructor.
+Expected: all passed. The round-cap test drives the job back to `DELIVERED` twice through `TaskState`, which is the real enum; never construct a state from a string.
 
 - [ ] **Step 5: Convert and commit**
 
@@ -1654,9 +1655,16 @@ In `dashboard/src/v2/lib/api.ts`, beside `createThreadChange`:
     }>(`/api/v2/threads/${id}/preview`, { method: "POST" }),
 
   lastPreview: (id: string) =>
-    http<{ verdict: string; reasons?: string[]; external?: string[] }>(
-      `/api/v2/threads/${id}/preview`,
-    ),
+    http<{
+      verdict: string;
+      reasons?: string[];
+      external?: string[];
+      files?: string[];
+      repaired?: boolean;
+      refusal?: string;
+      rounds_used?: number;
+      rounds_allowed?: number;
+    }>(`/api/v2/threads/${id}/preview`),
 ```
 
 - [ ] **Step 2: Rename the old per-file action**
@@ -1700,7 +1708,16 @@ Add the loader and the action inside the component body:
     void api
       .lastPreview(threadId)
       .then((r) => {
-        if (live && r && r.verdict) setPreviewResult({ ...r, repaired: false, refusal: "", rounds_used: 0, rounds_allowed: 2 } as any);
+        if (!live || !r || !r.verdict) return;
+        setPreviewResult({
+          verdict: r.verdict,
+          reasons: r.reasons || [],
+          external: r.external || [],
+          repaired: Boolean(r.repaired),
+          refusal: r.refusal || "",
+          rounds_used: r.rounds_used || 0,
+          rounds_allowed: r.rounds_allowed || 2,
+        });
       })
       .catch(() => {});
     return () => {
