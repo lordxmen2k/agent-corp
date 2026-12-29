@@ -5,36 +5,28 @@ least one running company. Asserts each button, textbox, tab, and
 form actually does what it claims.
 
 Test matrix:
-  App.tsx
-    - "Agent Corp" link → /
-    - "← All companies" link (visible on non-root paths) → /
-  CompaniesList
-    - "+ New Company" button → /onboarding
-    - "Create your first company" empty-state button → /onboarding
-    - Per-card company link → /c/{id}
-    - Per-card "Delete" button → confirm() flow → DELETE /api/companies/{id}
-  Onboarding
-    - Step indicator renders 6 steps
-    - 5 type cards are clickable and update state
-    - "Quick Start" button → POST /api/companies {quickstart:true} → /c/{id}
-    - Step 1 (Identity): name + tagline inputs accept text, then Next
-    - Step 2 (Models): catalog fetches, model checkbox toggles state,
-      picked model shows the API key input
-    - Step 3 (Personas): name + description inputs, Add persona button
-    - Step 4 (Guardrails): textarea accepts text
-    - Step 5 (Confirm): shows summary, "Create company" button →
-      POST /api/companies → /c/{id}
-  CompanyDetail
-    - Header: company name + tagline visible, credits meter visible
-    - "+ Credits" button → prompt() flow → recharge API
-    - "Office view" toggle: switch between Phaser and roster
-    - Tab bar: 5 tabs (jobs/log/team/catalog/pings)
-    - Jobs tab: "+ New" button → modal, modal Submit → POST /api/jobs
+  App.tsx -- the single application
+    - One canonical route per view (ROUTE_PATHS)
+    - The wildcard route redirects every path that used to exist
+  Layout.tsx -- the only chrome
+    - The Work entry points at / and is exact
+    - The Company entry points at /company
+  ThreadsView.tsx -- the work queue
+    - The list shows the newest three (visibleThreads / NEWEST_SHOWN)
+    - "Show all" reveals the rest
+    - A job whose company was removed says so, and offers no download
+  CompanyView.tsx -- the one company page
+    - Header: company name + tagline, credits meter
+    - "+ Credits" button -> prompt() flow -> recharge API
+    - "Never decline a job" switch -> PATCH /api/companies/{id}
+    - The crew (AgentRoster) beside the panel
+    - Tab bar: 4 tabs (log/team/catalog/pings)
     - Log tab: shows messages
-    - Team tab: shows agent roster + personas + guardrails
-    - Catalog tab: shows models + recent usage
-    - Pings tab: shows user pings (empty state when none)
-    - Per-task "Retire" button (only on delivered tasks) → confirm → retire
+    - Team tab: agent roster + personas + guardrails
+    - Catalog tab: models + recent usage
+    - Pings tab: user pings (empty state when none)
+  AgentRoster.tsx
+    - Per-agent card with role + last_action
 
 Every assertion is a real DOM action + a real API check.
 """
@@ -127,51 +119,31 @@ def create_test_company(port: int) -> str:
 # each control, confirm it has the right event handler, then in the
 # actual Playwright phase, click it and assert the side effect).
 
+# Every entry's control string carries a LITERAL SOURCE SUBSTRING in
+# single quotes: static_source_check() takes control.split("'")[1] as the
+# keyword and requires it to appear in the file. A prose description would
+# fall through to the fuzzy branch and be reported MISSING.
 UI_CONTROLS = [
-    # App.tsx
-    ("App.tsx", "header Link 'Agent Corp'", "/", True),
-    # CompaniesList.tsx
-    ("CompaniesList.tsx", "'+ New Company' button", "/onboarding", True),
-    ("CompaniesList.tsx", "'Create your first company' empty-state button", "/onboarding", False),
-    ("CompaniesList.tsx", "Per-card company Link", "/c/{id}", False),
-    ("CompaniesList.tsx", "Per-card 'Delete' button", "DELETE /api/companies/{id}", False),
-    # Onboarding.tsx
-    ("Onboarding.tsx", "Step 0: 5 type cards (marketing_agency, design_studio, content_house, software_shop, custom)", "POST /api/companies quickstart", True),
-    ("Onboarding.tsx", "Step 0: 'Quick Start' button", "POST /api/companies {quickstart:true}", True),
-    ("Onboarding.tsx", "Step 1: Company name <input>", "form state.name", True),
-    ("Onboarding.tsx", "Step 1: Tagline <input>", "form state.tagline", True),
-    ("Onboarding.tsx", "Step 1: 'Next' button", "advance to step 2", True),
-    ("Onboarding.tsx", "Step 2: catalog fetches (4 capabilities)", "GET /api/catalog?capability=...", True),
-    ("Onboarding.tsx", "Step 2: per-model checkbox", "toggle pick", True),
-    ("Onboarding.tsx", "Step 2: API key <input> (per picked model)", "form state.picks[].api_key", True),
-    ("Onboarding.tsx", "Step 3: persona name + description inputs", "form state.personas[]", True),
-    ("Onboarding.tsx", "Step 3: '+ Add persona' button", "append to personas", True),
-    ("Onboarding.tsx", "Step 4: guardrails <textarea>", "form state.guardrails", True),
-    ("Onboarding.tsx", "Step 5: confirm summary", "show preview", True),
-    ("Onboarding.tsx", "Step 5: 'Create company' button", "POST /api/companies + nav", True),
-    # CompanyDetail.tsx
-    ("CompanyDetail.tsx", "Header: company name + tagline", "rendered from company state", True),
-    ("CompanyDetail.tsx", "Header: credits meter (current/starting)", "rendered from meter state", True),
-    ("CompanyDetail.tsx", "'+ Credits' button", "POST /api/companies/{id}/recharge", True),
-    ("CompanyDetail.tsx", "'Office view' checkbox", "toggle officeView state", True),
-    ("CompanyDetail.tsx", "Tab bar: 5 tabs (jobs, log, team, catalog, pings)", "setTab state", True),
-    ("CompanyDetail.tsx", "Jobs tab: '+ New' button", "open modal", True),
-    ("CompanyDetail.tsx", "Job modal: title + spec inputs", "form state", True),
-    ("CompanyDetail.tsx", "Job modal: 'Submit' button", "POST /api/companies/{id}/jobs", True),
-    ("CompanyDetail.tsx", "Job modal: 'Cancel' button", "close modal", True),
-    ("CompanyDetail.tsx", "Log tab: message rows", "rendered from log state", True),
-    ("CompanyDetail.tsx", "Team tab: agent roster", "rendered from agents state", True),
-    ("CompanyDetail.tsx", "Team tab: persona cards", "rendered from company.personas", True),
-    ("CompanyDetail.tsx", "Team tab: guardrail cards", "rendered from company.guardrails", True),
-    ("CompanyDetail.tsx", "Catalog tab: model list", "rendered from company.models", True),
-    ("CompanyDetail.tsx", "Catalog tab: recent usage", "rendered from meter.meter.recent", True),
-    ("CompanyDetail.tsx", "Pings tab: empty state when no pings", "rendered when pings empty", True),
-    ("CompanyDetail.tsx", "Per-delivered-task 'Retire' button", "POST /api/companies/{id}/jobs/{tid}/retire", False),
+    # App.tsx -- the single application
+    ("App.tsx", "the wildcard route 'LegacyRedirect'", "Navigate replace", True),
+    ("App.tsx", "the work route 'ROUTE_PATHS.work'", "one route per view", True),
+    # Layout.tsx -- the only chrome
+    ("Layout.tsx", "the Work entry 'to: \"/\"'", "NavLink, exact", True),
+    ("Layout.tsx", "the company entry 'label: \"Company\"'", "NavLink to /company", True),
+    # ThreadsView.tsx -- the queue
+    ("ThreadsView.tsx", "the newest-three slice 'visibleThreads'", "renders the slice", True),
+    ("ThreadsView.tsx", "how many the list keeps 'NEWEST_SHOWN'", "3", True),
+    ("ThreadsView.tsx", "the reveal control 'Show all'", "shows the rest", True),
+    ("ThreadsView.tsx", "the removed-company note 'this company was removed'", "no download offered", False),
+    # CompanyView.tsx -- the one company page
+    ("CompanyView.tsx", "the standing policy switch 'Never decline a job'", "api.patchCompany", True),
+    ("CompanyView.tsx", "credits '+ Credits'", "POST /api/companies/{id}/recharge", True),
+    ("CompanyView.tsx", "the crew 'AgentRoster'", "rendered from agents state", True),
+    ("CompanyView.tsx", "the activity log 'LogView'", "rendered from log state", True),
+    ("CompanyView.tsx", "models and usage 'CatalogView'", "rendered from company.models", True),
+    ("CompanyView.tsx", "pings 'PingsView'", "rendered from pings state", False),
     # AgentRoster.tsx
-    ("AgentRoster.tsx", "Per-agent card with role + last_action", "rendered from agents prop", True),
-    # OfficeScene.tsx
-    ("OfficeScene.tsx", "Phaser canvas with 7 rooms", "rendered via Phaser", True),
-    ("OfficeScene.tsx", "Per-agent sprite in role room", "rendered via Phaser", True),
+    ("AgentRoster.tsx", "per-agent card 'a.last_action'", "rendered from agents prop", True),
 ]
 
 
@@ -181,7 +153,7 @@ def static_source_check() -> tuple[int, int]:
     found = 0
     missing = []
     for path in (DASHBOARD_DIR / "src").rglob("*.tsx"):
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         rel = path.relative_to(DASHBOARD_DIR)
         for entry in UI_CONTROLS:
             (filename, control, action, required) = entry

@@ -321,18 +321,25 @@ curl -s "http://localhost:8080/api/v2/threads/$THREAD/live" | jq .
 
 ### v2 dashboard at `/v2/*`
 
-The v2 dashboard is the **cohesive product surface** — sidebar labels are
+The dashboard is the **cohesive product surface** — sidebar labels are
 human-readable, every page has a friendly default and an Advanced toggle,
 no raw JSON is shown unless you open Advanced.
 
-| Route | Sidebar label | What it shows |
-|---|---|---|
-| `/v2` or `/v2/home` | **Home** | Big "What would you like done?" submit box, quick-prompt chips, Balanced/Thorough/Quick thinking chips, **pending approvals banner** (one-click Approve/Deny), **Skills section** (one-click runs of any starter skill), active + recent work, ⌘+↵ to send. |
-| `/v2/team` | **Team** | Bot roster cards (left) + detail panel (right). Each Bot shows `What I do` chips (capabilities), `What I won't do` (guardrails), editable system prompt, thinking chips, Recent work (latest threads assigned to that Bot). **Advanced** reveals model chain with per-model catalog pricing, last heartbeat, container port, base URL. Click a Bot's portrait to upload a picture for it, or use the **Portraits** panel to change any role's face at once. |
-| `/v2/work` | **Work** | The job list shows **20 jobs** and archives the rest in pages of 20 ("Showing 20 of 233 jobs", "Latest 20" / "Archive 2"). **Any job can be pinned** — the star in the row, or the Pin button in the detail — and a pinned job floats to the top of the list. Filter tabs (all / active / waiting / done) and **human state labels** ("Working on it" / "Waiting on you" / "Done" / "Failed" / "Declined"). The detail panel opens with a **Live work** panel: the whole crew on that job with a portrait, a state dot and what each agent is doing, plus the **inter-agent conversation** as a timeline — who said what to whom, newest first, read from the bus itself. A job parked for a human gets an **Approve & ship** button, so the last mile is one click instead of an API call against the company runtime. Advanced reveals raw state + full live payload. Click a thread from anywhere with `/v2/work?thread=<id>` to deep-link. |
-| `/v2/schedules` | **Schedules** | Routines with natural-language cadence ("Cron: 0 9 * * *" or "Every 30m"), next-run pill, success rate, Run now / Pause / Edit. New schedule dialog uses cadence buttons (hourly/daily/weekdays/weekly/monthly/custom cron) + at-hour picker — no raw cron until the user opts in. |
-| `/v2/connections` | **Connections** | Real MCP plugin manager with four tabs. **Connect**: friendly preset cards (Notion, GitHub, Slack, Google Calendar, Linear, Filesystem, Fetch, Postgres) — one-click install opens an env-var modal per preset. **Installed**: every plugin with status badge (Running/Starting/Unhealthy/Crashed), call count, avg latency, tool list, Test/Manage. **Library**: built-in plugins (web_search, datetime_now, safe_read_file, safe_run_python, echo) with one-click "Add to Library". **Create**: full form for custom MCP server (name, command, args, env, cwd, description, icon). Manage modal exposes enable/disable, tool list, **per-Bot enablement grid**, and an advanced tool-call debug panel. |
-| `/v2/settings` | **Settings** | Display name, per-user thinking-tokens budget per hour, force-thinking-everywhere toggle, accent color, master API key indicator. |
+| Route | What it is |
+|---|---|
+| `/` and `/work` | The job queue — the newest three, with a control that shows the rest |
+| `/new` | Submit a job |
+| `/team` | Bots |
+| `/schedules` | Routines |
+| `/connections` | Plugins |
+| `/company` | The company: policy, credits, crew, activity, usage, pings |
+| `/operator` | Operator |
+| `/settings` | Settings |
+| `/onboarding` | Create a company |
+
+Every path that existed before (`/v2/*`, `/home`, `/threads`, `/bots`,
+`/routines`, `/plugins`, `/c/:id`, `/companies/:id`) redirects to its
+canonical route.
 
 The dashboard uses a Geist-inspired dark theme scoped under `.v2-scope` to
 avoid colliding with the legacy v0.8.x Tailwind tokens. Form controls
@@ -940,29 +947,27 @@ agent-corp/
 │   ├── Dockerfile                # multi-stage: build → nginx
 │   ├── nginx.conf                # /api/* proxy to control-plane:8080
 │   ├── src/
-│   │   ├── App.tsx               # top-level routes (/, /onboarding, /c/:id, /v2/*)
+│   │   ├── App.tsx               # the single application: one route per view
+│   │   ├── routes.ts             # the route table + the legacy path mapper
 │   │   ├── index.css
 │   │   ├── main.tsx
-│   │   ├── views/
-│   │   │   ├── CompaniesList.tsx
-│   │   │   ├── Onboarding.tsx
-│   │   │   └── CompanyDetail.tsx
-│   │   ├── components/
-│   │   │   ├── OfficeScene.tsx   # 2D office (Phaser)
-│   │   │   └── AgentRoster.tsx
-│   │   ├── lib/api.ts
-│   │   └── v2/                   # v2.0 Bot-first surface
-│   │       ├── App.tsx           # /v2/* routes (Layout, BotsView, ...)
+│   │   ├── lib/api.ts            # control-plane client (companies, jobs, meter)
+│   │   └── v2/                   # the views and the chrome
 │   │       ├── theme.css         # Geist dark, scoped under .v2-scope
 │   │       ├── BotPortrait.tsx   # 10 SVG portraits (one per Bot)
 │   │       ├── components/Layout.tsx
+│   │       ├── components/AgentRoster.tsx
 │   │       ├── lib/api.ts        # typed v2 API client
 │   │       └── views/
 │   │           ├── BotsView.tsx
-│   │           ├── ThreadsView.tsx
-│   │           ├── RoutinesView.tsx
+│   │           ├── CompanyView.tsx
+│   │           ├── HomeView.tsx
+│   │           ├── OnboardingView.tsx
+│   │           ├── OperatorView.tsx
 │   │           ├── PluginsView.tsx
-│   │           └── SettingsView.tsx
+│   │           ├── RoutinesView.tsx
+│   │           ├── SettingsView.tsx
+│   │           └── ThreadsView.tsx
 │   └── tests/
 ├── .v030-live/                   # CLI drivers + batch results (legacy)
 │   ├── run_company.py            # run one company
