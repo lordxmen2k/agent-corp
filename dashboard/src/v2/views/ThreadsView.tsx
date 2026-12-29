@@ -357,6 +357,9 @@ export function ThreadsView() {
   const [total, setTotal] = useState(0);
   // The list shows the newest three and says how many more there are.
   const [showAll, setShowAll] = useState(false);
+  // The companies that still exist. A job whose company was deleted
+  // keeps its marker, and every deliverable link for it would 404.
+  const [companyIds, setCompanyIds] = useState<string[]>([]);
 
   // The search is debounced, so typing does not fire a request per
   // keystroke -- and the request that DOES fire carries what was typed
@@ -417,7 +420,7 @@ export function ThreadsView() {
 
   const refresh = async () => {
     try {
-      const [t, b] = await Promise.all([
+      const [t, b, c] = await Promise.all([
         // v2.2.166. EVERY job, in the order the customer asked for,
         // narrowed by the search if there is one. `limit: 0` is the
         // API's way of saying "everything".
@@ -428,10 +431,14 @@ export function ThreadsView() {
           q: queryRef.current,
         }),
         api.listBots(),
+        // A company that no longer exists must not fail the whole
+        // refresh: the list still has to render.
+        api.listCompanies().catch(() => ({ companies: [] as any[] })),
       ]);
       setThreads(t.threads);
       setTotal(t.total);
       setBots(b.bots);
+      setCompanyIds((c.companies || []).map((x: any) => x.id));
       // v2.1.4: hydrate live state for the most recent 12 AND for
       // the currently selected thread (if any). The selected thread
       // is what drives the right detail panel, so its live data
@@ -726,6 +733,15 @@ export function ThreadsView() {
             showAdvanced={showAdvanced}
             setShowAdvanced={setShowAdvanced}
             refresh={refresh}
+            companyMissing={
+              !!renderedThread &&
+              !!(liveMap[renderedThread.id]?.legacy_company_id ||
+                 renderedThread.assigned_bots.find((b) => b.startsWith("legacy:"))) &&
+              !companyIds.includes(
+                (liveMap[renderedThread.id]?.legacy_company_id ||
+                  (renderedThread.assigned_bots.find((b) => b.startsWith("legacy:")) || "").replace(/^legacy:/, "")),
+              )
+            }
           />
         )}
       </div>
@@ -935,13 +951,14 @@ export function NewThreadDialog({ bots, onClose, onCreated }: { bots: Bot[]; onC
  * brief, the attached files, and the notice that says a file did not
  * reach the crew are the parts that must never be quietly wrong.
  */
-export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refresh }: {
+export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced, refresh, companyMissing }: {
   thread: Thread;
   bots: Bot[];
   live: any | null;
   showAdvanced: boolean;
   setShowAdvanced: (b: boolean) => void;
   refresh: () => Promise<void>;
+  companyMissing?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -1004,6 +1021,9 @@ export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced
   const companyName = String(
     (live && (live as any).legacy_company_name) || "",
   );
+  // The company that ran this job may have been deleted. Its files are
+  // gone with it, so every deliverable link would 404.
+  const companyGone = !!companyMissing && !!companyId;
 
   const dispatch = async () => {
     setBusy(true);
@@ -1063,10 +1083,15 @@ export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced
           {/* v2.2.371. WHICH COMPANY IS DOING THIS JOB. The customer
               asked to know, and the answer belongs next to the job's
               own title -- not buried in a download URL. */}
-          {companyName && (
+          {(companyName || companyGone) && (
             <p className="text-xs text-text-muted mt-1.5">
               Company:{" "}
-              <span className="text-text">{companyName}</span>
+              <span className="text-text">{companyName || companyId}</span>
+              {companyGone && (
+                <span className="text-text-dim">
+                  {" "}— this company was removed, so its files can no longer be downloaded
+                </span>
+              )}
             </p>
           )}
         </div>
@@ -1156,7 +1181,7 @@ export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced
           goes here so the user can see it. Shown when state is
           "open" too — sometimes the work is done while the legacy
           task is still being audited. */}
-      {live?.deliverables && live.deliverables.length > 0 && (
+      {!companyGone && live?.deliverables && live.deliverables.length > 0 && (
         <div className="mt-5">
           <div className="text-[10px] uppercase tracking-widest text-text-muted mb-1.5">
             Deliverable{live.deliverables.length > 1 ? "s" : ""}
@@ -1287,11 +1312,13 @@ export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced
           asks here instead of opening a new job from scratch; the
           kernel produces the next version of the deliverable, and the
           version they already have stays downloadable. */}
-      <ChangesPanel
-        threadId={thread.id}
-        taskId={live?.legacy_job_id || null}
-        companyId={companyId}
-      />
+      {!companyGone && (
+        <ChangesPanel
+          threadId={thread.id}
+          taskId={live?.legacy_job_id || null}
+          companyId={companyId}
+        />
+      )}
 
       {/* Actions */}
       <div className="mt-6 flex flex-wrap items-center gap-2">
