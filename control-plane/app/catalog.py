@@ -115,6 +115,21 @@ CATALOG: list[dict[str, Any]] = [
     {"provider": "minimax", "model_id": "MiniMax-M2.1", "capability": "reasoning", "display": "MiniMax-M2.1 (legacy)", "input_per_1m": 0.30, "output_per_1m": 1.20, "cache_read_per_1m": 0.03, "reasoning_supported": False, "reasoning_default": False, "deprecated": True},
     {"provider": "minimax", "model_id": "MiniMax-M2", "capability": "reasoning", "display": "MiniMax-M2 (legacy)", "input_per_1m": 0.30, "output_per_1m": 1.20, "cache_read_per_1m": 0.03, "reasoning_supported": False, "reasoning_default": False, "deprecated": True},
 
+    # v2.2.395. THE THIRD-PARTY MODEL THE WIRE SERVES. The provider's own
+    # list (GET /v1/models) carries eleven ids and this is the one that is
+    # not a MiniMax model: DeepSeek V4.1 Flash, the 1214 checkpoint. The
+    # ID IS "DeepSeek-Flash" -- "DeepSeek-Flash-1214" is the checkpoint
+    # NAME, and asking the wire for it comes back unknown model, the same
+    # failure this file already records for "MiniMax-M3-priority".
+    #
+    # Pricing follows DeepSeek's own peak/off-peak schedule: peak is
+    # 01:00-04:00 and 06:00-10:00 UTC Monday to Friday, everything else is
+    # half price. The peak rate is what a job is metered at here.
+    #
+    # Thinking is ON by default and toggleable (default effort "high");
+    # service_tier is not supported and tool_choice is "auto" only.
+    {"provider": "minimax", "model_id": "DeepSeek-Flash", "capability": "reasoning", "display": "DeepSeek V4.1 Flash (1214)", "input_per_1m": 0.30, "output_per_1m": 1.20, "cache_read_per_1m": 0.006, "reasoning_supported": True, "reasoning_default": True, "context_window": 1000000, "notes": "Third-party model on the MiniMax wire (DeepSeek V4.1 Flash, 1214). Thinking on by default, effort high; no service_tier; tool_choice auto only."},
+
     # ---- IMAGE ----
     # OpenAI
     {"provider": "openai", "model_id": "gpt-image-2-5-sunburst", "capability": "image", "display": "GPT Image 2.5 Sunburst", "input_per_1m": 30.0, "output_per_1m": 30.0, "per_image": 0.08},

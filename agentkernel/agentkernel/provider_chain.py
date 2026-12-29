@@ -74,6 +74,26 @@ MINIMAX_PREFIXES = (
 )
 OPENAI_COMPAT_PREFIXES = ("custom:",)  # explicit OpenAI-compat endpoint
 
+#: Model ids the MINIMAX wire serves that do not carry its own prefix.
+#:
+#: v2.2.395. The provider serves eleven ids and exactly one of them --
+#: the third-party ``DeepSeek-Flash`` (DeepSeek V4.1 Flash, 1214) -- is
+#: not prefixed ``minimax-``. An id that matched no prefix used to fall
+#: through to the OPENAI default, so in a deployment with no OpenAI key
+#: ``effective_chain`` DROPPED the link, nothing wired was left, and the
+#: local wire answered instead: the chain said DeepSeek and the crew
+#: talked to the model on the operator's own machine.
+#:
+#: The match is EXACT on purpose. A ``deepseek-`` prefix would also route
+#: DeepSeek's own ids (``deepseek-chat``, ``deepseek-reasoner``) to a
+#: wire that does not serve them, and a model the provider does not
+#: serve is not a model the customer can pick.
+#:
+#: Verified against the provider's own list (GET /v1/models) on the
+#: deployed product, 2026-12-29. When the provider retires or renames
+#: the id, this entry is what has to change.
+MINIMAX_THIRD_PARTY_IDS = ("deepseek-flash",)
+
 #: The provider of the LOCAL wire.
 LOCAL_PROVIDER = "custom"
 
@@ -110,6 +130,8 @@ def provider_for_model(model_id: str) -> str:
     if m.startswith(GOOGLE_PREFIXES):
         return "google"
     if m.startswith(MINIMAX_PREFIXES):
+        return "minimax"
+    if m in MINIMAX_THIRD_PARTY_IDS:
         return "minimax"
     if m.startswith(OPENAI_COMPAT_PREFIXES):
         return "custom"
