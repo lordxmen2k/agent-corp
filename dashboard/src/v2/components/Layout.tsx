@@ -2,7 +2,7 @@ import React from "react";
 import { NavLink, Outlet } from "react-router-dom";
 
 const NAV = [
-  { to: "/", label: "Work", icon: "✦" },
+  { to: "/work", label: "Work", icon: "✦" },
   { to: "/new", label: "New job", icon: "◇" },
   { to: "/team", label: "Team", icon: "◆" },
   { to: "/schedules", label: "Schedules", icon: "↻" },

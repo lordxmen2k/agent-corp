@@ -92,3 +92,51 @@ test("a job whose company still exists is unchanged", async () => {
   assert.ok(markup.includes("Download"),
     "the download is still offered when the company exists");
 });
+
+test("a superseded company counts as gone", async () => {
+  const view = await loadView();
+  assert.deepEqual(
+    view.liveCompanyIds([
+      { id: "live-co", status: "running" },
+      { id: "tombstone-co", status: "superseded" },
+    ]),
+    ["live-co"],
+    "a superseded company is a tombstone: its row is still listed, but nothing serves its files",
+  );
+});
+
+test("an unreadable company list makes no claim", async () => {
+  const view = await loadView();
+  assert.equal(view.liveCompanyIds(null), null,
+    "a failed read must not look like an empty list");
+  assert.equal(
+    view.companyIsMissing({ assigned_bots: ["legacy:any-co"] }, null, null),
+    false,
+    "the page must not say a company was removed when it does not know which companies exist",
+  );
+});
+
+test("the legacy: prefix is stripped before the id is matched", async () => {
+  const view = await loadView();
+  const thread = { assigned_bots: ["legacy:gone-company"] };
+  assert.equal(view.companyIsMissing(thread, null, ["live-co"]), true,
+    "a job whose company is not in the list is missing");
+  assert.equal(view.companyIsMissing(thread, null, ["gone-company"]), false,
+    "a job whose company is still in the list is not missing");
+});
+
+test("the live view's company id wins over the thread marker", async () => {
+  const view = await loadView();
+  const thread = { assigned_bots: ["legacy:stale-marker"] };
+  assert.equal(
+    view.companyIsMissing(thread, { legacy_company_id: "live-co" }, ["live-co"]),
+    false,
+    "the live view knows which company actually ran the job",
+  );
+});
+
+test("a job with no legacy company is never missing", async () => {
+  const view = await loadView();
+  assert.equal(view.companyIsMissing({ assigned_bots: ["bot-1"] }, null, []), false,
+    "a job that never ran on a company has no company to have lost");
+});

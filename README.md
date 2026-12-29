@@ -35,7 +35,7 @@ Open `http://localhost:8080/v2` for the new dashboard. Open
   - [Default Bot pack](#default-bot-pack)
   - [Per-Bot model chain + thinking mode](#per-bot-model-chain--thinking-mode)
   - [REST surface at `/api/v2/*`](#rest-surface-at-apiv2)
-  - [v2 dashboard at `/v2/*`](#v2-dashboard-at-v2)
+  - [The dashboard](#the-dashboard)
 - [v2.1 Skills — reusable one-click workflows](#v21-skills--reusable-one-click-workflows)
 - [v2.1 Approvals — the user gates destructive actions](#v21-approvals--the-user-gates-destructive-actions)
 - [v2.1 Connections — real MCP plugin manager](#v21-connections--real-mcp-plugin-manager)
@@ -319,7 +319,7 @@ curl -s -X POST "http://localhost:8080/api/v2/threads/$THREAD/dispatch" | jq .
 curl -s "http://localhost:8080/api/v2/threads/$THREAD/live" | jq .
 ```
 
-### v2 dashboard at `/v2/*`
+### The dashboard
 
 The dashboard is the **cohesive product surface** — sidebar labels are
 human-readable, every page has a friendly default and an Advanced toggle,
@@ -327,7 +327,7 @@ no raw JSON is shown unless you open Advanced.
 
 | Route | What it is |
 |---|---|
-| `/` and `/work` | The job queue — the newest three, with a control that shows the rest |
+| `/work` (and `/`, which redirects to it) | The job queue — the newest three, with a control that shows the rest |
 | `/new` | Submit a job |
 | `/team` | Bots |
 | `/schedules` | Routines |
@@ -347,8 +347,8 @@ avoid colliding with the legacy v0.8.x Tailwind tokens. Form controls
 `#4B5563` placeholder — so they're easy to read against the dark canvas.
 
 Legacy URLs still work: `/v2/bots` → Team, `/v2/threads` → Work,
-`/v2/routines` → Schedules, `/v2/plugins` → Connections. New (2026) link
-from the legacy App goes straight to `/v2` (Home).
+`/v2/routines` → Schedules, `/v2/plugins` → Connections, and `/v2`
+itself lands on the job queue.
 
 ---
 

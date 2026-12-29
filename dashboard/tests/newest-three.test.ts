@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import esbuild from "esbuild";
@@ -70,4 +70,17 @@ test("a short list is not padded or trimmed", async () => {
   const mod = await loadView();
   const list = [job("a"), job("b")];
   assert.equal(mod.visibleThreads(list, false).length, 2);
+});
+
+test("the view renders the slice it exposes", () => {
+  const src = readFileSync(
+    join(DASHBOARD, "src", "v2", "views", "ThreadsView.tsx"),
+    "utf8",
+  );
+  assert.ok(src.includes("visibleThreads(sortedThreads"),
+    "the list must render the slice, not the whole ordered list");
+  assert.ok(src.includes("shownThreads.map"),
+    "the list must render the slice, not the whole ordered list");
+  assert.ok(src.includes("Show all"),
+    "the operator needs a control that shows the rest");
 });

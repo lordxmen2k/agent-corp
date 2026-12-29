@@ -128,7 +128,7 @@ UI_CONTROLS = [
     ("App.tsx", "the wildcard route 'LegacyRedirect'", "Navigate replace", True),
     ("App.tsx", "the work route 'ROUTE_PATHS.work'", "one route per view", True),
     # Layout.tsx -- the only chrome
-    ("Layout.tsx", "the Work entry 'to: \"/\"'", "NavLink, exact", True),
+    ("Layout.tsx", "the Work entry 'to: \"/work\"'", "NavLink", True),
     ("Layout.tsx", "the company entry 'label: \"Company\"'", "NavLink to /company", True),
     # ThreadsView.tsx -- the queue
     ("ThreadsView.tsx", "the newest-three slice 'visibleThreads'", "renders the slice", True),

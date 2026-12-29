@@ -18,7 +18,7 @@ function LegacyRedirect() {
   const loc = useLocation()
   const to = legacyPathToCanonical(loc.pathname)
   if (!to) return <Navigate to={HOME_PATH} replace />
-  return <Navigate to={{ pathname: to, search: loc.search }} replace />
+  return <Navigate to={{ pathname: to, search: loc.search, hash: loc.hash }} replace />
 }
 
 export default function App() {
@@ -26,7 +26,7 @@ export default function App() {
     <AvatarProvider>
       <Routes>
         <Route element={<Layout />}>
-          <Route index element={<ThreadsView />} />
+          <Route index element={<Navigate to={ROUTE_PATHS.work} replace />} />
           <Route path={ROUTE_PATHS.work} element={<ThreadsView />} />
           <Route path={ROUTE_PATHS.new} element={<HomeView />} />
           <Route path={ROUTE_PATHS.team} element={<BotsView />} />

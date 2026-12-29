@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { api, Company, CompanyAgent, LogMessage, wsUrl } from '../../lib/api'
 import { AgentRoster } from '../components/AgentRoster'
 
@@ -229,9 +229,9 @@ export function CompanyView() {
         <div className="bg-amber-900/30 border-b border-amber-700 px-6 py-2 text-sm text-amber-200 flex items-center justify-between">
           <span>
             This company was replaced. The fresh copy is
-            {' '}<Link className="underline" to="/company" onClick={() => setCompanyId(company.replaced_by || '')}>{company.replaced_by}</Link>.
+            {' '}<button className="underline" onClick={() => setCompanyId(company.replaced_by || '')}>{company.replaced_by}</button>.
           </span>
-          <Link className="underline" to="/company" onClick={() => setCompanyId(company.replaced_by || '')}>Go to new →</Link>
+          <button className="underline" onClick={() => setCompanyId(company.replaced_by || '')}>Go to new →</button>
         </div>
       )}
       {company.legacy_pre_v084 && company.status !== 'superseded' && (

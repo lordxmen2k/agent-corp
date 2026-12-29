@@ -264,6 +264,40 @@ export function visibleThreads(ordered: Thread[], showAll: boolean): Thread[] {
 }
 
 /**
+ * The companies whose runtime is still serving. `null` means the list
+ * could not be read, which is NOT the same as "no company exists": a
+ * failed read must not make every legacy job claim its company is gone.
+ *
+ * A superseded company is a tombstone. Its row is still returned by
+ * GET /api/companies, but boot recovery skips it and nothing serves its
+ * files, so it counts as gone.
+ */
+export function liveCompanyIds(companies: any[] | null): string[] | null {
+  if (companies === null) return null;
+  return (companies || [])
+    .filter((c) => c.status !== "superseded")
+    .map((c) => c.id);
+}
+
+/**
+ * Whether the company that ran a job can no longer serve its files.
+ * The thread carries the company in assigned_bots as "legacy:<id>"; the
+ * live view knows it too.
+ */
+export function companyIsMissing(
+  thread: { assigned_bots: string[] },
+  live: any | null,
+  companyIds: string[] | null,
+): boolean {
+  if (companyIds === null) return false;
+  const id =
+    (live && live.legacy_company_id) ||
+    (thread.assigned_bots.find((b) => b.startsWith("legacy:")) || "").replace(/^legacy:/, "");
+  if (!id) return false;
+  return !companyIds.includes(id);
+}
+
+/**
  * THE AGE THE LIST SHOWS IS THE AGE THE LIST IS SORTED BY. (v2.2.332)
  *
  * The row used to print the age of the job's LAST TOUCH, while the list
@@ -359,7 +393,8 @@ export function ThreadsView() {
   const [showAll, setShowAll] = useState(false);
   // The companies that still exist. A job whose company was deleted
   // keeps its marker, and every deliverable link for it would 404.
-  const [companyIds, setCompanyIds] = useState<string[]>([]);
+  // `null` means the list could not be read.
+  const [companyIds, setCompanyIds] = useState<string[] | null>(null);
 
   // The search is debounced, so typing does not fire a request per
   // keystroke -- and the request that DOES fire carries what was typed
@@ -433,12 +468,12 @@ export function ThreadsView() {
         api.listBots(),
         // A company that no longer exists must not fail the whole
         // refresh: the list still has to render.
-        api.listCompanies().catch(() => ({ companies: [] as any[] })),
+        api.listCompanies().then((r) => r.companies).catch(() => null),
       ]);
       setThreads(t.threads);
       setTotal(t.total);
       setBots(b.bots);
-      setCompanyIds((c.companies || []).map((x: any) => x.id));
+      setCompanyIds(liveCompanyIds(c));
       // v2.1.4: hydrate live state for the most recent 12 AND for
       // the currently selected thread (if any). The selected thread
       // is what drives the right detail panel, so its live data
@@ -551,6 +586,19 @@ export function ThreadsView() {
 
   const shownThreads = visibleThreads(sortedThreads, showAll);
 
+  // A deep link can point at a job older than the three the list shows.
+  // The detail panel opens it, so the list must show its row too --
+  // otherwise the operator sees a job with no row behind it. Only when
+  // the selection changes: a refresh must not undo the operator's own
+  // choice to collapse the list again.
+  useEffect(() => {
+    if (!selected || sortedThreads.length === 0) return;
+    if (!sortedThreads.slice(0, NEWEST_SHOWN).some((t) => t.id === selected)) {
+      setShowAll(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected]);
+
   const sel = threads.find((t) => t.id === selected) || null;
   // v2.1.4: the list endpoint returns a slim thread (no brief); the
   // detail view needs the full record. Fetch the full thread once
@@ -637,10 +685,12 @@ export function ThreadsView() {
           {sortedThreads.length > NEWEST_SHOWN && (
             <button
               onClick={() => setShowAll((v) => !v)}
-              aria-label="Show every job, or only the newest three"
+              aria-label="Show every job, or only the first three of the current order"
               className="px-2 py-1.5 rounded-md text-xs whitespace-nowrap bg-[var(--bg)] border border-[var(--border)] text-text-muted hover:text-text transition-colors"
             >
-              {showAll ? "Show newest 3" : `Show all ${sortedThreads.length}`}
+              {showAll
+                ? `Show ${order === "newest" ? "newest" : "oldest"} ${NEWEST_SHOWN}`
+                : `Show all ${sortedThreads.length}`}
             </button>
           )}
         </div>
@@ -698,7 +748,9 @@ export function ThreadsView() {
               {total > 0
                 ? query
                   ? `${sortedThreads.length} of ${total} jobs match "${query}"`
-                  : `${sortedThreads.length} job${sortedThreads.length === 1 ? "" : "s"}`
+                  : shownThreads.length < sortedThreads.length
+                    ? `Showing ${shownThreads.length} of ${sortedThreads.length} jobs`
+                    : `${sortedThreads.length} job${sortedThreads.length === 1 ? "" : "s"}`
                 : query
                   ? `No jobs match "${query}"`
                   : "No jobs yet"}
@@ -733,15 +785,11 @@ export function ThreadsView() {
             showAdvanced={showAdvanced}
             setShowAdvanced={setShowAdvanced}
             refresh={refresh}
-            companyMissing={
-              !!renderedThread &&
-              !!(liveMap[renderedThread.id]?.legacy_company_id ||
-                 renderedThread.assigned_bots.find((b) => b.startsWith("legacy:"))) &&
-              !companyIds.includes(
-                (liveMap[renderedThread.id]?.legacy_company_id ||
-                  (renderedThread.assigned_bots.find((b) => b.startsWith("legacy:")) || "").replace(/^legacy:/, "")),
-              )
-            }
+            companyMissing={companyIsMissing(
+              renderedThread,
+              liveMap[renderedThread.id],
+              companyIds,
+            )}
           />
         )}
       </div>

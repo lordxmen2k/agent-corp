@@ -7,6 +7,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const DASHBOARD = resolve(HERE, "..");
 
 async function loadRoutes(): Promise<any> {
   const mod = await import("../src/routes.ts").catch(() => null);
@@ -63,4 +69,22 @@ test("a path that is not legacy is left alone", async () => {
   const { legacyPathToCanonical } = await loadRoutes();
   assert.equal(legacyPathToCanonical("/work"), null);
   assert.equal(legacyPathToCanonical("/company"), null);
+});
+
+test("the application renders a route for every canonical path", async () => {
+  const { ROUTE_PATHS } = await loadRoutes();
+  const app = readFileSync(resolve(DASHBOARD, "src", "App.tsx"), "utf8");
+  for (const name of Object.keys(ROUTE_PATHS)) {
+    assert.ok(app.includes(`ROUTE_PATHS.${name}`),
+      `the application renders no route for ${(ROUTE_PATHS as any)[name]}`);
+  }
+});
+
+test("the landing page is the work queue, at one path", async () => {
+  const { ROUTE_PATHS, HOME_PATH } = await loadRoutes();
+  const app = readFileSync(resolve(DASHBOARD, "src", "App.tsx"), "utf8");
+  assert.ok(app.includes(`<Navigate to={ROUTE_PATHS.work} replace />`),
+    "the index route must land on the one canonical path for the queue");
+  assert.equal(HOME_PATH, "/", "the landing page is still /");
+  assert.equal(ROUTE_PATHS.work, "/work");
 });
