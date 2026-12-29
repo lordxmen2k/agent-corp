@@ -252,6 +252,17 @@ export function orderThreads<T extends { pinned?: boolean; created_at: number; u
   });
 }
 
+/** How many jobs the list shows before the operator asks for the rest. */
+export const NEWEST_SHOWN = 3;
+
+/**
+ * The slice of an ALREADY ORDERED list the view renders. The order is
+ * untouched -- the newest-first rule and its tests do not change.
+ */
+export function visibleThreads(ordered: Thread[], showAll: boolean): Thread[] {
+  return showAll ? ordered : ordered.slice(0, NEWEST_SHOWN);
+}
+
 /**
  * THE AGE THE LIST SHOWS IS THE AGE THE LIST IS SORTED BY. (v2.2.332)
  *
@@ -344,6 +355,8 @@ export function ThreadsView() {
   const [searchText, setSearchText] = useState("");
   const [query, setQuery] = useState("");
   const [total, setTotal] = useState(0);
+  // The list shows the newest three and says how many more there are.
+  const [showAll, setShowAll] = useState(false);
 
   // The search is debounced, so typing does not fire a request per
   // keystroke -- and the request that DOES fire carries what was typed
@@ -529,6 +542,8 @@ export function ThreadsView() {
     return orderThreads(list, order);
   }, [threads, filter, order]);
 
+  const shownThreads = visibleThreads(sortedThreads, showAll);
+
   const sel = threads.find((t) => t.id === selected) || null;
   // v2.1.4: the list endpoint returns a slim thread (no brief); the
   // detail view needs the full record. Fetch the full thread once
@@ -570,7 +585,7 @@ export function ThreadsView() {
       <div className="w-96 border-r border-[var(--border)] flex flex-col">
         <div className="px-5 py-4 border-b border-[var(--border)] flex items-center gap-2">
           <h2 className="text-sm font-medium flex-1">Threads</h2>
-          <Link to="/v2/home" className="text-xs px-3 py-1.5 rounded-md bg-accent text-bg hover:bg-accent/90 transition-colors">
+          <Link to="/new" className="text-xs px-3 py-1.5 rounded-md bg-accent text-bg hover:bg-accent/90 transition-colors">
             + New
           </Link>
         </div>
@@ -612,19 +627,28 @@ export function ThreadsView() {
           >
             {order === "newest" ? "Newest first" : "Oldest first"}
           </button>
+          {sortedThreads.length > NEWEST_SHOWN && (
+            <button
+              onClick={() => setShowAll((v) => !v)}
+              aria-label="Show every job, or only the newest three"
+              className="px-2 py-1.5 rounded-md text-xs whitespace-nowrap bg-[var(--bg)] border border-[var(--border)] text-text-muted hover:text-text transition-colors"
+            >
+              {showAll ? "Show newest 3" : `Show all ${sortedThreads.length}`}
+            </button>
+          )}
         </div>
         <div className="flex-1 overflow-y-auto">
-          {sortedThreads.length === 0 && (
+          {shownThreads.length === 0 && (
             <div className="p-6 text-text-muted text-sm text-center">
               No threads here yet.
               <div className="mt-2">
-                <Link to="/v2/home" className="text-accent text-xs hover:underline">
-                  Submit a brief on Home →
+                <Link to="/new" className="text-accent text-xs hover:underline">
+                  Submit a brief →
                 </Link>
               </div>
             </div>
           )}
-          {sortedThreads.map((t) => {
+          {shownThreads.map((t) => {
             const lh = listHumanLabel(t, liveMap[t.id]);
             const bot = bots.find((b) => t.assigned_bots.includes(b.id));
             return (
