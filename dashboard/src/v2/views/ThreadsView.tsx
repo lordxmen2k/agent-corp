@@ -1123,7 +1123,7 @@ export function ThreadDetail({ thread, bots, live, showAdvanced, setShowAdvanced
             <div className="font-medium">{bot_.name}</div>
             <div className="text-xs text-text-muted">{bot_.tagline}</div>
           </div>
-          <Link to={`/v2/team`} className="text-xs text-text-dim hover:text-text-muted">
+          <Link to={`/team`} className="text-xs text-text-dim hover:text-text-muted">
             View on Team →
           </Link>
         </div>

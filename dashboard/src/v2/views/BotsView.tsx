@@ -766,7 +766,7 @@ function BotDetail({ bot, recentThreads, catalog, showAdvanced, setShowAdvanced,
               {recentThreads.map((t) => (
                 <a
                   key={t.id}
-                  href={`/v2/work?thread=${t.id}`}
+                  href={`/work?thread=${t.id}`}
                   className="block rounded-md border border-[var(--border)] bg-bg-elev p-2.5 hover:border-accent/40 transition-colors"
                 >
                   <div className="flex items-center gap-2">

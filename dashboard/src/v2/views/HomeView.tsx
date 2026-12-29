@@ -242,7 +242,7 @@ export function HomeView(props: { companies?: Company[] } = {}) {
       const r = await api.runSkill(skill.id, { title: `Run: ${skill.name}` });
       try { await api.dispatchThread(r.thread_id); } catch {}
       refresh();
-      nav("/v2/work?thread=" + r.thread_id);
+      nav("/work?thread=" + r.thread_id);
     } catch (e: any) {
       setErr(String(e));
     } finally {
@@ -320,7 +320,7 @@ export function HomeView(props: { companies?: Company[] } = {}) {
       setBrief("");
       // v2.2.178. The files go with the job, not with the next one.
       setAttachments([]);
-      nav("/v2/work?thread=" + r.id);
+      nav("/work?thread=" + r.id);
     } catch (e: any) {
       setErr(String(e));
     } finally {
@@ -371,7 +371,7 @@ export function HomeView(props: { companies?: Company[] } = {}) {
                       {a.thread_id && (
                         <>
                           {" · "}
-                          <Link to={`/v2/work?thread=${a.thread_id}`} className="underline hover:text-text">
+                          <Link to={`/work?thread=${a.thread_id}`} className="underline hover:text-text">
                             open thread
                           </Link>
                         </>
@@ -621,7 +621,7 @@ export function HomeView(props: { companies?: Company[] } = {}) {
           <div className="mb-8">
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-lg font-semibold tracking-tight">In progress</h2>
-              <Link to="/v2/work" className="text-xs text-text-muted hover:text-text">View all →</Link>
+              <Link to="/work" className="text-xs text-text-muted hover:text-text">View all →</Link>
             </div>
             <div className="grid grid-cols-2 gap-3">
               {active.map((t) => {
@@ -631,7 +631,7 @@ export function HomeView(props: { companies?: Company[] } = {}) {
                 return (
                   <Link
                     key={t.id}
-                    to={`/v2/work?thread=${t.id}`}
+                    to={`/work?thread=${t.id}`}
                     className="rounded-lg border border-[var(--border)] bg-card p-3 hover:border-accent/40 transition-colors"
                   >
                     <div className="flex items-start gap-3">
@@ -660,7 +660,7 @@ export function HomeView(props: { companies?: Company[] } = {}) {
           <div>
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-lg font-semibold tracking-tight">Recent</h2>
-              <Link to="/v2/work" className="text-xs text-text-muted hover:text-text">View all →</Link>
+              <Link to="/work" className="text-xs text-text-muted hover:text-text">View all →</Link>
             </div>
             <div className="space-y-2">
               {recent.map((t) => {
@@ -669,7 +669,7 @@ export function HomeView(props: { companies?: Company[] } = {}) {
                 return (
                   <Link
                     key={t.id}
-                    to={`/v2/work?thread=${t.id}`}
+                    to={`/work?thread=${t.id}`}
                     className="block rounded-lg border border-[var(--border)] bg-card p-3 hover:border-accent/40 transition-colors"
                   >
                     <div className="flex items-center gap-3">
