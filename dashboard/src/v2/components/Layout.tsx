@@ -2,13 +2,14 @@ import React from "react";
 import { NavLink, Outlet } from "react-router-dom";
 
 const NAV = [
-  { to: "/v2/home", label: "Home", icon: "◇" },
-  { to: "/v2/team", label: "Team", icon: "◆" },
-  { to: "/v2/work", label: "Work", icon: "✦" },
-  { to: "/v2/schedules", label: "Schedules", icon: "↻" },
-  { to: "/v2/connections", label: "Connections", icon: "◈" },
-  { to: "/v2/operator", label: "Operator", icon: "◎" },
-  { to: "/v2/settings", label: "Settings", icon: "○" },
+  { to: "/", label: "Work", icon: "✦" },
+  { to: "/new", label: "New job", icon: "◇" },
+  { to: "/team", label: "Team", icon: "◆" },
+  { to: "/schedules", label: "Schedules", icon: "↻" },
+  { to: "/connections", label: "Connections", icon: "◈" },
+  { to: "/company", label: "Company", icon: "▣" },
+  { to: "/operator", label: "Operator", icon: "◎" },
+  { to: "/settings", label: "Settings", icon: "○" },
 ];
 
 export function Layout() {
@@ -17,12 +18,13 @@ export function Layout() {
       <aside className="w-56 border-r border-[var(--border)] bg-bg-elev flex flex-col py-5 px-3 gap-1">
         <div className="px-2 mb-4">
           <div className="text-xs uppercase tracking-widest text-text-muted">Agent Corp</div>
-          <div className="text-base font-semibold mt-0.5">v2 — Bot-first</div>
+          <div className="text-base font-semibold mt-0.5">One interface</div>
         </div>
         {NAV.map((n) => (
           <NavLink
             key={n.to}
             to={n.to}
+            end={n.to === "/"}
             className={({ isActive }) =>
               [
                 "flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors",
