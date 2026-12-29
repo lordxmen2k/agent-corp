@@ -1,7 +1,7 @@
 // Compact "roster" view: no Phaser, just a list of agent cards
-// showing what each one is doing. Used when "Office view" is off.
+// showing what each one is doing.
 
-import { CompanyAgent } from '../lib/api'
+import { CompanyAgent } from '../../lib/api'
 
 const ROLE_COLORS: Record<string, string> = {
   CEO: 'border-emerald-700/50 text-emerald-300',
@@ -26,7 +26,7 @@ const ROLE_DESCRIPTIONS: Record<string, string> = {
 export function AgentRoster({ agents }: { agents: CompanyAgent[] }) {
   return (
     <div className="h-full overflow-y-auto p-4 space-y-2">
-      <div className="text-xs text-slate-500 mb-2">Roster mode (office view off)</div>
+      <div className="text-xs text-slate-500 mb-2">Crew</div>
       {agents.map(a => {
         const colorClass = ROLE_COLORS[a.role] || 'border-border text-slate-300'
         const desc = ROLE_DESCRIPTIONS[a.role] || ''

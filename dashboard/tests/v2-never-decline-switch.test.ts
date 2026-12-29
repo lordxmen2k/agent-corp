@@ -57,7 +57,7 @@ test("the client sends the policy to the company", async () => {
 
 test("the company page carries the switch", () => {
   const src = readFileSync(
-    resolve(DASHBOARD, "src", "views", "CompanyDetail.tsx"),
+    resolve(DASHBOARD, "src", "v2", "views", "CompanyView.tsx"),
     "utf8",
   );
   assert.ok(
