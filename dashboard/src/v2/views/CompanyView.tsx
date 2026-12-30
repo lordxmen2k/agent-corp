@@ -358,12 +358,33 @@ function TeamView({ agents, personas, guardrails }: { agents: Record<string, Com
   )
 }
 
-function CatalogView({ company, meter }: { company: Company; meter: any }) {
+/**
+ * THE CATALOG TAB.
+ *
+ * The meter is the company runtime's own snapshot, passed straight
+ * through by GET /api/companies/{id}/meter, and it carries
+ * `input_tokens`, `output_tokens`, `credits` and `lines`. It is null
+ * when the snapshot cannot be read.
+ *
+ * This view used to read `total_tokens` and `recent`, which the server
+ * never sends: the first read threw during render, React tore the whole
+ * page down, and clicking "Catalog" showed a blank screen with no error.
+ * Every read here is of a field that exists, and every one is guarded --
+ * a tab must never be able to take the page down.
+ */
+export function CatalogView({ company, meter }: { company: Company; meter: any }) {
+  const snap = meter?.meter ?? null
+  const lines: any[] = Array.isArray(snap?.lines) ? snap.lines : []
+  const inputTokens = Number(snap?.input_tokens) || 0
+  const outputTokens = Number(snap?.output_tokens) || 0
+  const credits = Number(snap?.credits) || 0
+  const models = company.models ?? []
+
   return (
     <div>
       <h3 className="text-sm font-semibold text-text-muted mb-3">Models in use</h3>
       <div className="space-y-2">
-        {company.models?.map(m => (
+        {models.map(m => (
           <div key={m.model_id} className="border border-[var(--border)] bg-[var(--bg)] rounded p-2 text-xs">
             <div className="flex items-center justify-between">
               <div className="font-mono">{m.model_id}</div>
@@ -372,19 +393,25 @@ function CatalogView({ company, meter }: { company: Company; meter: any }) {
             <div className="text-text-dim mt-1">{m.provider} · {m.capability} {m.has_key ? '· key ✓' : '· no key'}</div>
           </div>
         ))}
+        {models.length === 0 && (
+          <div className="text-xs text-text-dim italic">No models are listed for this company.</div>
+        )}
       </div>
-      {meter && (
+      {snap && (
         <div className="mt-4">
           <h3 className="text-sm font-semibold text-text-muted mb-2">Recent usage</h3>
           <div className="text-xs text-text-muted mb-1">
-            {meter.meter.total_tokens.toLocaleString()} tokens · {meter.meter.credits.toFixed(4)} cr
+            {(inputTokens + outputTokens).toLocaleString()} tokens · {credits.toFixed(4)} cr
           </div>
           <div className="space-y-1">
-            {meter.meter.recent.slice(-10).reverse().map((l: any, i: number) => (
+            {lines.slice(-10).reverse().map((l: any, i: number) => (
               <div key={i} className="text-xs font-mono text-text-dim">
-                {l.role} · {l.model} · in {l.input_tokens} / out {l.output_tokens} · {l.cost_credits.toFixed(4)} cr
+                {l.role} · {l.model} · in {l.input_tokens} / out {l.output_tokens} · {(Number(l.cost_credits) || 0).toFixed(4)} cr
               </div>
             ))}
+            {lines.length === 0 && (
+              <div className="text-xs text-text-dim italic">No usage recorded yet.</div>
+            )}
           </div>
         </div>
       )}
