@@ -67,7 +67,7 @@ async function loadView(): Promise<any> {
       platform: "node",
       jsx: "automatic",
       outfile,
-      external: ["react", "react-dom", "react/jsx-runtime", "react-router-dom"],
+      external: ["react", "react-dom", "react/jsx-runtime", "react-router-dom", "three"],
       banner: {
         js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
       },

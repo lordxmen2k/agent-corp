@@ -1,9 +1,14 @@
-import { useEffect, useState, useRef, useCallback } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, useCallback, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, Company, CompanyAgent, LogMessage, wsUrl } from '../../lib/api'
 import { AgentRoster } from '../components/AgentRoster'
+import { toRoster } from '../../office/roster'
+import { createOfficeStore } from '../../office/store'
+import { OfficeCard } from '../../office/OfficePanel'
 
-type Tab = 'log' | 'team' | 'catalog' | 'pings'
+const OfficeView = lazy(() => import('../../office/OfficeView'))
+
+type Tab = 'office' | 'log' | 'team' | 'catalog' | 'pings'
 
 /**
  * THE ONE COMPANY PAGE.
@@ -20,13 +25,25 @@ export function CompanyView() {
   const [company, setCompany] = useState<Company | null>(null)
   const [agents, setAgents] = useState<Record<string, CompanyAgent>>({})
   const [log, setLog] = useState<LogMessage[]>([])
-  const [tab, setTab] = useState<Tab>('log')
+  const [tab, setTab] = useState<Tab>('office')
   const [meter, setMeter] = useState<any>(null)
   // v2.2.357. The company's standing policy, and whether a change to it
   // is in flight.
   const [savingPolicy, setSavingPolicy] = useState(false)
   const [pings, setPings] = useState<any[]>([])
   const wsRef = useRef<WebSocket | null>(null)
+
+  // The office is created the first time its tab opens and then kept
+  // mounted; switching tabs hides it with a class and pauses its render
+  // loop. officeStore lives here so the card in the right-hand panel works
+  // even while the lazy 3D chunk is still downloading.
+  const [officeOpened, setOfficeOpened] = useState(false)
+  const officeStore = useMemo(() => createOfficeStore(), [])
+  const officeRoster = useMemo(() => toRoster(agents), [agents])
+  const officeFocus = useSyncExternalStore(officeStore.subscribe, officeStore.getFocus)
+
+  useEffect(() => { if (tab === 'office') setOfficeOpened(true) }, [tab])
+  useEffect(() => { officeStore.setCount(officeRoster.length) }, [officeStore, officeRoster.length])
 
   const loadCompanies = useCallback(async () => {
     try {
@@ -66,8 +83,8 @@ export function CompanyView() {
       // because the port may not be reachable from the host when the
       // company runs in a different network.
       try {
-        const ar = await fetch(`/api/companies/${companyId}/agents`)
-        if (ar.ok) setAgents(await ar.json())
+        const ar = await api.getAgents(companyId)
+        setAgents(ar)
       } catch {}
       try {
         const pr = await fetch(`/api/companies/${companyId}/pings`)
@@ -246,13 +263,20 @@ export function CompanyView() {
       {/* main split: the crew on the left, the detail panel on the right */}
       <div className="flex-1 grid grid-cols-1 md:grid-cols-[1fr_400px] overflow-hidden">
         <div className="border-r border-[var(--border)] bg-[var(--bg)] overflow-hidden relative">
-          <AgentRoster agents={Object.values(agents)} />
+          {tab !== 'office' && <AgentRoster agents={Object.entries(agents)} />}
+          {officeOpened && (
+            <div className={tab === 'office' ? 'h-full' : 'hidden'}>
+              <Suspense fallback={<div className="p-6 text-text-muted">Opening the office…</div>}>
+                <OfficeView agents={agents} store={officeStore} visible={tab === 'office'} />
+              </Suspense>
+            </div>
+          )}
         </div>
 
         {/* right: tabbed panel */}
         <div className="flex flex-col overflow-hidden">
           <div className="flex border-b border-[var(--border)] bg-bg-elev text-sm" role="tablist">
-            {(['log', 'team', 'catalog', 'pings'] as const).map(t => (
+            {(['office', 'log', 'team', 'catalog', 'pings'] as const).map(t => (
               <button
                 key={t}
                 role="tab"
@@ -273,6 +297,7 @@ export function CompanyView() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-4">
+            {tab === 'office' && <OfficeCard roster={officeRoster} focusIndex={officeFocus} />}
             {tab === 'log' && <LogView log={log} />}
             {tab === 'team' && <TeamView agents={agents} personas={company.personas} guardrails={company.guardrails} />}
             {tab === 'catalog' && <CatalogView company={company} meter={meter} />}
@@ -327,13 +352,13 @@ function TeamView({ agents, personas, guardrails }: { agents: Record<string, Com
     <div>
       <h3 className="text-sm font-semibold text-text-muted mb-3">Agent Roster</h3>
       <div className="space-y-2 mb-6">
-        {Object.values(agents).map(a => (
-          <div key={a.role} className="border border-[var(--border)] bg-[var(--bg)] rounded p-2 flex items-center gap-2">
+        {Object.entries(agents).map(([slotId, a]) => (
+          <div key={slotId} className="border border-[var(--border)] bg-[var(--bg)] rounded p-2 flex items-center gap-2">
             <div className="w-8 h-8 rounded bg-slate-700 flex items-center justify-center text-xs font-mono">
-              {a.role.slice(0, 2)}
+              {slotId.slice(0, 2)}
             </div>
             <div className="flex-1 min-w-0">
-              <div className="text-sm">{a.role}</div>
+              <div className="text-sm">{slotId}</div>
               <div className="text-xs text-text-dim">{a.last_action}{a.current_task_id ? ` · task ${a.current_task_id.slice(0, 6)}` : ''}</div>
             </div>
           </div>

@@ -80,3 +80,7 @@ evals/_parts/
 # endpoint from the browser.
 scripts/avatar-test.png
 
+# Scratch workspace for plan execution (ledgers, task briefs, review
+# packages). Never part of the project.
+.superpowers/
+

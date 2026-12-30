@@ -15,7 +15,8 @@ These apply to every task. They are copied from the spec and from the operator's
 * **Spec:** `docs/superpowers/specs/2026-12-30-virtual-office-design.md`, committed as `efc605b`. Read it before starting.
 * **Dependencies:** add `three` and `@types/three` to `dashboard/package.json` and nothing else. No React Three Fiber, no drei, no Zustand, no physics, no navmesh, no asset pipeline.
 * **React stays at `^18.3.1`.** Do not upgrade React. R3F v9 requires React 19 and is not an option.
-* **No per-task commits.** The operator's release rule is one batch of implementation, one full-suite run, one commit, one build, one deploy, one measurement. Per-task RED/GREEN runs below are development checks; the only `git commit` in this plan is in Task 8.
+* **Branch and commits.** Work happens on branch `office-shell`, branched from `main` @ `259243e`. Every task ends with its own commit on that branch, because the review and recovery machinery needs commits to exist per task. Task 8 squashes the whole branch into **one** commit on `main`, and that squash is the release. The operator's rule — one batch, one test run, one commit, one build, one deploy, one measurement — is satisfied by the squash, not by suppressing per-task commits.
+* **Per-task commit protocol.** Write the message to a file under `C:\Users\netge\AppData\Local\Temp\_mavis_scripts\`, then run `C:\Python314\python.exe C:\Users\netge\AppData\Local\Temp\_mavis_scripts\write_commit_msg.py <that file>`, then `git add <the task's own files>`, then `git commit -F .git/COMMIT_MSG`. Never `git commit -m`. Never `git add dashboard/package-lock.json`: the repository ignores it (`.gitignore:47`). It exists locally and `dashboard/Dockerfile` copies it with a glob that tolerates its absence, so it must stay untracked.
 * **Commit mechanics:** write the message with `C:\Python314\python.exe C:\Users\netge\AppData\Local\Temp\_mavis_scripts\write_commit_msg.py <src>` then `git commit -F .git/COMMIT_MSG`. No `Co-Authored-By`. No `git commit -m`.
 * **CI is a command, not a workflow.** `C:\Python314\python.exe scripts\ci_run.py`. Never create `.github/workflows/`.
 * **Copyright holder is Tico Internet LLC.** Personal name is author/contact metadata only.
@@ -349,6 +350,16 @@ node --test "tests/office-roster.test.ts"
 ```
 
 Expected: PASS, 12 tests.
+
+- [ ] **Step 7: Commit**
+
+Write `C:\Users\netge\AppData\Local\Temp\_mavis_scripts\commit_msg_task1.txt` with a lowercase subject and a short body describing what this task delivers, then run the per-task commit protocol from Global Constraints with:
+
+```powershell
+git add dashboard/package.json dashboard/src/office/roster.ts dashboard/tests/office-fixtures.ts dashboard/tests/office-roster.test.ts
+```
+
+Expected: one commit on `office-shell`. `dashboard/package-lock.json` is git-ignored and must NOT be added.
 
 ---
 
@@ -781,6 +792,16 @@ node --test "tests/office-layout.test.ts"
 
 Expected: PASS, 10 tests. If the clearance test fails, a constant in this file is wrong — fix the constant, not the test.
 
+- [ ] **Step 5: Commit**
+
+Write `C:\Users\netge\AppData\Local\Temp\_mavis_scripts\commit_msg_task2.txt`, then run the per-task commit protocol from Global Constraints with:
+
+```powershell
+git add dashboard/src/office/layout.ts dashboard/tests/office-layout.test.ts
+```
+
+Expected: one commit on `office-shell`.
+
 ---
 
 ### Task 3: The walk path and the focus store
@@ -1164,6 +1185,16 @@ node --test "tests/office-walk.test.ts" "tests/office-store.test.ts"
 
 Expected: PASS, 9 tests and 10 tests.
 
+- [ ] **Step 7: Commit**
+
+Write `C:\Users\netge\AppData\Local\Temp\_mavis_scripts\commit_msg_task3.txt`, then run the per-task commit protocol from Global Constraints with:
+
+```powershell
+git add dashboard/src/office/walk.ts dashboard/src/office/store.ts dashboard/tests/office-walk.test.ts dashboard/tests/office-store.test.ts
+```
+
+Expected: one commit on `office-shell`.
+
 ---
 
 ### Task 4: The scene graph
@@ -1448,6 +1479,16 @@ node --test "tests/office-scene.test.ts"
 ```
 
 Expected: PASS, 8 tests.
+
+- [ ] **Step 5: Commit**
+
+Write `C:\Users\netge\AppData\Local\Temp\_mavis_scripts\commit_msg_task4.txt`, then run the per-task commit protocol from Global Constraints with:
+
+```powershell
+git add dashboard/src/office/scene.ts dashboard/tests/office-scene.test.ts
+```
+
+Expected: one commit on `office-shell`.
 
 ---
 
@@ -1766,6 +1807,16 @@ node --test "tests/office-panel.test.ts"
 ```
 
 Expected: PASS, 11 tests.
+
+- [ ] **Step 6: Commit**
+
+Write `C:\Users\netge\AppData\Local\Temp\_mavis_scripts\commit_msg_task5.txt`, then run the per-task commit protocol from Global Constraints with:
+
+```powershell
+git add dashboard/src/office/OfficePanel.tsx dashboard/src/office/OfficeFallback.tsx dashboard/tests/office-panel.test.ts
+```
+
+Expected: one commit on `office-shell`.
 
 ---
 
@@ -2346,6 +2397,16 @@ npx tsc -b
 
 Expected: no errors. If `three`'s types complain about `mesh.material = ...`, the fix is the assignment as written — `Mesh.material` is writable in `@types/three`. Do not silence errors with `any`.
 
+- [ ] **Step 8: Commit**
+
+Write `C:\Users\netge\AppData\Local\Temp\_mavis_scripts\commit_msg_task6.txt`, then run the per-task commit protocol from Global Constraints with:
+
+```powershell
+git add dashboard/src/office/OfficeCanvas.tsx dashboard/src/office/OfficeView.tsx dashboard/src/office/layout.ts dashboard/tests/office-view.test.ts
+```
+
+Expected: one commit on `office-shell`. `layout.ts` is staged again because Step 4 appended the camera constants to it.
+
 ---
 
 ### Task 7: Wire the office into the Company page
@@ -2612,6 +2673,16 @@ node --test "tests/v2-company-office-tab.test.ts" "tests/v2-company-catalog.test
 
 Expected: PASS, 8 tests and 5 tests.
 
+- [ ] **Step 7: Commit**
+
+Write `C:\Users\netge\AppData\Local\Temp\_mavis_scripts\commit_msg_task7.txt`, then run the per-task commit protocol from Global Constraints with:
+
+```powershell
+git add dashboard/src/lib/api.ts dashboard/src/v2/views/CompanyView.tsx dashboard/src/v2/components/AgentRoster.tsx dashboard/tests/v2-company-catalog.test.ts dashboard/tests/v2-company-office-tab.test.ts
+```
+
+Expected: one commit on `office-shell`.
+
 ---
 
 ### Task 8: Full suite, bundle measurement, one commit
@@ -2687,18 +2758,25 @@ every adjacent pair of visit points clears every footprint, which covers
 paths of any length.
 ```
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 5: Squash the branch onto main as the single release commit**
+
+Every task already committed its own work on `office-shell`. The release is one commit on `main`.
 
 Run from the repo root:
 
 ```powershell
-C:\Python314\python.exe C:\Users\netge\AppData\Local\Temp\_mavis_scripts\write_commit_msg.py C:\Users\netge\AppData\Local\Temp\_mavis_scripts\commit_msg_office_shell.txt
-git add dashboard/src/office dashboard/src/lib/api.ts dashboard/src/v2/views/CompanyView.tsx dashboard/tests dashboard/package.json dashboard/package-lock.json
 git status --short
+git checkout main
+git merge --squash office-shell
+git status --short
+C:\Python314\python.exe C:\Users\netge\AppData\Local\Temp\_mavis_scripts\write_commit_msg.py C:\Users\netge\AppData\Local\Temp\_mavis_scripts\commit_msg_office_shell.txt
 git commit -F .git/COMMIT_MSG
+git log --oneline -3
 ```
 
-Expected: one commit. `git status --short` before the commit must show only the intended files plus the three files that were already untracked and must stay untracked: `dashboard/vite.preview.config.ts`, `docker-compose.nas.yml`, `evals/live-report-review-loop-v2354.json`.
+Expected: `git status --short` on the branch shows only the three files that were untracked before this work and must stay untracked — `dashboard/vite.preview.config.ts`, `docker-compose.nas.yml`, `evals/live-report-review-loop-v2354.json`. The squash commit on `main` carries every office file, the `api.ts`, `CompanyView.tsx` and `AgentRoster.tsx` changes, the new tests, `package.json`, and the `.gitignore` line.
+
+**Do NOT `git add dashboard/package-lock.json`.** The repository ignores it (`.gitignore:47`). It exists locally and `dashboard/Dockerfile` copies it with a glob that tolerates its absence, so it must stay untracked. `git merge --squash` will not bring it in, and that is correct.
 
 ---
 
@@ -2787,3 +2865,11 @@ Write the final report with: the test counts, the bundle sizes before and after,
 **One gap found and closed during this review.** Task 6's canvas imports `CAMERA_AZIMUTH`, `CAMERA_ELEVATION`, `CAMERA_RATE`, `VIEW_HEIGHT` and `WALK_SPEED`, which the spec lists in section 5.2 but Task 2 did not export. Task 6 Step 4 adds them to `layout.ts`.
 
 **A second gap, found by reading the code rather than the spec.** The spec's section 3 names `TeamView` as the only component with the duplicate-key defect. `AgentRoster.tsx:34` has it too, and worse: `CompanyView` passes it `Object.values(agents)`, so the slot ids are gone before the component renders. It is the same page, in the same left-hand region the office replaces. Task 7 fixes both and its test asserts both. Leaving `AgentRoster` alone would have shipped a known collision one tab click away from the fix.
+
+**Two corrections made at execution setup, after the operator chose the branch strategy.**
+
+The plan originally said no per-task commits. Subagent-driven development's review packages and ledger recovery both depend on commits existing per task, so the operator chose "branch, then squash to main": every task commits on `office-shell`, and Task 8 squashes the branch into one commit on `main` as the release. Global Constraints now state the branch, the per-task commit protocol, and the squash.
+
+The original Task 8 Step 5 ran `git add ... dashboard/package-lock.json`. That would have failed: `.gitignore:47` ignores `package-lock.json`. It is correct to leave it untracked — it exists locally and `dashboard/Dockerfile` copies it with a glob that tolerates its absence. Task 1's `npm install` still updates it locally; the commit steps now say explicitly not to stage it.
+
+Baseline recorded before Task 1: dashboard suite 242 tests, 0 failures, 9227 ms.

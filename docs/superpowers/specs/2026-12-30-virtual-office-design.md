@@ -321,8 +321,12 @@ export function buildOffice(layout: OfficeLayout, roster: AgentSlot[]): {
 ```
 
 Geometries and materials are shared: one capsule geometry for all agents, one
-material per status colour, one box geometry for all desks, one cylinder for
-the table. `dispose` releases every geometry and material it created.
+material per status colour, one box geometry for all desks, and the table is a
+box as well. The table is a box rather than a cylinder because its proven
+clearance footprint is an axis-aligned rectangle: `segmentClearance` measures
+against that rectangle, and a cylinder scaled to an ellipse would not match it,
+so the walkability guarantee would no longer hold for the shape actually drawn.
+`dispose` releases every geometry and material it created.
 
 The status colour mapping is closed and total:
 

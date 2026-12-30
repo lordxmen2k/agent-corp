@@ -23,17 +23,17 @@ const ROLE_DESCRIPTIONS: Record<string, string> = {
   Sales: 'Market-fit gate: green / yellow / red before work starts',
 }
 
-export function AgentRoster({ agents }: { agents: CompanyAgent[] }) {
+export function AgentRoster({ agents }: { agents: [string, CompanyAgent][] }) {
   return (
     <div className="h-full overflow-y-auto p-4 space-y-2">
       <div className="text-xs text-slate-500 mb-2">Crew</div>
-      {agents.map(a => {
+      {agents.map(([slotId, a]) => {
         const colorClass = ROLE_COLORS[a.role] || 'border-border text-slate-300'
         const desc = ROLE_DESCRIPTIONS[a.role] || ''
         return (
-          <div key={a.role} className={`border bg-surface rounded-lg p-3 ${colorClass}`}>
+          <div key={slotId} className={`border bg-surface rounded-lg p-3 ${colorClass}`}>
             <div className="flex items-center justify-between mb-1">
-              <div className="font-semibold text-slate-100">{a.role}</div>
+              <div className="font-semibold text-slate-100">{slotId}</div>
               <div className="text-xs font-mono opacity-70">{a.last_action}</div>
             </div>
             <div className="text-xs text-slate-400">{desc}</div>

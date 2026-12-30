@@ -84,6 +84,10 @@ export const api = {
   listCompanies: () => http<{ companies: Company[] }>('/api/companies'),
   createCompany: (body: any) => http<Company>('/api/companies', { method: 'POST', body: JSON.stringify(body) }),
   getCompany: (id: string) => http<Company>(`/api/companies/${id}`),
+  // v0.8.4: the crew, through the control-plane proxy. The record is keyed
+  // by SLOT ID ("Designer-1") and the `role` field inside each value
+  // repeats, so callers must work from Object.entries, never Object.values.
+  getAgents: (id: string) => http<Record<string, CompanyAgent>>(`/api/companies/${id}/agents`),
   deleteCompany: (id: string) => http<{ deleted: string }>(`/api/companies/${id}`, { method: 'DELETE' }),
   // v2.2.357. The operator's switch for the company's standing policy,
   // and the company's own facts (name, scope, guardrails). The kernel
