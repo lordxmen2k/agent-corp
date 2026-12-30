@@ -25,6 +25,7 @@ export function OfficeView({ agents, store, visible }: OfficeViewProps) {
 
   const focusIndex = useSyncExternalStore(store.subscribe, store.getFocus)
   const [webglFailed, setWebglFailed] = useState(false)
+  const [charactersFailed, setCharactersFailed] = useState(false)
   const prevSlotRef = useRef<string | null>(null)
 
   useEffect(() => { store.setCount(roster.length) }, [store, roster.length])
@@ -82,7 +83,16 @@ export function OfficeView({ agents, store, visible }: OfficeViewProps) {
         visible={visible}
         onPick={onPick}
         onWebglFailed={() => setWebglFailed(true)}
+        onCharactersFailed={() => setCharactersFailed(true)}
       />
+      {charactersFailed && (
+        <div
+          className="pointer-events-none absolute left-3 top-3 rounded bg-black/60 px-2 py-1 text-xs text-text-muted"
+          data-testid="office-characters-failed"
+        >
+          The character models did not load, so the crew is drawn as markers.
+        </div>
+      )}
       <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
         <div className="pointer-events-auto">
           <OfficeArrows

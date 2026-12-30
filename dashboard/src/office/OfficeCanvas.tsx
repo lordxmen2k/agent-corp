@@ -12,7 +12,20 @@ import {
   type Vec2,
 } from './layout'
 import { walkPath } from './walk'
-import { buildOffice, type OfficeScene } from './scene'
+import { buildOffice, makeAvatar, AVATAR_BODY, type Avatar, type OfficeScene } from './scene'
+import {
+  CHARACTER_FILES,
+  OPERATOR_SHIRT,
+  disposeCharacterAssets,
+  dressAvatar,
+  dressWalker,
+  loadCharacterAssets,
+  lookFor,
+  resolveSlotId,
+  type CharacterAsset,
+  type Dressed,
+  type Walker,
+} from './characters'
 import type { AgentSlot } from './roster'
 
 export interface OfficeCanvasProps {
@@ -22,6 +35,8 @@ export interface OfficeCanvasProps {
   visible: boolean
   onPick: (slotId: string) => void
   onWebglFailed: () => void
+  /** The character models could not be loaded, so the room shows capsules. */
+  onCharactersFailed?: () => void
 }
 
 interface SceneState {
@@ -29,7 +44,7 @@ interface SceneState {
   scene: THREE.Scene
   camera: THREE.OrthographicCamera
   office: OfficeScene
-  operator: THREE.Mesh
+  operator: Avatar
   operatorGeo: THREE.BufferGeometry
   operatorMat: THREE.Material
   target: THREE.Vector3
@@ -38,6 +53,13 @@ interface SceneState {
   pathIndex: number
   currentIndex: number
   operatorPos: THREE.Vector3
+  /** Where the operator faces while it walks, and while it stands and looks
+   *  at the agent it is visiting. */
+  heading: number
+  restHeading: number
+  assets: CharacterAsset[]
+  dressed: Dressed[]
+  walker: Walker | null
   visible: boolean
   running: boolean
   raf: number
@@ -57,8 +79,6 @@ const CAMERA_DIR = new THREE.Vector3(
   Math.cos(AZ) * Math.cos(EL),
 )
 const CAMERA_DISTANCE = 60
-const OPERATOR_BODY = 0.9
-const OPERATOR_COLOR = 0x22c55e
 /** How long a lost WebGL context may stay unrestored before the canvas
  *  gives up and reports the failure. Without this timer a context that
  *  never returns leaves a frozen last frame with no fallback and no
@@ -66,6 +86,18 @@ const OPERATOR_COLOR = 0x22c55e
 const CONTEXT_RESTORE_TIMEOUT_MS = 5000
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+
+/**
+ * Where the character models are served from. Vite substitutes
+ * `import.meta.env` at build time; under `node --test` there is no `env`,
+ * so the optional access keeps the module importable without a bundler.
+ */
+function characterUrls(): string[] {
+  const meta = import.meta as unknown as { env?: { BASE_URL?: string } }
+  const base = meta.env?.BASE_URL ?? '/'
+  const prefix = base.endsWith('/') ? base : `${base}/`
+  return CHARACTER_FILES.map((file) => `${prefix}models/${file}`)
+}
 
 /**
  * A desk index that actually names a desk in a room of `deskCount` desks.
@@ -95,10 +127,31 @@ export function clampDeskIndex(deskCount: number, focusIndex: number): number {
 export function pickSlotId(root: THREE.Object3D, camera: THREE.Camera, ndc: THREE.Vector2): string | null {
   const ray = new THREE.Raycaster()
   ray.setFromCamera(ndc, camera)
-  const hit = ray
-    .intersectObjects(root.children, true)
-    .find((h) => typeof h.object.userData.slotId === 'string')
-  return hit ? (hit.object.userData.slotId as string) : null
+  const hit = ray.intersectObjects(root.children, true).find((h) => resolveSlotId(h.object) !== null)
+  return hit ? resolveSlotId(hit.object) : null
+}
+
+/** Take the people out of the room and put them back in the room it has now.
+ *  Called whenever the room is rebuilt, because a rebuild throws away every
+ *  avatar the previous dressing was attached to. */
+function dressAgents(st: SceneState): void {
+  st.dressed.forEach((d) => d.dispose())
+  st.dressed = []
+  if (st.assets.length === 0) return
+  const count = st.assets.length
+  st.dressed = st.office
+    .avatars()
+    .map((avatar) => dressAvatar(avatar, st.assets, lookFor(avatar.slotId, count)))
+    .filter((d): d is Dressed => d !== null)
+}
+
+function dressOperator(st: SceneState): void {
+  st.walker?.dispose()
+  st.walker = null
+  if (st.assets.length === 0) return
+  st.walker = dressWalker(st.operator, st.assets, lookFor('operator', st.assets.length), {
+    shirt: OPERATOR_SHIRT,
+  })
 }
 
 export function OfficeCanvas({
@@ -108,13 +161,16 @@ export function OfficeCanvas({
   visible,
   onPick,
   onWebglFailed,
+  onCharactersFailed,
 }: OfficeCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const stateRef = useRef<SceneState | null>(null)
   const onPickRef = useRef(onPick)
   const onFailRef = useRef(onWebglFailed)
+  const onCharactersFailedRef = useRef(onCharactersFailed)
   onPickRef.current = onPick
   onFailRef.current = onWebglFailed
+  onCharactersFailedRef.current = onCharactersFailed
 
   // Mount once: renderer, camera, loop, observers. Never torn down by a tab
   // switch; only by the page leaving the Company route.
@@ -147,18 +203,19 @@ export function OfficeCanvas({
     const office = buildOffice(layout, roster)
     scene.add(office.group)
 
-    const operatorGeo = new THREE.CapsuleGeometry(AVATAR_R, OPERATOR_BODY, 4, 12)
-    const operatorMat = new THREE.MeshStandardMaterial({ color: OPERATOR_COLOR })
-    const operator = new THREE.Mesh(operatorGeo, operatorMat)
-    scene.add(operator)
+    const operatorGeo = new THREE.CapsuleGeometry(AVATAR_R, AVATAR_BODY, 4, 12)
+    const operatorMat = new THREE.MeshStandardMaterial({ color: OPERATOR_SHIRT })
+    const { root: operatorRoot, body: operatorBody } = makeAvatar('operator', operatorGeo, operatorMat)
+    scene.add(operatorRoot)
 
     const start = layout.desks[0]?.visit ?? { x: 0, z: 0 }
+    const firstFacing = layout.desks[0]?.facing ?? 0
     const state: SceneState = {
       renderer,
       scene,
       camera,
       office,
-      operator,
+      operator: { slotId: 'operator', root: operatorRoot, body: operatorBody },
       operatorGeo,
       operatorMat,
       target: new THREE.Vector3(start.x, 0, start.z),
@@ -167,6 +224,11 @@ export function OfficeCanvas({
       pathIndex: 0,
       currentIndex: 0,
       operatorPos: new THREE.Vector3(start.x, 0, start.z),
+      heading: firstFacing + Math.PI,
+      restHeading: firstFacing + Math.PI,
+      assets: [],
+      dressed: [],
+      walker: null,
       visible: false,
       running: false,
       raf: 0,
@@ -244,11 +306,23 @@ export function OfficeCanvas({
           budget = 0
         }
       }
-      state.operator.position.set(
-        state.operatorPos.x,
-        (OPERATOR_BODY + 2 * AVATAR_R) / 2,
-        state.operatorPos.z,
-      )
+      state.operator.root.position.set(state.operatorPos.x, 0, state.operatorPos.z)
+
+      // While there is somewhere left to go, face the way we are going;
+      // once we arrive, turn to look at the agent we came to see.
+      const walking = state.pathIndex < state.path.length
+      if (walking) {
+        const goal = state.path[state.pathIndex]
+        const dx = goal.x - state.operatorPos.x
+        const dz = goal.z - state.operatorPos.z
+        if (dx !== 0 || dz !== 0) state.heading = Math.atan2(dx, dz)
+      } else {
+        state.heading = state.restHeading
+      }
+      state.walker?.setMoving(walking)
+      state.walker?.face(state.heading, dt)
+      state.walker?.update(dt)
+      for (const dressed of state.dressed) dressed.update(dt)
 
       const k = 1 - Math.exp(-CAMERA_RATE * dt)
       state.target.x += (clamp(state.operatorPos.x, state.room.minX, state.room.maxX) - state.target.x) * k
@@ -303,10 +377,31 @@ export function OfficeCanvas({
     canvas.addEventListener('webglcontextlost', onContextLost)
     canvas.addEventListener('webglcontextrestored', onContextRestored)
 
+    // The people arrive after the room does. Until they do the capsules
+    // stand in, and if they never arrive the capsules stay.
+    let disposed = false
+    container.dataset.characters = 'loading'
+    loadCharacterAssets(characterUrls()).then(({ assets, failed }) => {
+      if (disposed) return
+      state.assets = assets
+      container.dataset.characters = assets.length > 0 ? 'ready' : 'failed'
+      if (assets.length === 0) {
+        console.warn('office: no character model could be loaded, showing capsules instead', failed)
+        onCharactersFailedRef.current?.()
+        return
+      }
+      if (failed.length > 0) {
+        console.warn('office: some character models did not load', failed)
+      }
+      dressAgents(state)
+      dressOperator(state)
+    })
+
     stateRef.current = state
     state.resize()
 
     return () => {
+      disposed = true
       suspend()
       if (restoreTimer !== 0) {
         clearTimeout(restoreTimer)
@@ -316,6 +411,12 @@ export function OfficeCanvas({
       canvas.removeEventListener('pointerdown', onPointerDown)
       canvas.removeEventListener('webglcontextlost', onContextLost)
       canvas.removeEventListener('webglcontextrestored', onContextRestored)
+      state.dressed.forEach((d) => d.dispose())
+      state.dressed = []
+      state.walker?.dispose()
+      state.walker = null
+      disposeCharacterAssets(state.assets)
+      state.assets = []
       state.office.dispose()
       state.operatorGeo.dispose()
       state.operatorMat.dispose()
@@ -338,10 +439,14 @@ export function OfficeCanvas({
     const st = stateRef.current
     if (!st) return
     const previous = st.office
+    // The people belong to the room they were put in, so they leave with it.
+    st.dressed.forEach((d) => d.dispose())
+    st.dressed = []
     previous.dispose()
     st.scene.remove(previous.group)
     st.office = buildOffice(layout, roster)
     st.scene.add(st.office.group)
+    dressAgents(st)
     st.room = layout.room
     const safe = clampDeskIndex(layout.desks.length, focusIndex)
     const at = layout.desks[safe]?.visit ?? { x: 0, z: 0 }
@@ -350,6 +455,7 @@ export function OfficeCanvas({
     st.path = []
     st.pathIndex = 0
     st.currentIndex = safe
+    st.restHeading = (layout.desks[safe]?.facing ?? 0) + Math.PI
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layout])
 
@@ -382,11 +488,13 @@ export function OfficeCanvas({
       }
       st.pathIndex = 0
       st.currentIndex = safe
+      st.restHeading = (layout.desks[safe]?.facing ?? 0) + Math.PI
       return
     }
     st.path = walkPath(layout, current, safe)
     st.pathIndex = 0
     st.currentIndex = safe
+    st.restHeading = (layout.desks[safe]?.facing ?? 0) + Math.PI
   }, [focusIndex, layout])
 
   // Hidden means paused: no frame is scheduled at all.

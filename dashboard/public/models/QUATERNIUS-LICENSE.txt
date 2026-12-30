@@ -1,0 +1,33 @@
+----------------------------------------------------
+LowPoly Models by @Quaternius
+Consider supporting me on Patreon, even $1 helps me a lot!
+
+https://www.patreon.com/quaternius
+----------------------------------------------------
+
+License:
+CC0 1.0 Universal (CC0 1.0)
+Public Domain Dedication
+https://creativecommons.org/publicdomain/zero/1.0/
+
+----------------------------------------------------
+
+The files in this directory are derived from that work:
+
+  agent-suit.glb    from characters/animated-men/Male_Suit.glb
+  agent-jacket.glb  from characters/animated-women/Female_Alternative.glb
+
+Both come from the Quaternius "Animated Men" and "Animated Women" packs
+(https://quaternius.com/packs/animatedmen.html and
+https://quaternius.com/packs/animatedwomen.html), read from a pinned commit of
+the bstrauss23/quaternius-models mirror, which converted the original FBX to
+self-contained GLB.
+
+dashboard/scripts/prepare-characters.mjs rebuilds them from those sources.
+It keeps only the idle and walk clips, drops the animation channels that
+never move off the rest pose, deduplicates identical accessors, drops the
+unused texture coordinates and drops the specular extension. The geometry,
+the skin and the rest pose are untouched. The result is about a fifth of the
+upstream size.
+
+The derived files are released under the same CC0 1.0 dedication.

@@ -8,6 +8,13 @@ import type { AgentSlot } from './roster'
  * Plain three, no WebGL needed to build it, so the room is testable in Node.
  * Geometry and materials are shared: one capsule for every agent, one box
  * for every desk, one material per status colour.
+ *
+ * Every agent is a HOLDER group standing on the floor with the capsule as
+ * its body. The capsule is the fallback figure and, once a real character
+ * model is attached, it is squashed into the status disc the character
+ * stands on. Keeping both in one holder is what lets the room show people
+ * without giving up the capsule that the headless tests and the no-WebGL
+ * fallback depend on.
  */
 
 export const STATUS_COLORS: Record<string, number> = {
@@ -25,16 +32,48 @@ export function statusColor(lastAction: string): number {
   return Object.hasOwn(STATUS_COLORS, lastAction) ? STATUS_COLORS[lastAction] : NEUTRAL_COLOR
 }
 
-export interface OfficeScene {
-  group: THREE.Group
-  setStatus(slotId: string, lastAction: string): void
-  dispose(): void
-}
-
-const AVATAR_BODY = 0.9
+export const AVATAR_BODY = 0.9
+/** The capsule's full height, tip to tip. */
+export const CAPSULE_HEIGHT = AVATAR_BODY + 2 * AVATAR_R
 const DESK_HEIGHT = 0.7
 const TABLE_HEIGHT = 0.7
 const FLOOR_THICKNESS = 0.1
+
+/** An agent's place in the room: the group on the floor and the figure in it. */
+export interface Avatar {
+  slotId: string
+  root: THREE.Group
+  body: THREE.Mesh
+}
+
+/**
+ * A holder on the floor carrying a capsule body centred above it. The caller
+ * owns the geometry and the material and must dispose them.
+ */
+export function makeAvatar(
+  name: string,
+  geometry: THREE.BufferGeometry,
+  material: THREE.Material,
+): { root: THREE.Group; body: THREE.Mesh } {
+  const root = new THREE.Group()
+  root.name = name
+  const body = new THREE.Mesh(geometry, material)
+  body.name = `${name}:body`
+  body.position.y = CAPSULE_HEIGHT / 2
+  root.add(body)
+  return { root, body }
+}
+
+export interface OfficeScene {
+  group: THREE.Group
+  setStatus(slotId: string, lastAction: string): void
+  /** Every agent's holder, in desk order. */
+  avatars(): Avatar[]
+  avatarOf(slotId: string): THREE.Group | undefined
+  /** The capsule inside a holder. It carries the status colour. */
+  bodyOf(slotId: string): THREE.Mesh | undefined
+  dispose(): void
+}
 
 export function buildOffice(layout: OfficeLayout, roster: AgentSlot[]): OfficeScene {
   const group = new THREE.Group()
@@ -68,8 +107,8 @@ export function buildOffice(layout: OfficeLayout, roster: AgentSlot[]): OfficeSc
   floor.position.set(0, -FLOOR_THICKNESS / 2, 0)
   group.add(floor)
 
-  const avatars = new Map<string, THREE.Mesh>()
-  const avatarY = (AVATAR_BODY + 2 * AVATAR_R) / 2
+  const avatars: Avatar[] = []
+  const bySlot = new Map<string, Avatar>()
 
   for (const p of layout.desks) {
     const slot = roster.find((s) => s.slotId === p.slotId)
@@ -81,13 +120,18 @@ export function buildOffice(layout: OfficeLayout, roster: AgentSlot[]): OfficeSc
     desk.position.set(p.desk.x, DESK_HEIGHT / 2, p.desk.z)
     group.add(desk)
 
-    const avatar = new THREE.Mesh(capsule, matFor(statusColor(slot?.lastAction ?? 'idle')))
-    avatar.name = `avatar:${p.slotId}`
-    avatar.userData.slotId = p.slotId
-    avatar.position.set(p.avatar.x, avatarY, p.avatar.z)
-    avatar.rotation.y = p.facing
-    group.add(avatar)
-    avatars.set(p.slotId, avatar)
+    const { root, body } = makeAvatar(
+      `avatar:${p.slotId}`,
+      capsule,
+      matFor(statusColor(slot?.lastAction ?? 'idle')),
+    )
+    root.userData.slotId = p.slotId
+    root.position.set(p.avatar.x, 0, p.avatar.z)
+    root.rotation.y = p.facing
+    group.add(root)
+    const avatar: Avatar = { slotId: p.slotId, root, body }
+    avatars.push(avatar)
+    bySlot.set(p.slotId, avatar)
   }
 
   if (layout.table) {
@@ -102,17 +146,21 @@ export function buildOffice(layout: OfficeLayout, roster: AgentSlot[]): OfficeSc
   return {
     group,
     setStatus(slotId, lastAction) {
-      const mesh = avatars.get(slotId)
-      if (!mesh) return
-      mesh.material = matFor(statusColor(lastAction))
+      const avatar = bySlot.get(slotId)
+      if (!avatar) return
+      avatar.body.material = matFor(statusColor(lastAction))
     },
+    avatars: () => avatars,
+    avatarOf: (slotId) => bySlot.get(slotId)?.root,
+    bodyOf: (slotId) => bySlot.get(slotId)?.body,
     dispose() {
       geometries.forEach((g) => g.dispose())
       materials.forEach((m) => m.dispose())
       geometries.length = 0
       materials.length = 0
       statusMats.clear()
-      avatars.clear()
+      avatars.length = 0
+      bySlot.clear()
       group.clear()
     },
   }

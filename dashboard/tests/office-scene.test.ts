@@ -93,14 +93,38 @@ test("an empty roster builds a group with no desks and no table", () => {
   office.dispose();
 });
 
-test("setStatus changes the avatar's material and tolerates an unknown slot", () => {
+test("setStatus recolours the avatar's body and tolerates an unknown slot", () => {
   const office = S.buildOffice(LAYOUT, ROSTER);
-  const avatar = named(office.group, "avatar:").find((m: any) => m.userData.slotId === "CEO");
-  const before = avatar.material;
+  assert.equal(typeof office.bodyOf, "function", "the scene exposes no avatar body lookup");
+  const body = office.bodyOf("CEO");
+  assert.ok(body, "the built scene has no body for the CEO");
+  const before = body.material;
   office.setStatus("CEO", "talking");
-  assert.notEqual(avatar.material, before, "the material did not change");
-  assert.equal(avatar.material.color.getHex(), S.STATUS_COLORS.talking);
+  assert.notEqual(body.material, before, "the material did not change");
+  assert.equal(body.material.color.getHex(), S.STATUS_COLORS.talking);
   assert.doesNotThrow(() => office.setStatus("Not-An-Agent", "talking"));
+  office.dispose();
+});
+
+test("an avatar is a holder on the floor with its body centred above it", () => {
+  const office = S.buildOffice(LAYOUT, ROSTER);
+  assert.equal(typeof office.avatars, "function", "the scene exposes no avatar list");
+  const holders = office.avatars();
+  assert.equal(holders.length, 33);
+  assert.deepEqual(holders.map((h: any) => h.slotId), LAYOUT.desks.map((d: any) => d.slotId));
+  for (const h of holders) {
+    assert.equal(h.root.position.y, 0, `${h.slotId} does not stand on the floor`);
+    assert.equal(h.body.parent, h.root, `${h.slotId}'s body is not inside its holder`);
+    assert.equal(h.body.position.y, S.CAPSULE_HEIGHT / 2, `${h.slotId}'s body is not centred`);
+    assert.equal(h.root.userData.slotId, h.slotId);
+    // The holder carries identity, never a material: the body carries the
+    // status colour, so a character model can be added without disturbing it.
+    assert.equal((h.root as any).material, undefined, `${h.slotId}'s holder has a material`);
+  }
+  assert.equal(office.avatarOf("CEO"), holders[0].root);
+  assert.equal(office.bodyOf("CEO"), holders[0].body);
+  assert.equal(office.avatarOf("Not-An-Agent"), undefined);
+  assert.equal(office.bodyOf("Not-An-Agent"), undefined);
   office.dispose();
 });
 

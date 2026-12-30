@@ -157,6 +157,43 @@ test("pickSlotId names the avatar under the point, null on floor, and null once 
   );
 });
 
+test("a click on a mesh with no slot id of its own still names the agent that owns it", () => {
+  // A character is many meshes and the status disc is a child of the avatar
+  // holder; neither carries an identity of its own. Picking has to walk up,
+  // or dressing the room would silently kill click-to-focus.
+  const root = new THREE.Group();
+  const holder = new THREE.Group();
+  holder.userData.slotId = "Designer-2";
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+  mesh.position.y = 0.5;
+  holder.add(mesh);
+  root.add(holder);
+  root.updateMatrixWorld(true);
+
+  const camera = cameraAbove(new THREE.Vector3(0, 0, 0));
+  const at = new THREE.Vector3(0, 0.5, 0).project(camera);
+  assert.equal(
+    C.pickSlotId(root, camera, new THREE.Vector2(at.x, at.y)),
+    "Designer-2",
+    "picking did not walk up to the holder that owns the mesh",
+  );
+});
+
+test("the canvas reports characters that never loaded instead of silently showing capsules", () => {
+  const src = codeOnly(readFileSync(CANVAS, "utf8"));
+  assert.ok(/loadCharacterAssets/.test(src), "the canvas never loads the character models");
+  assert.ok(/dressAgents/.test(src), "the canvas never dresses the room");
+  assert.ok(/dressOperator/.test(src), "the canvas never dresses the operator");
+  assert.ok(/onCharactersFailed/.test(src), "the canvas has no path to report a failed model load");
+  assert.ok(/dataset\.characters/.test(src), "the canvas does not record whether the models loaded");
+});
+
+test("the view tells the operator when the crew is drawn as markers", () => {
+  const src = codeOnly(readFileSync(VIEW, "utf8"));
+  assert.ok(/charactersFailed/.test(src), "the view keeps no state for a failed model load");
+  assert.ok(/office-characters-failed/.test(src), "the view shows nothing when the models fail");
+});
+
 test("no frame is scheduled unless visible, in front, and not already scheduled", () => {
   const src = codeOnly(readFileSync(CANVAS, "utf8"));
   const sites = src.match(/requestAnimationFrame\s*\(/g) ?? [];

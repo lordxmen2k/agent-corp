@@ -1,0 +1,24 @@
+{
+  "about": "Sources for the office character models. Everything here is CC0 1.0 (public domain) work by Quaternius, read from a pinned commit of the bstrauss23/quaternius-models mirror so a regeneration cannot silently pick up a different file. The upstream packs are at https://quaternius.com/packs/animatedmen.html and https://quaternius.com/packs/animatedwomen.html.",
+  "license": "CC0 1.0 Universal - Models by Quaternius",
+  "sources": [
+    {
+      "id": "male-suit",
+      "out": "agent-suit.glb",
+      "url": "https://raw.githubusercontent.com/bstrauss23/quaternius-models/89d62cb9565fdaeb4015cf64b310d046ff577b2a/characters/animated-men/Male_Suit.glb",
+      "sha256": "96f0502224f2ba356b289b7550c224796860b0dd3f0e99b7c481e5999ccbebb8",
+      "keepClips": ["Man_Idle", "Man_Walk"],
+      "meshes": 1,
+      "skins": 1
+    },
+    {
+      "id": "female-jacket",
+      "out": "agent-jacket.glb",
+      "url": "https://raw.githubusercontent.com/bstrauss23/quaternius-models/89d62cb9565fdaeb4015cf64b310d046ff577b2a/characters/animated-women/Female_Alternative.glb",
+      "sha256": "e9ba22a9b5870f82fad1c522321ad2217cff90ed9073ba551ccb83f5829b2a3a",
+      "keepClips": ["Female_Idle", "Female_Walk"],
+      "meshes": 1,
+      "skins": 1
+    }
+  ]
+}
