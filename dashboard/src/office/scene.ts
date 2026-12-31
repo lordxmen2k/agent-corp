@@ -18,9 +18,24 @@ import type { AgentSlot } from './roster'
  */
 
 export const STATUS_COLORS: Record<string, number> = {
+  // The company crew's vocabulary (`last_action` on a worker seat).
   idle: 0x64748b,
   waiting: 0xf59e0b,
   talking: 0x38bdf8,
+  // The v2 Bots' own vocabulary (`status` on a Bot). Two of these are
+  // what the deployed product reported on 2026-12-30 -- `starting` on
+  // ten Bots and `active` on the local one -- and the rest are the
+  // values the server's BotStatus declares. `active` is NOT in that
+  // declared union and IS what the server sends, which is why this map
+  // is keyed by the word rather than by a type. A colour for a declared
+  // value is not a colour for a value nobody has seen: the neutral
+  // fallback below is what an unrecognised word gets.
+  starting: 0xf59e0b,
+  active: 0x34d399,
+  running: 0x38bdf8,
+  paused: 0x64748b,
+  error: 0xf87171,
+  superseded: 0x6b7280,
 }
 
 /** The colour for a `last_action` nobody has observed. */

@@ -1,4 +1,4 @@
-import type { AgentSlot } from './roster'
+import { focusedMember, type CrewMember } from './crew'
 
 /**
  * THE HTML AROUND THE CANVAS.
@@ -7,17 +7,22 @@ import type { AgentSlot } from './roster'
  * renderToStaticMarkup and are testable without a browser. The arrows sit
  * over the canvas; the card sits in the right-hand panel below the tab
  * strip.
+ *
+ * The card describes the agent the operator has SELECTED -- the one they
+ * walked up to or clicked. It says what the record says and nothing
+ * more: the name, the tagline, the persona, the status the server
+ * reports, when it last did something, and the models it will try.
  */
 
 export interface OfficeArrowsProps {
-  roster: AgentSlot[]
+  crew: CrewMember[]
   focusIndex: number
   onNext: () => void
   onPrev: () => void
 }
 
 export interface OfficeCardProps {
-  roster: AgentSlot[]
+  crew: CrewMember[]
   focusIndex: number
 }
 
@@ -35,28 +40,9 @@ export function formatLastActive(ts: number, now: number = Date.now() / 1000): s
   return `${Math.floor(delta / 86400)} d ago`
 }
 
-/**
- * The empty guard and the focus clamp, shared by both components so they
- * cannot diverge. A non-finite or fractional focus is clamped to a finite
- * integer as well as to the roster bounds; otherwise the index would miss
- * the array and render `undefined`.
- */
-function resolveFocus(
-  roster: AgentSlot[],
-  focusIndex: number,
-): { slot: AgentSlot; shown: number } | null {
-  if (roster.length === 0) return null
-  const shown = Math.max(0, Math.min(roster.length - 1, Number.isFinite(focusIndex) ? Math.floor(focusIndex) : 0))
-  const slot = roster[shown]
-  return slot ? { slot, shown } : null
-}
-
-export function OfficeArrows({ roster, focusIndex, onNext, onPrev }: OfficeArrowsProps) {
-  const focus = resolveFocus(roster, focusIndex)
-  if (!focus) {
-    return null
-  }
-  const shown = focus.shown
+export function OfficeArrows({ crew, focusIndex, onNext, onPrev }: OfficeArrowsProps) {
+  if (crew.length === 0) return null
+  const shown = Math.max(0, Math.min(crew.length - 1, Number.isFinite(focusIndex) ? Math.floor(focusIndex) : 0))
   return (
     <div className="flex items-center gap-3">
       <button
@@ -68,7 +54,7 @@ export function OfficeArrows({ roster, focusIndex, onNext, onPrev }: OfficeArrow
         ◀
       </button>
       <span className="text-xs text-text-muted font-mono" data-testid="office-counter">
-        {shown + 1} of {roster.length}
+        {shown + 1} of {crew.length}
       </span>
       <button
         type="button"
@@ -82,31 +68,47 @@ export function OfficeArrows({ roster, focusIndex, onNext, onPrev }: OfficeArrow
   )
 }
 
-export function OfficeCard({ roster, focusIndex }: OfficeCardProps) {
-  const focus = resolveFocus(roster, focusIndex)
-  if (!focus) {
-    return <div className="p-4 text-sm text-text-muted">No agents are running in this company yet.</div>
+export function OfficeCard({ crew, focusIndex }: OfficeCardProps) {
+  const member = focusedMember(crew, focusIndex)
+  if (!member) {
+    return <div className="p-4 text-sm text-text-muted">No agents are available to talk to yet.</div>
   }
-  const { slot, shown } = focus
+  const shown = crew.indexOf(member)
   return (
     <div className="space-y-3" data-testid="office-card">
       <div className="flex items-baseline justify-between">
-        <div className="text-sm font-semibold text-text" data-testid="office-slot">{slot.slotId}</div>
-        <div className="text-xs text-text-dim font-mono">{shown + 1} of {roster.length}</div>
+        <div className="text-sm font-semibold text-text" data-testid="office-agent">{member.name}</div>
+        <div className="text-xs text-text-dim font-mono">{shown + 1} of {crew.length}</div>
       </div>
-      <div className="text-xs text-text-muted">{slot.role} · {slot.family}</div>
+      {member.tagline ? <div className="text-xs text-text-muted">{member.tagline}</div> : null}
       <dl className="text-xs space-y-1">
+        {member.persona ? (
+          <div className="flex justify-between gap-3">
+            <dt className="text-text-dim">Persona</dt>
+            <dd className="text-text text-right">{member.persona}</dd>
+          </div>
+        ) : null}
+        {member.sector ? (
+          <div className="flex justify-between gap-3">
+            <dt className="text-text-dim">Sector</dt>
+            <dd className="text-text">{member.sector}</dd>
+          </div>
+        ) : null}
         <div className="flex justify-between gap-3">
           <dt className="text-text-dim">Status</dt>
-          <dd className="text-text capitalize">{slot.lastAction}</dd>
-        </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-text-dim">Task</dt>
-          <dd className="text-text font-mono">{slot.taskId ? slot.taskId.slice(0, 8) : 'none'}</dd>
+          <dd className="text-text capitalize" data-testid="office-status">
+            {member.lastAction}{member.active ? ' · working' : ''}
+          </dd>
         </div>
         <div className="flex justify-between gap-3">
           <dt className="text-text-dim">Last active</dt>
-          <dd className="text-text">{formatLastActive(slot.lastActiveAt)}</dd>
+          <dd className="text-text">{formatLastActive(member.lastActiveAt)}</dd>
+        </div>
+        <div className="flex justify-between gap-3">
+          <dt className="text-text-dim">Models</dt>
+          <dd className="text-text font-mono text-right" data-testid="office-models">
+            {member.models.length > 0 ? member.models.join(' → ') : 'none'}
+          </dd>
         </div>
       </dl>
     </div>

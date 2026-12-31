@@ -218,6 +218,10 @@ PAIRS: list[tuple[str, str]] = [
     ("control-plane/app/auto_brief.py", "/app/app/auto_brief.py"),
     ("control-plane/app/pdf_text.py", "/app/app/pdf_text.py"),
     ("control-plane/app/reviews.py", "/app/app/reviews.py"),
+    # v2.2.396: the office CONVERSATION and the operator's VOICE. It is
+    # imported by the two routes in v2_api.py, so a control plane without
+    # it answers 500 to "type a message" and to a voice message.
+    ("control-plane/app/office_chat.py", "/app/app/office_chat.py"),
     # The EVAL RUBRIC and the eval set. The control plane scores a
     # live job with the SAME module the eval uses -- not a copy of
     # it -- so both have to reach the container. Without them the

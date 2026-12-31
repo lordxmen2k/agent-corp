@@ -8,8 +8,15 @@
 import type { DeliverableSpec } from "./contract";
 
 export type ThinkingMode = "auto" | "always" | "off";
-export type BotKind = "chief_of_staff" | "worker";
-export type BotStatus = "starting" | "running" | "paused" | "error" | "superseded";
+// v2.2.396. WHAT THE SERVER ACTUALLY SENDS. The declared union used to
+// be `chief_of_staff | worker` and `starting | running | paused | error |
+// superseded`; the deployed product sends `kind: "builder"` and
+// `status: "active"` / `"deleted"` as well (captured 2026-12-30). A
+// union that omits a value the server sends makes the comparison
+// `bot.status === "active"` a compile error, so the lie blocks the very
+// code that would handle the real payload.
+export type BotKind = "chief_of_staff" | "worker" | "builder";
+export type BotStatus = "starting" | "running" | "paused" | "error" | "superseded" | "active" | "deleted";
 export type ThreadKind = "user_prompt" | "routine_run" | "webhook";
 // "parked" is NOT "awaiting_user": the provider is out of plan quota
 // and the kernel resumes the job by itself when the window resets.
@@ -53,12 +60,35 @@ export interface Bot {
   model_chain: { model_id: string; prefer?: ThinkingMode; max_thinking_tokens?: number }[];
   thinking_mode_override: ThinkingMode;
   capabilities: string[];
-  guardrails: string[];
+  /**
+   * A LIST on eleven of the twelve Bots the deployed product sends, and
+   * a STRING on the twelfth ("Never fabricate a claim."). Read it with
+   * one reader; calling `.join()` or `.map()` on it directly throws for
+   * the Bot that sends a string.
+   */
+  guardrails: string[] | string;
   persona: string;
   max_cost_usd_per_run: number | null;
   credit?: { starting_balance: number; current_balance: number; total_spent: number; thinking_tokens_used: number };
   created_at: number;
   updated_at: number;
+}
+
+/**
+ * One row of `GET /api/v2/bots/active` -- what the control plane sends,
+ * which is NOT a Bot record. Read the note on `activeBots` below.
+ */
+export interface BotActivity {
+  id: string;
+  name: string;
+  kind: BotKind;
+  enabled: boolean;
+  status: BotStatus;
+  /** An event within the window the server was asked about. */
+  active: boolean;
+  last_event: string | null;
+  last_event_at: number;
+  last_heartbeat_at: number | null;
 }
 
 export interface Thread {
@@ -875,7 +905,13 @@ export const api = {
 
   // bots
   listBots: () => http<{ bots: Bot[] }>("/api/v2/bots"),
-  activeBots: () => http<{ bots: Bot[] }>("/api/v2/bots/active"),
+  // v2.2.396. THE TYPE WAS WRONG. `/bots/active` does NOT return Bot
+  // records: it returns one small row per Bot -- id, name, kind,
+  // enabled, status, active, last_event, last_event_at,
+  // last_heartbeat_at. A caller that read `model_chain` or
+  // `system_prompt` off this was reading `undefined` and would have
+  // rendered it. The shape below is the one the server actually sends.
+  activeBots: () => http<{ bots: BotActivity[] }>("/api/v2/bots/active"),
   getBot: (id: string) => http<Bot>(`/api/v2/bots/${id}`),
   createBot: (body: Partial<Bot>) => http<Bot>("/api/v2/bots", { method: "POST", body: JSON.stringify(body) }),
   patchBot: (id: string, patch: Partial<Bot>) =>
@@ -968,6 +1004,37 @@ export const api = {
   // because a PDF is not text: the product reads it.
   autoWriteBrief: (body: { instruction: string; current_brief: string; sources: { name: string; text?: string; content_base64?: string }[] }) =>
     http<{ brief: string; error: string; model?: string; sources?: { name: string; chars: number; readable: boolean }[] }>("/api/v2/brief/auto-write", { method: "POST", body: JSON.stringify(body) }),
+  // v2.2.396. THE OFFICE CONVERSATION. One turn with a named Bot, on
+  // that Bot's OWN system prompt and model chain -- not a job, not a
+  // thread, not a deliverable. Stateless: the caller sends the history
+  // it wants remembered, so nothing can strand a conversation.
+  //
+  // A refusal is a SENTENCE in `error`, not a thrown ApiError: the
+  // provider's own words are what the operator needs to read.
+  botChat: (
+    botId: string,
+    body: { message: string; history?: { role: "user" | "assistant"; content: string }[] },
+  ) =>
+    http<{
+      reply: string;
+      error: string;
+      model: string;
+      provider: string;
+      attempts?: { model: string; provider: string; error: string }[];
+    }>(`/api/v2/bots/${botId}/chat`, { method: "POST", body: JSON.stringify(body) }),
+  // v2.2.396. THE OPERATOR'S VOICE, as text. The audio travels as BYTES
+  // with an X-Filename header: the control-plane image has no
+  // python-multipart, so a multipart upload would fail in the framework
+  // before it reached any of our code.
+  transcribeVoice: (body: { filename: string; contentType: string; bytes: Uint8Array }) =>
+    http<{ text: string; error: string; duration: number }>("/api/v2/asr", {
+      method: "POST",
+      headers: {
+        "Content-Type": body.contentType || "application/octet-stream",
+        "X-Filename": encodeURIComponent(body.filename),
+      },
+      body: body.bytes as unknown as BodyInit,
+    }),
   dispatchThread: (id: string) => http<{ legacy_job_id: string; thread_id: string }>(`/api/v2/threads/${id}/dispatch`, { method: "POST" }),
   threadLive: (id: string) => http<any>(`/api/v2/threads/${id}/live`),
   threadActivity: (id: string) => http<ThreadActivity>(`/api/v2/threads/${id}/activity`),

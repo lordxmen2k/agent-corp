@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import esbuild from "esbuild";
 import { REAL_AGENTS } from "./office-fixtures.ts";
+import { REAL_BOTS } from "./office-bots-fixtures.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DASHBOARD = resolve(HERE, "..");
@@ -133,6 +134,20 @@ test("the status colour mapping is closed and total", () => {
   assert.equal(S.statusColor("waiting"), S.STATUS_COLORS.waiting);
   assert.equal(S.statusColor("talking"), S.STATUS_COLORS.talking);
   assert.equal(S.statusColor("something nobody has seen"), S.NEUTRAL_COLOR);
+});
+
+test("every status the live Bots report has a colour of its own", () => {
+  // The room paints the status word the server sends. A word it does not
+  // know is painted as "unknown", which is a claim about the agent that
+  // the server never made -- so every status the deployed product
+  // actually reports has to be a colour, not the neutral fallback.
+  for (const bot of REAL_BOTS.filter((b) => b.enabled)) {
+    assert.notEqual(
+      S.statusColor(bot.status),
+      S.NEUTRAL_COLOR,
+      `${bot.name} reports "${bot.status}" and the room paints it as a status nobody has seen`,
+    );
+  }
 });
 
 test("the status colour mapping is total for Object.prototype keys", () => {

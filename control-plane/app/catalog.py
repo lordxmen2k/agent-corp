@@ -284,8 +284,15 @@ CATALOG: list[dict[str, Any]] = [
     {"provider": "minimax", "model_id": "speech-2.6-turbo", "capability": "tts", "display": "Speech 2.6 Turbo (legacy)", "per_1m_chars": 60.0, "deprecated": True},
     {"provider": "minimax", "model_id": "speech-02-hd", "capability": "tts", "display": "Speech 02 HD (legacy)", "per_1m_chars": 100.0, "deprecated": True},
     {"provider": "minimax", "model_id": "speech-02-turbo", "capability": "tts", "display": "Speech 02 Turbo (legacy)", "per_1m_chars": 60.0, "deprecated": True},
-    # MiniMax ASR (speech recognition) — separate capability
-    {"provider": "minimax", "model_id": "speech-2.8-asr", "capability": "asr", "display": "Speech-to-Text (ASR)", "per_hour": 0.38, "notes": "Audio-to-text with speaker diarization + srt/vtt export."},
+    # MiniMax ASR (speech recognition) — separate capability.
+    #
+    # v2.2.396. THE ID WAS WRONG. This entry said ``speech-2.8-asr``,
+    # which is not a model the provider serves: speech-2.8 is the
+    # TEXT-TO-SPEECH family, and a call naming ``speech-2.8-asr`` comes
+    # back "unknown model". The provider's own contract
+    # (POST /v1/speech_to_text, enum ["asr-1.0"]) is the source of
+    # truth, and the price is the one the pricing page gives.
+    {"provider": "minimax", "model_id": "asr-1.0", "capability": "asr", "display": "Speech-to-Text (ASR)", "per_hour": 0.38, "notes": "Audio-to-text with speaker diarization + srt/vtt export. 50 MB / 500 s per file."},
     # MiniMax voice cloning/design
     {"provider": "minimax", "model_id": "voice-design", "capability": "voice", "display": "Voice Design", "per_voice": 3.0, "notes": "Charged on first synthesis, not at generation."},
     {"provider": "minimax", "model_id": "rapid-voice-clone", "capability": "voice", "display": "Rapid Voice Cloning", "per_voice": 1.5, "notes": "LLM-powered clone in seconds."},

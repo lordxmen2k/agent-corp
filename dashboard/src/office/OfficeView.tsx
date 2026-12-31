@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { CompanyAgent } from '../lib/api'
-import { toRoster } from './roster'
+import type { CrewMember } from './crew'
 import { layoutOffice } from './layout'
 import type { OfficeStore } from './store'
 import { reconcileFocus } from './store'
@@ -9,16 +8,17 @@ import { OfficeFallback } from './OfficeFallback'
 import { OfficeCanvas } from './OfficeCanvas'
 
 export interface OfficeViewProps {
-  agents: Record<string, CompanyAgent> | null | undefined
+  /** The agents that stand in the room, already in walk order. */
+  crew: CrewMember[]
   store: OfficeStore
   visible: boolean
 }
 
-export function OfficeView({ agents, store, visible }: OfficeViewProps) {
-  const roster = useMemo(() => toRoster(agents), [agents])
+export function OfficeView({ crew, store, visible }: OfficeViewProps) {
+  const roster = crew
 
-  // The room is re-laid-out only when the SET OF SLOT IDS changes. Without
-  // this signature the 5s agents poll would rebuild 33 desks every 5s.
+  // The room is re-laid-out only when the SET OF AGENTS changes. Without
+  // this signature the 5s poll would rebuild every desk every 5s.
   const signature = roster.map((s) => s.slotId).join('\u0000')
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const layout = useMemo(() => layoutOffice(roster), [signature])
@@ -60,13 +60,13 @@ export function OfficeView({ agents, store, visible }: OfficeViewProps) {
   }, [visible, store])
 
   if (roster.length === 0) {
-    return <div className="p-6 text-text-muted">No agents are running in this company yet.</div>
+    return <div className="p-6 text-text-muted">No agents are available to talk to yet.</div>
   }
 
   if (webglFailed) {
     return (
       <OfficeFallback
-        roster={roster}
+        crew={roster}
         focusIndex={focusIndex}
         onNext={store.next}
         onPrev={store.prev}
@@ -96,7 +96,7 @@ export function OfficeView({ agents, store, visible }: OfficeViewProps) {
       <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
         <div className="pointer-events-auto">
           <OfficeArrows
-            roster={roster}
+            crew={roster}
             focusIndex={focusIndex}
             onNext={store.next}
             onPrev={store.prev}

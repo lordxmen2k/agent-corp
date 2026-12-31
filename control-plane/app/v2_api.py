@@ -475,6 +475,68 @@ def get_bot(bot_id: str):
         return _bot_to_dict(b, full=True)
 
 
+# Talking to a Bot, and listening to the operator
+# ============================================================
+
+
+@router.post("/bots/{bot_id}/chat")
+def chat_with_bot(bot_id: str, body: dict[str, Any]):
+    """One turn of conversation with a Bot.
+
+    v2.2.396. The office had a room, avatars and a walk, and no way to
+    say anything to anybody: the only message routes were job-bound
+    (``POST /threads`` opens a job, ``POST /threads/{id}/changes`` needs
+    a job and answers 409 without one). This is the route the operator
+    asked for -- "type a message ... for them to understand what I am
+    trying to accomplish or bounce ideas for a project".
+
+    The Bot answers on its OWN system prompt and its OWN model chain,
+    and the answer is a sentence in ``error`` when it cannot: the same
+    shape ``/brief/auto-write`` returns, so a provider's refusal is
+    shown rather than swallowed. A turn is stateless -- the caller
+    sends the history it wants remembered -- so nothing here can strand
+    a conversation in the database.
+    """
+    from app import office_chat
+
+    body = body or {}
+    message = str(body.get("message") or "").strip()
+    if not message:
+        raise HTTPException(400, "there is nothing to say")
+    with get_bot_session() as s:
+        b = s.query(Bot).filter_by(id=bot_id).first()
+        if not b:
+            raise HTTPException(404, "bot not found")
+        bot = _bot_to_dict(b, full=True)
+    return office_chat.chat(bot, message, body.get("history"))
+
+
+@router.post("/asr")
+async def transcribe_audio(request: Request):
+    """The operator's voice, as text.
+
+    v2.2.396. The audio arrives as the RAW BODY with an ``X-Filename``
+    header, exactly like an attachment: this image has no
+    ``python-multipart``, so a multipart upload would fail at the
+    framework before it reached any code of ours.
+
+    The transcription itself blocks (it is one HTTP call to the
+    provider), so it runs in the threadpool rather than on the event
+    loop.
+    """
+    from urllib.parse import unquote
+
+    from fastapi.concurrency import run_in_threadpool
+
+    from app import office_chat
+
+    audio = await request.body()
+    filename = unquote(request.headers.get("x-filename") or "voice.webm")
+    content_type = request.headers.get("content-type") or "application/octet-stream"
+    return await run_in_threadpool(
+        office_chat.transcribe, audio, filename, content_type)
+
+
 @router.post("/bots")
 def create_bot(body: dict[str, Any]):
     name = (body.get("name") or "").strip()

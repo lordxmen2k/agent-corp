@@ -1,10 +1,12 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, useCallback, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, Company, CompanyAgent, LogMessage, wsUrl } from '../../lib/api'
+import { api as v2api, type Bot, type BotActivity } from '../lib/api'
 import { AgentRoster } from '../components/AgentRoster'
-import { toRoster } from '../../office/roster'
 import { createOfficeStore } from '../../office/store'
 import { OfficeCard } from '../../office/OfficePanel'
+import { AgentChat } from '../../office/AgentChat'
+import { focusedMember, crewFrom } from '../../office/crew'
 
 const OfficeView = lazy(() => import('../../office/OfficeView'))
 
@@ -39,11 +41,36 @@ export function CompanyView() {
   // even while the lazy 3D chunk is still downloading.
   const [officeOpened, setOfficeOpened] = useState(false)
   const officeStore = useMemo(() => createOfficeStore(), [])
-  const officeRoster = useMemo(() => toRoster(agents), [agents])
   const officeFocus = useSyncExternalStore(officeStore.subscribe, officeStore.getFocus)
 
+  // WHO STANDS IN THE ROOM. The v2 Bots, not the company's worker seats:
+  // a Bot has a name, a persona, a system prompt and a model chain, and a
+  // seat has four fields and none of those. The seats are still on the
+  // Team tab, where they belong -- they are the pool that runs a job, not
+  // a team anybody can talk to.
+  const [bots, setBots] = useState<Bot[]>([])
+  const [activity, setActivity] = useState<BotActivity[]>([])
+  const officeCrew = useMemo(() => crewFrom(bots, activity), [bots, activity])
+  const focusedAgent = focusedMember(officeCrew, officeFocus)
+
   useEffect(() => { if (tab === 'office') setOfficeOpened(true) }, [tab])
-  useEffect(() => { officeStore.setCount(officeRoster.length) }, [officeStore, officeRoster.length])
+  useEffect(() => { officeStore.setCount(officeCrew.length) }, [officeStore, officeCrew.length])
+
+  const loadCrew = useCallback(async () => {
+    try {
+      const [all, live] = await Promise.all([v2api.listBots(), v2api.activeBots()])
+      setBots(all.bots ?? [])
+      setActivity(live.bots ?? [])
+    } catch {
+      /* the office keeps the crew it has; the 5s poll retries */
+    }
+  }, [])
+
+  useEffect(() => {
+    loadCrew()
+    const t = setInterval(loadCrew, 5000)
+    return () => clearInterval(t)
+  }, [loadCrew])
 
   const loadCompanies = useCallback(async () => {
     try {
@@ -267,7 +294,7 @@ export function CompanyView() {
           {officeOpened && (
             <div className={tab === 'office' ? 'h-full' : 'hidden'}>
               <Suspense fallback={<div className="p-6 text-text-muted">Opening the office…</div>}>
-                <OfficeView agents={agents} store={officeStore} visible={tab === 'office'} />
+                <OfficeView crew={officeCrew} store={officeStore} visible={tab === 'office'} />
               </Suspense>
             </div>
           )}
@@ -297,7 +324,15 @@ export function CompanyView() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-4">
-            {tab === 'office' && <OfficeCard roster={officeRoster} focusIndex={officeFocus} />}
+            {tab === 'office' && (
+              <div className="space-y-4">
+                <OfficeCard crew={officeCrew} focusIndex={officeFocus} />
+                {/* The controls belong to the agent that is SELECTED: the
+                    one walked up to or clicked. Nothing to type into when
+                    the room is empty. */}
+                {focusedAgent && <AgentChat botId={focusedAgent.botId} name={focusedAgent.name} tagline={focusedAgent.tagline} />}
+              </div>
+            )}
             {tab === 'log' && <LogView log={log} />}
             {tab === 'team' && <TeamView agents={agents} personas={company.personas} guardrails={company.guardrails} />}
             {tab === 'catalog' && <CatalogView company={company} meter={meter} />}

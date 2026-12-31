@@ -153,6 +153,50 @@ test("a bot reads back into the form", async () => {
   assert.equal(draft.guardrails, "never ship a rejected file");
 });
 
+test("a bot whose guardrails arrive as a string does not take the page down", async () => {
+  // The deployed product sends `guardrails` as a STRING on one of its
+  // twelve Bots ("Never fabricate a claim."). The card called `.join()`
+  // and `.map()` on it, and a string has neither: opening that Bot threw
+  // and took the list with it.
+  const mod = await loadView();
+  const bot = {
+    id: "b2",
+    name: "Build Crew",
+    guardrails: "Never fabricate a claim.",
+    capabilities: [],
+  };
+  let draft: any = null;
+  assert.doesNotThrow(
+    () => { draft = mod.botToDraft(bot); },
+    "reading a Bot whose guardrails are a string threw",
+  );
+  assert.equal(draft.guardrails, "Never fabricate a claim.",
+    "the guardrail was not read back into the form");
+});
+
+test("there is one reader for guardrails, and it reads only what is a guardrail", async () => {
+  const mod = await loadView();
+  assert.equal(typeof mod.guardrailList, "function",
+    "the view exposes no guardrail reader, so every call site reads the payload itself");
+  assert.deepEqual(mod.guardrailList({ guardrails: ["a", "  b  ", ""] }), ["a", "b"]);
+  assert.deepEqual(mod.guardrailList({ guardrails: "Never fabricate a claim." }),
+    ["Never fabricate a claim."]);
+  assert.deepEqual(mod.guardrailList({ guardrails: "one\ntwo" }), ["one", "two"]);
+  assert.deepEqual(mod.guardrailList({ guardrails: null }), []);
+  assert.deepEqual(mod.guardrailList({}), []);
+  assert.deepEqual(mod.guardrailList({ guardrails: { a: 1 } }), [],
+    "a mapping's keys were read as guardrails");
+});
+
+test("the card reads its guardrails through that one reader", () => {
+  const source = readFileSync(
+    join(DASHBOARD, "src", "v2", "views", "BotsView.tsx"), "utf8");
+  assert.ok(!/const guardrails = bot\.guardrails \|\| \[\]/.test(source),
+    "the card still reads the raw field and maps it");
+  assert.ok(/guardrailList\(bot\)/.test(source),
+    "the card does not read its guardrails through the one reader");
+});
+
 test("the view offers the create, and calls the API that creates", () => {
   const source = readFileSync(
     join(DASHBOARD, "src", "v2", "views", "BotsView.tsx"), "utf8");

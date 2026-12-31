@@ -47,6 +47,33 @@ function listToLines(list: string[] | undefined): string {
   return (list || []).join("\n");
 }
 
+/**
+ * THE GUARDRAILS, AS A LIST.
+ *
+ * The deployed product sends `guardrails` as a LIST on eleven of its
+ * twelve Bots and as a STRING on the twelfth ("Never fabricate a
+ * claim."). The card called `.join()` and `.map()` on the field itself,
+ * and a string has neither: opening that Bot threw and took the list
+ * with it. One reader, used everywhere, is what keeps the next call
+ * site from making the same assumption.
+ *
+ * A string is one guardrail per line. Anything that is neither a list
+ * nor a string is not a guardrail: reading a mapping's keys as rules
+ * would be inventing rules nobody wrote.
+ */
+export function guardrailList(bot: { guardrails?: string[] | string | null }): string[] {
+  const raw = bot?.guardrails;
+  const items: unknown[] = typeof raw === "string"
+    ? raw.split("\n")
+    : Array.isArray(raw) ? raw : [];
+  const out: string[] = [];
+  for (const item of items) {
+    const text = String(item ?? "").trim();
+    if (text) out.push(text);
+  }
+  return out;
+}
+
 /** The model chain as one-per-line text: "model-id" or "model-id always". */
 function chainToLines(chain: Bot["model_chain"] | undefined): string {
   return (chain || [])
@@ -73,7 +100,7 @@ function botToDraft(bot: Bot): BotDraft {
     kind: bot.kind || "worker",
     persona: bot.persona || "",
     capabilities: listToLines(bot.capabilities),
-    guardrails: listToLines(bot.guardrails),
+    guardrails: listToLines(guardrailList(bot)),
     system_prompt: bot.system_prompt || "",
     thinking_mode_override: bot.thinking_mode_override || "auto",
     model_chain: chainToLines(bot.model_chain),
@@ -583,7 +610,7 @@ function BotDetail({ bot, recentThreads, catalog, showAdvanced, setShowAdvanced,
 
   const sl = statusLabel(bot.status);
   const capabilities = bot.capabilities || [];
-  const guardrails = bot.guardrails || [];
+  const guardrails = guardrailList(bot);
 
   const save = async () => {
     setBusy(true);
